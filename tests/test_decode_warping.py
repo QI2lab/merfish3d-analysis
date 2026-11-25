@@ -116,7 +116,10 @@ def test_decode_samples_persisted_round_chromatic_and_deformable_transforms(
 def test_reference_point_mapping_uses_physical_round_and_flow_lattice():
     import cupy as cp
 
-    from merfish3danalysis.utils.decode_warping import map_reference_points_to_round
+    from merfish3danalysis.utils.decode_warping import (
+        map_reference_points_to_round,
+        map_round_points_to_reference,
+    )
 
     spacing = np.array([0.4, 0.2, 0.4])
     point = np.array([[1, 2, 4]]) * spacing
@@ -140,3 +143,27 @@ def test_reference_point_mapping_uses_physical_round_and_flow_lattice():
         loaded_flow_field=(flow, attrs),
     )
     np.testing.assert_allclose(cp.asnumpy(mapped), expected)
+    recovered = map_round_points_to_reference(
+        mapped,
+        round_transform_zyx_um=transform,
+        spacing_zyx_um=spacing,
+        loaded_flow_field=(flow, attrs),
+        initial_reference_points=point,
+    )
+    np.testing.assert_allclose(cp.asnumpy(recovered), point, atol=1e-6)
+
+    interior = np.array([[2, 3, 5]]) * spacing
+    mapped = map_reference_points_to_round(
+        interior,
+        round_transform_zyx_um=transform,
+        spacing_zyx_um=spacing,
+        loaded_flow_field=(flow, attrs),
+    )
+    recovered = map_round_points_to_reference(
+        mapped,
+        round_transform_zyx_um=transform,
+        spacing_zyx_um=spacing,
+        loaded_flow_field=(flow, attrs),
+        initial_reference_points=interior + np.array([[0.1, -0.05, 0.1]]) * spacing,
+    )
+    np.testing.assert_allclose(cp.asnumpy(recovered), interior, atol=4e-5, rtol=0)

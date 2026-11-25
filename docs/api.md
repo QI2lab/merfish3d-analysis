@@ -116,11 +116,12 @@ decoder.optimize_normalization_by_decoding(n_random_tiles=20, n_iterations=10)
 decoder.decode_all_tiles(magnitude_threshold=0.75, distance_threshold=0.5176)
 ```
 
-The optional GPU chromatic fit refines on-bit positions using radial symmetry in
-the registered, masked intensity images. It estimates XY similarity and Z
-translation relative to the shortest emission wavelength. Axial localization
-requires sufficient sampled image support. Residuals are mapped to the native
-round coordinate system and composed with the cumulative chromatic correction.
+The optional GPU chromatic fit matches decoded on bits to native U-FISH peak
+positions and refines them using masked-intensity weighted centroids. The
+constrained RNA RANSAC fit estimates a shared radial XY scale and ZYX
+translations relative to the shortest emission wavelength. Residuals are
+fitted in native-round physical coordinates and composed with the cumulative
+chromatic correction. A single-plane acquisition has no axial information.
 
 ```bash
 uv run qi2lab-decode /path/to/experiment --estimate-chromatic-affines

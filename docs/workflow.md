@@ -212,9 +212,10 @@ flowchart TD
     n9@{ shape: procs}
 ```
 
-Optional chromatic estimation during cosine normalization uses radial-symmetry
-localization of decoded RNA in masked intensities. The lateral similarity and
-axial translation are saved in physical ZYX coordinates for subsequent decoding.
+Optional chromatic estimation during cosine normalization uses native U-FISH
+peaks refined by masked-intensity weighted centroids. RANSAC fits the existing
+RNA model (shared XY radial scale and ZYX translation), saving the cumulative
+physical transform for subsequent decoding.
 
 ## Viewer inspection
 

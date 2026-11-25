@@ -230,9 +230,9 @@ The important decoding settings are:
 | U-FISH threshold | Keep original processed intensities where prediction > 0.05 |
 
 The decoder fits histogram prescaling and cosine divisors on XY components
-before decoding the complete dataset. It estimates chromatic corrections
-using radial-symmetry localization on the registered masked readouts, including
-axial translation when the sampled support identifies an axial center.
+before decoding the complete dataset. It estimates chromatic corrections from
+U-FISH peaks refined by masked-intensity centroids, using the constrained RNA
+RANSAC model with axial translation for volumetric input.
 
 ## Compare with deposited transcripts
 

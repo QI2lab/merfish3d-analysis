@@ -13,6 +13,7 @@ import cupy as cp
 import numpy as np
 
 _OPTIMIZER_ESTIMATORS = {
+    "decoded_rna_ufish_centroid_z_translation_yx_radial_scale_ransac",
     "decoded_rna_radial_symmetry_z_translation_yx_similarity",
     "decoded_rna_on_bit_weighted_centroid_z_translation_yx_affine_graph",
     "decoded_rna_on_bit_weighted_centroid_yx_affine_graph",
@@ -321,6 +322,83 @@ def map_reference_points_to_round(
     return points @ affine[:3, :3].T + affine[:3, 3]
 
 
+def map_round_points_to_reference(
+    points_zyx_um: np.ndarray | cp.ndarray,
+    *,
+    round_transform_zyx_um: np.ndarray,
+    spacing_zyx_um: Sequence[float],
+    loaded_flow_field: tuple[np.ndarray, Mapping[str, Any]] | None = None,
+    initial_reference_points: np.ndarray | cp.ndarray | None = None,
+    tolerance_px: float = 1e-4,
+    max_iterations: int = 32,
+) -> cp.ndarray:
+    """Invert the existing round pull transform at sparse spot positions.
+
+    Parameters
+    ----------
+    points_zyx_um : numpy.ndarray or cupy.ndarray
+        Chromatic-corrected native-round spot positions in ZYX microns.
+    round_transform_zyx_um : numpy.ndarray
+        Physical reference-to-native round affine.
+    spacing_zyx_um : Sequence[float]
+        Voxel spacing in ZYX microns.
+    loaded_flow_field : tuple or None, default None
+        Stored SOFIMA displacement field and lattice metadata.
+    initial_reference_points : numpy.ndarray or cupy.ndarray or None
+        Initial reference-frame positions for residual-field inversion.
+    tolerance_px : float, default 1e-4
+        Numerical convergence tolerance in voxel coordinates.
+    max_iterations : int, default 32
+        Maximum fixed-point inversion iterations.
+
+    Returns
+    -------
+    cupy.ndarray
+        Reference-frame ZYX points in microns. Nonconverged points are NaN.
+    """
+    affine_inverse = cp.linalg.inv(cp.asarray(round_transform_zyx_um, dtype=cp.float64))
+    points = cp.asarray(points_zyx_um, dtype=cp.float64)
+    target = points @ affine_inverse[:3, :3].T + affine_inverse[:3, 3]
+    if loaded_flow_field is None or str(
+        loaded_flow_field[1].get("sofima_status", "")
+    ).startswith("identity_fallback"):
+        return target
+    if not len(target):
+        return target
+    spacing = cp.asarray(spacing_zyx_um, dtype=cp.float64)
+    flow = (cp.asarray(loaded_flow_field[0]), loaded_flow_field[1])
+    identity = cp.eye(4, dtype=cp.float64)
+    estimate = (
+        target.copy()
+        if initial_reference_points is None
+        else cp.asarray(initial_reference_points, dtype=cp.float64).copy()
+    )
+    # The forward map before the round affine is p + displacement(p).
+    # Invert that same interpolation rather than modifying the stored field.
+    for _ in range(max_iterations):
+        mapped = map_reference_points_to_round(
+            estimate,
+            round_transform_zyx_um=identity,
+            spacing_zyx_um=spacing,
+            loaded_flow_field=flow,
+        )
+        delta = target - mapped
+        converged = cp.all(cp.abs(delta / spacing) <= tolerance_px, axis=1)
+        if converged.all():
+            break
+        estimate[~converged] += delta[~converged]
+    mapped = map_reference_points_to_round(
+        estimate,
+        round_transform_zyx_um=identity,
+        spacing_zyx_um=spacing,
+        loaded_flow_field=flow,
+    )
+    estimate[~cp.all(cp.abs((mapped - target) / spacing) <= tolerance_px, axis=1)] = (
+        cp.nan
+    )
+    return estimate
+
+
 def warp_image_to_reference_frame(
     image: np.ndarray | cp.ndarray,
     *,
@@ -529,6 +607,7 @@ __all__ = [
     "load_bit_round_transform_zyx_um",
     "load_optimizer_chromatic_affine",
     "map_reference_points_to_round",
+    "map_round_points_to_reference",
     "optimizer_calibration_is_applicable",
     "warp_bit_image_to_reference",
     "warp_image_to_reference_frame",

@@ -2,9 +2,11 @@
 
 import json
 from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import cupy as cp
 import numpy as np
 import pandas as pd
 from ome_types import from_xml
@@ -13,6 +15,423 @@ from tifffile import TiffFile, imread
 
 from merfish3danalysis.utils.spacing import round_spacing_um
 from merfish3danalysis.utils.ufish import load_ufish_model
+
+
+@dataclass(frozen=True)
+class ChromaticAffineEstimationConfig:
+    """Parameters for U-FISH centroid chromatic calibration.
+
+    Parameters
+    ----------
+    min_area : int, default 5
+        Minimum accepted decoded component size for calibration.
+    patch_radius_xy : int, default 3
+        Matching and centroid support radius in lateral pixels.
+    patch_radius_z : int, default 3
+        Matching and centroid support radius in axial planes.
+    min_pairs : int, default 20
+        Minimum paired on-bit localizations for a wavelength fit.
+    residual_threshold_um : float, default 0.35
+        RANSAC inlier distance in physical microns.
+    residual_threshold_z_spacing_fraction : float, default 0.5
+        Minimum 3D inlier distance as a fraction of Z sampling.
+    max_iterations : int, default 6
+        Maximum residual rejection and refit iterations.
+    scale_regularization : float, default 0.0
+        Nonnegative squared penalty on radial XY scale departing from one.
+    robust_z_mad_multiplier : float, default 3.0
+        Maximum axial deviation in scaled median absolute deviations.
+    robust_z_mad_scale : float, default 1.4826
+        Factor converting MAD to a robust standard deviation estimate.
+    ransac_seed : int, default 1729
+        Seed for RANSAC correspondence sampling.
+    ransac_min_iterations : int, default 64
+        Minimum number of consensus proposals.
+    ransac_max_iterations : int, default 512
+        Maximum number of consensus proposals.
+    ransac_sample_size : int, default 3
+        Correspondence count in each proposal.
+    """
+
+    min_area: int = 5
+    patch_radius_xy: int = 3
+    patch_radius_z: int = 3
+    min_pairs: int = 20
+    residual_threshold_um: float = 0.35
+    residual_threshold_z_spacing_fraction: float = 0.5
+    max_iterations: int = 6
+    scale_regularization: float = 0.0
+    robust_z_mad_multiplier: float = 3.0
+    robust_z_mad_scale: float = 1.4826
+    ransac_seed: int = 1729
+    ransac_min_iterations: int = 64
+    ransac_max_iterations: int = 512
+    ransac_sample_size: int = 3
+
+    def __post_init__(self) -> None:
+        """Validate centroid and consensus support."""
+        if min(self.min_area, self.patch_radius_xy, self.patch_radius_z) < 1:
+            raise ValueError(
+                "Chromatic component and centroid support must be positive."
+            )
+        if self.ransac_sample_size < 3 or self.min_pairs < self.ransac_sample_size:
+            raise ValueError(
+                "Chromatic calibration requires at least one complete consensus sample."
+            )
+        if (
+            not 1 <= self.ransac_min_iterations <= self.ransac_max_iterations
+            or self.max_iterations < 1
+        ):
+            raise ValueError("Chromatic iteration limits must be positive and ordered.")
+        if (
+            self.residual_threshold_um <= 0
+            or self.residual_threshold_z_spacing_fraction < 0
+            or self.scale_regularization < 0
+        ):
+            raise ValueError(
+                "Chromatic residual tolerance must be positive and penalties nonnegative."
+            )
+
+
+def ufish_weighted_centroids(
+    image: np.ndarray | cp.ndarray,
+    peaks: cp.ndarray,
+    radius_zyx: Sequence[int],
+) -> tuple[cp.ndarray, cp.ndarray]:
+    """Refine native U-FISH peaks by masked-intensity first moments.
+
+    Parameters
+    ----------
+    image : numpy.ndarray or cupy.ndarray
+        Native, U-FISH-masked ZYX intensity image.
+    peaks : cupy.ndarray
+        Integer ZYX U-FISH peak positions in pixels.
+    radius_zyx : Sequence[int]
+        Centroid half-widths in ZYX pixels.
+
+    Returns
+    -------
+    cupy.ndarray
+        Subpixel ZYX centers, or NaN for empty intensity support.
+    cupy.ndarray
+        Summed masked intensity weights at each center.
+    """
+    image = cp.asarray(image)
+    radius = cp.asarray(radius_zyx, dtype=cp.int64)
+    shape = cp.asarray(image.shape)
+    grid = (
+        cp.indices(tuple(2 * int(r) + 1 for r in radius_zyx)).reshape(3, -1).T - radius
+    )
+    centers = cp.full(peaks.shape, cp.nan, dtype=cp.float64)
+    totals = cp.zeros(len(peaks), dtype=cp.float64)
+    for start in range(0, len(peaks), 2048):
+        stop = min(start + 2048, len(peaks))
+        points = peaks[start:stop, None, :] + grid[None]
+        valid = cp.all((points >= 0) & (points < shape), axis=2)
+        indices = cp.clip(points, 0, shape - 1)
+        weights = cp.where(
+            valid, image[indices[..., 0], indices[..., 1], indices[..., 2]], 0
+        ).astype(cp.float64)
+        sums = weights.sum(axis=1)
+        keep = sums > 0
+        centers[start:stop][keep] = (weights[keep, :, None] * points[keep]).sum(
+            axis=1
+        ) / sums[keep, None]
+        totals[start:stop] = sums
+    return centers, totals
+
+
+def fit_rna_chromatic_affine(
+    source_zyx_um: np.ndarray | cp.ndarray,
+    target_zyx_um: np.ndarray | cp.ndarray,
+    *,
+    weights: np.ndarray | cp.ndarray | None = None,
+    min_pairs: int,
+    config: ChromaticAffineEstimationConfig,
+    residual_threshold_um: float = 0.35,
+    estimate_z: bool = True,
+) -> tuple[cp.ndarray | None, dict[str, float | int | str | list[float]]]:
+    """Fit the native constrained RNA chromatic affine with GPU RANSAC.
+
+    The iterative chromatic estimator uses decoded RNA centroids, not bead
+    calibration volumes. These centroids span the lateral field of view
+    well, but usually span only a thin axial range. A full 3D affine is
+    therefore poorly conditioned and can turn centroid noise into axial
+    scale or shear. This fit estimates the chromatic model supported by
+    decoded RNA features : one shared radial Y/X scale, Y/X translations,
+    and a Z translation, returned as a 4x4 Z, Y, X physical transform.
+    Without axial support, exclude Z from both fitting and residual filtering.
+
+    Parameters
+    ----------
+    source_zyx_um : numpy.ndarray or cupy.ndarray
+        Source points in physical Z, Y, X microns.
+    target_zyx_um : numpy.ndarray or cupy.ndarray
+        Target points in physical Z, Y, X microns.
+    weights : numpy.ndarray or cupy.ndarray or None, optional
+        Nonnegative per-pair confidence weights. Larger values increase the
+        influence of bright, well-supported transcript centroids.
+    min_pairs : int
+        Minimum number of retained point correspondences.
+    config : ChromaticAffineEstimationConfig
+        Explicit fitting parameters.
+    residual_threshold_um : float, default=0.35
+        Residual threshold used for iterative outlier rejection.
+    estimate_z : bool, default=True
+        Estimate axial translation. If False, fit only lateral coordinates
+        and preserve the identity Z axis.
+
+    Returns
+    -------
+    tuple[cupy.ndarray or None, dict]
+        Constrained affine mapping source coordinates to target coordinates
+        and fit diagnostics. The affine is None when the point set is not
+        sufficient for the lateral affine model.
+    """
+    source = cp.asarray(source_zyx_um, dtype=cp.float64)
+    target = cp.asarray(target_zyx_um, dtype=cp.float64)
+    diagnostics: dict[str, float | int | str | list[float]] = {
+        "input_pairs": int(source.shape[0]),
+        "used_pairs": 0,
+        "median_residual_um": float("nan"),
+        "p95_residual_um": float("nan"),
+        "source_extent_zyx_um": [0.0, 0.0, 0.0],
+        "model": "z_translation_yx_radial_scale" if estimate_z else "yx_radial_scale",
+        "status": "insufficient_pairs",
+    }
+    if source.shape != target.shape or source.ndim != 2 or source.shape[1] != 3:
+        diagnostics["status"] = "invalid_point_shape"
+        return None, diagnostics
+    if source.shape[0] < max(config.ransac_sample_size, int(min_pairs)):
+        return None, diagnostics
+    if not estimate_z:
+        source = source.copy()
+        target = target.copy()
+        source[:, 0] = 0.0
+        target[:, 0] = 0.0
+    if weights is None:
+        weights_arr = cp.ones(source.shape[0], dtype=cp.float64)
+    else:
+        weights_arr = cp.asarray(weights, dtype=cp.float64)
+        if weights_arr.shape != (source.shape[0],):
+            diagnostics["status"] = "invalid_weight_shape"
+            return None, diagnostics
+        weights_arr = cp.nan_to_num(weights_arr, nan=0.0, posinf=0.0, neginf=0.0)
+        weights_arr = cp.maximum(weights_arr, 0.0)
+        if not cp.any(weights_arr > 0):
+            diagnostics["status"] = "invalid_weights"
+            return None, diagnostics
+        weights_arr = weights_arr / cp.median(weights_arr[weights_arr > 0])
+
+    source_extent = cp.ptp(source, axis=0)
+    diagnostics["source_extent_zyx_um"] = cp.asnumpy(source_extent).tolist()
+    if cp.linalg.matrix_rank(source[:, 1:3] - cp.mean(source[:, 1:3], axis=0)) < 2:
+        diagnostics["status"] = "insufficient_lateral_spatial_rank"
+        return None, diagnostics
+
+    def solve_yx_radial_scale(
+        source_yx: cp.ndarray,
+        target_yx: cp.ndarray,
+        fit_weights: cp.ndarray,
+    ) -> tuple[cp.ndarray, cp.ndarray, cp.ndarray]:
+        """Return radial scale, Y translation, and X translation for weighted pairs.
+
+        Parameters
+        ----------
+        source_yx : cupy.ndarray
+            Source Y, X coordinates.
+        target_yx : cupy.ndarray
+            Target Y, X coordinates.
+        fit_weights : cupy.ndarray
+            Per-point fit weights.
+        """
+        weighted = cp.maximum(fit_weights, 1e-12)
+        total = weighted.sum()
+        source_mean = (source_yx * weighted[:, None]).sum(axis=0) / total
+        target_mean = (target_yx * weighted[:, None]).sum(axis=0) / total
+        source_centered = source_yx - source_mean
+        target_centered = target_yx - target_mean
+        penalty = config.scale_regularization
+        scale = (
+            cp.sum(weighted[:, None] * source_centered * target_centered) + penalty
+        ) / (cp.sum(weighted[:, None] * source_centered**2) + penalty)
+        translation = target_mean - scale * source_mean
+        return scale, translation[0], translation[1]
+
+    def robust_weighted_z_translation(
+        z_offsets: cp.ndarray,
+        fit_weights: cp.ndarray,
+    ) -> float:
+        """
+        Estimate a robust weighted Z translation.
+
+        Parameters
+        ----------
+        z_offsets : cupy.ndarray
+            Per-point Z offsets.
+        fit_weights : cupy.ndarray
+            Per-point fit weights.
+
+        Returns
+        -------
+        float
+            Weighted Z translation.
+        """
+        finite = cp.isfinite(z_offsets) & cp.isfinite(fit_weights)
+        finite &= fit_weights > 0
+        if not cp.any(finite):
+            return 0.0
+        offsets = z_offsets[finite]
+        local_weights = fit_weights[finite]
+        center = float(cp.median(offsets))
+        spread = float(cp.median(cp.abs(offsets - center)))
+        if spread > 0:
+            keep_offsets = (
+                cp.abs(offsets - center)
+                <= float(config.robust_z_mad_multiplier)
+                * float(config.robust_z_mad_scale)
+                * spread
+            )
+            if cp.any(keep_offsets):
+                offsets = offsets[keep_offsets]
+                local_weights = local_weights[keep_offsets]
+        return float(cp.average(offsets, weights=local_weights))
+
+    rng = np.random.default_rng(int(config.ransac_seed))
+    keep = cp.ones(source.shape[0], dtype=bool)
+    best_keep = None
+    best_score = -1
+    best_weighted_score = -1.0
+    best_median_residual = cp.inf
+    max_ransac_iterations = min(
+        int(config.ransac_max_iterations),
+        max(int(config.ransac_min_iterations), source.shape[0]),
+    )
+    sample_probability = cp.asnumpy(weights_arr / cp.sum(weights_arr))
+    for _iteration in range(max_ransac_iterations):
+        sample_indices = cp.asarray(
+            rng.choice(
+                source.shape[0],
+                size=int(config.ransac_sample_size),
+                replace=False,
+                p=sample_probability,
+            )
+        )
+        sample_source = source[sample_indices]
+        if (
+            cp.linalg.matrix_rank(
+                sample_source[:, 1:3] - cp.mean(sample_source[:, 1:3], axis=0)
+            )
+            < 2
+        ):
+            continue
+
+        sample_scale, sample_y_translation, sample_x_translation = (
+            solve_yx_radial_scale(
+                sample_source[:, 1:3],
+                target[sample_indices, 1:3],
+                weights_arr[sample_indices],
+            )
+        )
+        sample_affine = cp.eye(4, dtype=cp.float64)
+        if estimate_z:
+            sample_affine[0, 3] = robust_weighted_z_translation(
+                target[sample_indices, 0] - sample_source[:, 0],
+                weights_arr[sample_indices],
+            )
+        sample_affine[1, 1] = sample_scale
+        sample_affine[1, 3] = sample_y_translation
+        sample_affine[2, 2] = sample_scale
+        sample_affine[2, 3] = sample_x_translation
+
+        predicted = (
+            cp.concatenate(
+                [source, cp.ones((source.shape[0], 1), dtype=cp.float64)],
+                axis=1,
+            )
+            @ sample_affine.T
+        )[:, :3]
+        residuals = cp.linalg.norm(predicted - target, axis=1)
+        sample_keep = residuals <= float(residual_threshold_um)
+        sample_score = int(cp.sum(sample_keep))
+        if sample_score < max(3, int(min_pairs)):
+            continue
+        sample_weighted_score = float(cp.sum(weights_arr[sample_keep]))
+        sample_median_residual = float(cp.median(residuals[sample_keep]))
+        if (
+            sample_score > best_score
+            or (
+                sample_score == best_score
+                and sample_weighted_score > best_weighted_score
+            )
+            or (
+                sample_score == best_score
+                and cp.isclose(sample_weighted_score, best_weighted_score)
+                and sample_median_residual < best_median_residual
+            )
+        ):
+            best_keep = sample_keep
+            best_score = sample_score
+            best_weighted_score = sample_weighted_score
+            best_median_residual = sample_median_residual
+
+    if best_keep is not None:
+        keep = best_keep
+    affine = cp.eye(4, dtype=cp.float64)
+    for _iteration in range(max(1, int(config.max_iterations))):
+        scale, y_translation, x_translation = solve_yx_radial_scale(
+            source[keep, 1:3],
+            target[keep, 1:3],
+            weights_arr[keep],
+        )
+        affine = cp.eye(4, dtype=cp.float64)
+        if estimate_z:
+            z_offsets = target[keep, 0] - source[keep, 0]
+            affine[0, 3] = robust_weighted_z_translation(z_offsets, weights_arr[keep])
+        affine[1, 1] = scale
+        affine[1, 3] = y_translation
+        affine[2, 2] = scale
+        affine[2, 3] = x_translation
+
+        predicted = (
+            cp.concatenate(
+                [source, cp.ones((source.shape[0], 1), dtype=cp.float64)],
+                axis=1,
+            )
+            @ affine.T
+        )[:, :3]
+        residuals = cp.linalg.norm(predicted - target, axis=1)
+        next_keep = residuals <= float(residual_threshold_um)
+        if cp.sum(next_keep) < max(3, int(min_pairs)):
+            break
+        if cp.array_equal(next_keep, keep):
+            keep = next_keep
+            break
+        keep = next_keep
+
+    predicted = (
+        cp.concatenate(
+            [source, cp.ones((source.shape[0], 1), dtype=cp.float64)],
+            axis=1,
+        )
+        @ affine.T
+    )[:, :3]
+    residuals = cp.linalg.norm(predicted - target, axis=1)
+    kept_residuals = residuals[keep]
+    if kept_residuals.size < max(3, int(min_pairs)):
+        diagnostics["status"] = "too_few_inliers"
+        diagnostics["used_pairs"] = int(kept_residuals.size)
+        return None, diagnostics
+
+    diagnostics.update(
+        {
+            "used_pairs": int(kept_residuals.size),
+            "median_residual_um": float(cp.median(kept_residuals)),
+            "p95_residual_um": float(cp.percentile(kept_residuals, 95)),
+            "status": "ok",
+        }
+    )
+    return affine.astype(cp.float32), diagnostics
 
 
 def load_bead_channel_stack(
@@ -690,9 +1109,12 @@ def run_chromatic_calibration(
 
 
 __all__ = [
+    "ChromaticAffineEstimationConfig",
     "estimate_chromatic_affines",
     "fit_affine_source_to_reference",
+    "fit_rna_chromatic_affine",
     "generate_channel_psfs",
     "load_bead_channel_stack",
     "run_chromatic_calibration",
+    "ufish_weighted_centroids",
 ]

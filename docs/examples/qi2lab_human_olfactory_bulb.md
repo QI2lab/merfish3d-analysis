@@ -118,9 +118,9 @@ uv run qi2lab-decode /path/to/data \
   --estimate-chromatic-affines
 ```
 
-During cosine normalization, `--estimate-chromatic-affines` estimates
-lateral similarity and axial translation from radial-symmetry localizations of
-on-bit intensities in the registered U-FISH-masked readouts. The cumulative
+During cosine normalization, `--estimate-chromatic-affines` matches on bits
+to U-FISH peaks, refines their masked-intensity centroids, and estimates the
+shared radial XY scale and ZYX translations with RANSAC. The cumulative
 calibration is saved in the datastore and used for final decoding. Training
 and final tile decoding use the requested two GPUs.
 

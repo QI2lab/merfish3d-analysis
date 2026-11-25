@@ -17,12 +17,20 @@ import numpy as np
 import pandas as pd
 import rtree
 from cucim.skimage.measure import label
+from cupyx.scipy.spatial import KDTree
 from cuvs.distance import pairwise_distance
 from scipy.spatial import cKDTree
 from shapely.geometry import Point, Polygon
 from tqdm.auto import tqdm, trange
 
 from merfish3danalysis.qi2labDataStore import qi2labDataStore
+from merfish3danalysis.utils.chromatic import (
+    ChromaticAffineEstimationConfig as ChromaticAffineEstimationConfig,
+)
+from merfish3danalysis.utils.chromatic import (
+    fit_rna_chromatic_affine,
+    ufish_weighted_centroids,
+)
 from merfish3danalysis.utils.cosine import (
     DEFAULT_DECODE_DISTANCE_THRESHOLD,
     DEFAULT_DECODE_MAGNITUDE_THRESHOLD,
@@ -40,17 +48,11 @@ from merfish3danalysis.utils.decode_warping import (
     load_bit_round_transform_zyx_um,
     load_optimizer_chromatic_affine,
     map_reference_points_to_round,
+    map_round_points_to_reference,
     optimizer_calibration_is_applicable,
     warp_bit_image_to_reference,
 )
 from merfish3danalysis.utils.imageprocessing import image_has_signal
-from merfish3danalysis.utils.radial_symmetry import (
-    ChromaticAffineEstimationConfig as ChromaticAffineEstimationConfig,
-)
-from merfish3danalysis.utils.radial_symmetry import (
-    fit_chromatic_residual,
-    localize_readout_centers,
-)
 from merfish3danalysis.utils.spacing import round_spacing_um
 
 DEFAULT_2D_MINIMUM_PIXELS = 7
@@ -219,7 +221,7 @@ def _cosine_worker(
     config : CosineOptimizationConfig
         Training pixel selection and optimization parameters.
     chromatic_config : ChromaticAffineEstimationConfig
-        Radial-symmetry localization parameters.
+        U-FISH centroid and RANSAC parameters.
     prescaling : numpy.ndarray or None
         Fixed histogram divisors, absent during histogram collection.
     divisors : numpy.ndarray or None
@@ -257,10 +259,10 @@ def _cosine_worker(
                 ),
             )
         elif stage == "chromatic":
-            offsets = decoder._collect_chromatic_offsets(gpu_id)
+            pairs = decoder._collect_chromatic_pairs(gpu_id)
             np.savez(
                 output,
-                **{str(key): cp.asnumpy(value) for key, value in offsets.items()},
+                **{str(key): cp.asnumpy(value) for key, value in pairs.items()},
             )
         else:
             traces, assignments = decoder._collect_cosine_training_pixels(
@@ -295,7 +297,7 @@ class PixelDecoder:
     estimate_chromatic_affines : bool, default False
         Estimate RNA-derived chromatic corrections during normalization.
     chromatic_affine_config : ChromaticAffineEstimationConfig or None
-        Radial-symmetry localization and chromatic fitting parameters.
+        U-FISH centroid localization and RANSAC fitting parameters.
     cosine_config : CosineOptimizationConfig or None
         Histogram prescaling, training selection, and cosine regularization.
     ufish_threshold : float, default 0.05
@@ -339,7 +341,7 @@ class PixelDecoder:
         estimate_chromatic_affines : bool, default False
             Estimate RNA-derived chromatic corrections during normalization.
         chromatic_affine_config : ChromaticAffineEstimationConfig or None
-            Radial-symmetry localization and chromatic fitting parameters.
+            U-FISH centroid localization and RANSAC fitting parameters.
         cosine_config : CosineOptimizationConfig or None
             Histogram and cosine normalization parameters.
         ufish_threshold : float, default 0.05
@@ -560,15 +562,16 @@ class PixelDecoder:
             )
         _join_gpu_workers(processes, f"Cosine {stage}")
 
-    def _update_chromatic_affines(self, offsets: dict[float, list[np.ndarray]]) -> bool:
+    def _update_chromatic_affines(
+        self, correspondences: dict[float, list[np.ndarray]]
+    ) -> bool:
         """Compose RNA-derived residuals with the current channel corrections.
 
         Parameters
         ----------
-        offsets : dict[float, list[numpy.ndarray]]
-            Correspondences grouped by emission wavelength in microns. Each
-            row contains the decoded ZYX position and alternate-minus-reference
-            offset in microns.
+        correspondences : dict[float, list[numpy.ndarray]]
+            Native-round paired ZYX centers in microns and confidence weight,
+            grouped by alternate emission wavelength.
 
         Returns
         -------
@@ -582,6 +585,20 @@ class PixelDecoder:
             }
         )
         reference = wavelengths[0]
+        config = self._chromatic_affine_config
+        spacing = self._datastore.voxel_size_zyx_um
+        image_shape = self._datastore.image_shape(
+            self._datastore.local_image_path(0, "corrected_data", bit=0)
+        )
+        estimate_z = image_shape[0] > 1
+        threshold = (
+            max(
+                config.residual_threshold_um,
+                config.residual_threshold_z_spacing_fraction * spacing[0],
+            )
+            if estimate_z
+            else config.residual_threshold_um
+        )
         channels = {}
         changed = False
         for index, wavelength in enumerate(wavelengths):
@@ -591,18 +608,33 @@ class PixelDecoder:
             matrix = (
                 np.eye(4, dtype=np.float32) if wavelength == reference else previous
             )
-            lateral_pairs = axial_pairs = 0
-            if wavelength != reference and offsets.get(wavelength):
+            diagnostics = {"input_pairs": 0, "used_pairs": 0}
+            estimated = False
+            if wavelength != reference and correspondences.get(wavelength):
                 with cp.cuda.Device(0):
                     pairs = cp.concatenate(
-                        [cp.asarray(batch) for batch in offsets[wavelength]], axis=0
+                        [cp.asarray(batch) for batch in correspondences[wavelength]],
+                        axis=0,
                     )
-                    residual, lateral_pairs, axial_pairs = fit_chromatic_residual(
-                        pairs[:, :3], pairs[:, 3:], self._chromatic_affine_config
+                    residual, diagnostics = fit_rna_chromatic_affine(
+                        pairs[:, :3],
+                        pairs[:, 3:6],
+                        weights=pairs[:, 6],
+                        min_pairs=config.min_pairs,
+                        config=config,
+                        residual_threshold_um=threshold,
+                        estimate_z=estimate_z,
                     )
-                    matrix = cp.asnumpy(
-                        (residual @ cp.asarray(previous)).astype(cp.float32)
-                    )
+                    if residual is not None:
+                        matrix = cp.asnumpy(
+                            (residual @ cp.asarray(previous)).astype(cp.float32)
+                        )
+                        estimated = True
+            diagnostics = {
+                key: value
+                for key, value in diagnostics.items()
+                if not isinstance(value, float) or np.isfinite(value)
+            }
             changed |= not np.array_equal(matrix, previous)
             key = f"wavelength_{wavelength:.6f}"
             channels[key] = {
@@ -611,15 +643,12 @@ class PixelDecoder:
                 "wavelength_um": wavelength,
                 "reference_channel": wavelength == reference,
                 "affine_zyx_um": matrix.tolist(),
-                "diagnostics": {
-                    "paired_transcripts": lateral_pairs,
-                    "axial_pairs": axial_pairs,
-                },
+                "diagnostics": diagnostics,
                 "status": (
                     "identity_reference"
                     if wavelength == reference
                     else "estimated"
-                    if lateral_pairs or axial_pairs
+                    if estimated
                     else "retained"
                 ),
             }
@@ -627,7 +656,7 @@ class PixelDecoder:
             {
                 "reference_wavelength_um": reference,
                 "voxel_size_zyx_um": self._datastore.voxel_size_zyx_um,
-                "estimator": "decoded_rna_radial_symmetry_z_translation_yx_similarity",
+                "estimator": "decoded_rna_ufish_centroid_z_translation_yx_radial_scale_ransac",
                 "channels": channels,
             }
         )
@@ -1091,8 +1120,8 @@ class PixelDecoder:
                 return cp.empty((0, self._n_merfish_bits)), cp.empty(0, dtype=cp.int32)
             return cp.concatenate(traces, axis=0), cp.concatenate(assignments)
 
-    def _collect_chromatic_offsets(self, gpu_id: int = 0) -> dict[float, cp.ndarray]:
-        """Measure cross-wavelength offsets from accepted XY components.
+    def _collect_chromatic_pairs(self, gpu_id: int = 0) -> dict[float, cp.ndarray]:
+        """Pair native U-FISH centroids for decoded on bits across wavelengths.
 
         Parameters
         ----------
@@ -1102,149 +1131,165 @@ class PixelDecoder:
         Returns
         -------
         dict[float, cupy.ndarray]
-            Per-wavelength arrays of ZYX spot positions and ZYX offsets,
-            in microns.
+            Source and reference ZYX positions in the chromatic-corrected
+            native round, followed by correspondence weight.
         """
         config = self._chromatic_affine_config
-        reference = self._bit_wavelengths.min()
-        offsets = {}
-        spacing = self._datastore.voxel_size_zyx_um
-        round_mappings = []
+        self._decode_pixels(
+            self._cosine_config.magnitude_threshold,
+            self._cosine_config.distance_threshold,
+            gpu_id,
+        )
+        self._extract_barcodes(config.min_area, gpu_id)
+        table = self.decoded_barcodes
+        table = table.loc[~table.gene_id.str.lower().str.startswith("blank")]
+        if table.empty:
+            return {}
+        reference = float(self._bit_wavelengths.min())
+        pairs = {}
+        round_mappings = {}
         round_flows = {}
-        for bit_id in self._datastore.bit_ids[: self._n_merfish_bits]:
-            round_id, transform = load_bit_round_transform_zyx_um(
-                self._datastore, tile=self._tile_idx, bit_id=bit_id
-            )
-            if round_id is not None and round_id not in round_flows:
-                round_flows[round_id] = self._datastore.load_local_sofima_flow_field(
-                    tile=self._tile_idx, round=round_id, return_future=False
-                )
-            round_mappings.append((transform, round_flows.get(round_id)))
-
+        radii = (config.patch_radius_z, config.patch_radius_xy, config.patch_radius_xy)
         with cp.cuda.Device(gpu_id):
-            spacing = cp.asarray(spacing, dtype=cp.float64)
-            codebook = cp.asarray(self._codebook_matrix)
-            bit_wavelengths = cp.asarray(self._bit_wavelengths)
-            for z in range(self._image_data.shape[1]):
-                image = self._image_data[:, z]
-                _, magnitudes, _, decoded = self._decode_plane(
-                    image,
-                    self._cosine_config.magnitude_threshold,
-                    self._cosine_config.distance_threshold,
+            spacing = cp.asarray(self._datastore.voxel_size_zyx_um, dtype=cp.float64)
+            radius = cp.asarray(radii, dtype=cp.float64)
+            positions = cp.asarray(table[["z", "y", "x"]].to_numpy()) * spacing
+            on_bits = (
+                cp.asarray(
+                    table[[f"on_bit_{index + 1}" for index in range(4)]].to_numpy()
                 )
-                regions = label(decoded, background=-1, connectivity=2)
-                region_ids = regions.ravel()
-                areas = cp.bincount(region_ids)
-                selected = cp.flatnonzero(areas >= config.min_area)
-                selected = selected[selected != 0]
-                if not selected.size:
+                - 1
+            )
+            wavelengths = cp.asarray(self._bit_wavelengths)[on_bits]
+            mixed = (wavelengths == reference).any(axis=1) & (
+                wavelengths != reference
+            ).any(axis=1)
+            positions, on_bits, wavelengths = (
+                positions[mixed],
+                on_bits[mixed],
+                wavelengths[mixed],
+            )
+            localized = cp.full((*on_bits.shape, 3), cp.nan, dtype=cp.float64)
+            weights = cp.zeros(on_bits.shape, dtype=cp.float64)
+            for bit in range(self._n_merfish_bits):
+                rows, slots = cp.nonzero(on_bits == bit)
+                if not rows.size:
                     continue
-                weights = magnitudes.ravel()
-                totals = cp.bincount(region_ids, weights=weights)[selected]
-                pixels = cp.arange(region_ids.size)
-                y = (
-                    cp.bincount(
-                        region_ids, weights=weights * (pixels // regions.shape[1])
-                    )[selected]
-                    / totals
+                bit_id = self._datastore.bit_ids[bit]
+                round_id, transform = load_bit_round_transform_zyx_um(
+                    self._datastore, tile=self._tile_idx, bit_id=bit_id
                 )
-                x = (
-                    cp.bincount(
-                        region_ids, weights=weights * (pixels % regions.shape[1])
-                    )[selected]
-                    / totals
+                if round_id is not None and round_id not in round_flows:
+                    round_flows[round_id] = (
+                        self._datastore.load_local_sofima_flow_field(
+                            tile=self._tile_idx, round=round_id, return_future=False
+                        )
+                    )
+                flow = round_flows.get(round_id)
+                round_mappings[bit] = (transform, flow)
+                chromatic = cp.asarray(
+                    load_optimizer_chromatic_affine(
+                        self._datastore, wavelength_um=float(self._bit_wavelengths[bit])
+                    ),
+                    dtype=cp.float64,
                 )
-                centers = cp.stack([y, x], axis=1)
-                codes = (
-                    cp.bincount(
-                        region_ids, weights=(decoded.ravel() + 1).astype(cp.float64)
-                    )[selected]
-                    / areas[selected]
-                    - 1
+                inverse = cp.linalg.inv(chromatic)
+                expected = map_reference_points_to_round(
+                    positions[rows],
+                    round_transform_zyx_um=transform,
+                    spacing_zyx_um=spacing,
+                    loaded_flow_field=flow,
                 )
-                codes = codes.astype(cp.int32)
-                margin = config.border_pixels
-                keep = cp.all(
-                    (centers > margin) & (centers < cp.asarray(regions.shape) - margin),
-                    axis=1,
+                native = (expected @ inverse[:3, :3].T + inverse[:3, 3]) / spacing
+                finite_queries = cp.all(cp.isfinite(native), axis=1)
+                rows, slots, native = (
+                    rows[finite_queries],
+                    slots[finite_queries],
+                    native[finite_queries],
                 )
-                centers, codes = centers[keep], codes[keep]
-                if not len(codes):
+                if not rows.size:
                     continue
-
-                on_bits = cp.nonzero(codebook[codes])[1].reshape(-1, 4)
-                wavelengths = bit_wavelengths[on_bits]
-                mixed = (wavelengths == reference).any(axis=1) & (
-                    wavelengths != reference
-                ).any(axis=1)
-                centers, on_bits, wavelengths = (
-                    centers[mixed],
-                    on_bits[mixed],
-                    wavelengths[mixed],
+                spots = self._datastore.load_local_feature_predictor_spots(
+                    self._tile_idx, bit_id
                 )
-                if not len(centers):
+                if spots is None:
+                    raise FileNotFoundError(
+                        f"Missing U-FISH localizations for {bit_id}."
+                    )
+                if spots.empty:
                     continue
-                refined = cp.full((*on_bits.shape, 3), cp.nan)
-                for bit in cp.asnumpy(cp.unique(on_bits)):
-                    rows, slots = cp.nonzero(on_bits == bit)
-                    refined[rows, slots] = localize_readout_centers(
-                        self._image_data[bit], centers[rows], z, spacing, config
-                    )
-                positions = (
-                    cp.column_stack(
-                        (cp.full(len(centers), z + self._z_range[0]), centers)
-                    )
-                    * spacing
+                peaks = cp.asarray(spots[["z", "y", "x"]].to_numpy(dtype=np.float64))
+                finite = cp.all(cp.isfinite(peaks), axis=1)
+                if not finite.any():
+                    continue
+                valid_indices = cp.flatnonzero(finite)
+                tree = KDTree(peaks[valid_indices] / radius)
+                _, match = tree.query(native / radius, k=1)
+                match = valid_indices[match]
+                keep = cp.all(cp.abs(peaks[match] - native) <= radius, axis=1)
+                rows, slots, match = rows[keep], slots[keep], match[keep]
+                if not rows.size:
+                    continue
+                intensity = cp.asarray(
+                    self._datastore.load_local_readout_image(
+                        self._tile_idx, bit_id, return_future=False
+                    ),
+                    dtype=cp.float32,
                 )
-                refined[..., 0] += self._z_range[0] * spacing[0]
-                for first, second in itertools.permutations(range(4), 2):
-                    rows = (
-                        (wavelengths[:, first] == reference)
-                        & (wavelengths[:, second] != reference)
-                        & cp.all(cp.isfinite(refined[:, first, 1:]), axis=1)
-                        & cp.all(cp.isfinite(refined[:, second, 1:]), axis=1)
+                prediction = cp.asarray(
+                    self._datastore.load_local_feature_predictor_image(
+                        self._tile_idx, bit_id, return_future=False
                     )
-                    for bit in cp.asnumpy(cp.unique(on_bits[rows, second])):
-                        selected_rows = rows & (on_bits[:, second] == bit)
-                        decoded_positions = positions[selected_rows]
-                        reference_positions = refined[selected_rows, first].copy()
-                        alternate_positions = refined[selected_rows, second].copy()
-                        has_axial = cp.isfinite(
-                            reference_positions[:, 0]
-                        ) & cp.isfinite(alternate_positions[:, 0])
-                        # Use the decoded plane for lateral mapping when no
-                        # axial center is available. Do not fit a Z offset then.
-                        reference_positions[~has_axial, 0] = decoded_positions[
-                            ~has_axial, 0
-                        ]
-                        alternate_positions[~has_axial, 0] = decoded_positions[
-                            ~has_axial, 0
-                        ]
-                        transform, flow = round_mappings[bit]
-                        mapped = map_reference_points_to_round(
-                            cp.concatenate(
-                                (
-                                    decoded_positions,
-                                    reference_positions,
-                                    alternate_positions,
-                                )
-                            ),
-                            round_transform_zyx_um=transform,
-                            spacing_zyx_um=spacing,
-                            loaded_flow_field=flow,
-                        )
-                        decoded_native, reference_native, alternate_native = cp.split(
-                            mapped, 3
-                        )
-                        difference = alternate_native - reference_native
-                        difference[~has_axial, 0] = cp.nan
-                        wavelength = float(self._bit_wavelengths[bit])
-                        offsets.setdefault(wavelength, []).append(
-                            cp.column_stack((decoded_native, difference))
-                        )
-            return {
-                key: cp.concatenate(value, axis=0) for key, value in offsets.items()
-            }
+                )
+                masked = cp.where(prediction > self._ufish_threshold, intensity, 0)
+                centers, totals = ufish_weighted_centroids(
+                    masked, cp.rint(peaks[match]).astype(cp.int64), radii
+                )
+                corrected = (centers * spacing) @ chromatic[:3, :3].T + chromatic[:3, 3]
+                registered = map_round_points_to_reference(
+                    corrected,
+                    round_transform_zyx_um=transform,
+                    spacing_zyx_um=spacing,
+                    loaded_flow_field=flow,
+                    initial_reference_points=positions[rows],
+                )
+                confidence = cp.asarray(
+                    spots["sum_decon_pixels"].to_numpy(dtype=np.float64)
+                )[match]
+                valid = (
+                    (totals > 0)
+                    & cp.all(cp.isfinite(registered), axis=1)
+                    & cp.isfinite(confidence)
+                    & (confidence > 0)
+                )
+                localized[rows[valid], slots[valid]] = registered[valid]
+                weights[rows[valid], slots[valid]] = confidence[valid]
+                del intensity, prediction, masked
+            for first, second in itertools.permutations(range(4), 2):
+                valid = (
+                    (wavelengths[:, first] == reference)
+                    & (wavelengths[:, second] != reference)
+                    & (weights[:, first] > 0)
+                    & (weights[:, second] > 0)
+                )
+                for bit in cp.asnumpy(cp.unique(on_bits[valid, second])):
+                    rows = valid & (on_bits[:, second] == bit)
+                    transform, flow = round_mappings[bit]
+                    mapped = map_reference_points_to_round(
+                        cp.concatenate(
+                            (localized[rows, second], localized[rows, first])
+                        ),
+                        round_transform_zyx_um=transform,
+                        spacing_zyx_um=spacing,
+                        loaded_flow_field=flow,
+                    )
+                    source, target = cp.split(mapped, 2)
+                    confidence = cp.sqrt(weights[rows, first] * weights[rows, second])
+                    wavelength = float(self._bit_wavelengths[bit])
+                    pairs.setdefault(wavelength, []).append(
+                        cp.column_stack((source, target, confidence))
+                    )
+            return {key: cp.concatenate(value, axis=0) for key, value in pairs.items()}
 
     @staticmethod
     def _warp_pixel(

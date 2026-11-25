@@ -88,9 +88,17 @@ def decode_pixels(
     chromatic_min_area: int = 5,
     chromatic_patch_radius_xy: int = 3,
     chromatic_patch_radius_z: int = 3,
-    chromatic_border_pixels: int = 10,
-    chromatic_filter_outliers: bool = True,
-    chromatic_min_pairs: int = 2,
+    chromatic_min_pairs: int = 20,
+    chromatic_residual_threshold_um: float = 0.35,
+    chromatic_residual_threshold_z_spacing_fraction: float = 0.5,
+    chromatic_max_iterations: int = 6,
+    chromatic_scale_regularization: float = 0.0,
+    chromatic_robust_z_mad_multiplier: float = 3.0,
+    chromatic_robust_z_mad_scale: float = 1.4826,
+    chromatic_ransac_seed: int = 1729,
+    chromatic_ransac_min_iterations: int = 64,
+    chromatic_ransac_max_iterations: int = 512,
+    chromatic_ransac_sample_size: int = 3,
     duplicate_radius_xy: float | None = None,
     duplicate_radius_z: float | None = None,
     filter_method: Literal["blank_fraction", "lr"] = "blank_fraction",
@@ -145,15 +153,31 @@ def decode_pixels(
     chromatic_min_area : int, default 5
         Minimum XY component area for radial localization.
     chromatic_patch_radius_xy : int, default 3
-        Localization patch radius in lateral pixels.
+        U-FISH matching and centroid support radius in lateral pixels.
     chromatic_patch_radius_z : int, default 3
-        Localization patch radius in Z planes.
-    chromatic_border_pixels : int, default 10
-        Excluded lateral image margin for localization.
-    chromatic_filter_outliers : bool, default True
-        Remove offsets outside the 1st to 99th percentiles.
-    chromatic_min_pairs : int, default 2
-        Minimum number of correspondences for a chromatic fit.
+        U-FISH matching and centroid support radius in Z planes.
+    chromatic_min_pairs : int, default 20
+        Minimum paired localizations required for a wavelength fit.
+    chromatic_residual_threshold_um : float, default 0.35
+        RANSAC inlier distance in physical microns.
+    chromatic_residual_threshold_z_spacing_fraction : float, default 0.5
+        Minimum 3D inlier distance as a fraction of Z sampling.
+    chromatic_max_iterations : int, default 6
+        Maximum residual rejection and refit iterations.
+    chromatic_scale_regularization : float, default 0.0
+        Squared penalty on radial XY scale departing from one.
+    chromatic_robust_z_mad_multiplier : float, default 3.0
+        Maximum axial deviation in scaled median absolute deviations.
+    chromatic_robust_z_mad_scale : float, default 1.4826
+        MAD-to-standard-deviation scale factor.
+    chromatic_ransac_seed : int, default 1729
+        Seed for RANSAC correspondence sampling.
+    chromatic_ransac_min_iterations : int, default 64
+        Minimum number of consensus proposals.
+    chromatic_ransac_max_iterations : int, default 512
+        Maximum number of consensus proposals.
+    chromatic_ransac_sample_size : int, default 3
+        Number of correspondence pairs per proposal.
     duplicate_radius_xy : float or None, default None
         Within-tile collapse radius in XY microns. None uses three pixels.
     duplicate_radius_z : float or None, default None
@@ -201,9 +225,17 @@ def decode_pixels(
             min_area=chromatic_min_area,
             patch_radius_xy=chromatic_patch_radius_xy,
             patch_radius_z=chromatic_patch_radius_z,
-            border_pixels=chromatic_border_pixels,
-            filter_outliers=chromatic_filter_outliers,
             min_pairs=chromatic_min_pairs,
+            residual_threshold_um=chromatic_residual_threshold_um,
+            residual_threshold_z_spacing_fraction=chromatic_residual_threshold_z_spacing_fraction,
+            max_iterations=chromatic_max_iterations,
+            scale_regularization=chromatic_scale_regularization,
+            robust_z_mad_multiplier=chromatic_robust_z_mad_multiplier,
+            robust_z_mad_scale=chromatic_robust_z_mad_scale,
+            ransac_seed=chromatic_ransac_seed,
+            ransac_min_iterations=chromatic_ransac_min_iterations,
+            ransac_max_iterations=chromatic_ransac_max_iterations,
+            ransac_sample_size=chromatic_ransac_sample_size,
         ),
     )
     if reprocess_existing:
