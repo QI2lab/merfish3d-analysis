@@ -12,6 +12,13 @@ pytestmark = [
 
 @pytest.fixture
 def decoder(image_datastore):
+    """Populate tiles with and without fiducial signal.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Six-tile synthetic acquisition.
+    """
     for tile in range(6):
         image = np.full((3, 32, 48), 100, dtype=np.uint16)
         if tile in (2, 4, 5):

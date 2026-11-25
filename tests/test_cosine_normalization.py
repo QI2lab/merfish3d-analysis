@@ -76,6 +76,13 @@ def test_cosine_fit_recovers_relative_readout_gains():
 @pytest.mark.gpu
 @pytest.mark.parametrize("image_datastore", ["six_bits_one_tile"], indirect=True)
 def test_cosine_fit_and_decode_masked_readout_acquisition(image_datastore):
+    """Fit and decode masked readouts including blank components.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Single-tile six-bit acquisition initialized through the datastore API.
+    """
     import pandas as pd
 
     from merfish3danalysis.PixelDecoder import PixelDecoder
@@ -133,6 +140,15 @@ def test_cosine_fit_and_decode_masked_readout_acquisition(image_datastore):
 def test_training_pixel_selection_uses_area_magnitude_and_blank_codewords(
     image_datastore, cap
 ):
+    """Select fit pixels by component area and magnitude.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Single-tile six-bit acquisition.
+    cap : int or None
+        Requested maximum number of sampled pixels per plane.
+    """
     import pandas as pd
 
     from merfish3danalysis.PixelDecoder import PixelDecoder

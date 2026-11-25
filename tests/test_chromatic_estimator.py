@@ -14,6 +14,13 @@ from merfish3danalysis.utils.radial_symmetry import (
 @pytest.mark.unit
 @pytest.mark.parametrize("spacing", [(0.315, 0.108, 0.108), (1.0, 0.174, 0.174)])
 def test_radial_center_localizes_anisotropic_spot(spacing):
+    """Recover a subpixel center from an anisotropic Gaussian.
+
+    Parameters
+    ----------
+    spacing : tuple of float
+        Physical ZYX sampling in microns.
+    """
     center = np.array([3.2, 2.8, 3.4])
     sigma = np.array([0.45, 0.17, 0.17]) / spacing
     grid = np.indices((7, 7, 7))
@@ -93,6 +100,13 @@ def test_missing_axial_support_preserves_identity_z():
 @pytest.mark.gpu
 @pytest.mark.parametrize("image_datastore", ["six_bits_one_tile"], indirect=True)
 def test_radial_chromatic_fit_from_decoded_volume(image_datastore):
+    """Estimate the channel correction through the decoding workflow.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Six-bit acquisition populated with shifted Gaussian spots.
+    """
     import pandas as pd
 
     from merfish3danalysis.PixelDecoder import PixelDecoder

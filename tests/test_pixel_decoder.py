@@ -23,6 +23,17 @@ def cuda():
 def test_cosine_pixel_decoding_uses_distance_and_minimum_magnitude(
     cuda, image_datastore, minimum
 ):
+    """Check direction and magnitude independently on known traces.
+
+    Parameters
+    ----------
+    cuda : module
+        CuPy module with CUDA available.
+    image_datastore : qi2labDataStore
+        Acquisition containing a six-bit codebook.
+    minimum : float
+        Inclusive minimum normalized magnitude.
+    """
     image_datastore.codebook = pd.DataFrame(
         [["A", 1, 1, 1, 1, 0, 0], ["B", 1, 1, 0, 0, 1, 1], ["C", 0, 0, 1, 1, 1, 1]],
         columns=["gene_id", "bit1", "bit2", "bit3", "bit4", "bit5", "bit6"],
@@ -728,6 +739,13 @@ def test_bits_decode_in_round_one_before_world_mapping(
 @pytest.mark.integration
 @pytest.mark.gpu
 def test_blank_fraction_uses_collapsed_transcript_population(image_datastore):
+    """Calculate blank statistics after both duplicate-removal steps.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Two-tile acquisition populated with local transcript tables.
+    """
     datastore = image_datastore
     datastore.microscope_type = "2D"
     datastore.voxel_size_zyx_um = [1.0, 0.1, 0.1]

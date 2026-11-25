@@ -50,6 +50,13 @@ def test_decoded_codewords_and_normalization_remain_isolated_by_run(image_datast
 
 @pytest.mark.unit
 def test_cosine_normalization_publishes_consistent_snapshots(image_datastore):
+    """Keep both divisors and provenance in the same atomic snapshot.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Acquisition opened by concurrent writer and reader instances.
+    """
     from concurrent.futures import ThreadPoolExecutor
 
     from merfish3danalysis.qi2labDataStore import qi2labDataStore
@@ -61,6 +68,13 @@ def test_cosine_normalization_publishes_consistent_snapshots(image_datastore):
     )
 
     def write(revision):
+        """Save a distinct normalization snapshot.
+
+        Parameters
+        ----------
+        revision : int
+            Identifier used to construct the two divisors and metadata.
+        """
         second.save_decode_normalization_vectors(
             None,
             np.full(4, revision),
