@@ -91,8 +91,12 @@ magnitude cutoffs; the maximum magnitude is unrestricted.
 | Final distance | 0.5176 |
 
 Training uses accepted XY components, including blank codewords, independently
-of Cellpose segmentation and final 2D or 3D extraction. The regularized
-cosine objective uses its analytic gradient. Select the final extraction mode
+of Cellpose segmentation and final 2D or 3D extraction. CuPy evaluates the
+positive-intensity histograms, training traces, regularized objective and
+analytic gradient. A bounded, projected BFGS solver fits the positive readout
+divisors on the GPU without SciPy optimization. Pixel assignment and component
+measurements also run on the GPU; host arrays provide the datastore and
+worker-process boundaries. Select the final extraction mode
 with `--decode-mode auto|2d|3d`. Auto follows the microscope type; the
 default minimum component sizes remain seven pixels in 2D and sixteen
 voxels in 3D.
@@ -112,7 +116,7 @@ decoder.optimize_normalization_by_decoding(n_random_tiles=20, n_iterations=10)
 decoder.decode_all_tiles(magnitude_threshold=0.75, distance_threshold=0.5176)
 ```
 
-The optional chromatic fit refines on-bit positions using radial symmetry in
+The optional GPU chromatic fit refines on-bit positions using radial symmetry in
 the registered, masked intensity images. It estimates XY similarity and Z
 translation relative to the shortest emission wavelength. Axial localization
 requires sufficient sampled image support. Residuals are mapped to the native

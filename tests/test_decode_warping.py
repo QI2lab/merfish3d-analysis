@@ -112,7 +112,10 @@ def test_decode_samples_persisted_round_chromatic_and_deformable_transforms(
 
 
 @pytest.mark.unit
+@pytest.mark.gpu
 def test_reference_point_mapping_uses_physical_round_and_flow_lattice():
+    import cupy as cp
+
     from merfish3danalysis.utils.decode_warping import map_reference_points_to_round
 
     spacing = np.array([0.4, 0.2, 0.4])
@@ -136,4 +139,4 @@ def test_reference_point_mapping_uses_physical_round_and_flow_lattice():
         spacing_zyx_um=spacing,
         loaded_flow_field=(flow, attrs),
     )
-    np.testing.assert_allclose(mapped, expected)
+    np.testing.assert_allclose(cp.asnumpy(mapped), expected)

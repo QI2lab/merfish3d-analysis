@@ -7,9 +7,9 @@ Follows the localization and similarity-transform approach used by CoSiD
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+import cupy as cp
 import numpy as np
-from scipy.ndimage import uniform_filter
-from skimage.transform import SimilarityTransform
+from cupyx.scipy.ndimage import uniform_filter
 
 
 @dataclass(frozen=True)
@@ -53,19 +53,35 @@ class ChromaticAffineEstimationConfig:
             )
 
 
-def radial_centers(patches: np.ndarray, spacing: Sequence[float]) -> np.ndarray:
+def _positive_divide(numerator: cp.ndarray, denominator: cp.ndarray) -> cp.ndarray:
+    """Divide where the denominator is positive, returning zero elsewhere.
+
+    Parameters
+    ----------
+    numerator : cupy.ndarray
+        Numerator, broadcastable with the denominator.
+    denominator : cupy.ndarray
+        Denominator, typically an intensity, energy, or width.
+    """
+    positive = denominator > 0
+    return cp.where(positive, numerator / cp.where(positive, denominator, 1), 0)
+
+
+def radial_centers(
+    patches: np.ndarray | cp.ndarray, spacing: Sequence[float]
+) -> cp.ndarray:
     """Localize spots from intensity-gradient radial symmetry.
 
     Parameters
     ----------
-    patches : numpy.ndarray
+    patches : numpy.ndarray or cupy.ndarray
         Batch of YX or ZYX nonnegative intensity patches.
     spacing : Sequence[float]
         Physical sampling in YX or ZYX order, in microns.
 
     Returns
     -------
-    numpy.ndarray
+    cupy.ndarray
         Subpixel centers relative to each patch origin, in axis order.
         Unidentifiable centers are NaN.
 
@@ -75,40 +91,37 @@ def radial_centers(patches: np.ndarray, spacing: Sequence[float]) -> np.ndarray:
     weighted least squares. In 3D, normalize the physical axes by the
     measured spot widths to account for ellipsoidal spot symmetry.
     """
-    patches = np.asarray(patches, dtype=np.float64)
-    spacing = np.asarray(spacing, dtype=np.float64)
+    patches = cp.asarray(patches, dtype=cp.float64)
+    spacing = cp.asarray(spacing, dtype=cp.float64)
     ndim = patches.ndim - 1
     shape = patches.shape[1:]
-    centers = np.full((len(patches), ndim), np.nan)
+    centers = cp.full((len(patches), ndim), cp.nan)
     if len(patches) == 0 or min(shape) < 2:
         return centers
 
     cell_shape = tuple(size - 1 for size in shape)
-    samples = np.indices(shape, dtype=np.float64).reshape(ndim, -1).T
-    cells = np.indices(cell_shape, dtype=np.float64).reshape(ndim, -1).T + 0.5
+    samples = cp.indices(shape, dtype=cp.float64).reshape(ndim, -1).T
+    cells = cp.indices(cell_shape, dtype=cp.float64).reshape(ndim, -1).T + 0.5
 
     # An anisotropic spot has radial gradients in its width-normalized
     # coordinates. Second moments determine these widths, not the center fit.
-    coordinate_scale = np.broadcast_to(spacing, (len(patches), ndim)).copy()
-    valid = np.all(np.isfinite(patches.reshape(len(patches), -1)), axis=1)
+    coordinate_scale = cp.broadcast_to(spacing, (len(patches), ndim)).copy()
+    valid = cp.all(cp.isfinite(patches.reshape(len(patches), -1)), axis=1)
     if ndim == 3:
         intensities = patches.reshape(len(patches), -1)
         totals = intensities.sum(axis=1)
-        weights = np.divide(
-            intensities,
-            totals[:, None],
-            out=np.zeros_like(intensities),
-            where=totals[:, None] > 0,
-        )
+        weights = _positive_divide(intensities, totals[:, None])
         means = weights @ samples
         variances = weights @ (samples**2) - means**2
-        valid &= (totals > 0) & np.all(variances > 0, axis=1)
-        widths = np.sqrt(np.maximum(variances, 0)) * spacing
-        np.divide(coordinate_scale, widths, out=coordinate_scale, where=widths > 0)
+        valid &= (totals > 0) & cp.all(variances > 0, axis=1)
+        widths = cp.sqrt(cp.maximum(variances, 0)) * spacing
+        coordinate_scale = cp.where(
+            widths > 0, _positive_divide(coordinate_scale, widths), coordinate_scale
+        )
 
     gradients = []
     for axis in range(ndim):
-        gradient = np.diff(patches, axis=axis + 1)
+        gradient = cp.diff(patches, axis=axis + 1)
         for other in range(ndim):
             if other == axis:
                 continue
@@ -120,57 +133,48 @@ def radial_centers(patches: np.ndarray, spacing: Sequence[float]) -> np.ndarray:
         gradient = uniform_filter(gradient, size=(1, *(3,) * ndim), mode="constant")
         gradients.append(gradient.reshape(len(patches), -1))
 
-    gradients = np.stack(gradients, axis=-1) / coordinate_scale[:, None, :]
+    gradients = cp.stack(gradients, axis=-1) / coordinate_scale[:, None, :]
     coords = cells[None, :, :] * coordinate_scale[:, None, :]
-    energy = np.sum(gradients**2, axis=-1)
+    energy = cp.sum(gradients**2, axis=-1)
     total_energy = energy.sum(axis=1)
-    valid &= np.isfinite(total_energy) & (total_energy > 0)
-    energy_fraction = np.divide(
-        energy,
-        total_energy[:, None],
-        out=np.zeros_like(energy),
-        where=total_energy[:, None] > 0,
-    )
-    reference = np.einsum("ni,nid->nd", energy_fraction, coords)
-    radius = np.linalg.norm(coords - reference[:, None, :], axis=-1)
-    weights = np.divide(energy, radius, out=np.zeros_like(energy), where=radius > 0)
-    unit = np.divide(
-        gradients,
-        np.sqrt(energy)[:, :, None],
-        out=np.zeros_like(gradients),
-        where=energy[:, :, None] > 0,
-    )
+    valid &= cp.isfinite(total_energy) & (total_energy > 0)
+    energy_fraction = _positive_divide(energy, total_energy[:, None])
+    reference = cp.einsum("ni,nid->nd", energy_fraction, coords)
+    radius = cp.linalg.norm(coords - reference[:, None, :], axis=-1)
+    weights = _positive_divide(energy, radius)
+    unit = _positive_divide(gradients, cp.sqrt(energy)[:, :, None])
 
     # A gradient line contributes the orthogonal projection I - gg^T.
-    matrix = weights.sum(axis=1)[:, None, None] * np.eye(ndim) - np.einsum(
+    matrix = weights.sum(axis=1)[:, None, None] * cp.eye(ndim) - cp.einsum(
         "ni,nid,nie->nde", weights, unit, unit
     )
-    projection = np.einsum("nid,nid->ni", unit, coords)
-    rhs = np.einsum("ni,nid->nd", weights, coords - projection[:, :, None] * unit)
-    indices = np.flatnonzero(valid & np.all(np.isfinite(matrix), axis=(1, 2)))
-    indices = indices[np.linalg.matrix_rank(matrix[indices]) == ndim]
+    projection = cp.einsum("nid,nid->ni", unit, coords)
+    rhs = cp.einsum("ni,nid->nd", weights, coords - projection[:, :, None] * unit)
+    indices = cp.flatnonzero(valid & cp.all(cp.isfinite(matrix), axis=(1, 2)))
     if indices.size:
-        fitted = np.linalg.solve(matrix[indices], rhs[indices, :, None])[..., 0]
+        indices = indices[cp.linalg.matrix_rank(matrix[indices]) == ndim]
+    if indices.size:
+        fitted = cp.linalg.solve(matrix[indices], rhs[indices, :, None])[..., 0]
         fitted /= coordinate_scale[indices]
-        inside = np.all((fitted >= 0) & (fitted <= np.asarray(shape) - 1), axis=1)
+        inside = cp.all((fitted >= 0) & (fitted <= cp.asarray(shape) - 1), axis=1)
         centers[indices[inside]] = fitted[inside]
     return centers
 
 
 def localize_readout_centers(
-    image: np.ndarray,
-    centers_yx: np.ndarray,
+    image: np.ndarray | cp.ndarray,
+    centers_yx: np.ndarray | cp.ndarray,
     z: int,
     spacing: Sequence[float],
     config: ChromaticAffineEstimationConfig,
-) -> np.ndarray:
+) -> cp.ndarray:
     """Refine decoded spot positions for one readout and Z plane.
 
     Parameters
     ----------
-    image : numpy.ndarray
+    image : numpy.ndarray or cupy.ndarray
         Registered, U-FISH-masked readout in ZYX order.
-    centers_yx : numpy.ndarray
+    centers_yx : numpy.ndarray or cupy.ndarray
         Initial decoded component centers in YX pixels.
     z : int
         Zero-based decoded plane index.
@@ -181,33 +185,35 @@ def localize_readout_centers(
 
     Returns
     -------
-    numpy.ndarray
+    cupy.ndarray
         Refined positions in ZYX microns. Z is NaN when axial localization
         is unsupported by the patch.
     """
-    from numpy.lib.stride_tricks import sliding_window_view
+    from cupy.lib.stride_tricks import sliding_window_view
 
-    positions = np.full((len(centers_yx), 3), np.nan)
+    centers_yx = cp.asarray(centers_yx)
+
+    positions = cp.full((len(centers_yx), 3), cp.nan)
     if not len(centers_yx):
         return positions
     radius = config.patch_radius_xy
     width = 2 * radius + 1
-    starts = np.rint(centers_yx).astype(int) - radius
+    starts = cp.rint(centers_yx).astype(int) - radius
     axial_radius = min(config.patch_radius_z, (image.shape[0] - 1) // 2)
     axial = axial_radius > 0 and axial_radius <= z < image.shape[0] - axial_radius
 
-    valid = np.flatnonzero(
-        np.all((starts >= 0) & (starts + width <= np.asarray(image.shape[1:])), axis=1)
+    valid = cp.flatnonzero(
+        cp.all((starts >= 0) & (starts + width <= cp.asarray(image.shape[1:])), axis=1)
     )
     if not valid.size:
         return positions
-    lateral_windows = sliding_window_view(image[z], (width, width))
     if axial:
         axial_width = 2 * axial_radius + 1
-        axial_windows = sliding_window_view(
-            image[z - axial_radius : z + axial_radius + 1],
-            (axial_width, width, width),
-        )[0]
+        slab = cp.asarray(image[z - axial_radius : z + axial_radius + 1])
+        lateral_windows = sliding_window_view(slab[axial_radius], (width, width))
+        axial_windows = sliding_window_view(slab, (axial_width, width, width))[0]
+    else:
+        lateral_windows = sliding_window_view(cp.asarray(image[z]), (width, width))
 
     # Localize in batches to keep the gradient arrays bounded in memory.
     for start in range(0, len(valid), 2048):
@@ -222,21 +228,21 @@ def localize_readout_centers(
             positions[selection, 0] = (
                 radial_centers(patches_3d, spacing)[:, 0] + z - axial_radius
             )
-    return positions * np.asarray(spacing)
+    return positions * cp.asarray(spacing)
 
 
 def fit_chromatic_residual(
-    positions: np.ndarray,
-    offsets: np.ndarray,
+    positions: np.ndarray | cp.ndarray,
+    offsets: np.ndarray | cp.ndarray,
     config: ChromaticAffineEstimationConfig,
-) -> tuple[np.ndarray, int, int]:
+) -> tuple[cp.ndarray, int, int]:
     """Fit a residual correction from paired on-bit localizations.
 
     Parameters
     ----------
-    positions : numpy.ndarray
+    positions : numpy.ndarray or cupy.ndarray
         Decoded spot positions in chromatic-corrected native-round ZYX microns.
-    offsets : numpy.ndarray
+    offsets : numpy.ndarray or cupy.ndarray
         Alternate-channel center minus reference-channel center, in ZYX
         microns. Z may be NaN when it could not be localized.
     config : ChromaticAffineEstimationConfig
@@ -244,44 +250,59 @@ def fit_chromatic_residual(
 
     Returns
     -------
-    numpy.ndarray
+    cupy.ndarray
         Forward 4x4 residual chromatic correction in native-round ZYX microns.
     int
         Number of correspondences used for the lateral fit.
     int
         Number of correspondences used for axial translation.
     """
-    correction = np.eye(4, dtype=np.float64)
-    keep = np.all(np.isfinite(offsets[:, 1:]), axis=1)
-    keep &= np.all(np.isfinite(positions[:, 1:]), axis=1)
+    positions = cp.asarray(positions, dtype=cp.float64)
+    offsets = cp.asarray(offsets, dtype=cp.float64)
+    correction = cp.eye(4, dtype=cp.float64)
+    keep = cp.all(cp.isfinite(offsets[:, 1:]), axis=1)
+    keep &= cp.all(cp.isfinite(positions[:, 1:]), axis=1)
     if config.filter_outliers and keep.any():
-        limits = np.quantile(offsets[keep, 1:], [0.01, 0.99], axis=0)
-        keep &= np.all(
+        limits = cp.quantile(offsets[keep, 1:], [0.01, 0.99], axis=0)
+        keep &= cp.all(
             (offsets[:, 1:] >= limits[0]) & (offsets[:, 1:] <= limits[1]), axis=1
         )
 
     n_lateral = int(keep.sum())
     if n_lateral >= config.min_pairs:
-        source = positions[keep, 1:][:, ::-1]
-        destination = source + offsets[keep, 1:][:, ::-1]
-        transform = SimilarityTransform.from_estimate(source, destination)
-        if (
-            transform
-            and np.all(np.isfinite(transform.params))
-            and np.linalg.matrix_rank(transform.params) == 3
-        ):
-            # SimilarityTransform uses XY pull coordinates. Publish the
-            # inverse as the datastore's forward ZYX physical correction.
-            order = [1, 0, 2]
-            correction[1:, 1:] = np.linalg.inv(transform.params)[np.ix_(order, order)]
+        source = positions[keep, 1:]
+        destination = source + offsets[keep, 1:]
+        source_mean = source.mean(axis=0)
+        destination_mean = destination.mean(axis=0)
+        source -= source_mean
+        destination -= destination_mean
+        variance = cp.sum(source**2)
+        # The 2D similarity has linear part [[a, -b], [b, a]].
+        # Least squares gives its complex coefficient directly in YX order.
+        if variance > 0:
+            a = cp.sum(source * destination) / variance
+            b = (
+                cp.sum(
+                    source[:, 0] * destination[:, 1] - source[:, 1] * destination[:, 0]
+                )
+                / variance
+            )
+            pull = cp.eye(3, dtype=cp.float64)
+            pull[0, 0] = pull[1, 1] = a
+            pull[0, 1], pull[1, 0] = -b, b
+            pull[:2, 2] = destination_mean - pull[:2, :2] @ source_mean
+            if cp.all(cp.isfinite(pull)) and cp.linalg.matrix_rank(pull) == 3:
+                correction[1:, 1:] = cp.linalg.inv(pull)
+            else:
+                n_lateral = 0
         else:
             n_lateral = 0
     else:
         n_lateral = 0
 
-    axial_offsets = offsets[keep & np.isfinite(offsets[:, 0]), 0]
+    axial_offsets = offsets[keep & cp.isfinite(offsets[:, 0]), 0]
     if config.filter_outliers and axial_offsets.size:
-        low, high = np.quantile(axial_offsets, [0.01, 0.99])
+        low, high = cp.quantile(axial_offsets, [0.01, 0.99])
         axial_offsets = axial_offsets[(axial_offsets >= low) & (axial_offsets <= high)]
     n_axial = int(axial_offsets.size) if axial_offsets.size >= config.min_pairs else 0
     if n_axial:

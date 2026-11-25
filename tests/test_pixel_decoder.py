@@ -373,6 +373,12 @@ def test_decode_and_extract_generated_transcripts_with_physical_coordinates(
     )
     np.testing.assert_array_equal(observed["bkd_mean"], 0)
     np.testing.assert_allclose(observed["distance_min"], 0, atol=1e-7)
+    # Uniform cuboids have variance 1/4 in each two-pixel dimension.
+    inertia = observed[[f"inertia_tensor_eigvals-{i}" for i in range(3)]]
+    expected_inertia = (
+        [[0.5, 0.5, 0.5], [0.5, 0.25, 0.25]] if is_3d else [[0.5, 0.25, 0.25]] * 3
+    )
+    np.testing.assert_allclose(inertia, expected_inertia, atol=1e-12)
 
 
 @pytest.mark.unit

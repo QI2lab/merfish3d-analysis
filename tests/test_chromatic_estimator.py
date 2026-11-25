@@ -1,5 +1,6 @@
 """Radial-symmetry localization and physical chromatic corrections."""
 
+import cupy as cp
 import numpy as np
 import pytest
 
@@ -12,6 +13,7 @@ from merfish3danalysis.utils.radial_symmetry import (
 
 
 @pytest.mark.unit
+@pytest.mark.gpu
 @pytest.mark.parametrize("spacing", [(0.315, 0.108, 0.108), (1.0, 0.174, 0.174)])
 def test_radial_center_localizes_anisotropic_spot(spacing):
     """Recover a subpixel center from an anisotropic Gaussian.
@@ -32,11 +34,12 @@ def test_radial_center_localizes_anisotropic_spot(spacing):
         )
     )
     fitted = radial_centers(image[None], spacing)[0]
-    np.testing.assert_allclose(fitted, center, atol=0.1)
-    assert np.isnan(radial_centers(np.zeros((1, 7, 7, 7)), spacing)).all()
+    np.testing.assert_allclose(cp.asnumpy(fitted), center, atol=0.1)
+    assert cp.isnan(radial_centers(np.zeros((1, 7, 7, 7)), spacing)).all()
 
 
 @pytest.mark.unit
+@pytest.mark.gpu
 def test_lateral_radial_centers_do_not_invent_axial_positions():
     grid = np.indices((21, 21))
     center = np.array([9.7, 10.4])
@@ -47,11 +50,12 @@ def test_lateral_radial_centers_do_not_invent_axial_positions():
     position = localize_readout_centers(
         image, np.array([center]), 0, (1.0, 0.2, 0.2), config
     )[0]
-    assert np.isnan(position[0])
-    np.testing.assert_allclose(position[1:], center * 0.2, atol=0.02)
+    assert cp.isnan(position[0])
+    np.testing.assert_allclose(cp.asnumpy(position[1:]), center * 0.2, atol=0.02)
 
 
 @pytest.mark.unit
+@pytest.mark.gpu
 def test_chromatic_similarity_and_axial_translation_in_physical_coordinates():
     positions = np.column_stack(
         [
@@ -81,10 +85,11 @@ def test_chromatic_similarity_and_axial_translation_in_physical_coordinates():
     )
     assert lateral_pairs > 30
     assert axial_pairs > 25
-    np.testing.assert_allclose(correction, forward, atol=1e-10)
+    np.testing.assert_allclose(cp.asnumpy(correction), forward, atol=1e-10)
 
 
 @pytest.mark.unit
+@pytest.mark.gpu
 def test_missing_axial_support_preserves_identity_z():
     positions = np.array([[0.0, 3.0, 4.0], [0.0, 8.0, 10.0], [0.0, 6.0, 25.0]])
     offsets = np.tile([np.nan, 0.25, -0.5], (3, 1))
@@ -93,7 +98,7 @@ def test_missing_axial_support_preserves_identity_z():
     )
     assert lateral_pairs == 3
     assert axial_pairs == 0
-    np.testing.assert_allclose(correction[:3, 3], [0, -0.25, 0.5])
+    np.testing.assert_allclose(cp.asnumpy(correction[:3, 3]), [0, -0.25, 0.5])
 
 
 @pytest.mark.integration

@@ -1,11 +1,13 @@
 """Numerical tests of histogram and cosine normalization."""
 
+import cupy as cp
 import numpy as np
 import pytest
 from scipy.optimize import approx_fprime
 
 from merfish3danalysis.utils.cosine import (
     CosineOptimizationConfig,
+    _bounded_bfgs,
     cosine_loss,
     fit_cosine_divisors,
     histogram_divisors,
@@ -14,6 +16,7 @@ from merfish3danalysis.utils.cosine import (
 
 
 @pytest.mark.unit
+@pytest.mark.gpu
 def test_positive_histogram_ignores_masked_background():
     images = np.array(
         [
@@ -22,12 +25,15 @@ def test_positive_histogram_ignores_masked_background():
         ]
     ).reshape(2, 1, 1, -1)
     histograms = readout_histograms(images)
-    np.testing.assert_array_equal(histogram_divisors(histograms), [12, 32])
+    for image, histogram in zip(images, histograms, strict=True):
+        np.testing.assert_array_equal(cp.asnumpy(histogram), np.bincount(image.ravel()))
+    np.testing.assert_array_equal(cp.asnumpy(histogram_divisors(histograms)), [12, 32])
     with pytest.raises(ValueError, match="no positive histogram bins"):
         histogram_divisors([np.array([100])])
 
 
 @pytest.mark.unit
+@pytest.mark.gpu
 def test_cosine_derivative_includes_relative_entropy_normalization():
     rng = np.random.default_rng(4)
     codebook = np.array([[1, 1, 1, 1, 0, 0], [1, 1, 0, 0, 1, 1]]) / 2
@@ -36,11 +42,14 @@ def test_cosine_derivative_includes_relative_entropy_normalization():
     divisors = rng.uniform(0.5, 2, 6)
     args = (traces, assignments, codebook, 2.0, 0.01, 2)
     _, gradient = cosine_loss(divisors, *args)
-    numerical = approx_fprime(divisors, lambda values: cosine_loss(values, *args)[0])
-    np.testing.assert_allclose(gradient, numerical, rtol=1e-5, atol=2e-6)
+    numerical = approx_fprime(
+        divisors, lambda values: float(cosine_loss(values, *args)[0])
+    )
+    np.testing.assert_allclose(cp.asnumpy(gradient), numerical, rtol=1e-5, atol=2e-6)
 
 
 @pytest.mark.unit
+@pytest.mark.gpu
 def test_cosine_fit_recovers_relative_readout_gains():
     codebook = (
         np.array(
@@ -65,11 +74,33 @@ def test_cosine_fit_recovers_relative_readout_gains():
         CosineOptimizationConfig(penalty_entropy=0, penalty_l2=0),
     )
     np.testing.assert_allclose(
-        divisors / divisors.mean(), gains / gains.mean(), atol=2e-5
+        cp.asnumpy(divisors / divisors.mean()), gains / gains.mean(), atol=2e-5
     )
     first, _ = cosine_loss(divisors, [traces], [assignments], codebook, 0, 0, 3)
     second, _ = cosine_loss(divisors * 3, [traces], [assignments], codebook, 0, 0, 3)
-    assert first == pytest.approx(second)
+    assert float(first) == pytest.approx(float(second))
+
+
+@pytest.mark.unit
+@pytest.mark.gpu
+def test_bounded_bfgs_solves_quadratic_with_active_bound():
+    """Recover the minimum of a positive-constrained quadratic."""
+    center = cp.array([-2.0, 1.5, 4.0])
+    weights = cp.array([2.0, 4.0, 0.5])
+
+    def objective(values):
+        """Evaluate the quadratic and its gradient.
+
+        Parameters
+        ----------
+        values : cupy.ndarray
+            Current parameters.
+        """
+        delta = values - center
+        return cp.sum(weights * delta**2), 2 * weights * delta
+
+    observed = _bounded_bfgs(objective, cp.ones(3))
+    np.testing.assert_allclose(cp.asnumpy(observed), [1e-6, 1.5, 4.0], atol=2e-5)
 
 
 @pytest.mark.integration
@@ -183,7 +214,7 @@ def test_training_pixel_selection_uses_area_magnitude_and_blank_codewords(
     decoder._tile_idx = 0
     traces, assignments = decoder._collect_cosine_training_pixels(iteration=0)
     if cap is None:
-        np.testing.assert_array_equal(np.bincount(assignments), [5, 12])
+        np.testing.assert_array_equal(cp.asnumpy(cp.bincount(assignments)), [5, 12])
     else:
         assert len(assignments) == cap
-    np.testing.assert_array_equal(traces, codebook[assignments])
+    np.testing.assert_array_equal(cp.asnumpy(traces), codebook[cp.asnumpy(assignments)])

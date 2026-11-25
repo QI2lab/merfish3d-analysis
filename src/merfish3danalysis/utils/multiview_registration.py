@@ -651,7 +651,7 @@ def warp_array_to_reference_with_affine_and_sofima_flow_gpu(
     start_time = timeit.default_timer()
 
     image_gpu = cp.asarray(image)
-    warped = np.empty(ref_shape, dtype=np.asarray(image).dtype)
+    warped = np.empty(ref_shape, dtype=image.dtype)
     z_batch_size = max(1, int(z_batch_size))
     y_indices = cp.arange(ref_shape[1], dtype=cp.float32)
     x_indices = cp.arange(ref_shape[2], dtype=cp.float32)

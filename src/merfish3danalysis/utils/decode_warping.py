@@ -9,6 +9,7 @@ share the same GPU warp convention.
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+import cupy as cp
 import numpy as np
 
 _OPTIMIZER_ESTIMATORS = {
@@ -263,17 +264,17 @@ def compose_optional_warp_transform_zyx_um(
 
 
 def map_reference_points_to_round(
-    points_zyx_um: np.ndarray,
+    points_zyx_um: np.ndarray | cp.ndarray,
     *,
     round_transform_zyx_um: np.ndarray,
     spacing_zyx_um: Sequence[float],
     loaded_flow_field: tuple[np.ndarray, Mapping[str, Any]] | None = None,
-) -> np.ndarray:
+) -> cp.ndarray:
     """Map reference points to the chromatic-corrected native round.
 
     Parameters
     ----------
-    points_zyx_um : numpy.ndarray
+    points_zyx_um : numpy.ndarray or cupy.ndarray
         Reference-frame points in ZYX microns.
     round_transform_zyx_um : numpy.ndarray
         Existing physical round-registration pull transform.
@@ -284,7 +285,7 @@ def map_reference_points_to_round(
 
     Returns
     -------
-    numpy.ndarray
+    cupy.ndarray
         ZYX points in native-round physical coordinates, before applying
         the inverse chromatic correction.
 
@@ -294,20 +295,20 @@ def map_reference_points_to_round(
     decode-time image warping. Chromatic fitting uses these point coordinates
     so cumulative corrections are estimated in the native wavelength frame.
     """
-    points = np.asarray(points_zyx_um, dtype=np.float64).copy()
+    points = cp.asarray(points_zyx_um, dtype=cp.float64).copy()
     if loaded_flow_field is not None:
-        from scipy.ndimage import map_coordinates
+        from cupyx.scipy.ndimage import map_coordinates
 
         flow, attrs = loaded_flow_field
         if not str(attrs.get("sofima_status", "")).startswith("identity_fallback"):
-            flow = np.asarray(flow)
+            flow = cp.asarray(flow)
             if flow.shape[0] != 3 and flow.shape[-1] == 3:
-                flow = np.moveaxis(flow, -1, 0)
-            spacing = np.asarray(spacing_zyx_um, dtype=float)
-            start = np.asarray(attrs["map_box_start_xyz_px"])[::-1]
-            stride = np.asarray(attrs["map_stride_zyx_px"])
+                flow = cp.moveaxis(flow, -1, 0)
+            spacing = cp.asarray(spacing_zyx_um, dtype=cp.float64)
+            start = cp.asarray(attrs["map_box_start_xyz_px"])[::-1]
+            stride = cp.asarray(attrs["map_stride_zyx_px"])
             lattice = ((points / spacing - start) / stride).T
-            displacement = np.column_stack(
+            displacement = cp.column_stack(
                 [
                     map_coordinates(
                         flow[channel], lattice, order=1, mode="constant", cval=0
@@ -316,12 +317,12 @@ def map_reference_points_to_round(
                 ]
             )
             points += displacement * spacing
-    affine = np.asarray(round_transform_zyx_um, dtype=np.float64)
+    affine = cp.asarray(round_transform_zyx_um, dtype=cp.float64)
     return points @ affine[:3, :3].T + affine[:3, 3]
 
 
 def warp_image_to_reference_frame(
-    image: np.ndarray,
+    image: np.ndarray | cp.ndarray,
     *,
     transform_zyx_um: np.ndarray,
     spacing_zyx_um: Sequence[float],
@@ -334,7 +335,7 @@ def warp_image_to_reference_frame(
 
     Parameters
     ----------
-    image : numpy.ndarray
+    image : numpy.ndarray or cupy.ndarray
         Native moving image in Z, Y, X order.
     transform_zyx_um : numpy.ndarray
         Physical transform from reference output coordinates into the moving
@@ -362,7 +363,7 @@ def warp_image_to_reference_frame(
             np.eye(4, dtype=np.float32),
         )
     ):
-        return np.asarray(image, dtype=np.float32)
+        return cp.asnumpy(image).astype(np.float32, copy=False)
 
     from merfish3danalysis.utils.multiview_registration import (
         warp_array_to_reference_gpu,
@@ -391,7 +392,7 @@ def warp_image_to_reference_frame(
 
 
 def warp_bit_image_to_reference(
-    image: np.ndarray,
+    image: np.ndarray | cp.ndarray,
     *,
     datastore: Any,
     tile: int | str,
@@ -406,7 +407,7 @@ def warp_bit_image_to_reference(
 
     Parameters
     ----------
-    image : numpy.ndarray
+    image : numpy.ndarray or cupy.ndarray
         Readout image in the bit's native Z, Y, X grid.
     datastore : Any
         qi2lab datastore-like object used to load round, chromatic, and SOFIMA
@@ -464,7 +465,7 @@ def warp_bit_image_to_reference(
 
 
 def warp_image_with_sofima_metadata(
-    image: np.ndarray,
+    image: np.ndarray | cp.ndarray,
     *,
     transform_zyx_um: np.ndarray,
     spacing_zyx_um: Sequence[float],
@@ -478,7 +479,7 @@ def warp_image_with_sofima_metadata(
 
     Parameters
     ----------
-    image : numpy.ndarray
+    image : numpy.ndarray or cupy.ndarray
         Native moving image in Z, Y, X order.
     transform_zyx_um : numpy.ndarray
         Physical affine transform from reference output coordinates into the

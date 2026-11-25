@@ -17,11 +17,9 @@ import numpy as np
 import pandas as pd
 import rtree
 from cucim.skimage.measure import label
-from cucim.skimage.measure import regionprops_table as gpu_regionprops_table
 from cuvs.distance import pairwise_distance
 from scipy.spatial import cKDTree
 from shapely.geometry import Point, Polygon
-from skimage.measure import regionprops_table
 from tqdm.auto import tqdm, trange
 
 from merfish3danalysis.qi2labDataStore import qi2labDataStore
@@ -251,15 +249,26 @@ def _cosine_worker(
         decoder._load_bit_data(gpu_id=gpu_id)
         output = output_dir / f"tile_{tile_idx:03d}.npz"
         if stage == "histograms":
-            np.savez(output, *readout_histograms(decoder._image_data))
+            np.savez(
+                output,
+                *(
+                    cp.asnumpy(counts)
+                    for counts in readout_histograms(decoder._image_data)
+                ),
+            )
         elif stage == "chromatic":
             offsets = decoder._collect_chromatic_offsets(gpu_id)
-            np.savez(output, **{str(key): value for key, value in offsets.items()})
+            np.savez(
+                output,
+                **{str(key): cp.asnumpy(value) for key, value in offsets.items()},
+            )
         else:
             traces, assignments = decoder._collect_cosine_training_pixels(
                 iteration, gpu_id
             )
-            np.savez(output, traces=traces, assignments=assignments)
+            np.savez(
+                output, traces=cp.asnumpy(traces), assignments=cp.asnumpy(assignments)
+            )
         decoder._cleanup()
 
 
@@ -486,8 +495,9 @@ class PixelDecoder:
             image = self._datastore.load_local_fiducial_image(
                 tile=tile, round=0, return_future=False
             )[self._z_slice]
-            if image_has_signal(image):
-                selected.append(tile)
+            with cp.cuda.Device(0):
+                if image_has_signal(cp.asarray(image)):
+                    selected.append(tile)
             if len(selected) == target:
                 break
         if not selected:
@@ -583,11 +593,16 @@ class PixelDecoder:
             )
             lateral_pairs = axial_pairs = 0
             if wavelength != reference and offsets.get(wavelength):
-                pairs = np.concatenate(offsets[wavelength], axis=0)
-                residual, lateral_pairs, axial_pairs = fit_chromatic_residual(
-                    pairs[:, :3], pairs[:, 3:], self._chromatic_affine_config
-                )
-                matrix = (residual @ previous).astype(np.float32)
+                with cp.cuda.Device(0):
+                    pairs = cp.concatenate(
+                        [cp.asarray(batch) for batch in offsets[wavelength]], axis=0
+                    )
+                    residual, lateral_pairs, axial_pairs = fit_chromatic_residual(
+                        pairs[:, :3], pairs[:, 3:], self._chromatic_affine_config
+                    )
+                    matrix = cp.asnumpy(
+                        (residual @ cp.asarray(previous)).astype(cp.float32)
+                    )
             changed |= not np.array_equal(matrix, previous)
             key = f"wavelength_{wavelength:.6f}"
             channels[key] = {
@@ -662,25 +677,29 @@ class PixelDecoder:
                 previous_calibration
             ):
                 self._update_chromatic_affines({})
-            histograms = [
-                np.zeros(1, dtype=np.int64) for _ in range(self._n_merfish_bits)
-            ]
+            with cp.cuda.Device(0):
+                histograms = [
+                    cp.zeros(1, dtype=cp.int64) for _ in range(self._n_merfish_bits)
+                ]
             with tempfile.TemporaryDirectory(prefix="merfish3d-histograms-") as temp:
                 directory = Path(temp)
                 self._run_fit_workers(tiles, "histograms", 0, directory)
                 for tile in tiles:
                     with np.load(directory / f"tile_{tile:03d}.npz") as data:
-                        for bit, histogram in enumerate(histograms):
-                            counts = data[f"arr_{bit}"]
-                            if counts.size > histogram.size:
-                                histogram = np.pad(
-                                    histogram, (0, counts.size - histogram.size)
-                                )
-                            histogram[: counts.size] += counts
-                            histograms[bit] = histogram
-            self._histogram_divisors = histogram_divisors(
-                histograms, config.histogram_quantile
-            )
+                        with cp.cuda.Device(0):
+                            for bit, histogram in enumerate(histograms):
+                                counts = cp.asarray(data[f"arr_{bit}"])
+                                if counts.size > histogram.size:
+                                    histogram = cp.pad(
+                                        histogram, (0, counts.size - histogram.size)
+                                    )
+                                histogram[: counts.size] += counts
+                                histograms[bit] = histogram
+            with cp.cuda.Device(0):
+                self._histogram_divisors = cp.asnumpy(
+                    histogram_divisors(histograms, config.histogram_quantile)
+                )
+            del histograms
             self._cosine_divisors = np.ones(self._n_merfish_bits, dtype=np.float64)
             iterations = []
             iterator = (
@@ -713,9 +732,13 @@ class PixelDecoder:
                             traces.append(data["traces"])
                             assignments.append(data["assignments"])
                 previous = self._cosine_divisors
-                self._cosine_divisors = fit_cosine_divisors(
-                    previous, traces, assignments, self._decoding_matrix, config
-                )
+                with cp.cuda.Device(0):
+                    self._cosine_divisors = cp.asnumpy(
+                        fit_cosine_divisors(
+                            previous, traces, assignments, self._decoding_matrix, config
+                        )
+                    )
+                    cp.get_default_memory_pool().free_all_blocks()
                 converged = (
                     np.array_equal(previous, self._cosine_divisors)
                     and not chromatic_changed
@@ -742,6 +765,7 @@ class PixelDecoder:
                     "codebook_sha256": self._codebook_fingerprint(),
                     "ufish_threshold": self._ufish_threshold,
                     "config": asdict(config),
+                    "solver": "cupy_projected_bfgs",
                     "training_tiles": tiles,
                     "z_range": self._z_range,
                     "iterations": iterations,
@@ -809,9 +833,12 @@ class PixelDecoder:
                 bit=bit_id,
             )
             wavelengths.append(float(em_wvl))
-            masked_data = np.where(
-                feature_predictor_array > self._ufish_threshold, readout_array, 0
-            ).astype(np.float32)
+            with cp.cuda.Device(gpu_id):
+                masked_data = cp.where(
+                    cp.asarray(feature_predictor_array) > self._ufish_threshold,
+                    cp.asarray(readout_array),
+                    0,
+                ).astype(cp.float32)
             warped_data = warp_bit_image_to_reference(
                 masked_data,
                 datastore=self._datastore,
@@ -915,7 +942,7 @@ class PixelDecoder:
 
     def _decode_plane(
         self,
-        image: np.ndarray,
+        image: np.ndarray | cp.ndarray,
         magnitude_threshold: float,
         distance_threshold: float,
     ) -> tuple[cp.ndarray, cp.ndarray, cp.ndarray, cp.ndarray]:
@@ -923,7 +950,7 @@ class PixelDecoder:
 
         Parameters
         ----------
-        image : numpy.ndarray
+        image : numpy.ndarray or cupy.ndarray
             Registered masked readout intensities in BYX order.
         magnitude_threshold : float
             Minimum scaled pixel L2 magnitude.
@@ -1005,7 +1032,7 @@ class PixelDecoder:
 
     def _collect_cosine_training_pixels(
         self, iteration: int, gpu_id: int = 0
-    ) -> tuple[np.ndarray, np.ndarray]:
+    ) -> tuple[cp.ndarray, cp.ndarray]:
         """Select histogram-prescaled traces from accepted XY components.
 
         Parameters
@@ -1017,9 +1044,9 @@ class PixelDecoder:
 
         Returns
         -------
-        numpy.ndarray
+        cupy.ndarray
             Selected prescaled pixel intensities, pixels by readouts.
-        numpy.ndarray
+        cupy.ndarray
             Zero-based codeword indices of the selected pixels.
         """
         config = self._cosine_config
@@ -1027,7 +1054,7 @@ class PixelDecoder:
         assignments = []
         with cp.cuda.Device(gpu_id):
             for z in range(self._image_data.shape[1]):
-                image = self._image_data[:, z]
+                image = cp.asarray(self._image_data[:, z])
                 _, _, _, decoded = self._decode_plane(
                     image, config.magnitude_threshold, config.distance_threshold
                 )
@@ -1035,7 +1062,7 @@ class PixelDecoder:
                 areas = cp.bincount(regions.ravel())
                 keep = (areas >= config.min_area) & (areas <= config.max_area)
                 keep[0] = False
-                indices = cp.asnumpy(cp.flatnonzero(keep[regions.ravel()]))
+                indices = cp.flatnonzero(keep[regions.ravel()])
                 if (
                     config.max_pixels_per_plane is not None
                     and len(indices) > config.max_pixels_per_plane
@@ -1048,19 +1075,23 @@ class PixelDecoder:
                             z + self._z_range[0],
                         ]
                     )
-                    indices = rng.choice(
-                        indices, config.max_pixels_per_plane, replace=False
-                    )
+                    indices = indices[
+                        cp.asarray(
+                            rng.choice(
+                                len(indices), config.max_pixels_per_plane, replace=False
+                            )
+                        )
+                    ]
                 if not len(indices):
                     continue
                 selected = image.reshape(self._n_merfish_bits, -1)[:, indices].T
-                traces.append(selected / self._histogram_divisors[None, :])
-                assignments.append(cp.asnumpy(decoded.ravel()[cp.asarray(indices)]))
-        if not traces:
-            return np.empty((0, self._n_merfish_bits)), np.empty(0, dtype=np.int32)
-        return np.concatenate(traces, axis=0), np.concatenate(assignments)
+                traces.append(selected / cp.asarray(self._histogram_divisors)[None, :])
+                assignments.append(decoded.ravel()[indices])
+            if not traces:
+                return cp.empty((0, self._n_merfish_bits)), cp.empty(0, dtype=cp.int32)
+            return cp.concatenate(traces, axis=0), cp.concatenate(assignments)
 
-    def _collect_chromatic_offsets(self, gpu_id: int = 0) -> dict[float, np.ndarray]:
+    def _collect_chromatic_offsets(self, gpu_id: int = 0) -> dict[float, cp.ndarray]:
         """Measure cross-wavelength offsets from accepted XY components.
 
         Parameters
@@ -1070,14 +1101,14 @@ class PixelDecoder:
 
         Returns
         -------
-        dict[float, numpy.ndarray]
+        dict[float, cupy.ndarray]
             Per-wavelength arrays of ZYX spot positions and ZYX offsets,
             in microns.
         """
         config = self._chromatic_affine_config
         reference = self._bit_wavelengths.min()
         offsets = {}
-        spacing = np.asarray(self._datastore.voxel_size_zyx_um)
+        spacing = self._datastore.voxel_size_zyx_um
         round_mappings = []
         round_flows = {}
         for bit_id in self._datastore.bit_ids[: self._n_merfish_bits]:
@@ -1091,6 +1122,9 @@ class PixelDecoder:
             round_mappings.append((transform, round_flows.get(round_id)))
 
         with cp.cuda.Device(gpu_id):
+            spacing = cp.asarray(spacing, dtype=cp.float64)
+            codebook = cp.asarray(self._codebook_matrix)
+            bit_wavelengths = cp.asarray(self._bit_wavelengths)
             for z in range(self._image_data.shape[1]):
                 image = self._image_data[:, z]
                 _, magnitudes, _, decoded = self._decode_plane(
@@ -1120,7 +1154,7 @@ class PixelDecoder:
                     )[selected]
                     / totals
                 )
-                centers = cp.asnumpy(cp.stack([y, x], axis=1))
+                centers = cp.stack([y, x], axis=1)
                 codes = (
                     cp.bincount(
                         region_ids, weights=(decoded.ravel() + 1).astype(cp.float64)
@@ -1128,18 +1162,18 @@ class PixelDecoder:
                     / areas[selected]
                     - 1
                 )
-                codes = cp.asnumpy(codes).astype(np.int32)
+                codes = codes.astype(cp.int32)
                 margin = config.border_pixels
-                keep = np.all(
-                    (centers > margin) & (centers < np.asarray(regions.shape) - margin),
+                keep = cp.all(
+                    (centers > margin) & (centers < cp.asarray(regions.shape) - margin),
                     axis=1,
                 )
                 centers, codes = centers[keep], codes[keep]
                 if not len(codes):
                     continue
 
-                on_bits = np.nonzero(self._codebook_matrix[codes])[1].reshape(-1, 4)
-                wavelengths = self._bit_wavelengths[on_bits]
+                on_bits = cp.nonzero(codebook[codes])[1].reshape(-1, 4)
+                wavelengths = bit_wavelengths[on_bits]
                 mixed = (wavelengths == reference).any(axis=1) & (
                     wavelengths != reference
                 ).any(axis=1)
@@ -1150,15 +1184,15 @@ class PixelDecoder:
                 )
                 if not len(centers):
                     continue
-                refined = np.full((*on_bits.shape, 3), np.nan)
-                for bit in np.unique(on_bits):
-                    rows, slots = np.nonzero(on_bits == bit)
+                refined = cp.full((*on_bits.shape, 3), cp.nan)
+                for bit in cp.asnumpy(cp.unique(on_bits)):
+                    rows, slots = cp.nonzero(on_bits == bit)
                     refined[rows, slots] = localize_readout_centers(
                         self._image_data[bit], centers[rows], z, spacing, config
                     )
                 positions = (
-                    np.column_stack(
-                        (np.full(len(centers), z + self._z_range[0]), centers)
+                    cp.column_stack(
+                        (cp.full(len(centers), z + self._z_range[0]), centers)
                     )
                     * spacing
                 )
@@ -1167,17 +1201,17 @@ class PixelDecoder:
                     rows = (
                         (wavelengths[:, first] == reference)
                         & (wavelengths[:, second] != reference)
-                        & np.all(np.isfinite(refined[:, first, 1:]), axis=1)
-                        & np.all(np.isfinite(refined[:, second, 1:]), axis=1)
+                        & cp.all(cp.isfinite(refined[:, first, 1:]), axis=1)
+                        & cp.all(cp.isfinite(refined[:, second, 1:]), axis=1)
                     )
-                    for bit in np.unique(on_bits[rows, second]):
+                    for bit in cp.asnumpy(cp.unique(on_bits[rows, second])):
                         selected_rows = rows & (on_bits[:, second] == bit)
                         decoded_positions = positions[selected_rows]
                         reference_positions = refined[selected_rows, first].copy()
                         alternate_positions = refined[selected_rows, second].copy()
-                        has_axial = np.isfinite(
+                        has_axial = cp.isfinite(
                             reference_positions[:, 0]
-                        ) & np.isfinite(alternate_positions[:, 0])
+                        ) & cp.isfinite(alternate_positions[:, 0])
                         # Use the decoded plane for lateral mapping when no
                         # axial center is available. Do not fit a Z offset then.
                         reference_positions[~has_axial, 0] = decoded_positions[
@@ -1188,7 +1222,7 @@ class PixelDecoder:
                         ]
                         transform, flow = round_mappings[bit]
                         mapped = map_reference_points_to_round(
-                            np.concatenate(
+                            cp.concatenate(
                                 (
                                     decoded_positions,
                                     reference_positions,
@@ -1199,31 +1233,34 @@ class PixelDecoder:
                             spacing_zyx_um=spacing,
                             loaded_flow_field=flow,
                         )
-                        decoded_native, reference_native, alternate_native = np.split(
+                        decoded_native, reference_native, alternate_native = cp.split(
                             mapped, 3
                         )
                         difference = alternate_native - reference_native
-                        difference[~has_axial, 0] = np.nan
+                        difference[~has_axial, 0] = cp.nan
                         wavelength = float(self._bit_wavelengths[bit])
                         offsets.setdefault(wavelength, []).append(
-                            np.column_stack((decoded_native, difference))
+                            cp.column_stack((decoded_native, difference))
                         )
-        return {key: np.concatenate(value, axis=0) for key, value in offsets.items()}
+            return {
+                key: cp.concatenate(value, axis=0) for key, value in offsets.items()
+            }
 
     @staticmethod
     def _warp_pixel(
-        pixel_space_point: np.ndarray,
+        pixel_space_point: np.ndarray | cp.ndarray,
         spacing: np.ndarray,
         origin: np.ndarray,
         affine: np.ndarray,
         camera_to_stage_affine: np.ndarray | None = None,
-    ) -> np.ndarray:
+    ) -> np.ndarray | cp.ndarray:
         """Warp pixel space point to physical space point.
 
         Parameters
         ----------
-        pixel_space_point : np.ndarray
-            Native Z, Y, X pixel coordinates, including any crop offset.
+        pixel_space_point : numpy.ndarray or cupy.ndarray
+            Native ZYX pixel coordinates, either one point or an N by 3
+            array, including any crop offset.
         spacing : np.ndarray
             Z, Y, X voxel sizes in micrometers.
         origin : np.ndarray
@@ -1235,20 +1272,20 @@ class PixelDecoder:
 
         Returns
         -------
-        transformed_space_point : np.ndarray
+        transformed_space_point : numpy.ndarray or cupy.ndarray
             Global Z, Y, X coordinates in micrometers.
         """
-        physical_space_point = pixel_space_point * spacing + origin
+        xp = cp.get_array_module(pixel_space_point)
+        physical_space_point = xp.asarray(
+            pixel_space_point, dtype=xp.float64
+        ) * xp.asarray(spacing) + xp.asarray(origin)
         if camera_to_stage_affine is not None:
+            camera = xp.asarray(camera_to_stage_affine)
             physical_space_point = (
-                np.asarray(camera_to_stage_affine)
-                @ np.array([*list(physical_space_point), 1])
-            )[:-1]
-        transformed_space_point = (
-            np.array(affine) @ np.array([*list(physical_space_point), 1])
-        )[:-1]
-
-        return transformed_space_point
+                physical_space_point @ camera[:3, :3].T + camera[:3, 3]
+            )
+        transform = xp.asarray(affine)
+        return physical_space_point @ transform[:3, :3].T + transform[:3, 3]
 
     def _decoded_z_to_source_z(self, decoded_z: pd.Series | np.ndarray) -> pd.Series:
         """
@@ -1295,106 +1332,145 @@ class PixelDecoder:
             areas = cp.bincount(regions.ravel())
             keep = areas >= minimum_pixels
             keep[0] = False
+            selected = cp.flatnonzero(keep)
             regions[~keep[regions]] = 0
-            distance_props = gpu_regionprops_table(
-                regions,
-                intensity_image=cp.asarray(self._distance_image),
-                properties=["label", "intensity_min", "intensity_mean"],
-            )
-            df_distance = pd.DataFrame(
-                {
-                    key: cp.asnumpy(value) if isinstance(value, cp.ndarray) else value
-                    for key, value in distance_props.items()
-                }
-            ).rename(
-                columns={
-                    "intensity_min": "distance_min",
-                    "intensity_mean": "distance_mean",
-                }
-            )
-            labels = cp.asnumpy(regions)
+            foreground = cp.flatnonzero(regions.ravel())
+            n_components = selected.size
+            lookup = cp.zeros(areas.size, dtype=cp.int32)
+            lookup[selected] = cp.arange(n_components, dtype=cp.int32)
+            component_ids = lookup[regions.ravel()[foreground]]
+            area = areas[selected].astype(cp.float64)
 
-        df_barcode = pd.DataFrame(
-            regionprops_table(
-                labels,
-                intensity_image=self._scaled_pixel_images.transpose(1, 2, 3, 0),
-                properties=[
-                    "label",
-                    "area",
-                    "intensity_mean",
-                    "inertia_tensor_eigvals",
-                ],
-            )
-        )
-        with np.errstate(divide="ignore", invalid="ignore"):
-            df_magnitude = pd.DataFrame(
-                regionprops_table(
-                    labels,
-                    intensity_image=self._magnitude_image,
-                    properties=[
-                        "label",
-                        "centroid_weighted",
-                        "intensity_mean",
-                        "intensity_max",
-                    ],
+            def component_sum(values: cp.ndarray) -> cp.ndarray:
+                """Sum retained-pixel measurements by connected component.
+
+                Parameters
+                ----------
+                values : cupy.ndarray
+                    One measurement per retained pixel.
+                """
+                return cp.bincount(
+                    component_ids, weights=values, minlength=n_components
                 )
+
+            # Compact region indices allow all measurements to be accumulated
+            # by GPU reductions, without one regionprops call per spot.
+            bit_means = cp.empty((n_components, self._n_merfish_bits), dtype=cp.float32)
+            codes = cp.full(n_components, -1, dtype=cp.int32)
+            distance_min = cp.full(n_components, cp.inf, dtype=cp.float32)
+            magnitude_max = cp.zeros(n_components, dtype=cp.float32)
+            if n_components:
+                distances = cp.asarray(self._distance_image).ravel()[foreground]
+                magnitudes = cp.asarray(self._magnitude_image).ravel()[foreground]
+                cp.minimum.at(distance_min, component_ids, distances)
+                cp.maximum.at(magnitude_max, component_ids, magnitudes)
+                cp.maximum.at(codes, component_ids, decoded.ravel()[foreground])
+                distance_mean = (component_sum(distances) / area).astype(cp.float32)
+                magnitude_total = component_sum(magnitudes)
+                magnitude_mean = (magnitude_total / area).astype(cp.float32)
+
+                height, width = decoded.shape[1:]
+                coords = cp.column_stack(
+                    (
+                        foreground // (height * width),
+                        (foreground // width) % height,
+                        foreground % width,
+                    )
+                ).astype(cp.float64)
+                points = cp.column_stack(
+                    [
+                        component_sum(magnitudes * coords[:, axis]) / magnitude_total
+                        for axis in range(3)
+                    ]
+                )
+                centroids = cp.column_stack(
+                    [component_sum(coords[:, axis]) / area for axis in range(3)]
+                )
+                centered = coords - centroids[component_ids]
+                covariance = cp.empty((n_components, 3, 3), dtype=cp.float64)
+                for axis in range(3):
+                    for other in range(axis, 3):
+                        covariance[:, axis, other] = (
+                            component_sum(centered[:, axis] * centered[:, other]) / area
+                        )
+                        covariance[:, other, axis] = covariance[:, axis, other]
+                # The inertia tensor is tr(C)I - C for the spatial covariance C.
+                inertia = (
+                    cp.trace(covariance, axis1=1, axis2=2)[:, None, None] * cp.eye(3)
+                    - covariance
+                )
+                eigenvalues = cp.maximum(cp.linalg.eigvalsh(inertia)[:, ::-1], 0)
+                for bit in range(self._n_merfish_bits):
+                    values = cp.asarray(self._scaled_pixel_images[bit]).ravel()[
+                        foreground
+                    ]
+                    bit_means[:, bit] = component_sum(values) / area
+            else:
+                distance_mean = cp.empty(0, dtype=cp.float32)
+                magnitude_mean = cp.empty(0, dtype=cp.float32)
+                points = cp.empty((0, 3), dtype=cp.float64)
+                eigenvalues = cp.empty((0, 3), dtype=cp.float64)
+
+            on_bits = cp.nonzero(cp.asarray(self._codebook_matrix)[codes])[1].reshape(
+                -1, 4
             )
-        df_magnitude = df_magnitude.rename(
-            columns={
-                "centroid_weighted-0": "z",
-                "centroid_weighted-1": "y",
-                "centroid_weighted-2": "x",
-                "intensity_mean": "magnitude_mean",
-                "intensity_max": "magnitude_max",
-            }
-        )
-        df_barcode = df_barcode.merge(df_distance, on="label").merge(
-            df_magnitude, on="label"
-        )
-
-        label_to_id = np.full(labels.max() + 1, -1, dtype=np.int32)
-        np.maximum.at(label_to_id, labels.ravel(), self._decoded_image.ravel())
-        codes = label_to_id[df_barcode["label"].to_numpy(dtype=np.int64)]
-        df_barcode["barcode_id"] = codes + 1
-        df_barcode["gene_id"] = [self._gene_ids[code] for code in codes]
-        df_barcode["tile_idx"] = self._tile_idx
-        on_bits = np.nonzero(self._codebook_matrix[codes])[1].reshape(-1, 4)
-        for index in range(4):
-            df_barcode[f"on_bit_{index + 1}"] = on_bits[:, index] + 1
-
-        if self._z_crop:
-            df_barcode["z"] = self._decoded_z_to_source_z(df_barcode["z"])
-        for axis in "zyx":
-            df_barcode[f"tile_{axis}"] = np.rint(df_barcode[axis]).astype(int)
-        points = df_barcode[["z", "y", "x"]].to_numpy(copy=True)
-        for index, point in enumerate(points):
-            points[index] = self._warp_pixel(
-                point,
-                self._spacing,
-                self._origin,
-                self._affine,
-                self._camera_to_stage_affine,
+            if self._z_crop:
+                points[:, 0] += self._z_range[0]
+            global_points = cp.round(
+                self._warp_pixel(
+                    points,
+                    self._spacing,
+                    self._origin,
+                    self._affine,
+                    self._camera_to_stage_affine,
+                ),
+                2,
             )
-        df_barcode[["global_z", "global_y", "global_x"]] = np.round(points, 2)
-
-        bit_columns = [
-            f"bit{bit + 1:02d}_mean_intensity" for bit in range(self._n_merfish_bits)
-        ]
-        df_barcode = df_barcode.rename(
-            columns={
-                f"intensity_mean-{bit}": name for bit, name in enumerate(bit_columns)
+            means = bit_means.astype(cp.float64)
+            signal_sum = cp.take_along_axis(means, on_bits, axis=1).sum(axis=1)
+            n_off = self._n_merfish_bits - 4
+            background = (
+                (means.sum(axis=1) - signal_sum) / n_off
+                if n_off
+                else cp.zeros(n_components)
+            )
+            columns = {
+                "area": area,
+                **{
+                    f"bit{bit + 1:02d}_mean_intensity": bit_means[:, bit]
+                    for bit in range(self._n_merfish_bits)
+                },
+                **{
+                    f"inertia_tensor_eigvals-{axis}": eigenvalues[:, axis]
+                    for axis in range(3)
+                },
+                "distance_min": distance_min,
+                "distance_mean": distance_mean,
+                **{axis: points[:, index] for index, axis in enumerate("zyx")},
+                "magnitude_mean": magnitude_mean,
+                "magnitude_max": magnitude_max,
+                "barcode_id": codes + 1,
+                **{f"on_bit_{index + 1}": on_bits[:, index] + 1 for index in range(4)},
+                **{
+                    f"tile_{axis}": cp.rint(points[:, index]).astype(cp.int64)
+                    for index, axis in enumerate("zyx")
+                },
+                **{
+                    f"global_{axis}": global_points[:, index]
+                    for index, axis in enumerate("zyx")
+                },
+                "signal_mean": signal_sum / 4,
+                "bkd_mean": background,
+                "s-b_mean": signal_sum / 4 - background,
             }
-        )
-        bit_means = df_barcode[bit_columns].to_numpy(dtype=np.float64)
-        signal_sum = np.take_along_axis(bit_means, on_bits, axis=1).sum(axis=1)
-        df_barcode["signal_mean"] = signal_sum / 4
-        n_off = self._n_merfish_bits - 4
-        df_barcode["bkd_mean"] = (
-            (bit_means.sum(axis=1) - signal_sum) / n_off if n_off else 0.0
-        )
-        df_barcode["s-b_mean"] = df_barcode["signal_mean"] - df_barcode["bkd_mean"]
-        self._df_barcodes = df_barcode.drop(columns="label").reset_index(drop=True)
-        self._decoded_image[labels == 0] = -1
+            df_barcode = pd.DataFrame(
+                {key: cp.asnumpy(value) for key, value in columns.items()}
+            )
+            df_barcode["gene_id"] = [self._gene_ids[code] for code in cp.asnumpy(codes)]
+            df_barcode["tile_idx"] = self._tile_idx
+            self._df_barcodes = df_barcode
+            decoded[regions == 0] = -1
+            self._decoded_image = cp.asnumpy(decoded)
         gc.collect()
         cp.get_default_memory_pool().free_all_blocks()
 

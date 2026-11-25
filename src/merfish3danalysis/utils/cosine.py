@@ -4,11 +4,12 @@ The cosine objective and training-region selection follow CoSiD
 (Tsui et al., doi:10.1093/bioinformatics/btag707).
 """
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from math import isfinite
 
+import cupy as cp
 import numpy as np
-from scipy.optimize import minimize
 
 DEFAULT_DECODE_DISTANCE_THRESHOLD = 0.5176
 DEFAULT_DECODE_MAGNITUDE_THRESHOLD = 0.75
@@ -60,8 +61,9 @@ class CosineOptimizationConfig:
             raise ValueError("Training areas must satisfy 1 <= min_area <= max_area.")
         if self.max_pixels_per_plane is not None and self.max_pixels_per_plane < 1:
             raise ValueError("max_pixels_per_plane must be positive or None.")
-        penalties = np.asarray([self.penalty_entropy, self.penalty_l2])
-        if not np.all(np.isfinite(penalties)) or np.any(penalties < 0):
+        if any(
+            not isfinite(p) or p < 0 for p in (self.penalty_entropy, self.penalty_l2)
+        ):
             raise ValueError("Cosine penalties must be finite and nonnegative.")
         if self.random_seed < 0:
             raise ValueError("random_seed must be nonnegative.")
@@ -79,84 +81,90 @@ def validate_decode_thresholds(
     distance_threshold : float
         Maximum Euclidean distance between unit vectors.
     """
-    if not np.isfinite(magnitude_threshold) or magnitude_threshold < 0:
+    if not isfinite(magnitude_threshold) or magnitude_threshold < 0:
         raise ValueError("magnitude_threshold must be finite and nonnegative.")
     if not 0 <= distance_threshold <= 2:
         raise ValueError("distance_threshold must be between zero and two.")
 
 
-def readout_histograms(images: np.ndarray) -> list[np.ndarray]:
+def readout_histograms(images: np.ndarray | cp.ndarray) -> list[cp.ndarray]:
     """Calculate unit-width histograms of readout intensities.
 
     Parameters
     ----------
-    images : numpy.ndarray
+    images : numpy.ndarray or cupy.ndarray
         Nonnegative readout images in BZYX order.
 
     Returns
     -------
-    list of numpy.ndarray
+    list of cupy.ndarray
         Integer intensity histogram for each readout, including the zero bin.
     """
     histograms = []
     for image in images:
-        if not np.all(np.isfinite(image)) or np.any(image < 0):
+        image = cp.asarray(image)
+        if not cp.all(cp.isfinite(image)) or cp.any(image < 0):
             raise ValueError(
                 "Cosine decoding requires finite, nonnegative intensities."
             )
-        histograms.append(np.bincount(image.ravel().astype(np.int64)))
+        values = image.ravel().astype(cp.int64)
+        positive = values[values > 0]
+        counts = cp.bincount(positive, minlength=1)
+        # Accumulate masked background separately to avoid contention at bin 0.
+        counts[0] = values.size - positive.size
+        histograms.append(counts)
     return histograms
 
 
 def histogram_divisors(
-    histograms: Sequence[np.ndarray], quantile: float = 0.9
-) -> np.ndarray:
+    histograms: Sequence[np.ndarray | cp.ndarray], quantile: float = 0.9
+) -> cp.ndarray:
     """Calculate readout prescaling divisors from positive intensity bins.
 
     Parameters
     ----------
-    histograms : Sequence[numpy.ndarray]
+    histograms : Sequence[numpy.ndarray or cupy.ndarray]
         Histogram counts at integer intensity bins, starting at zero.
     quantile : float, default 0.9
         Target cumulative fraction after excluding the zero bin.
 
     Returns
     -------
-    numpy.ndarray
+    cupy.ndarray
         Prescaling divisors in readout order.
     """
-    divisors = np.empty(len(histograms), dtype=np.float64)
+    divisors = cp.empty(len(histograms), dtype=cp.float64)
     for bit, counts in enumerate(histograms):
-        cumulative = np.cumsum(counts, dtype=np.float64)
+        cumulative = cp.cumsum(cp.asarray(counts), dtype=cp.float64)
         cumulative -= cumulative[0]
         if cumulative[-1] <= 0:
             raise ValueError(f"Readout {bit + 1} has no positive histogram bins.")
         cumulative /= cumulative[-1]
         # CoSiD uses the MERlin intensity-bin offset.
-        divisors[bit] = np.argmin(np.abs(cumulative - quantile)) + 2
+        divisors[bit] = cp.argmin(cp.abs(cumulative - quantile)) + 2
     return divisors
 
 
 def cosine_loss(
-    divisors: np.ndarray,
-    traces: Sequence[np.ndarray],
-    assignments: Sequence[np.ndarray],
-    codebook: np.ndarray,
+    divisors: np.ndarray | cp.ndarray,
+    traces: Sequence[np.ndarray | cp.ndarray],
+    assignments: Sequence[np.ndarray | cp.ndarray],
+    codebook: np.ndarray | cp.ndarray,
     penalty_entropy: float,
     penalty_l2: float,
     n_targets: int,
-) -> tuple[float, np.ndarray]:
+) -> tuple[cp.ndarray, cp.ndarray]:
     """Calculate the CoSiD objective and its derivative.
 
     Parameters
     ----------
-    divisors : numpy.ndarray
+    divisors : numpy.ndarray or cupy.ndarray
         Current positive per-readout divisors.
-    traces : Sequence[numpy.ndarray]
+    traces : Sequence[numpy.ndarray or cupy.ndarray]
         Batches of histogram-prescaled pixel traces, pixels by readouts.
-    assignments : Sequence[numpy.ndarray]
+    assignments : Sequence[numpy.ndarray or cupy.ndarray]
         Zero-based codeword indices for the corresponding traces.
-    codebook : numpy.ndarray
+    codebook : numpy.ndarray or cupy.ndarray
         Unit-normalized codebook, codewords by readouts.
     penalty_entropy : float
         Negative-entropy regularization coefficient.
@@ -167,37 +175,39 @@ def cosine_loss(
 
     Returns
     -------
-    float
+    cupy.ndarray
         Negative cosine similarity with regularization.
-    numpy.ndarray
+    cupy.ndarray
         Derivative with respect to the readout divisors.
     """
+    divisors = cp.asarray(divisors, dtype=cp.float64)
+    codebook = cp.asarray(codebook)
     n_bits = divisors.size
-    similarity_sum = 0.0
-    gradient = np.zeros(n_bits, dtype=np.float64)
+    similarity_sum = cp.zeros((), dtype=cp.float64)
+    gradient = cp.zeros(n_bits, dtype=cp.float64)
     for pixels, indices in zip(traces, assignments, strict=True):
         if pixels.size == 0:
             continue
-        unit = pixels / divisors
-        unit /= np.linalg.norm(unit, axis=1, keepdims=True)
-        targets = codebook[indices]
-        similarity = np.einsum("ij,ij->i", unit, targets)
-        similarity_sum += similarity.sum(dtype=np.float64)
-        gradient += np.sum(
-            unit * (unit * similarity[:, None] - targets), axis=0, dtype=np.float64
+        unit = cp.asarray(pixels) / divisors
+        unit /= cp.linalg.norm(unit, axis=1, keepdims=True)
+        targets = codebook[cp.asarray(indices)]
+        similarity = cp.einsum("ij,ij->i", unit, targets)
+        similarity_sum += similarity.sum(dtype=cp.float64)
+        gradient += cp.sum(
+            unit * (unit * similarity[:, None] - targets), axis=0, dtype=cp.float64
         )
 
     # Match the CoSiD objective's readout-axis weighting. Its regularization
     # is scaled by the number of bits times the number of represented targets.
     n = n_bits * n_targets
     relative = divisors / divisors.sum()
-    log_relative = np.log(relative)
-    entropy = np.dot(relative, log_relative)
+    log_relative = cp.log(relative)
+    entropy = cp.dot(relative, log_relative)
     delta = divisors - 1
     loss = (
         -similarity_sum / n_bits
         + n * penalty_entropy * entropy
-        + n * penalty_l2 * np.dot(delta, delta)
+        + n * penalty_l2 * cp.dot(delta, delta)
     )
     # Differentiate sum(c/sum(c) * log(c/sum(c))), including its denominator.
     gradient = (
@@ -205,57 +215,190 @@ def cosine_loss(
         + n * penalty_entropy * (log_relative - entropy) / divisors.sum()
         + 2 * n * penalty_l2 * delta
     )
-    return float(loss), gradient
+    return loss, gradient
+
+
+def _bounded_bfgs(
+    objective: Callable[[cp.ndarray], tuple[cp.ndarray, cp.ndarray]],
+    initial: cp.ndarray,
+    lower_bound: float = 1e-6,
+    gradient_tolerance: float = 1e-5,
+    loss_tolerance: float = 1e7 * cp.finfo(cp.float64).eps,
+    max_iterations: int = 15000,
+    max_line_search: int = 20,
+) -> cp.ndarray:
+    """Minimize a lower-bounded objective by projected BFGS.
+
+    Parameters
+    ----------
+    objective : Callable
+        GPU objective returning a scalar loss and its gradient.
+    initial : cupy.ndarray
+        Initial parameter vector.
+    lower_bound : float, default 1e-6
+        Inclusive lower bound on every parameter.
+    gradient_tolerance : float, default 1e-5
+        Infinity-norm tolerance for the projected gradient.
+    loss_tolerance : float
+        Relative loss-decrease tolerance, matching the previous L-BFGS-B fit.
+    max_iterations : int, default 15000
+        Maximum number of quasi-Newton steps.
+    max_line_search : int, default 20
+        Maximum backtracking trials per search direction.
+
+    Returns
+    -------
+    cupy.ndarray
+        Optimized parameters on the current device.
+
+    Notes
+    -----
+    The readout vector is small, so a full inverse-Hessian approximation
+    is inexpensive. Project each trial onto the feasible set and use the
+    Armijo sufficient-decrease condition on the actual displacement.
+    """
+    values = cp.maximum(cp.asarray(initial, dtype=cp.float64), lower_bound)
+    loss, gradient = objective(values)
+    identity = cp.eye(values.size, dtype=cp.float64)
+    inverse_hessian = identity.copy()
+    for _ in range(max_iterations):
+        projected = values - cp.maximum(lower_bound, values - gradient)
+        if cp.max(cp.abs(projected)) <= gradient_tolerance:
+            return values
+
+        active = (values <= lower_bound) & (gradient > 0)
+        direction = -(inverse_hessian @ cp.where(active, 0, gradient))
+        direction = cp.where(
+            active | ((values <= lower_bound) & (direction < 0)), 0, direction
+        )
+        accepted = False
+        # A projected gradient step is a descent fallback when the approximate
+        # Hessian or an active bound gives an unsuitable quasi-Newton step.
+        for fallback in (False, True):
+            if fallback:
+                inverse_hessian = identity.copy()
+                direction = -cp.where(active, 0, gradient)
+            if cp.dot(gradient, direction) >= 0:
+                continue
+            step = 1.0
+            for _ in range(max_line_search):
+                trial = cp.maximum(lower_bound, values + step * direction)
+                displacement = trial - values
+                slope = cp.dot(gradient, displacement)
+                if slope < 0:
+                    trial_loss, trial_gradient = objective(trial)
+                    if cp.isfinite(trial_loss) and trial_loss <= loss + 1e-4 * slope:
+                        accepted = True
+                        break
+                step *= 0.5
+            if accepted:
+                break
+        if not accepted:
+            raise RuntimeError("Cosine normalization line search failed.")
+
+        change = trial_gradient - gradient
+        curvature = cp.dot(change, displacement)
+        if curvature > 0:
+            update = identity - cp.outer(displacement, change) / curvature
+            inverse_hessian = (
+                update @ inverse_hessian @ update.T
+                + cp.outer(displacement, displacement) / curvature
+            )
+        else:
+            inverse_hessian = identity.copy()
+        decrease = loss - trial_loss
+        converged = decrease <= loss_tolerance * cp.maximum(
+            1.0, cp.maximum(cp.abs(loss), cp.abs(trial_loss))
+        )
+        values, loss, gradient = trial, trial_loss, trial_gradient
+        if converged:
+            return values
+    raise RuntimeError("Cosine normalization exceeded the iteration limit.")
 
 
 def fit_cosine_divisors(
-    divisors: np.ndarray,
-    traces: Sequence[np.ndarray],
-    assignments: Sequence[np.ndarray],
-    codebook: np.ndarray,
+    divisors: np.ndarray | cp.ndarray,
+    traces: Sequence[np.ndarray | cp.ndarray],
+    assignments: Sequence[np.ndarray | cp.ndarray],
+    codebook: np.ndarray | cp.ndarray,
     config: CosineOptimizationConfig,
-) -> np.ndarray:
+) -> cp.ndarray:
     """Optimize readout divisors for the selected training pixels.
 
     Parameters
     ----------
-    divisors : numpy.ndarray
+    divisors : numpy.ndarray or cupy.ndarray
         Initial positive readout divisors.
-    traces : Sequence[numpy.ndarray]
+    traces : Sequence[numpy.ndarray or cupy.ndarray]
         Batches of histogram-prescaled pixel traces, pixels by readouts.
-    assignments : Sequence[numpy.ndarray]
+    assignments : Sequence[numpy.ndarray or cupy.ndarray]
         Zero-based codeword assignments for the corresponding traces.
-    codebook : numpy.ndarray
+    codebook : numpy.ndarray or cupy.ndarray
         Unit-normalized codebook, codewords by readouts.
     config : CosineOptimizationConfig
         Cosine regularization parameters.
 
     Returns
     -------
-    numpy.ndarray
+    cupy.ndarray
         Optimized per-readout divisors.
     """
-    represented = np.zeros(codebook.shape[0], dtype=bool)
+    codebook = cp.asarray(codebook)
+    represented = cp.zeros(codebook.shape[0], dtype=bool)
     for ids in assignments:
-        represented[ids] = True
+        represented[cp.asarray(ids)] = True
     if not represented.any():
         raise ValueError("No pixels met the cosine normalization training criteria.")
 
-    result = minimize(
-        cosine_loss,
-        np.asarray(divisors, dtype=np.float64),
-        args=(
-            traces,
-            assignments,
-            codebook,
-            config.penalty_entropy,
-            config.penalty_l2,
-            int(represented.sum()),
-        ),
-        jac=True,
-        bounds=[(1e-6, None)] * divisors.size,
-        method="L-BFGS-B",
-    )
-    if not result.success or not np.all(np.isfinite(result.x)):
-        raise RuntimeError(f"Cosine normalization failed: {result.message}")
-    return result.x
+    n_targets = int(represented.sum())
+
+    def solve(
+        batches: Sequence[np.ndarray | cp.ndarray],
+        indices: Sequence[np.ndarray | cp.ndarray],
+    ) -> cp.ndarray:
+        """Fit with resident or streamed training batches.
+
+        Parameters
+        ----------
+        batches : Sequence[numpy.ndarray or cupy.ndarray]
+            Histogram-prescaled training traces.
+        indices : Sequence[numpy.ndarray or cupy.ndarray]
+            Codeword assignments for the training traces.
+        """
+
+        def objective(values: cp.ndarray) -> tuple[cp.ndarray, cp.ndarray]:
+            """Evaluate the regularized cosine objective on the current device.
+
+            Parameters
+            ----------
+            values : cupy.ndarray
+                Current per-readout divisors.
+            """
+            return cosine_loss(
+                values,
+                batches,
+                indices,
+                codebook,
+                config.penalty_entropy,
+                config.penalty_l2,
+                n_targets,
+            )
+
+        return _bounded_bfgs(objective, cp.asarray(divisors, dtype=cp.float64))
+
+    try:
+        # Keep training batches resident for repeated objective evaluations.
+        result = solve(
+            [cp.asarray(batch) for batch in traces],
+            [cp.asarray(ids) for ids in assignments],
+        )
+    except cp.cuda.memory.OutOfMemoryError:
+        result = None
+    if result is None:
+        # The objective also accepts host batches and transfers one at a time.
+        # Retry the same fit without retaining the full training population.
+        cp.get_default_memory_pool().free_all_blocks()
+        result = solve(traces, assignments)
+    if not cp.all(cp.isfinite(result)):
+        raise RuntimeError("Cosine normalization produced nonfinite divisors.")
+    return result

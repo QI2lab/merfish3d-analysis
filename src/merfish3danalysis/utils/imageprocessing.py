@@ -87,8 +87,8 @@ def image_has_signal(
 
     Parameters
     ----------
-    image : ArrayLike
-        Image in YX or ZYX order.
+    image : ArrayLike or cupy.ndarray
+        Image in YX or ZYX order. CuPy inputs are screened on the GPU.
     mask : ArrayLike or None, optional
         YX mask limiting the background and signal regions.
     background_sigma : float, optional
@@ -106,27 +106,33 @@ def image_has_signal(
     ValueError
         The image is not YX or ZYX, or its projection has nonfinite values.
     """
-    from scipy.ndimage import label, median_filter
+    import cupy as cp
 
-    image = np.asarray(image)
+    xp = cp.get_array_module(image, mask)
+    if xp is cp:
+        from cupyx.scipy.ndimage import label, median_filter
+    else:
+        from scipy.ndimage import label, median_filter
+
+    image = xp.asarray(image)
     if image.ndim not in (2, 3):
         raise ValueError("Signal screening requires a YX or ZYX image.")
     if image.size == 0:
         return False
     projection = image.max(axis=0) if image.ndim == 3 else image
-    if not np.all(np.isfinite(projection)):
+    if not xp.all(xp.isfinite(projection)):
         raise ValueError("Signal screening requires finite image values.")
-    projection = median_filter(projection.astype(np.float32), size=3)
-    pixels = projection if mask is None else projection[np.asarray(mask, dtype=bool)]
+    projection = median_filter(projection.astype(xp.float32), size=3)
+    pixels = projection if mask is None else projection[xp.asarray(mask, dtype=bool)]
     if pixels.size == 0:
         return False
-    background = np.median(pixels)
-    noise = 1.4826 * np.median(np.abs(pixels - background))
+    background = xp.median(pixels)
+    noise = 1.4826 * xp.median(xp.abs(pixels - background))
     foreground = projection > background + background_sigma * noise
     if mask is not None:
-        foreground &= np.asarray(mask, dtype=bool)
+        foreground &= xp.asarray(mask, dtype=bool)
     labels, _ = label(foreground)
-    return bool(np.any(np.bincount(labels.ravel())[1:] >= minimum_pixels))
+    return bool(xp.any(xp.bincount(labels.ravel())[1:] >= minimum_pixels))
 
 
 def estimate_shading(images: "Iterable[Future]") -> ArrayLike:

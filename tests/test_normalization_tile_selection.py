@@ -6,6 +6,7 @@ import pytest
 from merfish3danalysis.PixelDecoder import PixelDecoder
 
 pytestmark = [
+    pytest.mark.gpu,
     pytest.mark.parametrize("image_datastore", ["six_tiles"], indirect=True),
 ]
 
@@ -24,7 +25,7 @@ def decoder(image_datastore):
         if tile in (2, 4, 5):
             image[1, 12:20, 18:26] = 1000
         image_datastore.save_local_corrected_image(image, tile=tile, round=0)
-    return PixelDecoder(image_datastore, merfish_bits=4, num_gpus=0, verbose=0)
+    return PixelDecoder(image_datastore, merfish_bits=4, num_gpus=1, verbose=0)
 
 
 @pytest.mark.unit
