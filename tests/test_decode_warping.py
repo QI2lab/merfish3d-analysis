@@ -109,3 +109,31 @@ def test_decode_samples_persisted_round_chromatic_and_deformable_transforms(
     # corrections belong to decoding and are excluded from this local preview.
     assert preview.warnings == []
     np.testing.assert_allclose(preview.stack.data[:, 1, 2, 4], [274, 274], atol=1e-4)
+
+
+@pytest.mark.unit
+def test_reference_point_mapping_uses_physical_round_and_flow_lattice():
+    from merfish3danalysis.utils.decode_warping import map_reference_points_to_round
+
+    spacing = np.array([0.4, 0.2, 0.4])
+    point = np.array([[1, 2, 4]]) * spacing
+    flow = np.empty((3, 2, 3, 3), dtype=np.float32)
+    flow[0] = [1, 3, 5]
+    flow[1] = -1
+    flow[2] = 0.5
+    attrs = {
+        "map_stride_zyx_px": (2, 2, 4),
+        "map_box_start_xyz_px": (2, 1, 1),
+        "sofima_status": "ok",
+    }
+    transform = np.eye(4)
+    transform[:3, 3] = [0.4, 0.2, -0.4]
+    transform[2, 1] = 0.5
+    expected = np.array([[0.6 + 0.4, 0.2 + 0.2, 2.4 + 0.1 - 0.4]])
+    mapped = map_reference_points_to_round(
+        point,
+        round_transform_zyx_um=transform,
+        spacing_zyx_um=spacing,
+        loaded_flow_field=(flow, attrs),
+    )
+    np.testing.assert_allclose(mapped, expected)

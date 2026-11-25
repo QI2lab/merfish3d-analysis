@@ -20,7 +20,9 @@ MAX_DECONVOLUTION_Z_STEP_UM = 1.0
 
 
 @app.command()
-def manage_data_registration_states(root_path: Path) -> None:
+def manage_data_registration_states(
+    root_path: Path, ufish_model: str | None = None
+) -> None:
     """
     Manage data registration states.
 
@@ -28,18 +30,22 @@ def manage_data_registration_states(root_path: Path) -> None:
     ----------
     root_path : Path
         Existing datastore or experiment directory containing qi2labdatastore.
+    ufish_model : str or None, default None
+        U-FISH model alias or weights path. None uses the generic model.
     """
-    local_register_data(root_path)
+    local_register_data(root_path, ufish_model=ufish_model)
     global_register_data(root_path, create_max_proj_tiff=False)
 
 
-def local_register_data(root_path: Path) -> None:
+def local_register_data(root_path: Path, ufish_model: str | None = None) -> None:
     """Register each tile across rounds, deconvolving at Z steps up to 1 µm.
 
     Parameters
     ----------
     root_path : Path
         Existing datastore or experiment directory containing qi2labdatastore.
+    ufish_model : str or None, default None
+        U-FISH model alias or weights path. None uses the generic model.
     """
     # initialize datastore
     datastore_path = resolve_datastore_path(root_path)
@@ -53,6 +59,7 @@ def local_register_data(root_path: Path) -> None:
         overwrite_outputs=True,
         decon_fiducial=deconvolve,
         decon_readout=deconvolve,
+        ufish_model=ufish_model,
     )
 
     # run local registration across rounds

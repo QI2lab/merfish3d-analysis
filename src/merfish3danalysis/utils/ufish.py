@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import Any
 
 UFISH_MODEL_ALIASES = {
+    "generic": "v1.0-alldata-ufish_c32.onnx",
     "merfish": "finetune_models/v1.0.1-MERFISH_model.onnx",
     "seqfish": "finetune_models/v1.0.1-seqFISH_model.onnx",
     "simfish": "finetune_models/v1.0.1-simfish_model.onnx",
@@ -11,7 +12,7 @@ UFISH_MODEL_ALIASES = {
     "exseq": "finetune_models/v1.0.1-ExSeq_model.onnx",
 }
 
-DEFAULT_UFISH_MODEL = "simfish"
+DEFAULT_UFISH_MODEL = "generic"
 
 
 def resolve_ufish_weights_path(model: str | Path | None) -> Path | str:

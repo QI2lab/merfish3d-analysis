@@ -1,435 +1,161 @@
+"""Radial-symmetry localization and physical chromatic corrections."""
+
 import numpy as np
-import pandas as pd
 import pytest
 
-from merfish3danalysis.PixelDecoder import ChromaticAffineEstimationConfig, PixelDecoder
+from merfish3danalysis.utils.radial_symmetry import (
+    ChromaticAffineEstimationConfig,
+    fit_chromatic_residual,
+    localize_readout_centers,
+    radial_centers,
+)
 
 
-@pytest.fixture
-def chromatic_datastore(image_datastore):
-    """Use two wavelengths across four bits in the shared acquisition."""
-    for tile in image_datastore.tile_ids:
-        for index, bit in enumerate(image_datastore.bit_ids):
-            wavelengths = (0.49, 0.58) if index < 2 else (0.63, 0.67)
-            image_datastore.save_local_wavelengths_um(wavelengths, tile=tile, bit=bit)
-    return image_datastore
-
-
-def _chromatic_affine_zyx_um() -> np.ndarray:
-    affine = np.eye(4, dtype=np.float64)
-    affine[0, 3] = 0.18
-    affine[1, 1] = 0.9982
-    affine[1, 3] = 0.42
-    affine[2, 2] = 0.9982
-    affine[2, 3] = -0.31
-    return affine
-
-
-def _transform_points(affine: np.ndarray, points: np.ndarray) -> np.ndarray:
-    homogeneous = np.concatenate(
-        [points, np.ones((points.shape[0], 1), dtype=np.float64)],
-        axis=1,
+@pytest.mark.unit
+@pytest.mark.parametrize("spacing", [(0.315, 0.108, 0.108), (1.0, 0.174, 0.174)])
+def test_radial_center_localizes_anisotropic_spot(spacing):
+    center = np.array([3.2, 2.8, 3.4])
+    sigma = np.array([0.45, 0.17, 0.17]) / spacing
+    grid = np.indices((7, 7, 7))
+    image = np.exp(
+        -0.5
+        * np.sum(
+            ((grid - center[:, None, None, None]) / sigma[:, None, None, None]) ** 2,
+            axis=0,
+        )
     )
-    return (homogeneous @ affine.T)[:, :3]
+    fitted = radial_centers(image[None], spacing)[0]
+    np.testing.assert_allclose(fitted, center, atol=0.1)
+    assert np.isnan(radial_centers(np.zeros((1, 7, 7, 7)), spacing)).all()
 
 
-def _empty_barcode_row() -> dict[str, float | int | str]:
-    row: dict[str, float | int | str] = {
-        "on_bit_1": 1,
-        "on_bit_2": 2,
-        "on_bit_3": 3,
-        "on_bit_4": 4,
-        "gene_id": "GeneA",
-    }
-    for bit_index in range(1, 5):
-        for suffix in ("center_z", "center_y", "center_x", "intensity_sum"):
-            row[f"bit{bit_index:02d}_{suffix}"] = np.nan
-    return row
+@pytest.mark.unit
+def test_lateral_radial_centers_do_not_invent_axial_positions():
+    grid = np.indices((21, 21))
+    center = np.array([9.7, 10.4])
+    image = np.exp(-0.5 * np.sum(((grid - center[:, None, None]) / 1.2) ** 2, axis=0))[
+        None
+    ]
+    config = ChromaticAffineEstimationConfig(border_pixels=3)
+    position = localize_readout_centers(
+        image, np.array([center]), 0, (1.0, 0.2, 0.2), config
+    )[0]
+    assert np.isnan(position[0])
+    np.testing.assert_allclose(position[1:], center * 0.2, atol=0.02)
 
 
-def _add_bit_center(
-    row: dict[str, float | int | str],
-    bit_index: int,
-    center_px: np.ndarray,
-    weight: float,
-) -> None:
-    row[f"bit{bit_index:02d}_center_z"] = float(center_px[0])
-    row[f"bit{bit_index:02d}_center_y"] = float(center_px[1])
-    row[f"bit{bit_index:02d}_center_x"] = float(center_px[2])
-    row[f"bit{bit_index:02d}_intensity_sum"] = float(weight)
-
-
-def _make_chromatic_barcode_table(
-    *,
-    spacing_zyx_um: np.ndarray,
-    true_affine_zyx_um: np.ndarray,
-    n_good: int = 500,
-    n_outliers: int = 300,
-    n_same_wavelength_distractors: int = 500,
-    n_blank_distractors: int = 900,
-) -> pd.DataFrame:
-    rng = np.random.default_rng(12345)
-    inverse_affine = np.linalg.inv(true_affine_zyx_um)
-    blank_affine = np.eye(4, dtype=np.float64)
-    blank_affine[0, 3] = -0.8
-    blank_affine[1, 3] = -5.0
-    blank_affine[2, 3] = 4.0
-    inverse_blank_affine = np.linalg.inv(blank_affine)
-    rows = []
-
-    reference_points_um = np.column_stack(
+@pytest.mark.unit
+def test_chromatic_similarity_and_axial_translation_in_physical_coordinates():
+    positions = np.column_stack(
         [
-            rng.uniform(2, 18, n_good),
-            rng.uniform(0, 200, n_good),
-            rng.uniform(0, 200, n_good),
+            np.linspace(1, 5, 40),
+            np.tile(np.linspace(4, 20, 8), 5),
+            np.repeat(np.linspace(2, 30, 5), 8),
         ]
     )
-    red_points_um = _transform_points(inverse_affine, reference_points_um)
-    for reference_point_um, red_point_um in zip(
-        reference_points_um,
-        red_points_um,
-        strict=True,
-    ):
-        row = _empty_barcode_row()
-        for bit_index in (1, 2):
-            center_um = reference_point_um + rng.normal(0, 0.035, 3)
-            _add_bit_center(
-                row,
-                bit_index,
-                center_um / spacing_zyx_um,
-                rng.uniform(80, 140),
-            )
-        for bit_index in (3, 4):
-            center_um = red_point_um + rng.normal(0, 0.035, 3)
-            _add_bit_center(
-                row,
-                bit_index,
-                center_um / spacing_zyx_um,
-                rng.uniform(80, 140),
-            )
-        rows.append(row)
-
-    for _ in range(n_outliers):
-        row = _empty_barcode_row()
-        reference_point_um = np.array(
-            [rng.uniform(2, 18), rng.uniform(0, 200), rng.uniform(0, 200)]
-        )
-        red_point_um = np.array(
-            [rng.uniform(2, 18), rng.uniform(0, 200), rng.uniform(0, 200)]
-        )
-        for bit_index in (1, 2):
-            _add_bit_center(
-                row,
-                bit_index,
-                (reference_point_um + rng.normal(0, 0.035, 3)) / spacing_zyx_um,
-                rng.uniform(80, 140),
-            )
-        for bit_index in (3, 4):
-            _add_bit_center(
-                row,
-                bit_index,
-                (red_point_um + rng.normal(0, 0.035, 3)) / spacing_zyx_um,
-                rng.uniform(80, 140),
-            )
-        rows.append(row)
-
-    for _ in range(n_same_wavelength_distractors):
-        row = _empty_barcode_row()
-        point_um = np.array(
-            [rng.uniform(2, 18), rng.uniform(0, 200), rng.uniform(0, 200)]
-        )
-        if rng.random() < 0.5:
-            row.update({"on_bit_1": 1, "on_bit_2": 2, "on_bit_3": 1, "on_bit_4": 2})
-            bit_indices = (1, 2)
-        else:
-            row.update({"on_bit_1": 3, "on_bit_2": 4, "on_bit_3": 3, "on_bit_4": 4})
-            bit_indices = (3, 4)
-        for bit_index in bit_indices:
-            _add_bit_center(
-                row,
-                bit_index,
-                (point_um + rng.normal(0, 0.035, 3)) / spacing_zyx_um,
-                rng.uniform(80, 140),
-            )
-        rows.append(row)
-
-    blank_reference_points_um = np.column_stack(
+    angle = 0.02
+    scale = 1.015
+    forward = np.eye(4)
+    forward[1:3, 1:3] = scale * np.array(
         [
-            rng.uniform(2, 18, n_blank_distractors),
-            rng.uniform(0, 200, n_blank_distractors),
-            rng.uniform(0, 200, n_blank_distractors),
+            [np.cos(angle), -np.sin(angle)],
+            [np.sin(angle), np.cos(angle)],
         ]
     )
-    blank_red_points_um = _transform_points(
-        inverse_blank_affine, blank_reference_points_um
+    forward[:3, 3] = [-0.4, 0.21, -0.15]
+    observed = (
+        np.column_stack([positions, np.ones(len(positions))]) @ np.linalg.inv(forward).T
     )
-    for reference_point_um, red_point_um in zip(
-        blank_reference_points_um,
-        blank_red_points_um,
-        strict=True,
-    ):
-        row = _empty_barcode_row()
-        row["gene_id"] = "Blank-1"
-        for bit_index in (1, 2):
-            _add_bit_center(
-                row,
-                bit_index,
-                (reference_point_um + rng.normal(0, 0.015, 3)) / spacing_zyx_um,
-                rng.uniform(200, 260),
-            )
-        for bit_index in (3, 4):
-            _add_bit_center(
-                row,
-                bit_index,
-                (red_point_um + rng.normal(0, 0.015, 3)) / spacing_zyx_um,
-                rng.uniform(200, 260),
-            )
-        rows.append(row)
-
-    return pd.DataFrame(rows).sample(frac=1, random_state=42).reset_index(drop=True)
+    offsets = observed[:, :3] - positions
+    offsets[0, 1:] += 50
+    offsets[1, 0] = np.nan
+    correction, lateral_pairs, axial_pairs = fit_chromatic_residual(
+        positions, offsets, ChromaticAffineEstimationConfig()
+    )
+    assert lateral_pairs > 30
+    assert axial_pairs > 25
+    np.testing.assert_allclose(correction, forward, atol=1e-10)
 
 
 @pytest.mark.unit
-def test_chromatic_estimator_recovers_affine_with_distractors(
-    chromatic_datastore,
-) -> None:
-    spacing_zyx_um = np.array([0.32, 0.098, 0.098], dtype=np.float32)
-    true_affine = _chromatic_affine_zyx_um()
-    datastore = chromatic_datastore
-    datastore.voxel_size_zyx_um = spacing_zyx_um
-    decoder = PixelDecoder(
-        datastore,
-        merfish_bits=4,
-        verbose=0,
-        decode_mode="3d",
-        chromatic_affine_config=ChromaticAffineEstimationConfig(min_pairs=20),
+def test_missing_axial_support_preserves_identity_z():
+    positions = np.array([[0.0, 3.0, 4.0], [0.0, 8.0, 10.0], [0.0, 6.0, 25.0]])
+    offsets = np.tile([np.nan, 0.25, -0.5], (3, 1))
+    correction, lateral_pairs, axial_pairs = fit_chromatic_residual(
+        positions, offsets, ChromaticAffineEstimationConfig()
     )
-    decoder._df_barcodes_loaded = _make_chromatic_barcode_table(
-        spacing_zyx_um=spacing_zyx_um,
-        true_affine_zyx_um=true_affine,
-    )
-
-    decoder._estimate_chromatic_affines_from_barcodes()
-
-    calibration = datastore.load_chromatic_affine_transforms_zyx_um()
-    channel = calibration["channels"]["wavelength_0.670000"]
-    fit = channel["diagnostics"]["path_fits"][0]["fit"]
-    estimated_affine = np.asarray(channel["affine_zyx_um"], dtype=np.float64)
-
-    assert channel["status"] == "affine_estimated"
-    assert channel["diagnostics"]["paired_transcripts"] == 800
-    assert fit["candidate_pairs"] >= 500
-    assert fit["used_pairs"] >= 300
-    assert fit["median_residual_um"] < 0.12
-    np.testing.assert_allclose(estimated_affine, true_affine, atol=0.006)
+    assert lateral_pairs == 3
+    assert axial_pairs == 0
+    np.testing.assert_allclose(correction[:3, 3], [0, -0.25, 0.5])
 
 
-@pytest.mark.unit
-def test_optimizer_initialization_reuses_estimate_and_starts_bead_data_at_identity(
-    chromatic_datastore,
-):
-    previous = {
-        "estimator": "decoded_rna_on_bit_weighted_centroid_yx_affine_graph",
-        "decode_run_key": "run1",
-        "channels": {
-            "red": {"wavelength_um": 0.67, "affine_zyx_um": np.eye(4).tolist()}
-        },
-    }
-    datastore = chromatic_datastore
-    datastore.save_chromatic_affine_transforms_zyx_um(previous)
-    decoder = PixelDecoder(datastore, merfish_bits=4, verbose=0)
-    decoder._decode_run_key = "another-run"
-    decoder._save_identity_chromatic_affines()
-    assert datastore.load_chromatic_affine_transforms_zyx_um() == previous
-
-    bead = {"estimator": "bead_calibration", "channels": previous["channels"]}
-    datastore.save_chromatic_affine_transforms_zyx_um(bead)
-    decoder._save_identity_chromatic_affines()
-    calibration = datastore.load_chromatic_affine_transforms_zyx_um()
-    assert calibration["estimator"] == "identity_initialization_for_iterative_decoding"
-    for channel in calibration["channels"].values():
-        np.testing.assert_array_equal(channel["affine_zyx_um"], np.eye(4))
-
-
-@pytest.mark.unit
-def test_chromatic_estimator_counts_only_valid_nonblank_cross_wavelength_rows(
-    chromatic_datastore,
-) -> None:
-    spacing_zyx_um = np.array([0.32, 0.098, 0.098], dtype=np.float32)
-    true_affine = _chromatic_affine_zyx_um()
-    datastore = chromatic_datastore
-    datastore.voxel_size_zyx_um = spacing_zyx_um
-    barcode_table = _make_chromatic_barcode_table(
-        spacing_zyx_um=spacing_zyx_um,
-        true_affine_zyx_um=true_affine,
-        n_good=9,
-        n_outliers=0,
-        n_same_wavelength_distractors=13,
-        n_blank_distractors=21,
-    )
-
-    invalid_rows = []
-    empty_gene_row = _empty_barcode_row()
-    empty_gene_row["gene_id"] = ""
-    invalid_rows.append(empty_gene_row)
-
-    missing_gene_row = _empty_barcode_row()
-    missing_gene_row["gene_id"] = None
-    invalid_rows.append(missing_gene_row)
-
-    invalid_on_bit_row = _empty_barcode_row()
-    invalid_on_bit_row.update(
-        {"on_bit_1": 99, "on_bit_2": 98, "on_bit_3": 97, "on_bit_4": 96}
-    )
-    for bit_index in range(1, 5):
-        _add_bit_center(
-            invalid_on_bit_row,
-            bit_index,
-            np.array([10.0, 20.0, 30.0]) / spacing_zyx_um,
-            1000.0,
-        )
-    invalid_rows.append(invalid_on_bit_row)
-
-    nan_center_row = _empty_barcode_row()
-    for bit_index in range(1, 5):
-        _add_bit_center(
-            nan_center_row,
-            bit_index,
-            np.array([10.0, 20.0, 30.0]) / spacing_zyx_um,
-            1000.0,
-        )
-    nan_center_row["bit03_center_y"] = np.nan
-    nan_center_row["bit04_center_y"] = np.nan
-    invalid_rows.append(nan_center_row)
-
-    decoder = PixelDecoder(
-        datastore,
-        merfish_bits=4,
-        verbose=0,
-        decode_mode="3d",
-        chromatic_affine_config=ChromaticAffineEstimationConfig(min_pairs=5),
-    )
-    decoder._df_barcodes_loaded = pd.concat(
-        [barcode_table, pd.DataFrame(invalid_rows)],
-        ignore_index=True,
-    )
-
-    decoder._estimate_chromatic_affines_from_barcodes()
-
-    calibration = datastore.load_chromatic_affine_transforms_zyx_um()
-    channel = calibration["channels"]["wavelength_0.670000"]
-    fit = channel["diagnostics"]["path_fits"][0]["fit"]
-    estimated_affine = np.asarray(channel["affine_zyx_um"], dtype=np.float64)
-
-    assert channel["status"] == "affine_estimated"
-    assert channel["diagnostics"]["paired_transcripts"] == 9
-    assert fit["candidate_pairs"] == 9
-    assert fit["used_pairs"] >= 5
-    np.testing.assert_allclose(estimated_affine, true_affine, atol=0.02)
-
-
-@pytest.mark.unit
-def test_2d_chromatic_estimator_ignores_z_and_removes_previous_axial_correction(
-    chromatic_datastore,
-):
-    spacing = np.array([1.5, 0.108, 0.108], dtype=np.float32)
-    true_affine = _chromatic_affine_zyx_um()
-    previous_affine = np.eye(4)
-    previous_affine[0, 3] = 1.2
-    previous_affine[0, 1] = 0.02
-    previous_affine[1, 0] = 0.03
-    datastore = chromatic_datastore
-    datastore.voxel_size_zyx_um = spacing
-    datastore.save_chromatic_affine_transforms_zyx_um(
-        {
-            "estimator": "decoded_rna_on_bit_weighted_centroid_yx_affine_graph",
-            "channels": {
-                "red": {
-                    "wavelength_um": 0.67,
-                    "affine_zyx_um": previous_affine.tolist(),
-                }
-            },
-        }
-    )
-    decoder = PixelDecoder(
-        datastore,
-        merfish_bits=4,
-        verbose=0,
-        decode_mode="2d",
-        chromatic_affine_config=ChromaticAffineEstimationConfig(min_pairs=20),
-    )
-    decoder._df_barcodes_loaded = _make_chromatic_barcode_table(
-        spacing_zyx_um=spacing,
-        true_affine_zyx_um=true_affine,
-    )
-    # Axial data, including invalid values, must not affect lateral fitting.
-    for bit in range(1, 5):
-        decoder._df_barcodes_loaded[f"bit{bit:02d}_center_z"] = np.nan
-        for axis in ("z", "y", "x"):
-            column = f"bit{bit:02d}_center_{axis}"
-            decoder._df_barcodes_loaded[column] = decoder._df_barcodes_loaded[
-                column
-            ].astype(np.float64)
-    decoder._df_barcodes_loaded = decoder._df_barcodes_loaded.copy()
-    decoder._estimate_chromatic_affines_from_barcodes()
-
-    calibration = datastore.load_chromatic_affine_transforms_zyx_um()
-    channel = calibration["channels"]["wavelength_0.670000"]
-    estimated = np.asarray(channel["affine_zyx_um"])
-    true_affine[0, 3] = 0
-    assert channel["status"] == "affine_estimated"
-    assert channel["diagnostics"]["path_fits"][0]["fit"]["model"] == "yx_radial_scale"
-    assert "z_translation" not in calibration["estimator"]
-    np.testing.assert_allclose(estimated, true_affine, atol=0.006)
-    np.testing.assert_array_equal(estimated[0], [1, 0, 0, 0])
-    np.testing.assert_array_equal(estimated[:, 0], [1, 0, 0, 0])
-
-
-@pytest.mark.unit
-def test_lateral_fit_excludes_axial_offsets_from_outlier_rejection():
-    rng = np.random.default_rng(10)
-    source = rng.uniform(0, 100, (50, 3))
-    target = source.copy()
-    target[:, 1:] = source[:, 1:] * 0.99 + [0.4, -0.3]
-    target[:, 0] = rng.uniform(-1000, 1000, len(source))
-    affine, diagnostics = PixelDecoder._fit_affine_zyx_um(
-        source,
-        target,
-        min_pairs=20,
-        config=ChromaticAffineEstimationConfig(),
-        estimate_z=False,
-    )
-    expected = np.diag([1, 0.99, 0.99, 1])
-    expected[1:3, 3] = [0.4, -0.3]
-    np.testing.assert_allclose(affine, expected, atol=1e-6)
-    assert diagnostics["used_pairs"] == len(source)
-
-
-@pytest.mark.unit
+@pytest.mark.integration
 @pytest.mark.gpu
-@pytest.mark.parametrize("is_3d", [False, True])
-def test_centroid_support_uses_only_own_plane_in_2d(image_datastore, is_3d):
-    import cupy as cp
+@pytest.mark.parametrize("image_datastore", ["six_bits_one_tile"], indirect=True)
+def test_radial_chromatic_fit_from_decoded_volume(image_datastore):
+    import pandas as pd
+
+    from merfish3danalysis.PixelDecoder import PixelDecoder
+
+    datastore = image_datastore
+    spacing = np.array([0.315, 0.108, 0.108])
+    datastore.voxel_size_zyx_um = spacing
+    datastore.microscope_type = "3D"
+    codebook = np.array([[1, 1, 1, 1, 0, 0], [1, 1, 0, 0, 1, 1]])
+    datastore.codebook = pd.DataFrame(
+        {"gene_id": ["A", "B"], **{f"bit{i + 1:02}": codebook[:, i] for i in range(6)}}
+    )
+    shape = (9, 72, 72)
+    grid = np.indices(shape, dtype=np.float32)
+    chromatic_shift = np.array([0.35, 0.4, -0.3])
+    round_shift = np.array([0, 1, -1])
+    round_transform = np.eye(4)
+    round_transform[:3, 3] = round_shift * spacing
+    datastore.save_local_round_transform_zyx_um(round_transform, tile=0, round=1)
+    centers = [
+        ([3.65, 20.2, 20.4], 0),
+        ([4.2, 20.5, 47.3], 1),
+        ([4.35, 47.2, 20.1], 1),
+        ([4.6, 47.4, 47.2], 0),
+    ]
+    sigma = np.array([1.1, 1.0, 1.0])
+    fiducial = np.zeros(shape, np.uint16)
+    fiducial[:, 20:26, 20:26] = 1000
+    datastore.save_local_corrected_image(fiducial, tile=0, round=0)
+    datastore.save_local_stage_position_zyx_um(np.zeros(3), np.eye(4), tile=0, round=0)
+    for bit in range(6):
+        volume = np.zeros(shape, dtype=np.float32)
+        for center, gene in centers:
+            if not codebook[gene, bit]:
+                continue
+            native = np.asarray(center) + (round_shift if bit % 2 else 0)
+            if bit < 2:
+                native = native + chromatic_shift
+            volume += np.exp(
+                -0.5
+                * np.sum(
+                    ((grid - native[:, None, None, None]) / sigma[:, None, None, None])
+                    ** 2,
+                    axis=0,
+                )
+            )
+        datastore.save_local_round_linker(2 if bit % 2 else 1, tile=0, bit=bit)
+        datastore.save_local_corrected_image(2000 * volume, tile=0, bit=bit)
+        datastore.save_local_feature_predictor_image(volume, tile=0, bit=bit)
 
     decoder = PixelDecoder(
-        image_datastore,
-        merfish_bits=4,
-        verbose=0,
-        decode_mode="3d" if is_3d else "2d",
+        datastore, merfish_bits=6, verbose=0, estimate_chromatic_affines=True
     )
-    labels = np.zeros((3, 3, 3), dtype=np.int32)
-    labels[1, 1, 1:] = 1
-    intensity = np.zeros((*labels.shape, 4), dtype=np.float32)
-    intensity[1, 1, 1:, 0] = [1, 3]
-    intensity[2, 1, 1, 0] = 100
-    table = pd.DataFrame({"label": [1], "z": [1.0], "y": [1.0], "x": [1.5]})
-    observed = decoder._add_on_bit_weighted_centroids(
-        table, cp.asarray(labels), intensity, np.array([[1]])
-    ).iloc[0]
-    if is_3d:
-        assert observed["bit01_center_z"] == pytest.approx(204 / 104)
-        assert observed["bit01_center_x"] == pytest.approx(107 / 104)
-    else:
-        assert observed["bit01_center_z"] == 1
-        assert observed["bit01_center_x"] == 1.75
-        assert observed["bit01_intensity_sum"] == 4
+    decoder.optimize_normalization_by_decoding(n_random_tiles=1, n_iterations=4)
+    correction = datastore.load_chromatic_affine_transform_zyx_um(wavelength_um=0.67)
+    # Compare corrections at the actual spot locations, not only at the origin.
+    native_points = np.asarray([center for center, _ in centers]) + chromatic_shift
+    points = native_points * spacing
+    corrected = points @ correction[:3, :3].T + correction[:3, 3]
+    expected = np.asarray([center for center, _ in centers]) * spacing
+    np.testing.assert_allclose((corrected - expected) / spacing, 0, atol=0.2)
+    decoder.decode_one_tile(minimum_pixels=7)
+    assert decoder.decoded_barcodes.groupby("gene_id").size().to_dict() == {
+        "A": 2,
+        "B": 2,
+    }

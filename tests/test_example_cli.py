@@ -15,15 +15,6 @@ runner = CliRunner()
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("measured, expected", [(2.8, 3), (4, 3), (5.1, 5)])
-def test_nearest_sampling_preset_preserves_first_key_on_ties(measured, expected):
-    assert (
-        qi2lab_decode._nearest_nyquist_multiple({3.0: 0.7, 5.0: 0.2}, measured)
-        == expected
-    )
-
-
-@pytest.mark.unit
 @pytest.mark.parametrize(
     "method, gross, fdr",
     [("lr", 0.1, 0.05), ("blank_fraction", 0.05, 0.1), ("unknown", 0.05, 0.05)],

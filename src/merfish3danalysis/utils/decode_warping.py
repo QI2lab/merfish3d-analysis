@@ -12,6 +12,7 @@ from typing import Any
 import numpy as np
 
 _OPTIMIZER_ESTIMATORS = {
+    "decoded_rna_radial_symmetry_z_translation_yx_similarity",
     "decoded_rna_on_bit_weighted_centroid_z_translation_yx_affine_graph",
     "decoded_rna_on_bit_weighted_centroid_yx_affine_graph",
 }
@@ -261,6 +262,64 @@ def compose_optional_warp_transform_zyx_um(
     )
 
 
+def map_reference_points_to_round(
+    points_zyx_um: np.ndarray,
+    *,
+    round_transform_zyx_um: np.ndarray,
+    spacing_zyx_um: Sequence[float],
+    loaded_flow_field: tuple[np.ndarray, Mapping[str, Any]] | None = None,
+) -> np.ndarray:
+    """Map reference points to the chromatic-corrected native round.
+
+    Parameters
+    ----------
+    points_zyx_um : numpy.ndarray
+        Reference-frame points in ZYX microns.
+    round_transform_zyx_um : numpy.ndarray
+        Existing physical round-registration pull transform.
+    spacing_zyx_um : Sequence[float]
+        Voxel spacing in ZYX microns.
+    loaded_flow_field : tuple or None, default None
+        Stored SOFIMA field and lattice metadata, when present.
+
+    Returns
+    -------
+    numpy.ndarray
+        ZYX points in native-round physical coordinates, before applying
+        the inverse chromatic correction.
+
+    Notes
+    -----
+    Use the same residual-field interpolation and affine composition as
+    decode-time image warping. Chromatic fitting uses these point coordinates
+    so cumulative corrections are estimated in the native wavelength frame.
+    """
+    points = np.asarray(points_zyx_um, dtype=np.float64).copy()
+    if loaded_flow_field is not None:
+        from scipy.ndimage import map_coordinates
+
+        flow, attrs = loaded_flow_field
+        if not str(attrs.get("sofima_status", "")).startswith("identity_fallback"):
+            flow = np.asarray(flow)
+            if flow.shape[0] != 3 and flow.shape[-1] == 3:
+                flow = np.moveaxis(flow, -1, 0)
+            spacing = np.asarray(spacing_zyx_um, dtype=float)
+            start = np.asarray(attrs["map_box_start_xyz_px"])[::-1]
+            stride = np.asarray(attrs["map_stride_zyx_px"])
+            lattice = ((points / spacing - start) / stride).T
+            displacement = np.column_stack(
+                [
+                    map_coordinates(
+                        flow[channel], lattice, order=1, mode="constant", cval=0
+                    )
+                    for channel in (2, 1, 0)
+                ]
+            )
+            points += displacement * spacing
+    affine = np.asarray(round_transform_zyx_um, dtype=np.float64)
+    return points @ affine[:3, :3].T + affine[:3, 3]
+
+
 def warp_image_to_reference_frame(
     image: np.ndarray,
     *,
@@ -468,6 +527,7 @@ __all__ = [
     "compose_optional_warp_transform_zyx_um",
     "load_bit_round_transform_zyx_um",
     "load_optimizer_chromatic_affine",
+    "map_reference_points_to_round",
     "optimizer_calibration_is_applicable",
     "warp_bit_image_to_reference",
     "warp_image_to_reference_frame",

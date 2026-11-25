@@ -118,11 +118,11 @@ uv run qi2lab-decode /path/to/data \
   --estimate-chromatic-affines
 ```
 
-During iterative normalization, `--estimate-chromatic-affines` estimates
-chromatic transforms from decoded RNA on-bit centroids assigned to valid,
-nonblank codewords. The resulting calibration is stored in the datastore and
-used by the final decoding pass. Normalization and final tile decoding both use
-the requested two GPUs.
+During cosine normalization, `--estimate-chromatic-affines` estimates
+lateral similarity and axial translation from radial-symmetry localizations of
+on-bit intensities in the registered U-FISH-masked readouts. The cumulative
+calibration is saved in the datastore and used for final decoding. Training
+and final tile decoding use the requested two GPUs.
 
 ### Datastore viewing
 

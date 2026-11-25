@@ -1,5 +1,9 @@
 # Scientific workflow audit
 
+> This audit describes the scientific workflow before the cosine decoder
+> replacement. The current normalization and chromatic method are documented
+> in [the API notes](api.md).
+
 **2026-11-22.** Reviewed the working tree on `comparison/simulation-baseline`
 at `6ed083921738` against [v0.7.5](https://github.com/QI2lab/merfish3d-analysis/tree/a764dd15f1541c6cd1ff5ff82cda94949ff1d53b)
 and the [May 19, 2025 snapshot](https://github.com/QI2lab/merfish3d-analysis/tree/86af9777a5aee291c1be4632fe6531a0b84dbb5e).

@@ -15,7 +15,7 @@ def test_ufish_resolves_local_weights_and_leaves_alias_caching_to_upstream(tmp_p
     assert resolve_ufish_weights_path("simfish") == (
         "finetune_models/v1.0.1-simfish_model.onnx"
     )
-    assert resolve_ufish_weights_path(None) == resolve_ufish_weights_path("simfish")
+    assert resolve_ufish_weights_path(None) == "v1.0-alldata-ufish_c32.onnx"
 
 
 @pytest.mark.unit

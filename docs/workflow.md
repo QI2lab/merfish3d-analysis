@@ -181,12 +181,12 @@ fused image revision and starts from the beginning.
 %%{init: { "theme": "default", "themeVariables": { "htmlLabels": true, "curve": "linear", "layout": "elk" } } }%%
 flowchart TD
  subgraph s1["Pixel decoding"]
-    n2["MERFISH data"]
-    n3["Global normalization estimate"]
-    n4["Iterative normalization estimate"]
-    n5["Pixel decoding"]
-    n6["Blank-fraction or LR filtering"]
-    n7["Overlap cleanup"]
+    n2["U-FISH-masked readouts"]
+    n3["Positive-intensity histogram prescaling"]
+    n4["Cosine normalization and optional chromatic estimation"]
+    n5["Pixel decoding and component extraction"]
+    n6["Z and tile duplicate collapse"]
+    n7["Blank-fraction or LR filtering"]
     n8["Cell assignment"]
     n9["Data prep for resegmentation"]
  end
@@ -212,8 +212,9 @@ flowchart TD
     n9@{ shape: procs}
 ```
 
-Optional chromatic affine estimation during iterative normalization uses decoded
-RNA centroids and saves the calibration for subsequent decoding.
+Optional chromatic estimation during cosine normalization uses radial-symmetry
+localization of decoded RNA in masked intensities. The lateral similarity and
+axial translation are saved in physical ZYX coordinates for subsequent decoding.
 
 ## Viewer inspection
 

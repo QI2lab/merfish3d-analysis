@@ -21,6 +21,7 @@ import numpy as np
 import pytest
 from typer.testing import CliRunner
 
+from merfish3danalysis.utils.cosine import DEFAULT_DECODE_MAGNITUDE_THRESHOLD
 from merfish3danalysis.utils.ufish import DEFAULT_UFISH_MODEL
 
 DEFAULT_TESTS_DATA_DIR = Path(__file__).resolve().parent / "data"
@@ -36,13 +37,7 @@ DECONVOLVE_BY_AXIAL_SPACING_UM = {
 }
 F1_ACCURACY_ALLOWANCE = 0.02
 SIMULATION_TARGET_GROSS_MISID_RATE = 0.05
-SIMULATION_NORMALIZATION_ITERATIONS = 3
-DEFAULT_LOWPASS_SIGMA = (3.0, 1.0, 1.0)
-SIMULATION_MAGNITUDE_THRESHOLDS = {
-    "0.315": (0.9, 10.0),
-    "1.0": (0.7, 10.0),
-    "1.5": (0.2, 10.0),
-}
+SIMULATION_NORMALIZATION_ITERATIONS = 10
 SIMULATION_MINIMUM_PIXELS = {"0.315": 28, "1.0": 7, "1.5": 7}
 F1_RADIUS_BY_AXIAL_SPACING_UM = {
     "0.315": 1.0,
@@ -494,7 +489,7 @@ def _prepare_preprocessed_magnitude_case(
             f"No F1 search radius configured for axial spacing {axial_spacing_um}."
         )
     default_minimum_pixels = SIMULATION_MINIMUM_PIXELS[axial_spacing_um]
-    default_magnitude_threshold = SIMULATION_MAGNITUDE_THRESHOLDS[axial_spacing_um]
+    default_magnitude_threshold = DEFAULT_DECODE_MAGNITUDE_THRESHOLD
 
     case_root = _prepare_case_workspace(source_case_dir, tmp_path)
     case_label = (
@@ -547,8 +542,7 @@ def _run_simulation_decode_and_f1(
     case_root: Path,
     simulation_api: dict[str, Any],
     search_radius: float,
-    lowpass_sigma: tuple[float, float, float],
-    magnitude_threshold: tuple[float, float],
+    magnitude_threshold: float,
     case_label: str,
     minimum_pixels_per_rna: int | None = None,
     skip_optimization: bool = False,
@@ -566,7 +560,6 @@ def _run_simulation_decode_and_f1(
     simulation_api["decode_pixels"](
         acquisition_root,
         minimum_pixels_per_RNA=minimum_pixels_per_rna,
-        lowpass_sigma=lowpass_sigma,
         magnitude_threshold=magnitude_threshold,
         skip_optimization=skip_optimization,
         duplicate_radius_xy=duplicate_radius_xy,
@@ -620,8 +613,7 @@ def _run_simulation_pipeline(
     perform_deformable_registration: bool = False,
     synthetic_chromatic_aberration: bool = False,
     estimate_chromatic_affines: bool = False,
-    lowpass_sigma: tuple[float, float, float] = DEFAULT_LOWPASS_SIGMA,
-    magnitude_threshold: tuple[float, float] = (0.9, 10.0),
+    magnitude_threshold: float = DEFAULT_DECODE_MAGNITUDE_THRESHOLD,
     minimum_pixels_per_rna: int | None = None,
     case_label: str | None = None,
 ) -> tuple[dict[str, float], dict[str, float], dict[str, float]]:
@@ -645,10 +637,8 @@ def _run_simulation_pipeline(
         Apply the synthetic readout perturbation during conversion.
     estimate_chromatic_affines : bool, default False
         Estimate chromatic transforms during decoder calibration.
-    lowpass_sigma : tuple[float, float, float]
-        Decoder smoothing sigma in ZYX pixels.
-    magnitude_threshold : tuple[float, float]
-        Accepted interval of normalized pixel magnitudes.
+    magnitude_threshold : float
+        Minimum normalized pixel magnitude.
     minimum_pixels_per_rna : int or None
         Minimum connected region size. None uses the decoder default.
     case_label : str or None
@@ -669,7 +659,6 @@ def _run_simulation_pipeline(
         case_root,
         simulation_api,
         search_radius,
-        lowpass_sigma=lowpass_sigma,
         magnitude_threshold=magnitude_threshold,
         minimum_pixels_per_rna=minimum_pixels_per_rna,
         case_label=case_label,
@@ -815,7 +804,7 @@ def _run_standard_simulation_case(
             f"No F1 search radius configured for axial spacing {axial_spacing_um}."
         )
     default_minimum_pixels = SIMULATION_MINIMUM_PIXELS[axial_spacing_um]
-    default_magnitude_threshold = SIMULATION_MAGNITUDE_THRESHOLDS[axial_spacing_um]
+    default_magnitude_threshold = DEFAULT_DECODE_MAGNITUDE_THRESHOLD
 
     case_root = _prepare_case_workspace(source_case_dir, work_root)
     case_label = (
@@ -852,7 +841,7 @@ def _run_standard_simulation_case(
         "chromatic_mode": chromatic_mode,
         "synthetic_chromatic_aberration": synthetic_chromatic_aberration,
         "estimate_chromatic_affines": estimate_chromatic_affines,
-        "magnitude_threshold_lower": default_magnitude_threshold[0],
+        "magnitude_threshold_lower": default_magnitude_threshold,
         "minimum_pixels_per_rna": default_minimum_pixels,
         "f1_search_radius_um": search_radius,
         "timings_seconds": timings_seconds,
@@ -1039,20 +1028,13 @@ def test_qi2lab_fiducial_only_then_no_decon_preprocessing(
 @pytest.mark.integration
 @pytest.mark.gpu
 @pytest.mark.parametrize(
-    "decode_run_key,normalization_features,check_exclusions",
-    [
-        pytest.param(None, "all", False, id="default-run-all-features"),
-        pytest.param("integration_run", None, False, id="named-run-default-features"),
-        pytest.param("exclusion_baseline", None, True, id="excluded-cells"),
-    ],
+    "decode_run_key", [None, "integration_run"], ids=["default-run", "named-run"]
 )
 def test_qi2lab_commands_decode_simulation_ground_truth(
     simulation_dataset_dirs,
     simulation_api,
     tmp_path,
     decode_run_key,
-    normalization_features,
-    check_exclusions,
 ):
     """Run the standard qi2lab commands with deconvolution at 0.315 µm.
 
@@ -1066,10 +1048,6 @@ def test_qi2lab_commands_decode_simulation_ground_truth(
         Workspace for the converted acquisition.
     decode_run_key : str or None
         Named output and normalization run, or None for the default run.
-    normalization_features : str or None
-        Selection of features used for normalization, or None for the default.
-    check_exclusions : bool
-        Check cell-restricted fitting with an excluded gene.
     """
     from merfish3danalysis.cli.qi2lab_microscopes import pixeldecode, preprocess
 
@@ -1108,11 +1086,8 @@ def test_qi2lab_commands_decode_simulation_ground_truth(
         "--minimum-pixels-per-RNA",
         "28",
         "--magnitude-threshold",
-        "0.9",
-        "10",
+        "0.75",
     ]
-    if normalization_features is not None:
-        arguments.extend(["--normalization-features", normalization_features])
     if decode_run_key is not None:
         arguments.extend(["--decode-run-key", decode_run_key])
     result = runner.invoke(pixeldecode.app, arguments)
@@ -1131,14 +1106,10 @@ def test_qi2lab_commands_decode_simulation_ground_truth(
     assert (
         datastore.load_global_filtered_decoded_spots(decode_run_key=other_run) is None
     )
-    for kind in ("global", "iterative"):
-        normalization, background = datastore.load_decode_normalization_vectors(
-            decode_run_key, kind
-        )
-        assert normalization is not None
-        assert background is not None
-        metadata = datastore.load_decode_normalization_metadata(decode_run_key, kind)
-        assert metadata["normalization_features"] == (normalization_features or "cells")
+    histogram, cosine = datastore.load_decode_normalization_vectors(decode_run_key)
+    assert np.all(histogram > 0) and np.all(cosine > 0)
+    metadata = datastore.load_decode_normalization_metadata(decode_run_key)
+    assert metadata["iterations"][0]["sampled_pixels"] > 0
     scores = simulation_api["calculate_F1"](
         case_root, search_radius=1.0, decode_run_key=decode_run_key
     )
@@ -1179,7 +1150,6 @@ def test_qi2lab_commands_decode_simulation_ground_truth(
             "target_gross_misid_rate": 0.05,
             "min_pixels": 28.0,
             "mag_lower_thresh": 0.9,
-            "mag_upper_thresh": 2.0,
         }
         assert list(records) == [str(parameters)]
         # Sweep candidates deliberately vary decoding cutoffs. Their saved
@@ -1187,88 +1157,6 @@ def test_qi2lab_commands_decode_simulation_ground_truth(
         scores = simulation_api["calculate_F1"](case_root, search_radius=1.0)
         assert scores["True Positives"] > 0
         assert records[str(parameters)] == scores
-
-    if check_exclusions:
-        import pandas as pd
-        from roifile import ImagejRoi, roiwrite
-        from shapely.geometry import Point, Polygon
-
-        from merfish3danalysis.PixelDecoder import PixelDecoder
-
-        # Reuse the real first optimization iteration to select an abundant,
-        # nonblank gene and a cell ROI containing only part of the field.
-        baseline = pd.read_parquet(
-            datastore.decoded_temporary_dir(decode_run_key, iteration=0)
-            / "tile000_temp_decoded.parquet"
-        )
-        genes = baseline["gene_id"].astype("string")
-        excluded_gene = (
-            genes[~genes.str.lower().str.startswith("blank")].value_counts().index[0]
-        )
-        x_min, x_max = (
-            baseline["global_x"].min() - 1,
-            baseline["global_x"].quantile(0.75),
-        )
-        y_min, y_max = baseline["global_y"].min() - 1, baseline["global_y"].max() + 1
-        roi = ImagejRoi.frompoints(
-            np.array([[x_min, y_min], [x_max, y_min], [x_max, y_max], [x_min, y_max]])
-        )
-        roiwrite(datastore.cellpose_global_rois_path(), [roi], mode="w")
-        polygon = Polygon(next(iter(datastore.load_global_cellpose_roi_zip().values())))
-
-        run = "excluded_cells"
-        decoder = PixelDecoder(
-            datastore,
-            merfish_bits=datastore.num_bits,
-            num_gpus=1,
-            verbose=0,
-            decode_run_key=run,
-            normalization_features="cells",
-        )
-        decoder.optimize_normalization_by_decoding(
-            n_random_tiles=1,
-            n_iterations=1,
-            minimum_pixels=28,
-            magnitude_threshold=(0.9, 10),
-            excluded_gene_ids=[excluded_gene, excluded_gene],
-        )
-
-        optimization = pd.read_parquet(
-            datastore.decoded_temporary_dir(run, iteration=0)
-            / "tile000_temp_decoded.parquet"
-        )
-        assert (genes == excluded_gene).any()
-        assert not (optimization["gene_id"] == excluded_gene).any()
-        inside = np.array(
-            [
-                polygon.covers(Point(x, y))
-                for x, y in zip(
-                    optimization["global_x"], optimization["global_y"], strict=True
-                )
-            ]
-        )
-        assert inside.any() and (~inside).any()
-        pd.testing.assert_frame_equal(
-            decoder._df_barcodes_loaded.reset_index(drop=True),
-            optimization.loc[inside].reset_index(drop=True),
-        )
-        metadata = datastore.load_decode_normalization_metadata(run, "iterative")
-        assert metadata["excluded_gene_ids"] == [excluded_gene]
-        assert metadata["normalization_features"] == "cells"
-        global_cells, _ = datastore.load_decode_normalization_vectors(run, "global")
-        global_all, _ = datastore.load_decode_normalization_vectors(
-            decode_run_key, "global"
-        )
-        assert not np.allclose(global_cells, global_all)
-
-        # Exclusions apply to fitting only; the final decoder still calls that gene.
-        decoder.decode_one_tile(
-            tile_idx=0,
-            minimum_pixels=28,
-            magnitude_threshold=(0.9, 10),
-            normalization_method="iterative",
-        )
-        assert (decoder.decoded_barcodes["gene_id"] == excluded_gene).any()
 
 
 @pytest.mark.integration
@@ -1386,13 +1274,12 @@ def simulation_full_case_result(
     synthetic_chromatic_aberration = case_spec["synthetic_chromatic_aberration"]
     estimate_chromatic_affines = case_spec["estimate_chromatic_affines"]
     default_minimum_pixels = SIMULATION_MINIMUM_PIXELS[axial_spacing_um]
-    default_magnitude_threshold = SIMULATION_MAGNITUDE_THRESHOLDS[axial_spacing_um]
+    default_magnitude_threshold = DEFAULT_DECODE_MAGNITUDE_THRESHOLD
 
     f1_results, decode_timings, performance_metrics = _run_simulation_decode_and_f1(
         case_root,
         simulation_api,
         search_radius,
-        lowpass_sigma=DEFAULT_LOWPASS_SIGMA,
         magnitude_threshold=default_magnitude_threshold,
         minimum_pixels_per_rna=default_minimum_pixels,
         case_label=case_label,
@@ -1418,8 +1305,7 @@ def simulation_full_case_result(
         "chromatic_mode": chromatic_mode,
         "synthetic_chromatic_aberration": synthetic_chromatic_aberration,
         "estimate_chromatic_affines": estimate_chromatic_affines,
-        "magnitude_threshold_lower": default_magnitude_threshold[0],
-        "lowpass_sigma": list(DEFAULT_LOWPASS_SIGMA),
+        "magnitude_threshold_lower": default_magnitude_threshold,
         "minimum_pixels_per_rna": default_minimum_pixels,
         "f1_search_radius_um": search_radius,
         "timings_seconds": timings_seconds,

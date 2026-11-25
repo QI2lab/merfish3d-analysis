@@ -33,6 +33,7 @@ def local_register_data(
             help="Deconvolve fiducials and use corrected readouts.",
         ),
     ] = False,
+    ufish_model: str | None = None,
 ) -> None:
     """Preprocess and register each tile across rounds in local coordinates.
 
@@ -61,6 +62,8 @@ def local_register_data(
         Progress verbosity. Set to 0 to suppress routine progress prints.
     fiducial_decon_only : bool, default=False
         Deconvolve fiducials and use corrected readouts for feature prediction.
+    ufish_model : str or None, default None
+        U-FISH model alias or weights path. None uses the generic model.
 
     """
     from merfish3danalysis.DataRegistration import DataRegistration
@@ -94,6 +97,7 @@ def local_register_data(
         num_gpus=num_gpus,
         global_registration=True,
         verbose=verbose,
+        ufish_model=ufish_model,
     )
 
     if global_registration_only:

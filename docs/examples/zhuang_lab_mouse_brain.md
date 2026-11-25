@@ -209,8 +209,8 @@ exports ImageJ ROIs in pixel and global coordinates. The shared
 
 ## Decode transcripts
 
-Run iterative normalization, pixel decoding, blank-fraction filtering, and
-cell assignment:
+Run cosine normalization, pixel decoding, duplicate collapse, blank-fraction
+filtering, and cell assignment:
 
 ```bash
 uv run python examples/zhuang_lab/04_pixel_decode.py \
@@ -222,23 +222,17 @@ The important decoding settings are:
 | Parameter | Current behavior |
 | --- | --- |
 | Decode mode | Explicitly `2d`, required for the 1.5 µm axial spacing |
-| Normalization tiles | 10 randomly selected tiles |
-| Normalization iterations | 5 |
+| Normalization tiles | 20 randomly selected signal-containing tiles |
+| Maximum normalization iterations | 10 |
 | Minimum pixels per RNA | 7 for this 2D datastore |
-| Magnitude threshold | `(0.2, 10.0)` for approximately 5× axial undersampling |
+| Magnitude threshold | 0.75 after cosine normalization |
 | Target gross misidentification rate | `0.05` |
-| Feature-predictor threshold | Legacy compatibility value `0.5`; readouts are prediction-weighted |
+| U-FISH threshold | Keep original processed intensities where prediction > 0.05 |
 
-The sampling-aware magnitude threshold is intentionally lower for this
-strongly undersampled axial geometry. The decoder optimizes normalization on a
-subset of tiles before decoding the full dataset. Runtime on the reference
-system was approximately half a week, with storage throughput often becoming
-the limiting factor.
-
-If chromatic estimation is enabled, it must use only the transcript's own plane
-and fit X/Y translations and a shared lateral scale. The estimated chromatic
-correction must preserve Z; neighboring planes must not contribute to its
-centroids or outlier filtering.
+The decoder fits histogram prescaling and cosine divisors on XY components
+before decoding the complete dataset. It estimates chromatic corrections
+using radial-symmetry localization on the registered masked readouts, including
+axial translation when the sampled support identifies an axial center.
 
 ## Compare with deposited transcripts
 

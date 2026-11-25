@@ -5,9 +5,11 @@ See the [API reference](reference/index.md) for full signatures and the
 
 ## U-FISH model selection
 
-`DataRegistration` uses the `simfish` U-FISH weights when `ufish_model=None`.
-Other aliases include `merfish`, `seqfish`, `deepspot`, and `exseq`. You can
-also supply a local `.onnx` or `.pth` path.
+`DataRegistration` uses the official generic U-FISH weights when `ufish_model=None`.
+Other aliases include `simfish`, `merfish`, `seqfish`, `deepspot`, and `exseq`. You can
+also supply a local `.onnx` or `.pth` path. Use `--ufish-model` on the
+preprocessing CLI to select a model. Regenerate the stored predictions when
+changing models.
 
 ```python
 from merfish3danalysis.DataRegistration import DataRegistration
@@ -63,30 +65,73 @@ uv run qi2lab-preprocess /path/to/experiment --fiducial-registration-only --over
 
 ## Pixel decoding
 
-Use `--decode-mode auto|2d|3d` to select decoding policy. `auto` follows the
-datastore microscope type. The `--normalization-features cells|all` option
-selects features used for normalization; `cells` is the default and uses all
-features if segmentation is absent. An empty segmentation selects no features.
-Rerun optimization when changing this setting; `--reprocess-existing` only
-refilters saved decoding.
+The decoder implements the mathematical method of
+[CoSiD](https://doi.org/10.1093/bioinformatics/btag707) using the existing GPU,
+datastore, and registration APIs. Before warping, retain the native processed
+intensity where the U-FISH prediction is strictly greater than 0.05 and set
+the remaining pixels to zero. There is no prediction weighting, low-pass
+filtering, background vector, or intensity clipping.
 
-Chromatic affine estimation during iterative normalization is optional:
+For each readout, divide by its fixed positive-intensity histogram divisor
+and its learned cosine divisor. Decode the resulting unit intensity vector
+against the unit codebook. A pixel must pass both the distance and minimum
+magnitude cutoffs; the maximum magnitude is unrestricted.
+
+| Setting | Default |
+| --- | ---: |
+| Histogram quantile | 0.9 |
+| Training magnitude | 1.0 |
+| Training distance | 0.5176 |
+| Training XY component area | 5–12 pixels |
+| Training sample limit | 100,000 pixels per plane |
+| Entropy penalty | 2.0 |
+| L2 penalty | 0.01 |
+| Maximum fitting iterations | 10 |
+| Final magnitude | 0.75 |
+| Final distance | 0.5176 |
+
+Training uses accepted XY components, including blank codewords, independently
+of Cellpose segmentation and final 2D or 3D extraction. The regularized
+cosine objective uses its analytic gradient. Select the final extraction mode
+with `--decode-mode auto|2d|3d`. Auto follows the microscope type; the
+default minimum component sizes remain seven pixels in 2D and sixteen
+voxels in 3D.
+
+```python
+from merfish3danalysis.PixelDecoder import (
+    CosineOptimizationConfig,
+    PixelDecoder,
+)
+
+decoder = PixelDecoder(
+    datastore=datastore,
+    cosine_config=CosineOptimizationConfig(),
+    estimate_chromatic_affines=True,
+)
+decoder.optimize_normalization_by_decoding(n_random_tiles=20, n_iterations=10)
+decoder.decode_all_tiles(magnitude_threshold=0.75, distance_threshold=0.5176)
+```
+
+The optional chromatic fit refines on-bit positions using radial symmetry in
+the registered, masked intensity images. It estimates XY similarity and Z
+translation relative to the shortest emission wavelength. Axial localization
+requires sufficient sampled image support. Residuals are mapped to the native
+round coordinate system and composed with the cumulative chromatic correction.
 
 ```bash
 uv run qi2lab-decode /path/to/experiment --estimate-chromatic-affines
 ```
 
-To exclude known failed codewords from iterative optimization, supply a UTF-8
-file containing one codebook `gene_id` per line. Blank lines and lines starting
-with `#` are ignored.
+Use `--fit-magnitude-threshold`, `--fit-min-area`, `--fit-max-area`,
+`--histogram-quantile`, `--penalty-entropy`, and `--penalty-l2` to change
+normalization settings. The final magnitude and distance cutoffs are separate.
+Use `--skip-optimization` to reuse a completed cosine fit; normalization from
+the previous decoder must be recomputed. Reprocessing saved local transcripts
+with `--reprocess-existing` does not refit or decode pixels.
 
-```bash
-uv run qi2lab-decode /path/to/experiment --optimization-exclusions-file bad_codewords.txt
-```
-
-Relative paths are resolved in the datastore directory. Excluded codewords remain
-in the codebook and final decoding output. Use `--filter-method blank_fraction|lr`
-to select the transcript filter.
+Within-tile and neighboring-tile duplicates are collapsed before the selected
+transcript filter, `--filter-method blank_fraction|lr`. The default
+blank-fraction gross misidentification target remains 0.05.
 
 ## Cellpose segmentation
 
@@ -106,8 +151,8 @@ uv run qi2lab-segment /path/to/experiment --outlines-only --min-cell-area-um2 20
 
 This recreates `cell_boundaries/cell_rois.zip` from the saved pixel ROIs. Cell
 IDs may change when the retained outlines change. Reload the viewer and rerun
-decoding if cell assignments or normalization need to reflect the updated
-outlines. Use `--roi-workers` to set the number of ROI workers or
+transcript filtering with cell assignment if assignments need to reflect the
+updated outlines. Use `--roi-workers` to set the number of ROI workers or
 `--no-roi-multiprocessing` to use one worker.
 
 ## Viewer

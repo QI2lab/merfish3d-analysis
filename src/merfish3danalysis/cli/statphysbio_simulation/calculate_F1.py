@@ -35,8 +35,7 @@ def calculate_F1(
     root_path : Path
         Experiment directory containing ``GT_spots.csv`` and the datastore.
     search_radius : float, default 1.0
-        Search radius for a sphere in microns. Should be 2-3x the z step,
-        depending on the amount of low-pass blur applied.
+        Euclidean same-gene matching radius in micrometers.
     decode_run_key : str or None
         Optional named decode run to score; None selects the default output.
     gt_path : Path or None

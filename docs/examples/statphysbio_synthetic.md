@@ -51,7 +51,7 @@ qi2lab datastore, preprocess, decode, and compare with ground truth. For example
 uv run sim-convert simulation-data/merfish3d_analysis-simulation/example_16bit_cells/0.315
 uv run sim-datastore simulation-data/merfish3d_analysis-simulation/example_16bit_cells/0.315/sim_acquisition
 uv run sim-preprocess simulation-data/merfish3d_analysis-simulation/example_16bit_cells/0.315/sim_acquisition
-uv run sim-decode simulation-data/merfish3d_analysis-simulation/example_16bit_cells/0.315/sim_acquisition --normalization-iterations 3
+uv run sim-decode simulation-data/merfish3d_analysis-simulation/example_16bit_cells/0.315/sim_acquisition --normalization-iterations 10
 uv run sim-f1score simulation-data/merfish3d_analysis-simulation/example_16bit_cells/0.315
 ```
 
@@ -82,12 +82,14 @@ aberration. It deconvolves both fiducials and readouts at 0.315 and 1.0 µm and
 skips deconvolution on all channels at 1.5 µm. Each F1 score must be within
 0.02 of its reference value or higher. The decoder uses a 5% blank-fraction
 misidentification target. Precision and recall come from the known simulation
-transcripts. The decoder learns normalization vectors in three rounds. In 2D
-mode, it collapses adjacent-plane calls within one X pixel in XY during
-normalization and within three X pixels for final calls. Both use one Z step.
+transcripts. Cosine normalization uses up to ten iterations, with training
+components restricted to 5–12 XY pixels. The final magnitude threshold is
+0.75 for every spacing. In 2D mode, final calls within three X pixels and
+one Z step are collapsed before blank-fraction filtering.
 
-These F1 values use the HW4/HD4 distance cutoff of 0.5176. Affine-only
-and SOFIMA registration gave the same scores in this run.
+These are reference F1 values from the preceding decoder, using the same
+HW4/HD4 distance cutoff of 0.5176. They are the accuracy targets for the new
+cosine implementation, not measured results of the new decoder.
 
 | Dataset | Axial spacing (µm) | Deconvolution | No chromatic aberration | Chromatic aberration |
 | --- | ---: | --- | ---: | ---: |
@@ -107,6 +109,6 @@ uv run pytest -vv --run-simulation-exhaustive \
   --simulation-data-root simulation-data/merfish3d_analysis-simulation
 ```
 
-The default U-FISH `simfish` weights are downloaded when needed. The exhaustive
+The official generic U-FISH weights are used by default. The exhaustive
 run writes performance records to `tests/data/simulation_performance.json`;
 set `MERFISH3D_PERFORMANCE_REPORT` to use another path.

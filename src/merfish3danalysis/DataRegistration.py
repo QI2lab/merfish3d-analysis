@@ -1309,7 +1309,7 @@ class DataRegistration:
         this value and cache the successful size.
     ufish_model : str or pathlib.Path or None, default None
         U-FISH model to use for feature prediction. If omitted or ``None``, use
-        the package default ``simfish`` weights. Known aliases include
+        the official generic U-FISH weights. Known aliases include
         ``simfish``, ``merfish``, ``seqfish``,
         ``deepspot``, and ``exseq``. A local ``.onnx``/``.pth`` path or
         HuggingFace weights filename can also be supplied.
@@ -1368,7 +1368,7 @@ class DataRegistration:
             this value and cache the successful size.
         ufish_model : str or pathlib.Path or None, default None
             U-FISH model to use for feature prediction. If omitted or ``None``, use
-            the package default ``simfish`` weights. Known aliases include
+            the official generic U-FISH weights. Known aliases include
             ``simfish``, ``merfish``, ``seqfish``,
             ``deepspot``, and ``exseq``. A local ``.onnx``/``.pth`` path or
             HuggingFace weights filename can also be supplied.

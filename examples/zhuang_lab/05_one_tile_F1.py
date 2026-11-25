@@ -21,7 +21,7 @@ def decode_pixels(
     root_path: Path,
     minimum_pixels_per_RNA: int = 7,
     *,
-    magnitude_threshold: tuple[float, float] = (0.2, 10.0),
+    magnitude_threshold: float = 0.75,
 ) -> None:
     """Perform pixel decoding.
 
@@ -31,8 +31,8 @@ def decode_pixels(
         path to experiment
     minimum_pixels_per_RNA : int
         minimum pixels with same barcode ID required to call a spot. Default = 7.
-    magnitude_threshold : tuple[float,float], default = (0.2, 10.0)
-        lower and upper magnitude threshold to accept a spot.
+    magnitude_threshold : float, default 0.75
+        Minimum normalized magnitude for pixel assignment.
     """
     # initialize datastore
     datastore_path = resolve_datastore_path(root_path)
@@ -56,8 +56,6 @@ def decode_pixels(
         return_results=True,
         magnitude_threshold=magnitude_threshold,
         minimum_pixels=minimum_pixels_per_RNA,
-        normalization_method="iterative",
-        lowpass_sigma=(3, 1, 1),
     )
     file_name = root_path / (
         "mop/mouse_sample1_raw/zhuang_decoded_codewords/spots_mouse1sample1.csv"
@@ -92,7 +90,7 @@ def decode_pixels(
         tile=tile_idx, round=0, return_future=False
     )
 
-    decoded_spots = decoder._df_barcodes
+    decoded_spots = decoder.decoded_barcodes
     qi2lab_coords = decoded_spots[["tile_z", "tile_y", "tile_x"]].to_numpy()
     qi2lab_gene_ids = decoded_spots["gene_id"].to_numpy()
 

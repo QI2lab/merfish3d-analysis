@@ -1356,115 +1356,6 @@ class qi2labDataStore:
             )
         return spacing.tolist()
 
-    @property
-    def global_normalization_vector(self) -> ArrayLike | None:
-        """Global normalization vector.
-
-        Returns
-        -------
-        global_normalization_vector : ArrayLike
-            Global normalization vector.
-        """
-        value = self._load_from_json(self._decode_normalization_path(None)).get(
-            "global_normalization_vector"
-        )
-        return None if value is None else np.asarray(value, dtype=np.float32)
-
-    @global_normalization_vector.setter
-    def global_normalization_vector(self, value: ArrayLike) -> None:
-        """Set the global normalization vector.
-
-        Parameters
-        ----------
-        value : ArrayLike
-            New global normalization vector.
-        """
-        self._update_decode_normalization(
-            None, {"global_normalization_vector": np.asarray(value, dtype=np.float32)}
-        )
-
-    @property
-    def global_background_vector(self) -> ArrayLike | None:
-        """Global background vector.
-
-        Returns
-        -------
-        global_background_vector : ArrayLike
-            Global background vector.
-        """
-        value = self._load_from_json(self._decode_normalization_path(None)).get(
-            "global_background_vector"
-        )
-        return None if value is None else np.asarray(value, dtype=np.float32)
-
-    @global_background_vector.setter
-    def global_background_vector(self, value: ArrayLike) -> None:
-        """Set the global background vector.
-
-        Parameters
-        ----------
-        value : ArrayLike
-            New global background vector.
-        """
-        self._update_decode_normalization(
-            None, {"global_background_vector": np.asarray(value, dtype=np.float32)}
-        )
-
-    @property
-    def iterative_normalization_vector(self) -> ArrayLike | None:
-        """Iterative normalization vector.
-
-        Returns
-        -------
-        iterative_normalization_vector : ArrayLike
-            Iterative normalization vector.
-        """
-        value = self._load_from_json(self._decode_normalization_path(None)).get(
-            "iterative_normalization_vector"
-        )
-        return None if value is None else np.asarray(value, dtype=np.float32)
-
-    @iterative_normalization_vector.setter
-    def iterative_normalization_vector(self, value: ArrayLike) -> None:
-        """Set the iterative normalization vector.
-
-        Parameters
-        ----------
-        value : ArrayLike
-            New iterative normalization vector.
-        """
-        self._update_decode_normalization(
-            None,
-            {"iterative_normalization_vector": np.asarray(value, dtype=np.float32)},
-        )
-
-    @property
-    def iterative_background_vector(self) -> ArrayLike | None:
-        """Iterative background vector.
-
-        Returns
-        -------
-        iterative_background_vector : ArrayLike
-            Iterative background vector.
-        """
-        value = self._load_from_json(self._decode_normalization_path(None)).get(
-            "iterative_background_vector"
-        )
-        return None if value is None else np.asarray(value, dtype=np.float32)
-
-    @iterative_background_vector.setter
-    def iterative_background_vector(self, value: ArrayLike) -> None:
-        """Set the iterative background vector.
-
-        Parameters
-        ----------
-        value : ArrayLike
-            New iterative background vector.
-        """
-        self._update_decode_normalization(
-            None, {"iterative_background_vector": np.asarray(value, dtype=np.float32)}
-        )
-
     @staticmethod
     def _validate_decode_run_key(decode_run_key: str | None) -> str | None:
         """Validate an optional decoded-output run key.
@@ -1511,79 +1402,6 @@ class qi2labDataStore:
         key = self._validate_decode_run_key(decode_run_key)
         return root / "default.json" if key is None else root / "runs" / f"{key}.json"
 
-    def _update_decode_normalization(
-        self,
-        decode_run_key: str | None,
-        updates: Mapping[str, Any],
-        *,
-        kind: str | None = None,
-        metadata: Mapping[str, Any] | None = None,
-    ) -> None:
-        """Serialize and atomically publish normalization updates across workers.
-
-        Parameters
-        ----------
-        decode_run_key : str or None
-            Named decode run, or None for the default run.
-        updates : Mapping[str, Any]
-            Normalization and background fields to merge into the stored metadata.
-        kind : str or None, default None
-            Normalization kind associated with metadata, such as ``"global"`` or
-            ``"iterative"``. Required when metadata is supplied.
-        metadata : Mapping[str, Any] or None, default None
-            Provenance to store for the selected normalization kind, if supplied.
-        """
-        import os
-        from tempfile import TemporaryDirectory
-
-        from filelock import FileLock
-
-        path = self._decode_normalization_path(decode_run_key).resolve()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with FileLock(str(path.with_name(f".{path.name}.lock"))):
-            attributes = self._load_from_json(path)
-            attributes.update(updates)
-            if metadata is not None:
-                if decode_run_key is None:
-                    all_metadata = dict(
-                        attributes.get("decode_normalization_metadata", {})
-                    )
-                    all_metadata[kind] = dict(metadata)
-                    attributes["decode_normalization_metadata"] = all_metadata
-                else:
-                    attributes[f"{kind}_metadata"] = dict(metadata)
-            with TemporaryDirectory(prefix=f".{path.name}.", dir=path.parent) as temp:
-                candidate = Path(temp) / path.name
-                self._save_to_json(self._to_json_compatible(attributes), candidate)
-                os.replace(candidate, path)
-
-    def decoded_temporary_dir(
-        self,
-        decode_run_key: str | None = None,
-        iteration: int | None = None,
-    ) -> Path:
-        """
-        Return the temporary decoded-output directory for a decode run.
-
-        Parameters
-        ----------
-        decode_run_key : str or None, default None
-            Optional decoded-output run key.
-        iteration : int or None, default None
-            Optional optimization iteration index.
-
-        Returns
-        -------
-        pathlib.Path
-            Temporary decoded-output directory.
-        """
-        key = self._validate_decode_run_key(decode_run_key)
-        root = self._datastore_path / "codewords/optimization"
-        root = root / "default" if key is None else root / "runs" / key
-        if iteration is not None:
-            root = root / Path(f"iteration_{int(iteration):03d}")
-        return root
-
     def _global_filtered_decoded_root(
         self,
         decode_run_key: str | None = None,
@@ -1603,143 +1421,111 @@ class qi2labDataStore:
 
     def load_decode_normalization_vectors(
         self,
-        decode_run_key: str | None,
-        kind: str,
+        decode_run_key: str | None = None,
         *,
         include_metadata: bool = False,
     ) -> (
         tuple[np.ndarray | None, np.ndarray | None]
         | tuple[np.ndarray | None, np.ndarray | None, dict[str, Any] | None]
     ):
-        """
-        Load run-scoped normalization and background vectors.
+        """Load the histogram and learned cosine normalization divisors.
 
         Parameters
         ----------
-        decode_run_key : str or None
-            Optional decoded-output run key. None reads the default vectors.
-        kind : {'global', 'iterative'}
-            Normalization vector kind.
+        decode_run_key : str or None, default None
+            Optional run name. None reads the default normalization.
         include_metadata : bool, default False
-            Return provenance from the same persisted snapshot as the vectors.
+            Return fitting metadata from the same saved snapshot.
 
         Returns
         -------
         tuple
-            Normalization and background vectors, optionally followed by their
-            provenance dictionary or None.
+            Histogram and cosine divisors, optionally followed by metadata.
+            Missing or superseded normalization files return None vectors.
         """
-        if kind == "global":
-            norm_key = "global_normalization_vector"
-            background_key = "global_background_vector"
-        elif kind == "iterative":
-            norm_key = "iterative_normalization_vector"
-            background_key = "iterative_background_vector"
-        else:
-            raise ValueError("kind must be one of 'global' or 'iterative'.")
-
-        decode_run_key = self._validate_decode_run_key(decode_run_key)
-        run_attrs = self._load_from_json(
+        attributes = self._load_from_json(
             self._decode_normalization_path(decode_run_key)
         )
-        normalization_vector = run_attrs.get(norm_key)
-        background_vector = run_attrs.get(background_key)
-        if decode_run_key is not None and (
-            normalization_vector is None or background_vector is None
-        ):
-            normalization_vector = background_vector = None
-        vectors = (
-            None
-            if normalization_vector is None
-            else np.asarray(normalization_vector, dtype=np.float32),
-            None
-            if background_vector is None
-            else np.asarray(background_vector, dtype=np.float32),
-        )
-        if not include_metadata:
-            return vectors
-        metadata = (
-            run_attrs.get("decode_normalization_metadata", {}).get(kind)
-            if decode_run_key is None
-            else run_attrs.get(f"{kind}_metadata")
-        )
-        return (*vectors, dict(metadata) if isinstance(metadata, Mapping) else None)
+        histogram = attributes.get("histogram_divisors")
+        cosine = attributes.get("cosine_divisors")
+        if histogram is None or cosine is None:
+            vectors = (None, None)
+        else:
+            vectors = (
+                np.asarray(histogram, dtype=np.float64),
+                np.asarray(cosine, dtype=np.float64),
+            )
+        if include_metadata:
+            metadata = attributes.get("metadata")
+            return (*vectors, dict(metadata) if isinstance(metadata, Mapping) else None)
+        return vectors
 
     def save_decode_normalization_vectors(
         self,
         decode_run_key: str | None,
-        kind: str,
-        normalization_vector: ArrayLike,
-        background_vector: ArrayLike,
-        decode_mode: str | None = None,
+        histogram_divisors: ArrayLike,
+        cosine_divisors: ArrayLike,
         metadata: Mapping[str, Any] | None = None,
     ) -> None:
-        """
-        Save default or run-scoped normalization and background vectors.
+        """Atomically save the two cosine normalization vectors.
 
         Parameters
         ----------
         decode_run_key : str or None
-            Optional decoded-output run key. None writes the default vectors.
-        kind : {'global', 'iterative'}
-            Normalization vector kind.
-        normalization_vector : ArrayLike
-            Foreground normalization vector.
-        background_vector : ArrayLike
-            Background vector.
-        decode_mode : str or None, default None
-            Decode mode metadata.
+            Optional run name. None writes the default normalization.
+        histogram_divisors : ArrayLike
+            Fixed positive-intensity histogram divisors in readout order.
+        cosine_divisors : ArrayLike
+            Learned positive cosine divisors in readout order.
         metadata : Mapping[str, Any] or None, default None
-            Additional provenance for these normalization vectors.
+            Fitting settings and provenance.
         """
-        if kind == "global":
-            norm_key = "global_normalization_vector"
-            background_key = "global_background_vector"
-        elif kind == "iterative":
-            norm_key = "iterative_normalization_vector"
-            background_key = "iterative_background_vector"
-        else:
-            raise ValueError("kind must be one of 'global' or 'iterative'.")
+        import os
+        from tempfile import TemporaryDirectory
 
-        updates = {
-            norm_key: np.asarray(normalization_vector, dtype=np.float32),
-            background_key: np.asarray(background_vector, dtype=np.float32),
+        from filelock import FileLock
+
+        histogram = np.asarray(histogram_divisors, dtype=np.float64)
+        cosine = np.asarray(cosine_divisors, dtype=np.float64)
+        if (
+            histogram.ndim != 1
+            or not histogram.size
+            or histogram.shape != cosine.shape
+            or not np.all(np.isfinite(histogram))
+            or not np.all(np.isfinite(cosine))
+            or np.any(histogram <= 0)
+            or np.any(cosine <= 0)
+        ):
+            raise ValueError(
+                "Cosine normalization requires matching positive finite vectors."
+            )
+        attributes = {
+            "histogram_divisors": histogram,
+            "cosine_divisors": cosine,
+            "metadata": dict(metadata) if metadata is not None else None,
         }
-        if decode_mode is not None:
-            updates["decode_mode"] = str(decode_mode)
-        self._update_decode_normalization(
-            decode_run_key, updates, kind=kind, metadata=metadata
-        )
+        path = self._decode_normalization_path(decode_run_key).resolve()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with FileLock(str(path.with_name(f".{path.name}.lock"))):
+            with TemporaryDirectory(prefix=f".{path.name}.", dir=path.parent) as temp:
+                candidate = Path(temp) / path.name
+                self._save_to_json(self._to_json_compatible(attributes), candidate)
+                os.replace(candidate, path)
 
     def load_decode_normalization_metadata(
-        self,
-        decode_run_key: str | None,
-        kind: str,
+        self, decode_run_key: str | None = None
     ) -> dict[str, Any] | None:
-        """Load provenance for default or run-scoped normalization vectors.
+        """Load metadata for a completed cosine normalization fit.
 
         Parameters
         ----------
-        decode_run_key : str or None
-            Named decode run, or None for the default run.
-        kind : str
-            ``"global"`` or ``"iterative"`` normalization.
-
-        Returns
-        -------
-        dict[str, Any] or None
-            Stored provenance, or None when unavailable.
+        decode_run_key : str or None, default None
+            Optional run name.
         """
-        if kind not in {"global", "iterative"}:
-            raise ValueError("kind must be one of 'global' or 'iterative'.")
-        calib_attrs = self._load_from_json(
-            self._decode_normalization_path(decode_run_key)
+        _, _, metadata = self.load_decode_normalization_vectors(
+            decode_run_key, include_metadata=True
         )
-        if decode_run_key is None:
-            metadata = calib_attrs.get("decode_normalization_metadata", {}).get(kind)
-        else:
-            metadata = calib_attrs.get(f"{kind}_metadata")
-        return dict(metadata) if isinstance(metadata, Mapping) else None
+        return metadata
 
     @property
     def tile_ids(self) -> Collection[str] | None:

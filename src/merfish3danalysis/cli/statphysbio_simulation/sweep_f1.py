@@ -60,13 +60,13 @@ def sweep_decode_params(
     save_path = root_path / "decode_params_results.json"
     gt_path = root_path / "GT_spots.csv"
 
+    fit_complete = False
     for pixels in pixels_values:
         for mag in mag_values:
             params = {
                 "target_gross_misid_rate": 0.05,
                 "min_pixels": round(pixels, 2),
                 "mag_lower_thresh": round(mag, 2),
-                "mag_upper_thresh": 2.0,
             }
 
             try:
@@ -76,13 +76,15 @@ def sweep_decode_params(
                 )
                 decode_pixels(
                     root_path=root_path / "sim_acquisition",
-                    magnitude_threshold=(round(mag, 2), 2.0),
-                    minimum_pixels_per_RNA=round(pixels, 2),
+                    magnitude_threshold=round(mag, 2),
+                    minimum_pixels_per_RNA=int(pixels),
+                    skip_optimization=fit_complete,
                     normalization_iterations=10,
                     filter_method="blank_fraction",
                     target_gross_misid_rate=params["target_gross_misid_rate"],
                 )
 
+                fit_complete = True
                 result = calculate_F1(
                     root_path=root_path, gt_path=gt_path, search_radius=1.0
                 )

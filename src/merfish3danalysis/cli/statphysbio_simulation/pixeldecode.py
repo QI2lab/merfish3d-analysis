@@ -1,153 +1,187 @@
 """
-Decode using qi2lab GPU decoder.
+Decode simulated MERFISH images.
 
 Contributions: Shepherd.
 """
 
 from pathlib import Path
+from typing import Literal
 
 import typer
 
 from merfish3danalysis.cli.qi2lab_microscopes.pixeldecode import (
-    _nearest_nyquist_multiple,
     _validate_filter_arguments,
 )
-from merfish3danalysis.PixelDecoder import PixelDecoder
+from merfish3danalysis.PixelDecoder import (
+    ChromaticAffineEstimationConfig,
+    CosineOptimizationConfig,
+    PixelDecoder,
+)
 from merfish3danalysis.qi2labDataStore import qi2labDataStore
+from merfish3danalysis.utils.cosine import (
+    DEFAULT_DECODE_DISTANCE_THRESHOLD,
+    DEFAULT_DECODE_MAGNITUDE_THRESHOLD,
+    DEFAULT_UFISH_THRESHOLD,
+)
 from merfish3danalysis.utils.dataio import resolve_datastore_path
 
-app = typer.Typer()
-app.pretty_exceptions_enable = False
-
-SIMULATION_3D_DEFAULT_MAGNITUDE_THRESHOLD = (0.9, 10.0)
-SIMULATION_2D_MAGNITUDE_THRESHOLD_BY_NYQUIST = {
-    3.0: 0.7,
-    5.0: 0.2,
-}
-SIMULATION_AXIAL_NYQUIST_STEP_UM = 0.315
-
-
-def _default_simulation_magnitude_threshold(
-    datastore: qi2labDataStore,
-) -> tuple[float, float]:
-    """
-    Return the sampling-aware default magnitude threshold for simulations.
-
-    Parameters
-    ----------
-    datastore : qi2labDataStore
-        Datastore supplying microscope type and native ZYX voxel spacing in microns.
-
-    Returns
-    -------
-    tuple[float, float]
-        Accepted magnitude interval selected from the simulation sampling presets.
-    """
-    if datastore.microscope_type != "2D":
-        return SIMULATION_3D_DEFAULT_MAGNITUDE_THRESHOLD
-
-    z_step_um = float(datastore.voxel_size_zyx_um[0])
-    nyquist_multiple = z_step_um / SIMULATION_AXIAL_NYQUIST_STEP_UM
-    nearest_multiple = _nearest_nyquist_multiple(
-        SIMULATION_2D_MAGNITUDE_THRESHOLD_BY_NYQUIST,
-        nyquist_multiple,
-    )
-    lower_threshold = SIMULATION_2D_MAGNITUDE_THRESHOLD_BY_NYQUIST[nearest_multiple]
-    return (lower_threshold, 10.0)
+app = typer.Typer(pretty_exceptions_enable=False)
 
 
 @app.command()
 def decode_pixels(
     root_path: Path,
+    num_gpus: int = 1,
     minimum_pixels_per_RNA: int | None = None,
     *,
-    lowpass_sigma: tuple[float, float, float] = (3.0, 1.0, 1.0),
-    magnitude_threshold: tuple[float, float] | None = None,
-    skip_optimization: bool = False,
+    magnitude_threshold: float = DEFAULT_DECODE_MAGNITUDE_THRESHOLD,
+    distance_threshold: float = DEFAULT_DECODE_DISTANCE_THRESHOLD,
+    ufish_threshold: float = DEFAULT_UFISH_THRESHOLD,
+    normalization_tiles: int = 1,
+    normalization_iterations: int = 10,
+    histogram_quantile: float = 0.9,
+    fit_magnitude_threshold: float = 1.0,
+    fit_distance_threshold: float = DEFAULT_DECODE_DISTANCE_THRESHOLD,
+    fit_min_area: int = 5,
+    fit_max_area: int = 12,
+    fit_max_pixels_per_plane: int | None = 100_000,
+    penalty_entropy: float = 2.0,
+    penalty_l2: float = 0.01,
+    fit_seed: int = 0,
+    estimate_chromatic_affines: bool = False,
+    chromatic_min_area: int = 5,
+    chromatic_patch_radius_xy: int = 3,
+    chromatic_patch_radius_z: int = 3,
+    chromatic_border_pixels: int = 10,
+    chromatic_filter_outliers: bool = True,
+    chromatic_min_pairs: int = 2,
     duplicate_radius_xy: float | None = None,
     duplicate_radius_z: float | None = None,
-    filter_method: str = "blank_fraction",
+    filter_method: Literal["blank_fraction", "lr"] = "blank_fraction",
     target_gross_misid_rate: float = 0.05,
     lr_fdr_target: float = 0.05,
-    normalization_iterations: int = 3,
-    estimate_chromatic_affines: bool = False,
+    merfish_bits: int | None = None,
+    skip_optimization: bool = False,
+    decode_mode: Literal["auto", "2d", "3d"] = "auto",
     decode_run_key: str | None = None,
 ) -> None:
-    """Perform pixel decoding.
+    """Perform cosine pixel decoding and transcript filtering.
 
     Parameters
     ----------
-    root_path : Path
-        path to experiment
-    minimum_pixels_per_RNA : int, optional
-        minimum pixels with same barcode ID required to call a spot.
-        Defaults to 7 for 2D simulations and 28 for 3D simulations.
-    lowpass_sigma : tuple[float, float, float], default (3.0, 1.0, 1.0)
-        Gaussian lowpass sigma in z, y, x before decoding.
-    magnitude_threshold : tuple[float,float], optional
-        minimum magnitude across all normalized bits required to accept a spot.
-        Defaults to (0.9, 10.0) for 3D simulations and a 2D lookup table keyed
-        by axial sampling relative to the 0.315 um Nyquist reference:
-        ~3x Nyquist -> 0.7 and ~5x Nyquist -> 0.2.
-    skip_optimization : bool, default False
-        if True, reuse existing normalization vectors and skip iterative decoding.
+    root_path : pathlib.Path
+        Experiment or datastore directory.
+    num_gpus : int, default 1
+        Number of GPUs.
+    minimum_pixels_per_RNA : int or None
+        Minimum final component size. None uses seven pixels in 2D or
+        28 voxels in 3D simulations.
+    magnitude_threshold : float, default 0.75
+        Minimum final scaled pixel magnitude.
+    distance_threshold : float, default 0.5176
+        Maximum final pixel distance to the unit codebook.
+    ufish_threshold : float, default 0.05
+        Strict native-frame U-FISH mask threshold.
+    normalization_tiles : int, default 1
+        Number of signal-containing training tiles.
+    normalization_iterations : int, default 10
+        Maximum number of cosine fitting iterations.
+    histogram_quantile : float, default 0.9
+        Quantile of positive integer intensity bins for prescaling.
+    fit_magnitude_threshold : float, default 1.0
+        Minimum magnitude of a training pixel.
+    fit_distance_threshold : float, default 0.5176
+        Maximum distance of a training pixel.
+    fit_min_area : int, default 5
+        Minimum XY training component area, in pixels.
+    fit_max_area : int, default 12
+        Maximum XY training component area, in pixels.
+    fit_max_pixels_per_plane : int or None, default 100000
+        Maximum number of training pixels sampled per plane.
+    penalty_entropy : float, default 2.0
+        Relative-divisor negative-entropy penalty.
+    penalty_l2 : float, default 0.01
+        Squared penalty on divisors departing from one.
+    fit_seed : int, default 0
+        Random seed for normalization sampling.
+    estimate_chromatic_affines : bool, default False
+        Fit chromatic corrections during cosine normalization.
+    chromatic_min_area : int, default 5
+        Minimum XY component area for radial localization.
+    chromatic_patch_radius_xy : int, default 3
+        Localization patch radius in lateral pixels.
+    chromatic_patch_radius_z : int, default 3
+        Localization patch radius in Z planes.
+    chromatic_border_pixels : int, default 10
+        Excluded lateral image margin for localization.
+    chromatic_filter_outliers : bool, default True
+        Remove offsets outside the 1st to 99th percentiles.
+    chromatic_min_pairs : int, default 2
+        Minimum number of correspondences for a chromatic fit.
     duplicate_radius_xy : float or None, default None
-        XY radius in microns for within-tile duplicate collapse. None uses
-        three X pixels.
+        Within-tile collapse radius in XY microns. None uses three pixels.
     duplicate_radius_z : float or None, default None
-        Z radius in microns for within-tile duplicate collapse. None uses
-        one Z step.
-    filter_method : str, default "blank_fraction"
-        downstream transcript filter. Supported values are "blank_fraction" and "lr".
-    target_gross_misid_rate : float, default .05
-        gross misidentification-rate target for blank-fraction filtering.
-    lr_fdr_target : float, default .05
-        false discovery rate target for LR filtering.
-    normalization_iterations : int, default=3
-        Number of iterative normalization rounds to run before final decoding.
-    estimate_chromatic_affines : bool, default=False
-        If True, estimate chromatic affine transforms during iterative
-        normalization. Existing datastore calibration is still used when this
-        is False, with identity fallback when no calibration is present.
-    decode_run_key : str or None, default None
-        Optional run name used to isolate normalization and decoded output.
+        Within-tile collapse radius in Z microns. None uses one Z step.
+    filter_method : {'blank_fraction', 'lr'}, default 'blank_fraction'
+        Transcript filter applied after duplicate collapse.
+    target_gross_misid_rate : float, default 0.05
+        Target gross misidentification rate for blank-fraction filtering.
+    lr_fdr_target : float, default 0.05
+        Target false discovery rate for logistic-regression filtering.
+    merfish_bits : int or None
+        Number of MERFISH bits. None uses the datastore's bit count.
+    skip_optimization : bool, default False
+        Reuse a completed cosine normalization fit.
+    decode_mode : {'auto', '2d', '3d'}, default 'auto'
+        Final connected-component extraction mode.
+    decode_run_key : str or None
+        Optional normalization and decoded-output run name.
     """
-    # initialize datastore
     datastore_path = resolve_datastore_path(root_path)
     datastore = qi2labDataStore(datastore_path, validate=False)
-    merfish_bits = datastore.num_bits
-
-    # initialize decodor class
+    _validate_filter_arguments(filter_method, target_gross_misid_rate, lr_fdr_target)
     decoder = PixelDecoder(
         datastore=datastore,
-        merfish_bits=merfish_bits,
-        verbose=1,
+        merfish_bits=datastore.num_bits if merfish_bits is None else merfish_bits,
+        num_gpus=num_gpus,
+        decode_mode=decode_mode,
         decode_run_key=decode_run_key,
+        ufish_threshold=ufish_threshold,
+        estimate_chromatic_affines=estimate_chromatic_affines,
+        cosine_config=CosineOptimizationConfig(
+            histogram_quantile=histogram_quantile,
+            magnitude_threshold=fit_magnitude_threshold,
+            distance_threshold=fit_distance_threshold,
+            min_area=fit_min_area,
+            max_area=fit_max_area,
+            max_pixels_per_plane=fit_max_pixels_per_plane,
+            penalty_entropy=penalty_entropy,
+            penalty_l2=penalty_l2,
+            random_seed=fit_seed,
+        ),
+        chromatic_affine_config=ChromaticAffineEstimationConfig(
+            min_area=chromatic_min_area,
+            patch_radius_xy=chromatic_patch_radius_xy,
+            patch_radius_z=chromatic_patch_radius_z,
+            border_pixels=chromatic_border_pixels,
+            filter_outliers=chromatic_filter_outliers,
+            min_pairs=chromatic_min_pairs,
+        ),
     )
     if minimum_pixels_per_RNA is None:
-        minimum_pixels_per_RNA = 7 if datastore.microscope_type == "2D" else 28
-    if magnitude_threshold is None:
-        magnitude_threshold = _default_simulation_magnitude_threshold(datastore)
-    _validate_filter_arguments(
-        filter_method=filter_method,
-        target_gross_misid_rate=target_gross_misid_rate,
-        lr_fdr_target=lr_fdr_target,
-    )
-
+        is_2d = decode_mode == "2d" or (
+            decode_mode == "auto" and datastore.microscope_type == "2D"
+        )
+        minimum_pixels_per_RNA = 7 if is_2d else 28
     if not skip_optimization:
         decoder.optimize_normalization_by_decoding(
-            n_random_tiles=1,
+            n_random_tiles=normalization_tiles,
             n_iterations=normalization_iterations,
-            lowpass_sigma=lowpass_sigma,
-            magnitude_threshold=magnitude_threshold,
-            minimum_pixels=minimum_pixels_per_RNA,
-            estimate_chromatic_affines=estimate_chromatic_affines,
         )
-
     decoder.decode_all_tiles(
         assign_to_cells=False,
-        lowpass_sigma=lowpass_sigma,
         magnitude_threshold=magnitude_threshold,
+        distance_threshold=distance_threshold,
         minimum_pixels=minimum_pixels_per_RNA,
         duplicate_radius_xy=duplicate_radius_xy,
         duplicate_radius_z=duplicate_radius_z,
@@ -158,7 +192,7 @@ def decode_pixels(
 
 
 def main() -> None:
-    """Run the simulation pixel decoding CLI."""
+    """Run the simulation decoding CLI."""
     app()
 
 
