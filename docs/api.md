@@ -95,8 +95,10 @@ of Cellpose segmentation and final 2D or 3D extraction. CuPy evaluates the
 positive-intensity histograms, training traces, regularized objective and
 analytic gradient. A bounded, projected BFGS solver fits the positive readout
 divisors on the GPU without SciPy optimization. Pixel assignment and component
-measurements also run on the GPU; host arrays provide the datastore and
-worker-process boundaries. Select the final extraction mode
+measurements also run on the GPU. The decoder reuses the existing CUDA worker
+allocation and RLGC memory budget, retaining registered tiles and intermediate
+arrays on the GPU when memory permits. Host-backed processing is retained for
+larger tiles. Select the final extraction mode
 with `--decode-mode auto|2d|3d`. Auto follows the microscope type; the
 default minimum component sizes remain seven pixels in 2D and sixteen
 voxels in 3D.
@@ -112,9 +114,18 @@ decoder = PixelDecoder(
     cosine_config=CosineOptimizationConfig(),
     estimate_chromatic_affines=True,
 )
-decoder.optimize_normalization_by_decoding(n_random_tiles=20, n_iterations=10)
-decoder.decode_all_tiles(magnitude_threshold=0.75, distance_threshold=0.5176)
+with decoder.gpu_worker_session():
+    decoder.optimize_normalization_by_decoding(n_random_tiles=20, n_iterations=10)
+    decoder.decode_all_tiles(magnitude_threshold=0.75, distance_threshold=0.5176)
 ```
+
+The CLI also shares this session across normalization and decoding. Keep the
+preprocessed images and round registration fixed within a session; changes to
+the chromatic correction invalidate the cached warps automatically. Standalone
+normalization and all-tile decoding calls manage their own sessions. Fitting
+stops before the maximum iteration count only when consecutive training pixel
+selections and codeword assignments agree, chromatic transforms are unchanged,
+and further fitting meets the existing solver tolerances.
 
 The optional GPU chromatic fit matches decoded on bits to native U-FISH peak
 positions and refines them using masked-intensity weighted centroids. The

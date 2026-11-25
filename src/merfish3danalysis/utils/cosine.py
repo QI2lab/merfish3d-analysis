@@ -14,6 +14,8 @@ import numpy as np
 DEFAULT_DECODE_DISTANCE_THRESHOLD = 0.5176
 DEFAULT_DECODE_MAGNITUDE_THRESHOLD = 0.75
 DEFAULT_UFISH_THRESHOLD = 0.05
+COSINE_GRADIENT_TOLERANCE = 1e-5
+COSINE_LOSS_TOLERANCE = 1e7 * cp.finfo(cp.float64).eps
 
 
 @dataclass(frozen=True)
@@ -113,6 +115,7 @@ def readout_histograms(images: np.ndarray | cp.ndarray) -> list[cp.ndarray]:
         # Accumulate masked background separately to avoid contention at bin 0.
         counts[0] = values.size - positive.size
         histograms.append(counts)
+        del image, values, positive, counts
     return histograms
 
 
@@ -222,10 +225,12 @@ def _bounded_bfgs(
     objective: Callable[[cp.ndarray], tuple[cp.ndarray, cp.ndarray]],
     initial: cp.ndarray,
     lower_bound: float = 1e-6,
-    gradient_tolerance: float = 1e-5,
-    loss_tolerance: float = 1e7 * cp.finfo(cp.float64).eps,
+    gradient_tolerance: float = COSINE_GRADIENT_TOLERANCE,
+    loss_tolerance: float = COSINE_LOSS_TOLERANCE,
     max_iterations: int = 15000,
     max_line_search: int = 20,
+    *,
+    diagnostics: dict | None = None,
 ) -> cp.ndarray:
     """Minimize a lower-bounded objective by projected BFGS.
 
@@ -245,6 +250,8 @@ def _bounded_bfgs(
         Maximum number of quasi-Newton steps.
     max_line_search : int, default 20
         Maximum backtracking trials per search direction.
+    diagnostics : dict or None, default None
+        Optional initial/final objective and convergence measurements.
 
     Returns
     -------
@@ -259,12 +266,47 @@ def _bounded_bfgs(
     """
     values = cp.maximum(cp.asarray(initial, dtype=cp.float64), lower_bound)
     loss, gradient = objective(values)
+    if diagnostics is not None:
+        initial_loss = float(loss)
+        initial_gradient = float(
+            cp.max(cp.abs(values - cp.maximum(lower_bound, values - gradient)))
+        )
+
+    def finish(termination: str) -> cp.ndarray:
+        """Record the solver's actual termination and return its parameters.
+
+        Parameters
+        ----------
+        termination : str
+            Projected-gradient or relative-loss termination condition.
+        """
+        if diagnostics is not None:
+            final_loss = float(loss)
+            relative_decrease = (initial_loss - final_loss) / max(
+                1.0, abs(initial_loss), abs(final_loss)
+            )
+            diagnostics.update(
+                initial_loss=initial_loss,
+                final_loss=final_loss,
+                relative_loss_decrease=relative_decrease,
+                initial_projected_gradient=initial_gradient,
+                final_projected_gradient=float(
+                    cp.max(cp.abs(values - cp.maximum(lower_bound, values - gradient)))
+                ),
+                termination=termination,
+                stationary=(
+                    initial_gradient <= gradient_tolerance
+                    or 0 <= relative_decrease <= loss_tolerance
+                ),
+            )
+        return values
+
     identity = cp.eye(values.size, dtype=cp.float64)
     inverse_hessian = identity.copy()
     for _ in range(max_iterations):
         projected = values - cp.maximum(lower_bound, values - gradient)
         if cp.max(cp.abs(projected)) <= gradient_tolerance:
-            return values
+            return finish("projected_gradient")
 
         active = (values <= lower_bound) & (gradient > 0)
         direction = -(inverse_hessian @ cp.where(active, 0, gradient))
@@ -312,7 +354,7 @@ def _bounded_bfgs(
         )
         values, loss, gradient = trial, trial_loss, trial_gradient
         if converged:
-            return values
+            return finish("relative_loss")
     raise RuntimeError("Cosine normalization exceeded the iteration limit.")
 
 
@@ -322,6 +364,8 @@ def fit_cosine_divisors(
     assignments: Sequence[np.ndarray | cp.ndarray],
     codebook: np.ndarray | cp.ndarray,
     config: CosineOptimizationConfig,
+    *,
+    diagnostics: dict | None = None,
 ) -> cp.ndarray:
     """Optimize readout divisors for the selected training pixels.
 
@@ -337,6 +381,8 @@ def fit_cosine_divisors(
         Unit-normalized codebook, codewords by readouts.
     config : CosineOptimizationConfig
         Cosine regularization parameters.
+    diagnostics : dict or None, default None
+        Optional convergence measurements for the fixed training assignment.
 
     Returns
     -------
@@ -384,7 +430,9 @@ def fit_cosine_divisors(
                 n_targets,
             )
 
-        return _bounded_bfgs(objective, cp.asarray(divisors, dtype=cp.float64))
+        return _bounded_bfgs(
+            objective, cp.asarray(divisors, dtype=cp.float64), diagnostics=diagnostics
+        )
 
     try:
         # Keep training batches resident for repeated objective evaluations.

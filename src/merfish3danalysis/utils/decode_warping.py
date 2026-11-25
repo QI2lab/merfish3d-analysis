@@ -407,7 +407,8 @@ def warp_image_to_reference_frame(
     loaded_flow_field: tuple[np.ndarray, Mapping[str, Any]] | None = None,
     gpu_id: int = 0,
     reference_shape: Sequence[int] | None = None,
-) -> np.ndarray:
+    return_gpu: bool = False,
+) -> np.ndarray | cp.ndarray:
     """
     Warp an image into the reference frame using affine and optional SOFIMA flow.
 
@@ -428,9 +429,12 @@ def warp_image_to_reference_frame(
         Output Z, Y, X shape. Defaults to the flow metadata shape for SOFIMA,
         or the input image shape for affine-only warping.
 
+    return_gpu : bool, default False
+        Keep the result on the selected CUDA device.
+
     Returns
     -------
-    numpy.ndarray
+    numpy.ndarray or cupy.ndarray
         Image sampled in the reference frame as float32.
     """
     if (
@@ -441,6 +445,9 @@ def warp_image_to_reference_frame(
             np.eye(4, dtype=np.float32),
         )
     ):
+        if return_gpu:
+            with cp.cuda.Device(gpu_id):
+                return cp.asarray(image, dtype=cp.float32)
         return cp.asnumpy(image).astype(np.float32, copy=False)
 
     from merfish3danalysis.utils.multiview_registration import (
@@ -458,6 +465,7 @@ def warp_image_to_reference_frame(
                 flow_attrs=flow_attrs,
                 gpu_id=gpu_id,
                 reference_shape=reference_shape,
+                return_gpu=return_gpu,
             ).astype(np.float32, copy=False)
 
     return warp_array_to_reference_gpu(
@@ -466,6 +474,7 @@ def warp_image_to_reference_frame(
         spacing_zyx_um=spacing_zyx_um,
         reference_shape=image.shape if reference_shape is None else reference_shape,
         gpu_id=gpu_id,
+        return_gpu=return_gpu,
     ).astype(np.float32, copy=False)
 
 
@@ -479,7 +488,8 @@ def warp_bit_image_to_reference(
     gpu_id: int = 0,
     reference_shape: Sequence[int] | None = None,
     apply_chromatic: bool = True,
-) -> np.ndarray:
+    return_gpu: bool = False,
+) -> np.ndarray | cp.ndarray:
     """
     Warp one native bit image into the round-1 local reference frame.
 
@@ -503,9 +513,12 @@ def warp_bit_image_to_reference(
     apply_chromatic : bool, default=True
         Apply an applicable optimizer estimate. Set False for non-decoding uses.
 
+    return_gpu : bool, default False
+        Keep the result on the selected CUDA device.
+
     Returns
     -------
-    numpy.ndarray
+    numpy.ndarray or cupy.ndarray
         Image sampled in the round-1 local reference frame.
     """
     round_id, round_transform_zyx_um = load_bit_round_transform_zyx_um(
@@ -539,6 +552,7 @@ def warp_bit_image_to_reference(
         loaded_flow_field=loaded_flow_field,
         gpu_id=gpu_id,
         reference_shape=reference_shape,
+        return_gpu=return_gpu,
     )
 
 
@@ -551,7 +565,8 @@ def warp_image_with_sofima_metadata(
     flow_attrs: Mapping[str, Any],
     reference_shape: Sequence[int] | None = None,
     gpu_id: int = 0,
-) -> np.ndarray:
+    return_gpu: bool = False,
+) -> np.ndarray | cp.ndarray:
     """
     Warp an image using a SOFIMA flow field and datastore flow metadata.
 
@@ -577,9 +592,12 @@ def warp_image_with_sofima_metadata(
     gpu_id : int, default=0
         CUDA device ID used for interpolation.
 
+    return_gpu : bool, default False
+        Keep the result on the selected CUDA device.
+
     Returns
     -------
-    numpy.ndarray
+    numpy.ndarray or cupy.ndarray
         Image sampled in the reference frame as float32.
     """
     from merfish3danalysis.utils.multiview_registration import (
@@ -598,6 +616,7 @@ def warp_image_with_sofima_metadata(
         flow_field_stride_zyx_px=flow_attrs["map_stride_zyx_px"],
         flow_field_box_start_xyz_px=flow_attrs["map_box_start_xyz_px"],
         gpu_id=gpu_id,
+        return_gpu=return_gpu,
     ).astype(np.float32, copy=False)
 
 

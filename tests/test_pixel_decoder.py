@@ -19,9 +19,10 @@ def cuda():
 @pytest.mark.unit
 @pytest.mark.gpu
 @pytest.mark.parametrize("minimum", [0.75, 1.0])
+@pytest.mark.parametrize("resident", [False, True])
 @pytest.mark.parametrize("image_datastore", ["six_bits"], indirect=True)
 def test_cosine_pixel_decoding_uses_distance_and_minimum_magnitude(
-    cuda, image_datastore, minimum
+    cuda, image_datastore, minimum, resident
 ):
     """Check direction and magnitude independently on known traces.
 
@@ -33,6 +34,8 @@ def test_cosine_pixel_decoding_uses_distance_and_minimum_magnitude(
         Acquisition containing a six-bit codebook.
     minimum : float
         Inclusive minimum normalized magnitude.
+    resident : bool
+        Keep the input and decoding intermediates on the GPU.
     """
     image_datastore.codebook = pd.DataFrame(
         [["A", 1, 1, 1, 1, 0, 0], ["B", 1, 1, 0, 0, 1, 1], ["C", 0, 0, 1, 1, 1, 1]],
@@ -61,19 +64,27 @@ def test_cosine_pixel_decoding_uses_distance_and_minimum_magnitude(
     cosine = np.array([0.5, 2, 0.5, 2, 0.5, 2], dtype=float)
     image_datastore.save_decode_normalization_vectors(None, histogram, cosine)
     decoder._load_cosine_normalization_vectors()
-    decoder._image_data = (traces * (histogram * cosine)[:, None]).reshape(6, 2, 2, 3)
+    image = (traces * (histogram * cosine)[:, None]).reshape(6, 2, 2, 3)
+    decoder._image_data = cuda.asarray(image) if resident else image
     decoder._decode_pixels(magnitude_threshold=minimum)
 
     expected = np.array([0, 1, 2, -1, -1, 0, -1, 0, 1, 0, 1, 2])
     if minimum > 0.8:
         expected[[9, 10]] = -1
-    np.testing.assert_array_equal(decoder._decoded_image.ravel(), expected)
-    np.testing.assert_allclose(
-        decoder._magnitude_image.ravel(), np.linalg.norm(traces, axis=0)
+    assert isinstance(decoder._decoded_image, cuda.ndarray) == resident
+    np.testing.assert_array_equal(
+        cuda.asnumpy(decoder._decoded_image).ravel(), expected
     )
-    np.testing.assert_allclose(decoder._scaled_pixel_images.reshape(6, -1), traces)
     np.testing.assert_allclose(
-        decoder._distance_image.ravel(), [0, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0], atol=5e-4
+        cuda.asnumpy(decoder._magnitude_image).ravel(), np.linalg.norm(traces, axis=0)
+    )
+    np.testing.assert_allclose(
+        cuda.asnumpy(decoder._scaled_pixel_images).reshape(6, -1), traces
+    )
+    np.testing.assert_allclose(
+        cuda.asnumpy(decoder._distance_image).ravel(),
+        [0, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0],
+        atol=5e-4,
     )
 
 
@@ -434,8 +445,12 @@ def test_load_bit_data_masks_then_warps_then_crops_generated_readouts(
     # Crop output Z=1:4 only after warping, hence native Z=2:5.
     expected = np.zeros((3, 8, 12), dtype=np.float32)
     expected[:, :, :9] = np.where(prediction > 0.05, native, 0)[2:5, ::-1, 3:]
-    np.testing.assert_allclose(decoder._image_data[0], expected, rtol=0, atol=1e-5)
-    np.testing.assert_allclose(decoder._image_data[1], expected * 2, rtol=0, atol=1e-5)
+    np.testing.assert_allclose(
+        cuda.asnumpy(decoder._image_data[0]), expected, rtol=0, atol=1e-5
+    )
+    np.testing.assert_allclose(
+        cuda.asnumpy(decoder._image_data[1]), expected * 2, rtol=0, atol=1e-5
+    )
     np.testing.assert_array_equal(decoder._origin, [10, 20, 30])
     np.testing.assert_array_equal(decoder._spacing, [0.5, 0.25, 0.25])
     np.testing.assert_array_equal(native.ravel(), np.arange(native.size))

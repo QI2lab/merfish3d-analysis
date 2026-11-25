@@ -71,6 +71,19 @@ def test_decode_samples_persisted_round_chromatic_and_deformable_transforms(
         emission_wavelength_um=0.67,
     )
 
+    import cupy as cp
+
+    resident = warp_bit_image_to_reference(
+        cp.asarray(native),
+        datastore=datastore,
+        tile=0,
+        bit_id="bit002",
+        emission_wavelength_um=0.67,
+        return_gpu=True,
+    )
+    assert isinstance(resident, cp.ndarray)
+    np.testing.assert_array_equal(cp.asnumpy(resident), observed)
+
     # D, spacing, round affine, inverse chromatic affine, inverse spacing map
     # reference pixel (1, 2, 4) to native (2.5, 1.5, 4). The image is a
     # linear coordinate ramp, giving an independent trilinear result of 269.

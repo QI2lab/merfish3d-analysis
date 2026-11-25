@@ -103,6 +103,48 @@ def test_bounded_bfgs_solves_quadratic_with_active_bound():
     np.testing.assert_allclose(cp.asnumpy(observed), [1e-6, 1.5, 4.0], atol=2e-5)
 
 
+def _populate_masked_acquisition(datastore, shape=(2, 32, 32)):
+    """Populate a real six-bit acquisition with known components.
+
+    Parameters
+    ----------
+    datastore : qi2labDataStore
+        Acquisition initialized by the shared datastore fixture.
+    shape : tuple[int, int, int], default (2, 32, 32)
+        Readout shape in ZYX order.
+    """
+    import pandas as pd
+
+    datastore.microscope_type = "2D"
+    codebook = np.array([[1, 1, 1, 1, 0, 0], [1, 1, 0, 0, 1, 1]])
+    datastore.codebook = pd.DataFrame(
+        {
+            "gene_id": ["A", "Blank1"],
+            **{f"bit{i + 1:02}": codebook[:, i] for i in range(6)},
+        }
+    )
+    gains = np.array([80, 100, 120, 160, 200, 240])
+    images = np.full((6, *shape), 900, dtype=np.float32)
+    predictions = np.zeros_like(images)
+    for z, y, x, gene in [(0, 5, 5, 0), (0, 15, 15, 1), (1, 20, 20, 0)]:
+        for bit in np.flatnonzero(codebook[gene]):
+            images[bit, z, y : y + 3, x : x + 3] = gains[bit]
+            predictions[bit, z, y : y + 3, x : x + 3] = 0.2
+    fiducial = np.zeros(images.shape[1:], np.uint16)
+    fiducial[:, 5:10, 5:10] = 1000
+    for tile in range(datastore.num_tiles):
+        datastore.save_local_corrected_image(fiducial, tile=tile, round=0)
+        for bit in range(6):
+            datastore.save_local_round_linker(1, tile=tile, bit=bit)
+            datastore.save_local_corrected_image(images[bit], tile=tile, bit=bit)
+            datastore.save_local_feature_predictor_image(
+                predictions[bit], tile=tile, bit=bit
+            )
+        stage = [0, 0, tile * shape[2] * datastore.voxel_size_zyx_um[2]]
+        datastore.save_local_stage_position_zyx_um(stage, np.eye(4), tile=tile, round=0)
+    return gains, np.where(predictions > 0.05, images, 0)
+
+
 @pytest.mark.integration
 @pytest.mark.gpu
 @pytest.mark.parametrize("image_datastore", ["six_bits_one_tile"], indirect=True)
@@ -114,38 +156,25 @@ def test_cosine_fit_and_decode_masked_readout_acquisition(image_datastore):
     image_datastore : qi2labDataStore
         Single-tile six-bit acquisition initialized through the datastore API.
     """
-    import pandas as pd
-
     from merfish3danalysis.PixelDecoder import PixelDecoder
     from merfish3danalysis.qi2labDataStore import qi2labDataStore
 
     datastore = image_datastore
-    datastore.microscope_type = "2D"
-    codebook = np.array([[1, 1, 1, 1, 0, 0], [1, 1, 0, 0, 1, 1]])
-    datastore.codebook = pd.DataFrame(
-        {
-            "gene_id": ["A", "Blank1"],
-            **{f"bit{i + 1:02}": codebook[:, i] for i in range(6)},
-        }
-    )
-    gains = np.array([80, 100, 120, 160, 200, 240])
-    images = np.full((6, 2, 32, 32), 900, dtype=np.float32)
-    predictions = np.zeros_like(images)
-    for z, y, x, gene in [(0, 5, 5, 0), (0, 15, 15, 1), (1, 20, 20, 0)]:
-        for bit in np.flatnonzero(codebook[gene]):
-            images[bit, z, y : y + 3, x : x + 3] = gains[bit]
-            predictions[bit, z, y : y + 3, x : x + 3] = 0.2
-    fiducial = np.zeros(images.shape[1:], np.uint16)
-    fiducial[:, 5:10, 5:10] = 1000
-    datastore.save_local_corrected_image(fiducial, tile=0, round=0)
-    for bit in range(6):
-        datastore.save_local_round_linker(1, tile=0, bit=bit)
-        datastore.save_local_corrected_image(images[bit], tile=0, bit=bit)
-        datastore.save_local_feature_predictor_image(predictions[bit], tile=0, bit=bit)
-    datastore.save_local_stage_position_zyx_um(np.zeros(3), np.eye(4), tile=0, round=0)
+    gains, _ = _populate_masked_acquisition(datastore)
     run = "cosine"
     decoder = PixelDecoder(datastore, merfish_bits=6, verbose=0, decode_run_key=run)
-    decoder.optimize_normalization_by_decoding(n_random_tiles=1, n_iterations=3)
+    with decoder.gpu_worker_session():
+        decoder.optimize_normalization_by_decoding(n_random_tiles=1, n_iterations=3)
+        cached = decoder._tile_cache[0].images
+        assert isinstance(cached, cp.ndarray)
+        decoder.decode_one_tile()
+        assert decoder._image_data is cached
+        assert isinstance(decoder._scaled_pixel_images, cp.ndarray)
+        assert decoder.decoded_barcodes.gene_id.value_counts().to_dict() == {
+            "A": 2,
+            "Blank1": 1,
+        }
+    assert not decoder._tile_cache
     histogram, divisors, metadata = datastore.load_decode_normalization_vectors(
         run, include_metadata=True
     )
@@ -218,3 +247,159 @@ def test_training_pixel_selection_uses_area_magnitude_and_blank_codewords(
     else:
         assert len(assignments) == cap
     np.testing.assert_array_equal(cp.asnumpy(traces), codebook[cp.asnumpy(assignments)])
+
+
+@pytest.mark.unit
+@pytest.mark.gpu
+def test_cosine_stationarity_uses_inner_solver_tolerances():
+    """Distinguish an actual fit from negligible further optimization."""
+    codebook = cp.array([[1, 1, 1, 1, 0, 0], [1, 1, 0, 0, 1, 1]], dtype=cp.float64) / 2
+    assignments = cp.repeat(cp.arange(2), 20)
+    traces = codebook[assignments] * cp.array([0.7, 1.4, 0.8, 1.2, 1.1, 0.9])
+    config = CosineOptimizationConfig(penalty_entropy=0, penalty_l2=0)
+    first = {}
+    divisors = fit_cosine_divisors(
+        cp.ones(6), [traces], [assignments], codebook, config, diagnostics=first
+    )
+    assert not first["stationary"]
+    assert first["final_loss"] < first["initial_loss"]
+    second = {}
+    fit_cosine_divisors(
+        divisors, [traces], [assignments], codebook, config, diagnostics=second
+    )
+    assert second["stationary"]
+    assert second["initial_loss"] >= second["final_loss"]
+
+
+@pytest.mark.integration
+@pytest.mark.gpu
+@pytest.mark.parametrize(
+    "image_datastore", ["six_bits_one_tile", "six_bits"], indirect=True
+)
+def test_gpu_session_falls_back_to_host_under_existing_memory_budget(image_datastore):
+    """Retain correct masked intensities when full-volume VRAM is insufficient.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Real six-bit acquisition.
+    """
+    from merfish3danalysis.PixelDecoder import PixelDecoder
+
+    datastore = image_datastore
+    gains, expected = _populate_masked_acquisition(datastore, (8, 128, 128))
+    decoder = PixelDecoder(datastore, merfish_bits=6, verbose=0)
+    pool = cp.get_default_memory_pool()
+    original_limit = pool.get_limit()
+    pool.free_all_blocks()
+    limit = expected.nbytes - expected[0, 0].nbytes
+    pool.set_limit(size=limit)
+    try:
+        with decoder.gpu_worker_session():
+            decoder.optimize_normalization_by_decoding(
+                tile_indices=list(range(datastore.num_tiles)), n_iterations=3
+            )
+            host_tiles = [
+                tile.images
+                for tile in decoder._tile_cache.values()
+                if isinstance(tile.images, np.ndarray)
+            ]
+            assert len(host_tiles) == 1
+            np.testing.assert_array_equal(host_tiles[0], expected)
+        assert pool.get_limit() == limit
+    finally:
+        pool.set_limit(size=original_limit)
+        pool.free_all_blocks()
+    histogram, _ = image_datastore.load_decode_normalization_vectors()
+    np.testing.assert_array_equal(histogram, gains + 2)
+    decoder.decode_all_tiles(assign_to_cells=False)
+    for tile in range(datastore.num_tiles):
+        calls = datastore.load_local_decoded_spots(tile)
+        assert calls.gene_id.value_counts().to_dict() == {"A": 2, "Blank1": 1}
+
+
+@pytest.mark.integration
+@pytest.mark.gpu
+@pytest.mark.parametrize("image_datastore", ["six_bits_one_tile"], indirect=True)
+def test_persistent_spawned_worker_fits_multiple_stages(image_datastore, tmp_path):
+    """Exercise the real remote-worker protocol on the available CUDA device.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Real six-bit acquisition.
+    tmp_path : pathlib.Path
+        Temporary exchange directory.
+    """
+    from merfish3danalysis.PixelDecoder import (
+        _SPAWN_CONTEXT,
+        _join_gpu_workers,
+        _start_gpu_worker_process,
+    )
+    from merfish3danalysis.utils.decoder_workers import DecodeStage, _worker_loop
+
+    gains, _ = _populate_masked_acquisition(image_datastore)
+    parent, child = _SPAWN_CONTEXT.Pipe()
+    process = _start_gpu_worker_process(
+        target=_worker_loop,
+        args=(
+            child,
+            image_datastore.datastore_path,
+            {
+                "merfish_bits": 6,
+                "num_gpus": 1,
+                "verbose": 0,
+                "decode_run_key": "remote",
+            },
+        ),
+        physical_gpu_id=0,
+    )
+    child.close()
+    try:
+        parent.send(DecodeStage("histograms", (0,), 0, None, None, output_dir=tmp_path))
+        assert parent.recv() is None
+        with np.load(tmp_path / "tile_000.npz") as data:
+            histogram = cp.asnumpy(
+                histogram_divisors([data[key] for key in data.files])
+            )
+        np.testing.assert_array_equal(histogram, gains + 2)
+        for iteration in range(2):
+            parent.send(
+                DecodeStage(
+                    "training",
+                    (0,),
+                    0,
+                    histogram,
+                    np.ones(6),
+                    iteration=iteration,
+                    output_dir=tmp_path,
+                )
+            )
+            assert parent.recv() is None
+            with np.load(tmp_path / "tile_000.npz") as data:
+                assert len(data["assignments"]) == 27
+                if iteration == 0:
+                    signature = str(data["signature"])
+                else:
+                    assert str(data["signature"]) == signature
+        parent.send(
+            DecodeStage(
+                "decode",
+                (0,),
+                0,
+                histogram,
+                np.ones(6),
+                minimum_pixels=7,
+                output_dir=tmp_path,
+            )
+        )
+        assert parent.recv() is None
+        parent.send(None)
+        _join_gpu_workers([process], "Test decode session")
+    finally:
+        if process.is_alive():
+            process.terminate()
+            process.join()
+        parent.close()
+    calls = image_datastore.load_local_decoded_spots(0, decode_run_key="remote")
+    assert calls.gene_id.value_counts().to_dict() == {"A": 2, "Blank1": 1}

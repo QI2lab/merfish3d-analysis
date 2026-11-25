@@ -140,7 +140,15 @@ def test_ufish_ransac_chromatic_fit_from_decoded_volume(image_datastore):
         estimate_chromatic_affines=True,
         chromatic_affine_config=ChromaticAffineEstimationConfig(min_pairs=3),
     )
-    decoder.optimize_normalization_by_decoding(n_random_tiles=1, n_iterations=4)
+    with decoder.gpu_worker_session():
+        decoder.optimize_normalization_by_decoding(n_random_tiles=1, n_iterations=4)
+        cached = decoder._tile_cache[0].images
+        decoder.decode_one_tile(minimum_pixels=7)
+        assert decoder._image_data is cached
+        assert decoder.decoded_barcodes.groupby("gene_id").size().to_dict() == {
+            "A": 2,
+            "B": 2,
+        }
     correction = datastore.load_chromatic_affine_transform_zyx_um(wavelength_um=0.67)
     # Compare corrections at the actual spot locations, not only at the origin.
     native_points = np.asarray([center for center, _ in centers]) + chromatic_shift

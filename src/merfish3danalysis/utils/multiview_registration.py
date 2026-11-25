@@ -3,11 +3,14 @@
 import gc
 import timeit
 from collections.abc import Sequence
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
 from merfish3danalysis.utils.spacing import round_spacing_um
+
+if TYPE_CHECKING:
+    import cupy as cp
 
 
 def _diag(message: str, *, enabled: bool) -> None:
@@ -432,7 +435,7 @@ def register_pair_to_fixed(
 
 
 def warp_array_to_reference_gpu(
-    image: np.ndarray,
+    image: "np.ndarray | cp.ndarray",
     *,
     transform_zyx_um: np.ndarray,
     spacing_zyx_um: Sequence[float],
@@ -443,7 +446,8 @@ def warp_array_to_reference_gpu(
     order: int = 1,
     gpu_id: int = 0,
     diagnostics: bool = False,
-) -> np.ndarray:
+    return_gpu: bool = False,
+) -> "np.ndarray | cp.ndarray":
     """
     Warp an image into a reference ZYX grid using CuPy affine interpolation.
 
@@ -454,7 +458,7 @@ def warp_array_to_reference_gpu(
 
     Parameters
     ----------
-    image : numpy.ndarray
+    image : numpy.ndarray or cupy.ndarray
         Moving image in Z, Y, X order.
     transform_zyx_um : numpy.ndarray
         Homogeneous 4x4 affine transform in physical Z, Y, X coordinates. The
@@ -480,10 +484,12 @@ def warp_array_to_reference_gpu(
         CUDA device ID to use.
     diagnostics : bool, default=False
         If True, print detailed timing diagnostics.
+    return_gpu : bool, default False
+        Keep the warped image on the selected CUDA device.
 
     Returns
     -------
-    numpy.ndarray
+    numpy.ndarray or cupy.ndarray
         Warped image sampled on the reference grid.
     """
     import cupy as cp
@@ -522,21 +528,22 @@ def warp_array_to_reference_gpu(
         mode=mode,
         cval=float(cval),
     )
-    warped = cp.asnumpy(warped_gpu)
+    warped = warped_gpu if return_gpu else cp.asnumpy(warped_gpu)
     del image_gpu, warped_gpu
     cp.cuda.Stream.null.synchronize()
-    cp.get_default_memory_pool().free_all_blocks()
-    cp.get_default_pinned_memory_pool().free_all_blocks()
+    if not return_gpu:
+        cp.get_default_memory_pool().free_all_blocks()
+        cp.get_default_pinned_memory_pool().free_all_blocks()
     _diag(
         "warp_array_to_reference_gpu_done "
         f"elapsed_s={timeit.default_timer() - start_time:.2f}",
         enabled=diagnostics,
     )
-    return np.asarray(warped)
+    return warped
 
 
 def warp_array_to_reference_with_affine_and_sofima_flow_gpu(
-    image: np.ndarray,
+    image: "np.ndarray | cp.ndarray",
     *,
     transform_zyx_um: np.ndarray,
     spacing_zyx_um: Sequence[float],
@@ -551,7 +558,8 @@ def warp_array_to_reference_with_affine_and_sofima_flow_gpu(
     gpu_id: int = 0,
     z_batch_size: int = 4,
     diagnostics: bool = False,
-) -> np.ndarray:
+    return_gpu: bool = False,
+) -> "np.ndarray | cp.ndarray":
     """
     Warp an image with a stored affine transform and SOFIMA flow field.
 
@@ -573,7 +581,7 @@ def warp_array_to_reference_with_affine_and_sofima_flow_gpu(
 
     Parameters
     ----------
-    image : numpy.ndarray
+    image : numpy.ndarray or cupy.ndarray
         Moving image in native Z, Y, X order.
     transform_zyx_um : numpy.ndarray
         Homogeneous 4x4 physical transform mapping reference Z, Y, X
@@ -604,10 +612,12 @@ def warp_array_to_reference_with_affine_and_sofima_flow_gpu(
         Number of output z planes to process per GPU batch.
     diagnostics : bool, default=False
         If True, print detailed timing diagnostics.
+    return_gpu : bool, default False
+        Keep the warped image on the selected CUDA device.
 
     Returns
     -------
-    numpy.ndarray
+    numpy.ndarray or cupy.ndarray
         Warped image on the reference grid.
     """
     import cupy as cp
@@ -651,7 +661,7 @@ def warp_array_to_reference_with_affine_and_sofima_flow_gpu(
     start_time = timeit.default_timer()
 
     image_gpu = cp.asarray(image)
-    warped = np.empty(ref_shape, dtype=image.dtype)
+    warped = (cp if return_gpu else np).empty(ref_shape, dtype=image.dtype)
     z_batch_size = max(1, int(z_batch_size))
     y_indices = cp.arange(ref_shape[1], dtype=cp.float32)
     x_indices = cp.arange(ref_shape[2], dtype=cp.float32)
@@ -731,7 +741,9 @@ def warp_array_to_reference_with_affine_and_sofima_flow_gpu(
             mode=mode,
             cval=float(cval),
         )
-        warped[z_start:z_stop] = cp.asnumpy(warped_batch)
+        warped[z_start:z_stop] = (
+            warped_batch if return_gpu else cp.asnumpy(warped_batch)
+        )
         del (
             grid_z,
             flow_coords,
@@ -753,12 +765,13 @@ def warp_array_to_reference_with_affine_and_sofima_flow_gpu(
         grid_x,
     )
     cp.cuda.Stream.null.synchronize()
-    cp.get_default_memory_pool().free_all_blocks()
-    cp.get_default_pinned_memory_pool().free_all_blocks()
+    if not return_gpu:
+        cp.get_default_memory_pool().free_all_blocks()
+        cp.get_default_pinned_memory_pool().free_all_blocks()
 
     _diag(
         "warp_array_to_reference_with_affine_and_sofima_flow_gpu_done "
         f"elapsed_s={timeit.default_timer() - start_time:.2f}",
         enabled=diagnostics,
     )
-    return np.asarray(warped)
+    return warped
