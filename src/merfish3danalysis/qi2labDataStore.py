@@ -196,6 +196,8 @@ class qi2labDataStore:
         image: v06.Image,
         revision: str,
         expected_revision: str | None,
+        *,
+        scene_affine: ArrayLike | None = None,
     ) -> None:
         """Publish completed MVS blocks atomically; yaozarrs cannot resume a Scene writer.
 
@@ -209,6 +211,9 @@ class qi2labDataStore:
             Revision returned when the image was staged.
         expected_revision : str or None
             Previously published revision, used to detect concurrent updates.
+        scene_affine : array-like or None, default None
+            Homogeneous 4x4 affine from the image's physical ZYX coordinates
+            to the Scene's world coordinates, in micrometers.
         """
         from merfish3danalysis.storage.ome import publish_completed_image
 
@@ -225,6 +230,7 @@ class qi2labDataStore:
             image,
             revision,
             expected_revision=expected_revision,
+            affine_zyx_um=scene_affine,
         )
 
     def local_image_path(
@@ -283,6 +289,7 @@ class qi2labDataStore:
         round: int | str | None = None,
         bit: int | str | None = None,
         chunks: Sequence[int] | None = None,
+        decon_fiducial: bool = True,
     ) -> Any:
         """Return the native Zarr handle required by MVS direct-Zarr fusion.
 
@@ -302,6 +309,9 @@ class qi2labDataStore:
         chunks : Sequence[int] or None
             Chunk shape for a lazy TensorStore-backed view, or None to use the
             native layout when supported.
+        decon_fiducial : bool, default=True
+            Prefer current deconvolved fiducials. False selects corrected
+            fiducials. Readouts follow the recorded feature predictor input.
 
         Returns
         -------
@@ -310,11 +320,12 @@ class qi2labDataStore:
         """
         if (round is None) == (bit is None):
             raise ValueError("Provide exactly one of round or bit.")
-        image_names = (
-            (self.local_readout_image_name(tile, bit),)
-            if bit is not None
-            else ("decon_data", "corrected_data")
-        )
+        if bit is not None:
+            image_names = (self.local_readout_image_name(tile, bit),)
+        elif decon_fiducial:
+            image_names = ("decon_data", "corrected_data")
+        else:
+            image_names = ("corrected_data",)
         for image_name in image_names:
             path = self.local_image_path(tile, image_name, round=round, bit=bit)
             if path.exists():
@@ -5387,7 +5398,8 @@ class qi2labDataStore:
         Returns
         -------
         fused_image : numpy.ndarray or tensorstore.Future or tensorstore.TensorStore or None
-            Downsampled, fused fiducial image.
+            Downsampled fiducial volume in ZYX order. Earlier v0.6 fusions
+            may include leading singleton time and channel axes.
         affine_zyx_um : ArrayLike or None
             Global affine registration transform for fused image.
         origin_zyx_um : ArrayLike or None

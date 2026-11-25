@@ -607,6 +607,13 @@ def test_concurrent_image_writers_cannot_replace_each_other(image_datastore):
 
 @pytest.mark.unit
 def test_sofima_field_uses_xyz_pixels_and_patch_centered_lattice(image_datastore):
+    """Publish and reopen a named SOFIMA field on its native lattice.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Datastore fixture with a reference and moving fiducial round.
+    """
     image_datastore.voxel_size_zyx_um = (2, 1, 0.5)
     image_datastore.save_local_corrected_image(
         np.zeros((8, 10, 12), dtype=np.uint16), tile=0, round=0
@@ -647,7 +654,9 @@ def test_sofima_field_uses_xyz_pixels_and_patch_centered_lattice(image_datastore
         for system in reopened.ome_metadata().scene.coordinateSystems
     }
     assert [axis.name for axis in systems[deformation.output.name].axes] == list("xyz")
-    assert deformation.path.startswith("coordinateTransformations/")
+    assert deformation.path.startswith(
+        "coordinateTransformations/field_tile0000_round002_"
+    )
     field = reopened[deformation.path]
     multiscale = field.ome_metadata(strict=True).multiscales[0]
     assert [axis.type for axis in multiscale.axes] == [

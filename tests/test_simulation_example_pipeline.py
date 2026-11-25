@@ -95,21 +95,22 @@ ZENODO_ALIGNED_IMAGE_SHA256 = {
     ): "9e21b88fc5cb0cb39f4a9c9f90540145e903e6b6fcc6c1e94b012d6042a83b16",
 }
 
-# Reference accuracy on Zenodo record 17274305. The 1.5 µm entries use the
-# full-volume scorer, three normalization rounds, and no deconvolution.
+# Reference accuracy on Zenodo record 17274305 at decode distance 0.5176.
+# Both registration modes gave these scores with the spacing-specific
+# deconvolution policy and three normalization rounds.
 STANDARD_EXPECTED_F1_SCORES = {
-    ("cells", "0.315", "no-chromatic"): 0.9848,
-    ("cells", "0.315", "chromatic"): 0.9823,
-    ("cells", "1.0", "no-chromatic"): 0.9623,
-    ("cells", "1.0", "chromatic"): 0.9483,
-    ("cells", "1.5", "no-chromatic"): 0.7004,
-    ("cells", "1.5", "chromatic"): 0.8962,
-    ("uniform", "0.315", "no-chromatic"): 0.9899,
-    ("uniform", "0.315", "chromatic"): 0.9891,
-    ("uniform", "1.0", "no-chromatic"): 0.9669,
-    ("uniform", "1.0", "chromatic"): 0.9641,
-    ("uniform", "1.5", "no-chromatic"): 0.8913,
-    ("uniform", "1.5", "chromatic"): 0.8358,
+    ("cells", "0.315", "no-chromatic"): 0.9958,
+    ("cells", "0.315", "chromatic"): 0.9933,
+    ("cells", "1.0", "no-chromatic"): 0.9975,
+    ("cells", "1.0", "chromatic"): 0.9726,
+    ("cells", "1.5", "no-chromatic"): 0.9966,
+    ("cells", "1.5", "chromatic"): 0.9567,
+    ("uniform", "0.315", "no-chromatic"): 0.9954,
+    ("uniform", "0.315", "chromatic"): 0.9946,
+    ("uniform", "1.0", "no-chromatic"): 0.9979,
+    ("uniform", "1.0", "chromatic"): 0.9708,
+    ("uniform", "1.5", "no-chromatic"): 0.9983,
+    ("uniform", "1.5", "chromatic"): 0.9601,
 }
 
 
@@ -882,23 +883,42 @@ def _run_standard_simulation_case(
 
 @pytest.mark.integration
 @pytest.mark.gpu
-def test_zhuang_local_registration_on_published_simulation(
-    simulation_dataset_dirs, simulation_api, tmp_path
+@pytest.mark.parametrize("workflow", ["zhuang", "statphysbio"])
+def test_published_simulation_cli_preprocessing_at_1_5_um(
+    simulation_dataset_dirs, simulation_api, tmp_path, workflow
 ):
-    """Run the Zhuang example's local registration on a real acquisition."""
+    """Preprocess the published 1.5 µm simulation without deconvolution.
+
+    Parameters
+    ----------
+    simulation_dataset_dirs : dict
+        Verified published simulation directories by distribution.
+    simulation_api : dict
+        Conversion and datastore functions for the simulations.
+    tmp_path : Path
+        Workspace for the converted acquisition.
+    workflow : str
+        CLI to run, either the Zhuang example or the simulation command.
+    """
     case_root = _prepare_case_workspace(
-        simulation_dataset_dirs["uniform"] / "0.315", tmp_path
+        simulation_dataset_dirs["uniform"] / "1.5", tmp_path
     )
     simulation_api["convert_simulation"](case_root)
     acquisition_root = case_root / "sim_acquisition"
     simulation_api["convert_data"](acquisition_root)
-    example = runpy.run_path(
-        str(
-            Path(__file__).resolve().parents[1]
-            / "examples/zhuang_lab/02_register_and_deconvolve.py"
+    runner = CliRunner()
+    if workflow == "zhuang":
+        example = runpy.run_path(
+            str(
+                Path(__file__).resolve().parents[1]
+                / "examples/zhuang_lab/02_register_and_deconvolve.py"
+            )
         )
-    )
-    result = CliRunner().invoke(example["app"], [str(acquisition_root), "--local-only"])
+        result = runner.invoke(example["app"], [str(acquisition_root), "--local-only"])
+    else:
+        from merfish3danalysis.cli.statphysbio_simulation import register_and_deconvolve
+
+        result = runner.invoke(register_and_deconvolve.app, [str(acquisition_root)])
     assert result.exit_code == 0, (result.output, result.exception)
     datastore = simulation_api["qi2labDataStore"](acquisition_root / "qi2labdatastore")
     assert datastore.datastore_state["LocalRegistered"]
@@ -914,7 +934,15 @@ def test_zhuang_local_registration_on_published_simulation(
         assert prediction is not None and prediction.shape == corrected.shape
         assert datastore.load_local_feature_predictor_spots(0, bit) is not None
         assert datastore.load_local_deconvolved_readout_image(0, bit, None) is None
-    assert datastore.load_global_fiducial_projection(False) is None
+    projection = datastore.load_global_fiducial_projection(False)
+    if workflow == "zhuang":
+        assert projection is None
+    else:
+        assert projection is not None
+        corrected = datastore.load_local_corrected_image(
+            0, round=0, return_future=False
+        )
+        np.testing.assert_array_equal(projection[0], corrected.max(axis=0))
 
 
 @pytest.mark.integration
@@ -922,11 +950,21 @@ def test_zhuang_local_registration_on_published_simulation(
 def test_qi2lab_fiducial_only_then_no_decon_preprocessing(
     simulation_dataset_dirs, simulation_api, tmp_path
 ):
-    """Exercise both preprocessing modes on the published acquisition."""
+    """Complete fiducial-only preprocessing at 1.5 µm with deconvolution off.
+
+    Parameters
+    ----------
+    simulation_dataset_dirs : dict
+        Verified published simulation directories by distribution.
+    simulation_api : dict
+        Conversion and datastore functions for the simulations.
+    tmp_path : Path
+        Workspace for the converted acquisition.
+    """
     from merfish3danalysis.cli.qi2lab_microscopes import preprocess
 
     case_root = _prepare_case_workspace(
-        simulation_dataset_dirs["uniform"] / "0.315", tmp_path
+        simulation_dataset_dirs["uniform"] / "1.5", tmp_path
     )
     simulation_api["convert_simulation"](case_root)
     acquisition_root = case_root / "sim_acquisition"
@@ -934,7 +972,8 @@ def test_qi2lab_fiducial_only_then_no_decon_preprocessing(
     runner = CliRunner()
 
     result = runner.invoke(
-        preprocess.app, [str(acquisition_root), "--fiducial-registration-only"]
+        preprocess.app,
+        [str(acquisition_root), "--fiducial-registration-only", "--no-decon"],
     )
     assert result.exit_code == 0, (result.output, result.exception)
     datastore = simulation_api["qi2labDataStore"](acquisition_root / "qi2labdatastore")
@@ -942,8 +981,7 @@ def test_qi2lab_fiducial_only_then_no_decon_preprocessing(
     for round_id in datastore.round_ids:
         assert datastore.load_local_round_transform_zyx_um(0, round_id) is not None
         assert (
-            datastore.load_local_deconvolved_fiducial_image(0, round_id, None)
-            is not None
+            datastore.load_local_deconvolved_fiducial_image(0, round_id, None) is None
         )
     assert datastore.load_global_fiducial_projection(False) is not None
     for bit in datastore.bit_ids:
@@ -958,6 +996,16 @@ def test_qi2lab_fiducial_only_then_no_decon_preprocessing(
     for bit in datastore.bit_ids:
         assert datastore.load_local_deconvolved_readout_image(0, bit, None) is None
         corrected = datastore.load_local_corrected_image(0, bit=bit, return_future=None)
+        np.testing.assert_array_equal(
+            datastore.load_local_readout_image(0, bit, False),
+            corrected.read().result(),
+        )
+        assert (
+            datastore.load_local_image_metadata(
+                0, bit=bit, image_names=("feature_predictor_data",)
+            )["source_image"]
+            == "corrected_data"
+        )
         prediction = datastore.load_local_feature_predictor_image(0, bit, None)
         assert prediction is not None and prediction.shape == corrected.shape
         assert datastore.load_local_feature_predictor_spots(0, bit) is not None
@@ -968,7 +1016,8 @@ def test_qi2lab_fiducial_only_then_no_decon_preprocessing(
     )
     original_spots = datastore.load_local_feature_predictor_spots(0, first_bit)
     result = runner.invoke(
-        preprocess.app, [str(acquisition_root), "--fiducial-registration-only"]
+        preprocess.app,
+        [str(acquisition_root), "--fiducial-registration-only", "--no-decon"],
     )
     assert result.exit_code == 0, (result.output, result.exception)
     datastore = simulation_api["qi2labDataStore"](acquisition_root / "qi2labdatastore")
@@ -1005,7 +1054,23 @@ def test_qi2lab_commands_decode_simulation_ground_truth(
     normalization_features,
     check_exclusions,
 ):
-    """Run the standard qi2lab commands on the published Nyquist acquisition."""
+    """Run the standard qi2lab commands with deconvolution at 0.315 µm.
+
+    Parameters
+    ----------
+    simulation_dataset_dirs : dict
+        Verified published simulation directories by distribution.
+    simulation_api : dict
+        Conversion, datastore, and scoring functions for the simulations.
+    tmp_path : Path
+        Workspace for the converted acquisition.
+    decode_run_key : str or None
+        Named output and normalization run, or None for the default run.
+    normalization_features : str or None
+        Selection of features used for normalization, or None for the default.
+    check_exclusions : bool
+        Check cell-restricted fitting with an excluded gene.
+    """
     from merfish3danalysis.cli.qi2lab_microscopes import pixeldecode, preprocess
 
     case_root = _prepare_case_workspace(
@@ -1090,51 +1155,6 @@ def test_qi2lab_commands_decode_simulation_ground_truth(
     )
 
     if decode_run_key is None:
-        first_bit = datastore.bit_ids[0]
-        deconvolved = datastore.load_local_deconvolved_readout_image(
-            0, first_bit, False
-        )
-        result = runner.invoke(
-            preprocess.app, [str(acquisition_root), "--no-decon", "--no-overwrite"]
-        )
-        assert result.exit_code == 0, (result.output, result.exception)
-        datastore = simulation_api["qi2labDataStore"](
-            acquisition_root / "qi2labdatastore"
-        )
-        for bit in datastore.bit_ids:
-            corrected = datastore.load_local_corrected_image(
-                0, bit=bit, return_future=False
-            )
-            np.testing.assert_array_equal(
-                datastore.load_local_readout_image(0, bit, False), corrected
-            )
-            assert (
-                datastore.load_local_image_metadata(
-                    0, bit=bit, image_names=("feature_predictor_data",)
-                )["source_image"]
-                == "corrected_data"
-            )
-            assert datastore.load_local_feature_predictor_spots(0, bit) is not None
-        np.testing.assert_array_equal(
-            datastore.load_local_fusion_image(0, bit=first_bit)[:],
-            datastore.load_local_corrected_image(0, bit=first_bit, return_future=False),
-        )
-        np.testing.assert_array_equal(
-            datastore.load_local_deconvolved_readout_image(0, first_bit, False),
-            deconvolved,
-        )
-
-        no_decon_run = "no_decon_run"
-        result = runner.invoke(
-            pixeldecode.app, [*arguments, "--decode-run-key", no_decon_run]
-        )
-        assert result.exit_code == 0, (result.output, result.exception)
-        scores = simulation_api["calculate_F1"](
-            case_root, search_radius=1.0, decode_run_key=no_decon_run
-        )
-        # This CLI case switches only the readout source in an existing run.
-        assert scores["F1 Score"] >= 0.9865 - F1_ACCURACY_ALLOWANCE
-
         from merfish3danalysis.cli.statphysbio_simulation import sweep_f1
 
         result = runner.invoke(

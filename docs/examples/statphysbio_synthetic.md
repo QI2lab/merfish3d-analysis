@@ -55,6 +55,9 @@ uv run sim-decode simulation-data/merfish3d_analysis-simulation/example_16bit_ce
 uv run sim-f1score simulation-data/merfish3d_analysis-simulation/example_16bit_cells/0.315
 ```
 
+`sim-preprocess` deconvolves fiducials and readouts at Z steps up to 1 µm.
+It uses corrected images for both channels at 1.5 µm.
+
 ## Simulation tests
 
 The GPU integration tests run the processing workflow against the Zenodo ground
@@ -83,14 +86,17 @@ transcripts. The decoder learns normalization vectors in three rounds. In 2D
 mode, it collapses adjacent-plane calls within one X pixel in XY during
 normalization and within three X pixels for final calls. Both use one Z step.
 
+These F1 values use the HW4/HD4 distance cutoff of 0.5176. Affine-only
+and SOFIMA registration gave the same scores in this run.
+
 | Dataset | Axial spacing (µm) | Deconvolution | No chromatic aberration | Chromatic aberration |
 | --- | ---: | --- | ---: | ---: |
-| Cells | 0.315 | On | 0.9848 | 0.9823 |
-| Cells | 1.0 | On | 0.9623 | 0.9483 |
-| Cells | 1.5 | Off | 0.7004 | 0.8962 |
-| Uniform | 0.315 | On | 0.9899 | 0.9891 |
-| Uniform | 1.0 | On | 0.9669 | 0.9641 |
-| Uniform | 1.5 | Off | 0.8913 | 0.8358 |
+| Cells | 0.315 | On | 0.9958 | 0.9933 |
+| Cells | 1.0 | On | 0.9975 | 0.9726 |
+| Cells | 1.5 | Off | 0.9966 | 0.9567 |
+| Uniform | 0.315 | On | 0.9954 | 0.9946 |
+| Uniform | 1.0 | On | 0.9979 | 0.9708 |
+| Uniform | 1.5 | Off | 0.9983 | 0.9601 |
 
 To test decoding with reused normalization after SOFIMA and chromatic
 calibration, add `--run-simulation-exhaustive`. It uses the same spacing rule.

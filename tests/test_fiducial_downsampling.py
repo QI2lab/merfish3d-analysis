@@ -287,6 +287,19 @@ def test_single_tile_fusion_reopens_with_reflected_pixels_and_stage_origin(
 def test_two_tile_registration_fuses_directly_to_zarr(
     image_datastore, camera_angle_deg, register_rounds, sharded
 ):
+    """Check fused pixels and the direct ZYX world transform.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Datastore fixture with two tiles and two rounds.
+    camera_angle_deg : float
+        Camera rotation in degrees about Z.
+    register_rounds : bool
+        Exercise the local affine and deformable registration paths.
+    sharded : bool
+        Store native tile pixels in sharded arrays.
+    """
     from scipy.ndimage import gaussian_filter, map_coordinates, shift
     from yaozarrs import open_group, v06
 
@@ -524,13 +537,20 @@ def test_two_tile_registration_fuses_directly_to_zarr(
     link = next(
         t for t in scene.scene.coordinateTransformations if t.input.path == image_path
     )
-    assert isinstance(link, v06.ProjectAxisTransformation)
-    assert link.droppedInputs == [0, 1]
+    assert isinstance(link, v06.AffineTransformation)
     assert link.output.name == "world"
+    intrinsic_axes = model.multiscales[0].intrinsic_coordinate_system.axes
+    world_axes = next(
+        cs.axes for cs in scene.scene.coordinateSystems if cs.name == "world"
+    )
+    assert intrinsic_axes == world_axes
+    assert [axis.name for axis in intrinsic_axes] == ["z", "y", "x"]
     datasets = model.multiscales[0].datasets
     assert len(datasets) == 2
     for dataset in datasets:
-        codecs = group[dataset.path].metadata.model_dump(mode="json")["codecs"]
+        metadata = group[dataset.path].metadata
+        assert list(metadata.dimension_names) == ["z", "y", "x"]
+        codecs = metadata.model_dump(mode="json")["codecs"]
         blosc = next(codec for codec in codecs if codec["name"] == "blosc")
         assert blosc["configuration"]["cname"] == "zstd"
         assert blosc["configuration"]["clevel"] == 1
@@ -539,9 +559,18 @@ def test_two_tile_registration_fuses_directly_to_zarr(
     loaded = reopened.load_global_fiducial_image(return_future=False)
     assert loaded is not None
     fused, fused_affine, fused_origin, fused_spacing = loaded
-    fused = fused.squeeze()
     np.testing.assert_array_equal(fused_affine, np.eye(4))
     np.testing.assert_allclose(fused_spacing, [0.4, 0.4, 0.4])
+    np.testing.assert_allclose(np.asarray(link.affine)[:, :3], np.eye(3))
+    np.testing.assert_allclose(np.asarray(link.affine)[:, 3], fused_origin)
+    level0_scale, level0_translation = datasets[0].transform.transformations
+    np.testing.assert_allclose(level0_scale.scale, fused_spacing)
+    np.testing.assert_array_equal(level0_translation.translation, [0, 0, 0])
+    level1_scale, level1_translation = datasets[1].transform.transformations
+    np.testing.assert_allclose(
+        level1_translation.translation,
+        (np.asarray(level1_scale.scale) - fused_spacing) / 2,
+    )
     assert fused.ndim == 3
     assert fused.shape[2] > 192
     assert fused.max() > 0
@@ -563,7 +592,7 @@ def test_two_tile_registration_fuses_directly_to_zarr(
             ]
             assert neighborhood.shape == (5, 5, 5)
             assert neighborhood.max() > 50000
-    pyramid = group[datasets[1].path].to_tensorstore().read().result().squeeze()
+    pyramid = group[datasets[1].path].to_tensorstore().read().result()
     expected_pyramid = (
         fused[..., : pyramid.shape[-1] * 2]
         .reshape(*fused.shape[:-1], pyramid.shape[-1], 2)

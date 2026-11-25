@@ -135,13 +135,23 @@ def test_fiducial_deconvolution_restores_generated_point_source(
 def test_readout_processing_switches_from_deconvolved_to_corrected_images(
     image_datastore,
 ):
+    """Switch readouts to corrected pixels using fiducial-only deconvolution.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Single-tile datastore populated below with simulated puncta.
+    """
     import shutil
     from pathlib import Path
 
     from scipy.signal import fftconvolve
+    from typer.testing import CliRunner
     from ufish.api import UFish
     from yaozarrs import open_group
 
+    from merfish3danalysis.cli.qi2lab_microscopes import preprocess
+    from merfish3danalysis.qi2labDataStore import qi2labDataStore
     from merfish3danalysis.utils.psf import generate_qi2lab_psf
     from merfish3danalysis.utils.ufish import (
         load_ufish_model,
@@ -216,16 +226,23 @@ def test_readout_processing_switches_from_deconvolved_to_corrected_images(
         == "decon_data"
     )
 
-    registration = DataRegistration(
-        datastore,
-        decon_fiducial=False,
-        decon_readout=False,
-        perform_deformable_registration=False,
-        overwrite_outputs=False,
-        num_gpus=1,
-        verbose=0,
+    result = CliRunner().invoke(
+        preprocess.app,
+        [
+            str(datastore.datastore_path),
+            "--fiducial-decon-only",
+            "--no-overwrite",
+            "--verbose",
+            "0",
+        ],
     )
-    registration.register_all_tiles()
+    assert result.exit_code == 0, (result.output, result.exception)
+    datastore = qi2labDataStore(datastore.datastore_path)
+    assert datastore.datastore_state["LocalRegistered"]
+    for round_id in datastore.round_ids:
+        fiducial = datastore.load_local_deconvolved_fiducial_image(0, round_id, False)
+        assert fiducial is not None
+        assert not np.array_equal(fiducial, image)
     np.testing.assert_allclose(
         datastore.load_local_feature_predictor_image(0, 0, False),
         expected_prediction,
@@ -252,6 +269,15 @@ def test_readout_processing_switches_from_deconvolved_to_corrected_images(
     )
     products_before = dict(
         open_group(datastore.tile_scene_path).attrs["qi2lab"]["products"]
+    )
+    registration = DataRegistration(
+        datastore,
+        decon_fiducial=True,
+        decon_readout=False,
+        perform_deformable_registration=True,
+        overwrite_outputs=False,
+        num_gpus=1,
+        verbose=0,
     )
     registration.register_all_tiles()
     assert (

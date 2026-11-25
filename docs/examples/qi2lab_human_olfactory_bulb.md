@@ -77,12 +77,12 @@ uv run qi2lab-datastore /path/to/data --use-illuminations
 ### Preprocess with fiducial-only deconvolution
 
 ```bash
-uv run qi2lab-preprocess /path/to/data --num-gpus 2 --no-decon
+uv run qi2lab-preprocess /path/to/data --num-gpus 2 --fiducial-decon-only
 ```
 
-`--no-decon` disables readout-channel deconvolution. Fiducial deconvolution
-remains enabled and is used for local registration and global fiducial fusion.
-Readout feature prediction instead uses the flatfield-corrected readout images.
+`--fiducial-decon-only` uses deconvolved fiducials for local registration and
+global fiducial fusion. Readout feature prediction uses flatfield-corrected
+readout images.
 The command also performs local affine registration, SOFIMA residual
 estimation, readout feature prediction, and direct-to-Zarr global fiducial
 fusion.

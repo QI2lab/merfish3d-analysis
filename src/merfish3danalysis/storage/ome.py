@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
@@ -18,6 +19,21 @@ if TYPE_CHECKING:
 
 class ConcurrentSceneUpdateError(RuntimeError):
     """A Scene product or transform changed after a worker read it."""
+
+
+def _image_revision_path(selection: str, revision: str) -> str:
+    """Include the tile and acquisition identifiers in native image paths.
+
+    Parameters
+    ----------
+    selection : str
+        Logical Scene product identifier such as tile0000/round001/corrected_data.
+    revision : str
+        Unique revision identifier for the immutable image.
+    """
+    if re.fullmatch(r"tile[0-9]+/(?:round|bit)[0-9]+/[A-Za-z0-9_.-]+", selection):
+        return f"image_{selection.replace('/', '_')}_{revision}.ome.zarr"
+    return f"image_{revision}.ome.zarr"
 
 
 def _check_revision(
@@ -746,7 +762,8 @@ def publish_sofima_field(
     )
     from yaozarrs.write._common._groups import _ensure_parent_groups
 
-    relative_path = f"coordinateTransformations/field_{uuid4().hex}"
+    round_name = expected.name.removesuffix("/deformable").replace("/", "_")
+    relative_path = f"coordinateTransformations/field_{round_name}_{uuid4().hex}"
     _ensure_parent_groups(Path(path), relative_path)
     options = {
         "writer": "tensorstore",
@@ -888,7 +905,7 @@ def publish_image(
     _check_revision(current.attrs["qi2lab"]["products"], selection, expected_revision)
     _image_frame(current_scene, image, frame)
     revision = uuid4().hex
-    relative_path = f"image_{revision}.ome.zarr"
+    relative_path = _image_revision_path(selection, revision)
     options = {
         "writer": "tensorstore",
         "chunks": tuple(chunks) if chunks is not None else "auto",
@@ -942,7 +959,7 @@ def publish_completed_image(
     missing_z_origin_um : float
         Z coordinate used when linking a 2D image into a 3D frame.
     """
-    relative_path = f"image_{revision}.ome.zarr"
+    relative_path = _image_revision_path(selection, revision)
     edge_name = f"image/{revision}"
 
     def update(

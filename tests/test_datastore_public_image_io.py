@@ -397,6 +397,25 @@ def test_calibration_images_written_before_tiles_reopen_with_channel_order(tmp_p
 def test_native_images_are_published_in_the_acquisition_scene(
     image_datastore, writer, image_name, selection, expected_frame, shape, sharded
 ):
+    """Publish named tile image revisions with their native Scene links.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Initialized datastore fixture.
+    writer : str
+        Datastore image writer method name.
+    image_name : str
+        Logical product name within the selected acquisition.
+    selection : dict
+        Round or bit selection for tile zero.
+    expected_frame : str
+        Target coordinate-system name for the image link.
+    shape : tuple of int
+        Input pixel shape in YX or ZYX order.
+    sharded : bool
+        Whether to use sharded array storage.
+    """
     from yaozarrs import v06
 
     from merfish3danalysis.qi2labDataStore import qi2labDataStore
@@ -421,6 +440,16 @@ def test_native_images_are_published_in_the_acquisition_scene(
     assert isinstance(scene.ome_metadata(strict=True), v06.Scene)
     assert isinstance(image, v06.Image)
     relative_path = str(path.relative_to(reopened.tile_scene_path))
+    acquisition = (
+        reopened.round_ids[selection["round"]]
+        if "round" in selection
+        else reopened.bit_ids[selection["bit"]]
+    )
+    product = scene.attrs["qi2lab"]["products"][f"tile0000/{acquisition}/{image_name}"]
+    assert relative_path == (
+        f"image_tile0000_{acquisition}_{image_name}_{product['revision']}.ome.zarr"
+    )
+    assert product["path"] == relative_path
     link = next(
         transform
         for transform in scene.ome_metadata().scene.coordinateTransformations

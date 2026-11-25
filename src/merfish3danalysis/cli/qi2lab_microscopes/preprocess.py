@@ -5,6 +5,7 @@ Contributions: Shepherd.
 """
 
 from pathlib import Path
+from typing import Annotated
 
 import typer
 
@@ -25,6 +26,13 @@ def local_register_data(
     global_fusion_only: bool = False,
     fiducial_registration_only: bool = False,
     verbose: int = 1,
+    fiducial_decon_only: Annotated[
+        bool,
+        typer.Option(
+            "--fiducial-decon-only",
+            help="Deconvolve fiducials and use corrected readouts.",
+        ),
+    ] = False,
 ) -> None:
     """Preprocess and register each tile across rounds in local coordinates.
 
@@ -35,8 +43,8 @@ def local_register_data(
     num_gpus : int, default=1
         Number of GPUs available.
     decon : bool, default=True
-        Perform readout deconvolution. Use ``--no-decon`` to process corrected
-        readout images without deconvolution.
+        Deconvolve fiducial and readout images. Use ``--no-decon`` to process
+        corrected images without deconvolution.
     overwrite : bool, default=True
         Overwrite existing registered data.
     global_registration_only : bool, default=False
@@ -51,6 +59,8 @@ def local_register_data(
         U-FISH.
     verbose : int, default=1
         Progress verbosity. Set to 0 to suppress routine progress prints.
+    fiducial_decon_only : bool, default=False
+        Deconvolve fiducials and use corrected readouts for feature prediction.
 
     """
     from merfish3danalysis.DataRegistration import DataRegistration
@@ -67,6 +77,8 @@ def local_register_data(
             "--global-registration-only, --global-fusion-only, and "
             "--fiducial-registration-only are mutually exclusive."
         )
+    if fiducial_decon_only and not decon:
+        raise typer.BadParameter("--fiducial-decon-only conflicts with --no-decon.")
     # initialize datastore
     datastore_path = resolve_datastore_path(root_path)
     datastore = qi2labDataStore(datastore_path)
@@ -75,8 +87,8 @@ def local_register_data(
     # initialize registration class
     registration_factory = DataRegistration(
         datastore=datastore,
-        decon_fiducial=True,
-        decon_readout=decon,
+        decon_fiducial=decon,
+        decon_readout=decon and not fiducial_decon_only,
         perform_deformable_registration=True,
         overwrite_outputs=overwrite,
         num_gpus=num_gpus,

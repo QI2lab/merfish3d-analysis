@@ -95,8 +95,9 @@ flowchart TD
 ```
 
 The qi2lab preprocessing CLI deconvolves fiducial and readout images by default.
-Use `--no-decon` to disable readout deconvolution while retaining fiducial
-deconvolution. Fiducial rounds are registered to round 1 using affine
+Use `--fiducial-decon-only` to deconvolve fiducials and process corrected readouts.
+Use `--no-decon` to disable both fiducial and readout deconvolution.
+Fiducial rounds are registered to round 1 using affine
 registration and, when enabled, SOFIMA residual flow. The residual is saved only
 when it improves alignment. Readout preprocessing saves corrected images,
 optional deconvolved images, and feature predictions.

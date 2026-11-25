@@ -241,16 +241,21 @@ def _fuse_views_to_scene(
     extra_attributes : dict or None, default None
         Additional NGFF image attributes saved with the fused image.
     verbose : bool, default False
-        Show progress while writing pyramid levels.
+        Show progress while fusing blocks and writing pyramid levels.
     """
-    from multiview_stitcher import fusion, msi_utils, ngff_utils
+    from multiview_stitcher import fusion, misc_utils, msi_utils, ngff_utils
     from multiview_stitcher import spatial_image_utils as si_utils
+    from tqdm import tqdm
     from yaozarrs import DimSpec, v06
     from yaozarrs.write.v06 import prepare_image
     from zarr.codecs import BloscCodec, BytesCodec, ZstdCodec
 
     global_transform_key = "global_registered"
     sims = [msi_utils.get_sim_from_msim(msim) for msim in msims]
+    if fusion_type == "fiducial":
+        # MVS adds a time and a channel axis to each single-round fiducial view.
+        # Publish the volume in ZYX so it shares the Scene's world axes.
+        sims = [sim.squeeze(("t", "c"), drop=True) for sim in sims]
     grid = fusion.process_output_stack_properties(
         sims, output_spacing=output_spacing, transform_key=global_transform_key
     )
@@ -272,8 +277,16 @@ def _fuse_views_to_scene(
     spacing = round_spacing_um([grid["spacing"][dim] for dim in spatial_dims])
     origin = np.asarray([grid["origin"][dim] for dim in spatial_dims])
     affine = np.eye(4, dtype=np.float32)
+    metadata_grid = grid
+    scene_affine = None
+    if fusion_type == "fiducial":
+        # Keep the pyramid offsets local and map the image origin to world in
+        # the Scene. Napari uses the Scene affine for positioning.
+        metadata_grid = {**grid, "origin": dict.fromkeys(spatial_dims, 0.0)}
+        scene_affine = affine.copy()
+        scene_affine[:3, 3] = origin
     transforms, _ = ngff_utils.calc_ngff_coordinate_transformations_and_axes(
-        grid, absolute_factors, nsdims=nonspatial_dims
+        metadata_grid, absolute_factors, nsdims=nonspatial_dims
     )
     multiscale = v06.Multiscale.from_dims(
         [
@@ -366,16 +379,31 @@ def _fuse_views_to_scene(
             raise ValueError("MVS fusion output must not be sharded.")
         level = int(path.name)
         if level == 0:
-            fusion.fuse(
-                images=sims,
-                transform_key=global_transform_key,
-                output_stack_properties=grid,
-                output_chunksize=output_chunks,
-                output_zarr_url=str(path),
-                zarr_options={"zarr_array_creation_kwargs": creation_kwargs},
-                batch_options=batch_options,
-                backend="numpy",
+            # The high-level MVS writer reconstructs a TCZYX return value.
+            # Its block writer can write directly with the requested axes.
+            block_fusion = fusion.prepare_block_fusion(
+                str(path),
+                fuse_kwargs={
+                    "images": sims,
+                    "transform_key": global_transform_key,
+                    "output_stack_properties": grid,
+                    "output_chunksize": output_chunks,
+                    "backend": "numpy",
+                },
+                zarr_array_creation_kwargs=creation_kwargs,
+                overwrite=overwrite,
+                verbose=verbose,
             )
+            n_batch = batch_options["n_batch"]
+            for batch in tqdm(
+                misc_utils.ndindex_batches(block_fusion["nblocks"], n_batch),
+                total=(int(np.prod(block_fusion["nblocks"])) + n_batch - 1) // n_batch,
+                desc="Fusing",
+                disable=not verbose,
+            ):
+                batch_options["batch_func"](
+                    block_fusion["func"], batch, **batch_options["batch_func_kwargs"]
+                )
         previous_level = ngff_utils.write_and_return_downsampled_sim(
             previous_level,
             dims=dims,
@@ -405,7 +433,7 @@ def _fuse_views_to_scene(
         },
     )
     datastore.publish_global_fused_image(
-        fusion_type, image, revision, expected_revision
+        fusion_type, image, revision, expected_revision, scene_affine=scene_affine
     )
     return output_zarr_path, {
         "affine_zyx_um": affine.tolist(),
@@ -758,7 +786,12 @@ def _process_sofima_rounds_on_gpu(
 
         spacing_zyx_um = dr._datastore.voxel_size_zyx_um
         reference_round_id = dr._round_ids[0]
-        fixed = dr._datastore.load_local_fiducial_image(
+        load_fiducial = (
+            dr._datastore.load_local_fiducial_image
+            if dr._decon_fiducial
+            else dr._datastore.load_local_corrected_image
+        )
+        fixed = load_fiducial(
             tile=dr._tile_id,
             round=reference_round_id,
             return_future=False,
@@ -771,7 +804,7 @@ def _process_sofima_rounds_on_gpu(
         fixed = fixed.astype(np.float32, copy=False)
 
         for round_id in round_list:
-            moving = dr._datastore.load_local_fiducial_image(
+            moving = load_fiducial(
                 tile=dr._tile_id,
                 round=round_id,
                 return_future=False,
@@ -1774,7 +1807,7 @@ class DataRegistration:
                 "x": float(np.round(tile_position_zyx_um[2], 2)),
             }
             array = self._datastore.load_local_fusion_image(
-                tile_id, round=reference_round_id
+                tile_id, round=reference_round_id, decon_fiducial=self._decon_fiducial
             )
             sim = _read_fiducial_sim(
                 array=array,
@@ -1866,7 +1899,7 @@ class DataRegistration:
         if self._verbose >= 1:
             print(
                 time_stamp(),
-                "Finished fusion.fuse direct-to-zarr "
+                "Finished direct-to-Zarr fiducial fusion "
                 f"elapsed_s={timeit.default_timer() - fusion_start_time:.2f}",
             )
 

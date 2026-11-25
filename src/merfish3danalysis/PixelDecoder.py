@@ -48,6 +48,9 @@ from merfish3danalysis.utils.spacing import round_spacing_um
 
 DEFAULT_DECODE_LOWPASS_SIGMA = (3.0, 1.0, 1.0)
 DEFAULT_DECODE_MAGNITUDE_THRESHOLD = (1.5, 10.0)
+# Rounded unit-vector distance to the angular midpoint for HW4/HD4,
+# sqrt(2 - sqrt(3)).
+DEFAULT_DECODE_DISTANCE_THRESHOLD = 0.5176
 DEFAULT_2D_MINIMUM_PIXELS = 7.0
 DEFAULT_3D_MINIMUM_PIXELS = 16.0
 _SPAWN_CONTEXT = mp.get_context("spawn")
@@ -772,7 +775,7 @@ class PixelDecoder:
         return barcodes.loc[inside].copy()
 
     def _load_codebook(self) -> None:
-        """Load the MERFISH codebook and derive caller geometry from it."""
+        """Load the MERFISH codebook and the HW4/HD4 distance cutoff."""
         self._df_codebook = self._datastore.codebook.copy()
         self._df_codebook.fillna(0, inplace=True)
         bit_columns = self._df_codebook.columns[1 : self._n_merfish_bits + 1]
@@ -786,20 +789,8 @@ class PixelDecoder:
         self._codebook_matrix = self._df_codebook.loc[:, bit_columns].to_numpy(
             dtype=int, copy=False
         )
-        on_bit_count = int(np.median(on_counts[on_counts != 1]))
-        self._pixel_assignment_threshold = float(
-            np.sqrt(
-                2.0
-                - 2.0
-                * ((on_bit_count - 2.0) / np.sqrt(on_bit_count * (on_bit_count - 2.0)))
-            )
-        )
-        self._transcript_distance_threshold = float(
-            np.sqrt(
-                2.0
-                - 2.0 * (on_bit_count / np.sqrt(on_bit_count * (on_bit_count + 2.0)))
-            )
-        )
+        self._pixel_assignment_threshold = DEFAULT_DECODE_DISTANCE_THRESHOLD
+        self._transcript_distance_threshold = DEFAULT_DECODE_DISTANCE_THRESHOLD
 
         self._blank_count = int(
             self._df_codebook["gene_id"]

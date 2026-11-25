@@ -23,17 +23,30 @@ from merfish3danalysis.utils.rlgc import chunked_rlgc
 deconvolved = chunked_rlgc(image=image_zyx, psf=psf_zyx, gpu_id=0, crop_yx=2048)
 ```
 
-`crop_yx` sets the lateral tile size; Z is processed as a full stack. RLGC
-reduces the tile size if a GPU allocation fails and normalizes the PSF unless
-`normalize_psf=False`. Datastore creation generates a 3D PSF for each channel,
-including for experiments decoded in 2D.
+`crop_yx` sets the retained lateral chunk size. Each chunk uses the full Z
+stack and a discarded lateral halo one PSF support wide. A CUDA allocation
+failure before reconstruction updates reduces the retained extent by one
+quarter. Registration reuses a successful smaller crop on subsequent images.
+
+RLGC rolls back one update when both prediction-to-half KL scores increase.
+Lateral chunks share the largest first-local rollback iteration. Chunks that
+need more updates resume from a host checkpoint with their original random
+state. Set `use_kl=False` to use the voxel fraction and relative change
+thresholds, or set `max_iterations` to cap the iteration count.
+
+Supply camera-calibrated counts and a centered PSF on the same voxel grid. The
+solver normalizes the PSF by default. Optional `read_noise` is RMS in the same
+units as the image. Optional `detector_response` is a positive YX sensitivity
+map for images that have yet to be flat-field corrected. Datastore creation
+generates a 3D PSF for each channel, including experiments decoded in 2D.
 
 ## Preprocessing
 
 The preprocessing CLI deconvolves fiducial and readout images and enables
-SOFIMA registration by default. Use `--no-decon` to disable readout
-deconvolution. When using `DataRegistration` directly, `decon_readout=False`
-is the default.
+SOFIMA registration by default. Use `--fiducial-decon-only` to deconvolve
+fiducials and process corrected readouts. Use `--no-decon` to disable
+deconvolution on both channels. When using `DataRegistration` directly,
+`decon_readout=False` is the default.
 
 To rerun global registration and fusion without repeating local preprocessing:
 

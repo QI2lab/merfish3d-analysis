@@ -10,6 +10,13 @@ from merfish3danalysis.viewer.fused import load_fused_channels
 
 @pytest.mark.integration
 def test_viewer_loads_real_scene_owned_fusion(image_datastore):
+    """Read a ZYX fiducial volume through the fused viewer.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Datastore fixture with two overlapping tiles.
+    """
     from merfish3danalysis.DataRegistration import (
         DataRegistration,
         GlobalRegistrationConfig,
@@ -35,12 +42,12 @@ def test_viewer_loads_real_scene_owned_fusion(image_datastore):
     fused, _, origin, spacing = datastore.load_global_fiducial_image(False)
     stacks = load_fused_channels(datastore.datastore_path)
     assert len(stacks) == 1
-    np.testing.assert_array_equal(stacks[0][0], fused.squeeze())
+    np.testing.assert_array_equal(stacks[0][0], fused)
     assert list(stacks[0].coords["c"]) == ["fused_fiducial_zyx: 0"]
     for index, axis in enumerate("zyx"):
         np.testing.assert_allclose(
             stacks[0].coords[axis],
-            origin[index] + np.arange(fused.shape[index + 2]) * spacing[index],
+            origin[index] + np.arange(fused.shape[index]) * spacing[index],
         )
 
 

@@ -502,7 +502,14 @@ def test_load_bit_data_weights_then_warps_then_crops_generated_readouts(
 
 @pytest.mark.unit
 @pytest.mark.parametrize("image_datastore", ["six_bits"], indirect=True)
-def test_codebook_thresholds_follow_four_on_bit_geometry(image_datastore):
+def test_codebook_thresholds_follow_hw4_hd4_geometry(image_datastore):
+    """Use the rounded HW4/HD4 angular midpoint for both distance gates.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Initialized six-bit datastore for two Hamming-distance-four codewords.
+    """
     image_datastore.codebook = pd.DataFrame(
         [
             ["A", 1, 1, 1, 1, 0, 0],
@@ -520,12 +527,10 @@ def test_codebook_thresholds_follow_four_on_bit_geometry(image_datastore):
 
     assert decoder._gene_ids == ["A", "Blank1"]
     assert decoder._blank_count == 1
-    # Unit-vector distance squared is 2 - 2*cos(theta). Two lost on bits
-    # give cos(theta)=1/sqrt(2); two gained bits give sqrt(2/3).
-    assert decoder._pixel_assignment_threshold == pytest.approx(sqrt(2 - sqrt(2)))
-    assert decoder._transcript_distance_threshold == pytest.approx(
-        sqrt(2 - 2 * sqrt(2 / 3))
-    )
+    distance = round(sqrt(2 - sqrt(3)), 4)
+    assert distance == 0.5176
+    assert decoder._pixel_assignment_threshold == distance
+    assert decoder._transcript_distance_threshold == distance
     np.testing.assert_array_equal(
         decoder._codebook_matrix, [[1, 1, 1, 1, 0, 0], [1, 1, 0, 0, 1, 1]]
     )

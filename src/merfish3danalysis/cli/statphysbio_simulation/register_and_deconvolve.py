@@ -16,6 +16,7 @@ from merfish3danalysis.utils.dataio import resolve_datastore_path
 
 app = typer.Typer()
 app.pretty_exceptions_enable = False
+MAX_DECONVOLUTION_Z_STEP_UM = 1.0
 
 
 @app.command()
@@ -33,23 +34,25 @@ def manage_data_registration_states(root_path: Path) -> None:
 
 
 def local_register_data(root_path: Path) -> None:
-    """Register each tile across rounds in local coordinates.
+    """Register each tile across rounds, deconvolving at Z steps up to 1 µm.
 
     Parameters
     ----------
     root_path : Path
-        path to experiment
+        Existing datastore or experiment directory containing qi2labdatastore.
     """
     # initialize datastore
     datastore_path = resolve_datastore_path(root_path)
     datastore = qi2labDataStore(datastore_path)
+    deconvolve = datastore.voxel_size_zyx_um[0] <= MAX_DECONVOLUTION_Z_STEP_UM
 
     # initialize registration class
     registration_factory = DataRegistration(
         datastore=datastore,
         perform_deformable_registration=False,
         overwrite_outputs=True,
-        decon_readout=True,
+        decon_fiducial=deconvolve,
+        decon_readout=deconvolve,
     )
 
     # run local registration across rounds
@@ -94,9 +97,14 @@ def global_register_data(
         tile=0,
     )
 
-    fiducial_fused = datastore.load_local_fiducial_image(
-        tile=0, round=0, return_future=False
-    )
+    if spacing[0] <= MAX_DECONVOLUTION_Z_STEP_UM:
+        fiducial_fused = datastore.load_local_fiducial_image(
+            tile=0, round=0, return_future=False
+        )
+    else:
+        fiducial_fused = datastore.load_local_corrected_image(
+            tile=0, round=0, return_future=False
+        )
     datastore.save_global_fiducial_image(
         fused_image=fiducial_fused,
         affine_zyx_um=affine_zyx_px,

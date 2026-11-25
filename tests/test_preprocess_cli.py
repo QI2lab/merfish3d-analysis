@@ -11,26 +11,44 @@ from merfish3danalysis.qi2labDataStore import qi2labDataStore
 
 @pytest.mark.integration
 @pytest.mark.parametrize("image_datastore", ["one_tile"], indirect=True)
-def test_global_fusion_only_creates_fusion_without_existing_transform(image_datastore):
+@pytest.mark.parametrize("decon", [True, False])
+def test_global_fusion_only_creates_fusion_without_existing_transform(
+    image_datastore, decon
+):
+    """Fuse the configured fiducial source when both products exist.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Single-tile datastore for the registration and fusion command.
+    decon : bool
+        Select the deconvolved fiducial when True, or corrected pixels when False.
+    """
     image_datastore.voxel_size_zyx_um = [1, 1, 1]
     image = np.zeros((3, 10, 12), dtype=np.uint16)
     image[:, 2:-2, 2:-2] = np.arange(144).reshape(3, 6, 8) + 1
+    deconvolved_image = 2 * image
     image_datastore.save_local_corrected_image(image, tile=0, round=0)
+    image_datastore.save_local_deconvolved_fiducial_image(
+        deconvolved_image, tile=0, round=0
+    )
     image_datastore.save_local_stage_position_zyx_um(
         [10, 20, 30], np.eye(4), tile=0, round=0
     )
 
-    preprocess.local_register_data(
-        root_path=image_datastore.datastore_path,
-        global_fusion_only=True,
-    )
+    args = [str(image_datastore.datastore_path), "--global-fusion-only"]
+    if not decon:
+        args.append("--no-decon")
+    result = CliRunner().invoke(preprocess.app, args)
+    assert result.exit_code == 0, (result.output, result.exception)
 
     fused, affine, origin, spacing = image_datastore.load_global_fiducial_image(False)
     projection, _, projection_origin, projection_spacing = (
         image_datastore.load_global_fiducial_projection(False)
     )
-    np.testing.assert_array_equal(np.squeeze(fused), image)
-    np.testing.assert_array_equal(projection, image.max(axis=0))
+    expected = deconvolved_image if decon else image
+    np.testing.assert_array_equal(np.squeeze(fused), expected)
+    np.testing.assert_array_equal(projection, expected.max(axis=0))
     np.testing.assert_array_equal(affine, np.eye(4))
     np.testing.assert_array_equal(origin, [10, 20, 30])
     np.testing.assert_array_equal(spacing, [1, 1, 1])
@@ -95,11 +113,19 @@ def test_global_fusion_only_reuses_stored_tile_transforms(image_datastore):
         {"global_registration_only": True, "global_fusion_only": True},
         {"global_registration_only": True, "fiducial_registration_only": True},
         {"global_fusion_only": True, "fiducial_registration_only": True},
+        {"decon": False, "fiducial_decon_only": True},
     ],
 )
 def test_preprocessing_modes_are_mutually_exclusive(
     selected_modes: dict[str, bool],
 ) -> None:
+    """Reject conflicting preprocessing options.
+
+    Parameters
+    ----------
+    selected_modes : dict of str to bool
+        Mutually exclusive options passed to the preprocessing command.
+    """
     with pytest.raises(typer.BadParameter):
         preprocess.local_register_data(
             root_path=Path("/unused/experiment"),
