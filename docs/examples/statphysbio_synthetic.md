@@ -56,7 +56,8 @@ uv run sim-f1score simulation-data/merfish3d_analysis-simulation/example_16bit_c
 ```
 
 `sim-preprocess` deconvolves fiducials and readouts at Z steps up to 1 µm.
-It uses corrected images for both channels at 1.5 µm.
+It uses corrected images for both channels at 1.5 µm. The simulation decoder
+uses the general defaults of 16 voxels in 3D and 7 pixels in 2D.
 
 ## Simulation tests
 

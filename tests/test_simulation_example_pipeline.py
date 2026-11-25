@@ -21,6 +21,10 @@ import numpy as np
 import pytest
 from typer.testing import CliRunner
 
+from merfish3danalysis.PixelDecoder import (
+    DEFAULT_2D_MINIMUM_PIXELS,
+    DEFAULT_3D_MINIMUM_PIXELS,
+)
 from merfish3danalysis.utils.cosine import DEFAULT_DECODE_MAGNITUDE_THRESHOLD
 from merfish3danalysis.utils.ufish import DEFAULT_UFISH_MODEL
 
@@ -38,7 +42,11 @@ DECONVOLVE_BY_AXIAL_SPACING_UM = {
 F1_ACCURACY_ALLOWANCE = 0.02
 SIMULATION_TARGET_GROSS_MISID_RATE = 0.05
 SIMULATION_NORMALIZATION_ITERATIONS = 10
-SIMULATION_MINIMUM_PIXELS = {"0.315": 28, "1.0": 7, "1.5": 7}
+SIMULATION_MINIMUM_PIXELS = {
+    "0.315": DEFAULT_3D_MINIMUM_PIXELS,
+    "1.0": DEFAULT_2D_MINIMUM_PIXELS,
+    "1.5": DEFAULT_2D_MINIMUM_PIXELS,
+}
 F1_RADIUS_BY_AXIAL_SPACING_UM = {
     "0.315": 1.0,
     "1.0": 1.0,
@@ -488,7 +496,6 @@ def _prepare_preprocessed_magnitude_case(
         pytest.skip(
             f"No F1 search radius configured for axial spacing {axial_spacing_um}."
         )
-    default_minimum_pixels = SIMULATION_MINIMUM_PIXELS[axial_spacing_um]
     default_magnitude_threshold = DEFAULT_DECODE_MAGNITUDE_THRESHOLD
 
     case_root = _prepare_case_workspace(source_case_dir, tmp_path)
@@ -506,13 +513,11 @@ def _prepare_preprocessed_magnitude_case(
         synthetic_chromatic_aberration=synthetic_chromatic_aberration,
     )
     if run_calibration_decode:
-        default_minimum_pixels = SIMULATION_MINIMUM_PIXELS[axial_spacing_um]
         calibration_label = f"{case_label}-calibration"
         calibration_start = time.perf_counter()
         print(f"[{calibration_label}] decode_pixels: start", flush=True)
         simulation_api["decode_pixels"](
             case_root / "sim_acquisition",
-            minimum_pixels_per_RNA=default_minimum_pixels,
             magnitude_threshold=default_magnitude_threshold,
             skip_optimization=False,
             normalization_iterations=SIMULATION_NORMALIZATION_ITERATIONS,
@@ -822,7 +827,6 @@ def _run_standard_simulation_case(
         synthetic_chromatic_aberration=synthetic_chromatic_aberration,
         estimate_chromatic_affines=estimate_chromatic_affines,
         magnitude_threshold=default_magnitude_threshold,
-        minimum_pixels_per_rna=default_minimum_pixels,
         case_label=case_label,
     )
 
@@ -1083,8 +1087,6 @@ def test_qi2lab_commands_decode_simulation_ground_truth(
 
     arguments = [
         str(acquisition_root),
-        "--minimum-pixels-per-RNA",
-        "28",
         "--magnitude-threshold",
         "0.75",
     ]
@@ -1138,8 +1140,8 @@ def test_qi2lab_commands_decode_simulation_ground_truth(
                 "--mag-threshold-step",
                 "0.2",
                 "--minimum-pixels-range",
-                "28",
-                "29",
+                "16",
+                "17",
                 "--minimum-pixels-step",
                 "2",
             ],
@@ -1148,7 +1150,7 @@ def test_qi2lab_commands_decode_simulation_ground_truth(
         records = json.loads((case_root / "decode_params_results.json").read_text())
         parameters = {
             "target_gross_misid_rate": 0.05,
-            "min_pixels": 28.0,
+            "min_pixels": 16.0,
             "mag_lower_thresh": 0.9,
         }
         assert list(records) == [str(parameters)]
@@ -1281,7 +1283,6 @@ def simulation_full_case_result(
         simulation_api,
         search_radius,
         magnitude_threshold=default_magnitude_threshold,
-        minimum_pixels_per_rna=default_minimum_pixels,
         case_label=case_label,
         skip_optimization=True,
     )

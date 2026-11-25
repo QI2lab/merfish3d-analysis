@@ -75,7 +75,7 @@ def decode_pixels(
         Number of GPUs.
     minimum_pixels_per_RNA : int or None
         Minimum final component size. None uses seven pixels in 2D or
-        28 voxels in 3D simulations.
+        sixteen voxels in 3D.
     magnitude_threshold : float, default 0.75
         Minimum final scaled pixel magnitude.
     distance_threshold : float, default 0.5176
@@ -168,11 +168,6 @@ def decode_pixels(
             min_pairs=chromatic_min_pairs,
         ),
     )
-    if minimum_pixels_per_RNA is None:
-        is_2d = decode_mode == "2d" or (
-            decode_mode == "auto" and datastore.microscope_type == "2D"
-        )
-        minimum_pixels_per_RNA = 7 if is_2d else 28
     if not skip_optimization:
         decoder.optimize_normalization_by_decoding(
             n_random_tiles=normalization_tiles,
