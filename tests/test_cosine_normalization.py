@@ -35,13 +35,27 @@ def test_positive_histogram_ignores_masked_background():
 @pytest.mark.unit
 @pytest.mark.gpu
 def test_cosine_derivative_includes_relative_entropy_normalization():
+    """Verify the published objective, training-pixel scaling and gradient."""
     rng = np.random.default_rng(4)
     codebook = np.array([[1, 1, 1, 1, 0, 0], [1, 1, 0, 0, 1, 1]]) / 2
     traces = [rng.uniform(0.1, 3, (42, 6)), rng.uniform(0.1, 3, (87, 6))]
     assignments = [rng.integers(0, 2, len(batch)) for batch in traces]
     divisors = rng.uniform(0.5, 2, 6)
-    args = (traces, assignments, codebook, 2.0, 0.01, 2)
-    _, gradient = cosine_loss(divisors, *args)
+    args = (traces, assignments, codebook, 2.0, 0.01)
+    loss, gradient = cosine_loss(divisors, *args)
+    scaled = np.concatenate(traces) / divisors
+    unit = scaled / np.linalg.norm(scaled, axis=1, keepdims=True)
+    targets = codebook[np.concatenate(assignments)]
+    relative = divisors / divisors.sum()
+    expected = -np.sum(unit * targets) + len(unit) * (
+        2.0 * np.sum(relative * np.log(relative)) + 0.01 * np.sum((divisors - 1) ** 2)
+    )
+    np.testing.assert_allclose(float(loss), expected, rtol=1e-12)
+    repeated_loss, repeated_gradient = cosine_loss(
+        divisors, traces * 2, assignments * 2, codebook, 2.0, 0.01
+    )
+    np.testing.assert_allclose(float(repeated_loss), 2 * float(loss))
+    np.testing.assert_allclose(cp.asnumpy(repeated_gradient), 2 * cp.asnumpy(gradient))
     numerical = approx_fprime(
         divisors, lambda values: float(cosine_loss(values, *args)[0])
     )
@@ -76,8 +90,8 @@ def test_cosine_fit_recovers_relative_readout_gains():
     np.testing.assert_allclose(
         cp.asnumpy(divisors / divisors.mean()), gains / gains.mean(), atol=2e-5
     )
-    first, _ = cosine_loss(divisors, [traces], [assignments], codebook, 0, 0, 3)
-    second, _ = cosine_loss(divisors * 3, [traces], [assignments], codebook, 0, 0, 3)
+    first, _ = cosine_loss(divisors, [traces], [assignments], codebook, 0, 0)
+    second, _ = cosine_loss(divisors * 3, [traces], [assignments], codebook, 0, 0)
     assert float(first) == pytest.approx(float(second))
 
 
@@ -101,6 +115,26 @@ def test_bounded_bfgs_solves_quadratic_with_active_bound():
 
     observed = _bounded_bfgs(objective, cp.ones(3))
     np.testing.assert_allclose(cp.asnumpy(observed), [1e-6, 1.5, 4.0], atol=2e-5)
+
+
+@pytest.mark.unit
+@pytest.mark.gpu
+def test_bounded_bfgs_resolves_large_curvature():
+    """Recover a minimum requiring more than twenty step halvings."""
+
+    def objective(values: cp.ndarray) -> tuple[cp.ndarray, cp.ndarray]:
+        """Evaluate the quadratic and its gradient.
+
+        Parameters
+        ----------
+        values : cupy.ndarray
+            Current parameters.
+        """
+        delta = values - 1
+        return 1e9 * cp.dot(delta, delta), 2e9 * delta
+
+    observed = _bounded_bfgs(objective, cp.array([2.0]))
+    np.testing.assert_allclose(cp.asnumpy(observed), [1.0], atol=1e-7)
 
 
 def _populate_masked_acquisition(datastore, shape=(2, 32, 32)):

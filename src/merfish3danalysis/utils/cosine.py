@@ -155,9 +155,8 @@ def cosine_loss(
     codebook: np.ndarray | cp.ndarray,
     penalty_entropy: float,
     penalty_l2: float,
-    n_targets: int,
 ) -> tuple[cp.ndarray, cp.ndarray]:
-    """Calculate the CoSiD objective and its derivative.
+    """Calculate the negative published CoSiD objective and its derivative.
 
     Parameters
     ----------
@@ -173,24 +172,24 @@ def cosine_loss(
         Negative-entropy regularization coefficient.
     penalty_l2 : float
         Squared-deviation regularization coefficient.
-    n_targets : int
-        Number of distinct codewords represented in the training pixels.
 
     Returns
     -------
     cupy.ndarray
-        Negative cosine similarity with regularization.
+        Penalized negative sum of cosine similarities.
     cupy.ndarray
         Derivative with respect to the readout divisors.
     """
     divisors = cp.asarray(divisors, dtype=cp.float64)
     codebook = cp.asarray(codebook)
     n_bits = divisors.size
+    n_pixels = 0
     similarity_sum = cp.zeros((), dtype=cp.float64)
     gradient = cp.zeros(n_bits, dtype=cp.float64)
     for pixels, indices in zip(traces, assignments, strict=True):
         if pixels.size == 0:
             continue
+        n_pixels += pixels.shape[0]
         unit = cp.asarray(pixels) / divisors
         unit /= cp.linalg.norm(unit, axis=1, keepdims=True)
         targets = codebook[cp.asarray(indices)]
@@ -200,23 +199,19 @@ def cosine_loss(
             unit * (unit * similarity[:, None] - targets), axis=0, dtype=cp.float64
         )
 
-    # Match the CoSiD objective's readout-axis weighting. Its regularization
-    # is scaled by the number of bits times the number of represented targets.
-    n = n_bits * n_targets
+    # The published objective weights both penalties by the training-pixel count.
     relative = divisors / divisors.sum()
     log_relative = cp.log(relative)
     entropy = cp.dot(relative, log_relative)
     delta = divisors - 1
-    loss = (
-        -similarity_sum / n_bits
-        + n * penalty_entropy * entropy
-        + n * penalty_l2 * cp.dot(delta, delta)
+    loss = -similarity_sum + n_pixels * (
+        penalty_entropy * entropy + penalty_l2 * cp.dot(delta, delta)
     )
     # Differentiate sum(c/sum(c) * log(c/sum(c))), including its denominator.
     gradient = (
-        -gradient / (n_bits * divisors)
-        + n * penalty_entropy * (log_relative - entropy) / divisors.sum()
-        + 2 * n * penalty_l2 * delta
+        -gradient / divisors
+        + n_pixels * penalty_entropy * (log_relative - entropy) / divisors.sum()
+        + 2 * n_pixels * penalty_l2 * delta
     )
     return loss, gradient
 
@@ -249,7 +244,7 @@ def _bounded_bfgs(
     max_iterations : int, default 15000
         Maximum number of quasi-Newton steps.
     max_line_search : int, default 20
-        Maximum backtracking trials per search direction.
+        Maximum backtracking trials for the quasi-Newton direction.
     diagnostics : dict or None, default None
         Optional initial/final objective and convergence measurements.
 
@@ -262,7 +257,9 @@ def _bounded_bfgs(
     -----
     The readout vector is small, so a full inverse-Hessian approximation
     is inexpensive. Project each trial onto the feasible set and use the
-    Armijo sufficient-decrease condition on the actual displacement.
+    Armijo sufficient-decrease condition on the actual displacement. If the
+    quasi-Newton search fails, backtrack along the projected gradient until a
+    step succeeds or no distinct trial is representable.
     """
     values = cp.maximum(cp.asarray(initial, dtype=cp.float64), lower_bound)
     loss, gradient = objective(values)
@@ -323,7 +320,8 @@ def _bounded_bfgs(
             if cp.dot(gradient, direction) >= 0:
                 continue
             step = 1.0
-            for _ in range(max_line_search):
+            search = 0
+            while step > 0 and (fallback or search < max_line_search):
                 trial = cp.maximum(lower_bound, values + step * direction)
                 displacement = trial - values
                 slope = cp.dot(gradient, displacement)
@@ -332,7 +330,10 @@ def _bounded_bfgs(
                     if cp.isfinite(trial_loss) and trial_loss <= loss + 1e-4 * slope:
                         accepted = True
                         break
+                elif not cp.any(displacement):
+                    break
                 step *= 0.5
+                search += 1
             if accepted:
                 break
         if not accepted:
@@ -390,13 +391,8 @@ def fit_cosine_divisors(
         Optimized per-readout divisors.
     """
     codebook = cp.asarray(codebook)
-    represented = cp.zeros(codebook.shape[0], dtype=bool)
-    for ids in assignments:
-        represented[cp.asarray(ids)] = True
-    if not represented.any():
+    if not any(len(ids) for ids in assignments):
         raise ValueError("No pixels met the cosine normalization training criteria.")
-
-    n_targets = int(represented.sum())
 
     def solve(
         batches: Sequence[np.ndarray | cp.ndarray],
@@ -427,7 +423,6 @@ def fit_cosine_divisors(
                 codebook,
                 config.penalty_entropy,
                 config.penalty_l2,
-                n_targets,
             )
 
         return _bounded_bfgs(
