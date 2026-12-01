@@ -176,46 +176,23 @@ fused image revision and starts from the beginning.
 
 ## Pixel decoding
 
-
 ```mermaid
-%%{init: { "theme": "default", "themeVariables": { "htmlLabels": true, "curve": "linear", "layout": "elk" } } }%%
 flowchart TD
- subgraph s1["Pixel decoding"]
-    n2["U-FISH-masked readouts"]
-    n3["Positive-intensity histogram prescaling"]
-    n4["Cosine normalization and optional chromatic estimation"]
-    n5["Pixel decoding and component extraction"]
-    n6["Z and tile duplicate collapse"]
-    n7["Blank-fraction or LR filtering"]
-    n8["Cell assignment"]
-    n9["Data prep for resegmentation"]
- end
- n1["qi2labdatastore"]
-
-    s1 <--> n1
-    n2 --> n3
-    n3 --> n4
-    n4 --> n5
-    n5 --> n6
-    n6 --> n7
-    n7 --> n8
-    n8 --> n9
-
-    n1@{ shape: lin-cyl}
-    n2@{ shape: procs}
-    n3@{ shape: procs}
-    n4@{ shape: procs}
-    n5@{ shape: procs}
-    n6@{ shape: procs}
-    n7@{ shape: procs}
-    n8@{ shape: procs}
-    n9@{ shape: procs}
+    A["Preprocessed qi2lab datastore"] --> B{"Decoder choice"}
+    B --> V["ist3d-viterbi: weighted readouts and iterative normalization"]
+    B --> C["ist3d-cosid: masked readouts and cosine normalization"]
+    V --> D["Pixel decoding and component extraction"]
+    C --> D
+    D --> E["Z and tile duplicate collapse"]
+    E --> F["Blank-fraction filtering"]
+    F --> G["Cell assignment and shared output"]
 ```
 
-Optional chromatic estimation during cosine normalization uses native U-FISH
-peaks refined by masked-intensity weighted centroids. RANSAC fits the existing
-RNA model (shared XY radial scale and ZYX translation), saving the cumulative
-physical transform for subsequent decoding.
+Select `--decoder viterbi` or `--decoder cosid` in the decoding CLI.
+Both methods optionally estimate chromatic correction from decoded on bits
+matched to native U-FISH peaks. Masked-intensity centroids and 3D RANSAC
+estimate a cumulative radial XY scale and ZYX translation in physical
+coordinates. Neither changes the preprocessed images.
 
 ## Viewer inspection
 

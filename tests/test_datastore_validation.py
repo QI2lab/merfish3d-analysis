@@ -6,7 +6,7 @@ import os
 import numpy as np
 import pytest
 
-from merfish3danalysis.qi2labDataStore import qi2labDataStore
+from ist3d.qi2labDataStore import qi2labDataStore
 
 
 @pytest.mark.unit

@@ -20,12 +20,12 @@ from psfmodels import make_psf
 from tifffile import imread, imwrite
 from tqdm import tqdm
 
-from merfish3danalysis.cli.qi2lab_microscopes.create_datastore import (
+from ist3d.cli.qi2lab_microscopes.create_datastore import (
     _readout_bit_ids,
     _sample_readout_tile_bit_pairs,
 )
-from merfish3danalysis.qi2labDataStore import qi2labDataStore
-from merfish3danalysis.utils.imageprocessing import estimate_shading, image_has_signal
+from ist3d.qi2labDataStore import qi2labDataStore
+from ist3d.utils.imageprocessing import estimate_shading, image_has_signal
 
 app = typer.Typer(pretty_exceptions_enable=False)
 

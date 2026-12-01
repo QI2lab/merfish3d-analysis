@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 from tifffile import TiffFile, imread
 
-from merfish3danalysis.DataRegistration import (
+from ist3d.DataRegistration import (
     _read_fiducial_sim,
     _write_zarr_max_projection_tiff,
 )

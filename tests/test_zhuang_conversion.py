@@ -13,7 +13,7 @@ import pytest
 from tifffile import TiffFile, imread, imwrite
 from yaozarrs import open_group
 
-from merfish3danalysis.qi2labDataStore import qi2labDataStore
+from ist3d.qi2labDataStore import qi2labDataStore
 
 
 @pytest.fixture

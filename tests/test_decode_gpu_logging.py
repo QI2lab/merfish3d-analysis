@@ -4,7 +4,7 @@ import sys
 
 import pytest
 
-import merfish3danalysis.PixelDecoder as pixel_decoder_module
+import ist3d.PixelDecoder as pixel_decoder_module
 
 
 @pytest.mark.unit

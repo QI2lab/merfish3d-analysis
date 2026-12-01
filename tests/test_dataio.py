@@ -8,7 +8,7 @@ import pytest
 from scipy.io import mmread
 from scipy.sparse import csr_matrix
 
-from merfish3danalysis.utils.dataio import (
+from ist3d.utils.dataio import (
     read_metadatafile,
     write_metadata,
     write_sparse_mtx,

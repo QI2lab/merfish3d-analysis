@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 from tifffile import imwrite
 
-from merfish3danalysis.utils.chromatic import load_bead_channel_stack
+from ist3d.utils.chromatic import load_bead_channel_stack
 
 
 @pytest.mark.unit

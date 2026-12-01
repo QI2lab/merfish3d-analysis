@@ -38,7 +38,7 @@ def segmented_projection(image_datastore):
 def test_replacing_projection_archives_existing_labels_and_outlines(
     segmented_projection, state_recorded
 ):
-    from merfish3danalysis.qi2labDataStore import qi2labDataStore
+    from ist3d.qi2labDataStore import qi2labDataStore
 
     datastore = segmented_projection
     datastore.datastore_state = {"SegmentedCells": state_recorded}
@@ -80,7 +80,7 @@ def test_replacing_projection_archives_existing_labels_and_outlines(
 def test_failed_projection_publication_restores_existing_segmentation(
     segmented_projection,
 ):
-    from merfish3danalysis.qi2labDataStore import qi2labDataStore
+    from ist3d.qi2labDataStore import qi2labDataStore
 
     datastore = segmented_projection
     files = (
@@ -120,7 +120,7 @@ def test_failed_state_write_preserves_segmented_projection(
 
     if os.name != "posix":
         pytest.skip("File size limits require POSIX")
-    from merfish3danalysis.qi2labDataStore import qi2labDataStore
+    from ist3d.qi2labDataStore import qi2labDataStore
 
     datastore = segmented_projection
     files = (
@@ -140,7 +140,7 @@ import errno
 import resource
 import sys
 import numpy as np
-from merfish3danalysis.qi2labDataStore import qi2labDataStore
+from ist3d.qi2labDataStore import qi2labDataStore
 
 datastore = qi2labDataStore(sys.argv[1])
 _, hard_limit = resource.getrlimit(resource.RLIMIT_FSIZE)
@@ -185,7 +185,7 @@ else:
 
 @pytest.mark.unit
 def test_segmentation_archive_collision_preserves_both_copies(segmented_projection):
-    from merfish3danalysis.qi2labDataStore import qi2labDataStore
+    from ist3d.qi2labDataStore import qi2labDataStore
 
     datastore = segmented_projection
     products = open_group(datastore.fiducial_projection_path()).attrs["qi2lab"][
@@ -217,7 +217,7 @@ def test_competing_projection_publishers_preserve_segmentation_archive(
 ):
     from concurrent.futures import ThreadPoolExecutor
 
-    from merfish3danalysis.qi2labDataStore import qi2labDataStore
+    from ist3d.qi2labDataStore import qi2labDataStore
 
     datastore = segmented_projection
     scene = datastore.fiducial_projection_path()
@@ -287,7 +287,7 @@ def test_replacing_projection_archives_standalone_rois_only(image_datastore):
 
 @pytest.mark.unit
 def test_projection_scene_reopens_with_cellpose_labels(image_datastore):
-    from merfish3danalysis.qi2labDataStore import qi2labDataStore
+    from ist3d.qi2labDataStore import qi2labDataStore
 
     datastore = image_datastore
     projection = np.arange(80, dtype=np.uint16).reshape(8, 10)
@@ -389,12 +389,12 @@ def test_real_cellpose_segments_fused_projection_scene(image_datastore):
     from scipy.ndimage import gaussian_filter
     from skimage import data
 
-    from merfish3danalysis.cli.qi2lab_microscopes.segment_fiducial import run_cellpose
-    from merfish3danalysis.DataRegistration import (
+    from ist3d.cli.qi2lab_microscopes.segment_fiducial import run_cellpose
+    from ist3d.DataRegistration import (
         DataRegistration,
         GlobalRegistrationConfig,
     )
-    from merfish3danalysis.qi2labDataStore import qi2labDataStore
+    from ist3d.qi2labDataStore import qi2labDataStore
 
     if not torch.cuda.is_available():
         pytest.skip("Cellpose integration requires CUDA")

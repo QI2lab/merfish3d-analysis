@@ -6,12 +6,12 @@ from unittest.mock import Mock
 import numpy as np
 import pytest
 
-from merfish3danalysis.DataRegistration import (
+from ist3d.DataRegistration import (
     DataRegistration,
     GlobalRegistrationConfig,
 )
-from merfish3danalysis.qi2labDataStore import qi2labDataStore
-from merfish3danalysis.utils.spacing import round_pixel_size_um, round_spacing_um
+from ist3d.qi2labDataStore import qi2labDataStore
+from ist3d.utils.spacing import round_pixel_size_um, round_spacing_um
 
 
 @pytest.mark.unit
@@ -104,7 +104,7 @@ def test_fused_image_ome_scale_matches_rounded_fused_spacing(image_datastore):
 def test_global_fusion_receives_rounded_downsampled_spacing(
     tmp_path, monkeypatch, fail_projection
 ):
-    import merfish3danalysis.DataRegistration as registration_module
+    import ist3d.DataRegistration as registration_module
 
     datastore = qi2labDataStore(tmp_path / "qi2labdatastore")
     datastore.channels_in_data = ["fiducial", "readout"]

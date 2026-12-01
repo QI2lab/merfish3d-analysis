@@ -1,4 +1,4 @@
-* merfish3d-analysis version:
+* ist3d version:
 * Python version:
 * Operating System:
 * Branch:

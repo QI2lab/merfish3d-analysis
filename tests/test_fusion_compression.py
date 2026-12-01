@@ -5,8 +5,8 @@ import pytest
 from multiview_stitcher import misc_utils
 from yaozarrs import open_group, v06
 
-from merfish3danalysis.cli.qi2lab_microscopes.fuseall import fuse_all_channels
-from merfish3danalysis.DataRegistration import _direct_zarr_fusion_kwargs
+from ist3d.cli.qi2lab_microscopes.fuseall import fuse_all_channels
+from ist3d.DataRegistration import _direct_zarr_fusion_kwargs
 
 
 @pytest.mark.unit
@@ -29,7 +29,7 @@ def test_fusion_rejects_disabled_or_invalid_compression(kwargs):
 def test_fused_product_rejects_stale_publication(image_datastore, fusion_type):
     from yaozarrs.write.v06 import write_image
 
-    from merfish3danalysis.storage.ome import ConcurrentSceneUpdateError
+    from ist3d.storage.ome import ConcurrentSceneUpdateError
 
     datastore = image_datastore
     pixels = np.arange(48, dtype=np.uint16).reshape(3, 4, 4)

@@ -10,14 +10,14 @@ import numpy as np
 import typer
 from tifffile import imwrite
 
-from merfish3danalysis.cli.qi2lab_microscopes.create_datastore import (
+from ist3d.cli.qi2lab_microscopes.create_datastore import (
     _camera_parameters as camera_parameters,
 )
-from merfish3danalysis.utils.psf import (
+from ist3d.utils.psf import (
     QI2LAB_EMISSION_WAVELENGTHS_UM,
     generate_qi2lab_psf,
 )
-from merfish3danalysis.utils.spacing import round_spacing_um
+from ist3d.utils.spacing import round_spacing_um
 
 app = typer.Typer(add_completion=False, pretty_exceptions_enable=False)
 
@@ -358,7 +358,7 @@ def deconvolve_stack(
     gpu_id : int
         CUDA device index used for deconvolution.
     """
-    from merfish3danalysis.utils.rlgc import chunked_rlgc
+    from ist3d.utils.rlgc import chunked_rlgc
 
     deconvolved = chunked_rlgc(
         image=image_zyx,
@@ -585,7 +585,7 @@ def _write_stack(
 
 
 def load_default_ufish(gpu_id: int) -> Any:
-    """Load the repository's default simfish U-FISH model.
+    """Load the official default U-FISH model.
 
     Parameters
     ----------
@@ -594,7 +594,7 @@ def load_default_ufish(gpu_id: int) -> Any:
     """
     from ufish.api import UFish
 
-    from merfish3danalysis.utils.ufish import load_ufish_model
+    from ist3d.utils.ufish import load_ufish_model
 
     ufish = UFish(device=f"cuda:{gpu_id}")
     load_ufish_model(ufish)

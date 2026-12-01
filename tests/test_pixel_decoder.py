@@ -2,7 +2,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from merfish3danalysis.PixelDecoder import PixelDecoder
+from ist3d.PixelDecoder import PixelDecoder
 
 
 @pytest.fixture
@@ -41,7 +41,7 @@ def test_cosine_pixel_decoding_uses_distance_and_minimum_magnitude(
         [["A", 1, 1, 1, 1, 0, 0], ["B", 1, 1, 0, 0, 1, 1], ["C", 0, 0, 1, 1, 1, 1]],
         columns=["gene_id", "bit1", "bit2", "bit3", "bit4", "bit5", "bit6"],
     )
-    decoder = PixelDecoder(image_datastore, merfish_bits=6, verbose=0)
+    decoder = PixelDecoder(image_datastore, merfish_bits=6, verbose=0, decoder="cosid")
     a, b, c = decoder._codebook_matrix
     traces = np.stack(
         [
@@ -62,7 +62,7 @@ def test_cosine_pixel_decoding_uses_distance_and_minimum_magnitude(
     ).astype(np.float32)
     histogram = np.array([8, 16, 32, 64, 128, 256], dtype=float)
     cosine = np.array([0.5, 2, 0.5, 2, 0.5, 2], dtype=float)
-    image_datastore.save_decode_normalization_vectors(None, histogram, cosine)
+    image_datastore.save_decode_normalization_vectors(None, "cosid", histogram, cosine)
     decoder._load_cosine_normalization_vectors()
     image = (traces * (histogram * cosine)[:, None]).reshape(6, 2, 2, 3)
     decoder._image_data = cuda.asarray(image) if resident else image
@@ -100,10 +100,19 @@ def test_cosine_pixel_decoding_uses_distance_and_minimum_magnitude(
         ("A", 1, (0.3, 0.4, 0.01), (0.2, 0.1), [0, 1]),
     ],
 )
+@pytest.mark.parametrize("decoder_method", ["viterbi", "cosid"])
 def test_overlap_duplicates_require_same_gene_distinct_tile_and_physical_radius(
-    image_datastore, second_gene, second_tile, second_xyz, scores, expected
+    decoder_method,
+    image_datastore,
+    second_gene,
+    second_tile,
+    second_xyz,
+    scores,
+    expected,
 ):
-    decoder = PixelDecoder(image_datastore, merfish_bits=4, num_gpus=0, verbose=0)
+    decoder = PixelDecoder(
+        image_datastore, merfish_bits=4, num_gpus=0, verbose=0, decoder=decoder_method
+    )
     # A 3-4-5 triangle reaches the inclusive 0.5-micrometer radius.
     decoder._df_barcodes_loaded = pd.DataFrame(
         {
@@ -123,10 +132,14 @@ def test_overlap_duplicates_require_same_gene_distinct_tile_and_physical_radius(
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("decoder_method", ["viterbi", "cosid"])
 def test_within_tile_duplicates_follow_physical_clusters_and_preserve_identity(
+    decoder_method,
     image_datastore,
 ):
-    decoder = PixelDecoder(image_datastore, merfish_bits=4, num_gpus=0, verbose=0)
+    decoder = PixelDecoder(
+        image_datastore, merfish_bits=4, num_gpus=0, verbose=0, decoder=decoder_method
+    )
     table = pd.DataFrame(
         [
             # A transitive cluster: endpoints are farther apart than either
@@ -239,7 +252,9 @@ def test_default_duplicate_radius_allows_lateral_drift_between_planes(
     table["magnitude_mean"] = 1.0
     for tile in range(2):
         datastore.save_local_decoded_spots(table[table.tile_idx == tile], tile)
-    decoder = PixelDecoder(datastore, merfish_bits=6, num_gpus=0, verbose=0)
+    decoder = PixelDecoder(
+        datastore, merfish_bits=6, num_gpus=0, verbose=0, decoder="cosid"
+    )
     decoder._load_all_barcodes()
     decoder._remove_duplicates_within_tile(radius_xy=radius_xy, radius_z=radius_z)
     retained = decoder._df_barcodes_loaded
@@ -288,14 +303,18 @@ def test_decode_and_refilter_collapse_shifted_adjacent_plane_copies(
     datastore.save_global_coord_xforms_um(np.eye(4), np.zeros(3), spacing, tile=0)
     run = "duplicate_radius"
     decoder = PixelDecoder(
-        datastore, merfish_bits=6, num_gpus=1, verbose=0, decode_run_key=run
+        datastore,
+        merfish_bits=6,
+        num_gpus=1,
+        verbose=0,
+        decode_run_key=run,
+        decoder="cosid",
     )
-    datastore.save_decode_normalization_vectors(run, np.ones(6), np.ones(6))
+    datastore.save_decode_normalization_vectors(run, "cosid", np.ones(6), np.ones(6))
     decoder.decode_all_tiles(
         assign_to_cells=False,
         magnitude_threshold=1.0,
         minimum_pixels=4,
-        filter_method="lr",
     )
     local = datastore.load_local_decoded_spots(0, decode_run_key=run)
     filtered = datastore.load_global_filtered_decoded_spots(decode_run_key=run)
@@ -305,11 +324,9 @@ def test_decode_and_refilter_collapse_shifted_adjacent_plane_copies(
     assert sorted(filtered.loc[filtered.gene_id == "A", "global_z"]) == [0.0, 0.0]
     assert sorted(filtered.loc[filtered.gene_id == "B", "global_z"]) == [0.0, 1.5]
 
-    decoder.optimize_filtering(
-        assign_to_cells=False, duplicate_radius_xy=0.081, filter_method="lr"
-    )
+    decoder.optimize_filtering(assign_to_cells=False, duplicate_radius_xy=0.081)
     assert len(datastore.load_global_filtered_decoded_spots(decode_run_key=run)) == 5
-    decoder.optimize_filtering(assign_to_cells=False, filter_method="lr")
+    decoder.optimize_filtering(assign_to_cells=False)
     pd.testing.assert_frame_equal(
         filtered, datastore.load_global_filtered_decoded_spots(decode_run_key=run)
     )
@@ -337,6 +354,7 @@ def test_decode_and_extract_generated_transcripts_with_physical_coordinates(
         verbose=0,
         decode_mode="3d" if is_3d else "2d",
         z_range=[2, 5],
+        decoder="cosid",
     )
     decoder._image_data = np.zeros((6, 3, 8, 10), dtype=np.float32)
     if not empty:
@@ -346,7 +364,9 @@ def test_decode_and_extract_generated_transcripts_with_physical_coordinates(
         decoder._image_data[:, 2:, 5:7, 6:8] = (
             decoder._codebook_matrix[1, :, None, None, None] * 0.5
         )
-    image_datastore.save_decode_normalization_vectors(None, np.ones(6), np.ones(6))
+    image_datastore.save_decode_normalization_vectors(
+        None, "cosid", np.ones(6), np.ones(6)
+    )
     decoder._load_cosine_normalization_vectors()
     decoder._tile_idx = 0
     decoder._spacing = np.array([0.5, 0.2, 0.4])
@@ -406,6 +426,7 @@ def test_load_bit_data_masks_then_warps_then_crops_generated_readouts(
         decode_mode="3d",
         z_range=[1, 4],
         decode_run_key="current",
+        decoder="cosid",
     )
     decoder._tile_idx = 0
     native = np.arange(6 * 8 * 12, dtype=np.float32).reshape(6, 8, 12)
@@ -489,7 +510,9 @@ def test_unit_codebook_excludes_single_bit_targets(image_datastore):
     np.testing.assert_array_equal(
         matrix, [[1, 1, 1, 1, 0, 0], [1, 1, 0, 0, 1, 1], [1, 0, 0, 0, 0, 0]]
     )
-    decoder = PixelDecoder(image_datastore, merfish_bits=6, num_gpus=0, verbose=0)
+    decoder = PixelDecoder(
+        image_datastore, merfish_bits=6, num_gpus=0, verbose=0, decoder="cosid"
+    )
 
     assert decoder._gene_ids == ["A", "Blank1"]
     assert decoder._blank_count == 1
@@ -502,25 +525,6 @@ def test_unit_codebook_excludes_single_bit_targets(image_datastore):
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize(
-    "threshold, expected", [(-1, 2 / 3), (0.5, 0.5), (0.9, np.inf)]
-)
-def test_lr_fdr_uses_retained_counts_and_codebook_blank_fraction(threshold, expected):
-    spots = pd.DataFrame(
-        {
-            "gene_id": ["A", "B", "A", "Blank1", "bLaNk2"],
-            "predicted_probability": [0.9, 0.8, 0.5, 0.7, 0.5],
-        }
-    )
-    # Two coding and two blank codewords. At threshold 0.5 (strict >),
-    # retained counts are two coding and one blank: (1/2)/(2/2) = 1/2.
-    observed = PixelDecoder._calculate_lr_fdr(
-        spots, threshold=threshold, blank_count=2, barcode_count=4
-    )
-    assert observed == pytest.approx(expected)
-
-
-@pytest.mark.unit
 @pytest.mark.gpu
 @pytest.mark.parametrize(
     "target, expected_ids", [(0.1, [0, 1]), (0.5, [0, 1, 2, 3]), (2.0, list(range(5)))]
@@ -528,18 +532,33 @@ def test_lr_fdr_uses_retained_counts_and_codebook_blank_fraction(threshold, expe
 def test_blank_fraction_histogram_includes_upper_edges_and_matches_known_counts(
     cuda, image_datastore, target, expected_ids
 ):
+    """Include upper edges and exclude invalid or out-of-range calls.
+
+    Parameters
+    ----------
+    cuda : module
+        CuPy module with CUDA available.
+    image_datastore : qi2labDataStore
+        Acquisition with one coding and one blank barcode.
+    target : float
+        Gross misidentification target.
+    expected_ids : list[int]
+        Expected retained detection indices.
+    """
     image_datastore.codebook = pd.DataFrame(
         [["A", 1, 1, 1, 1], ["Blank1", 1, 1, 1, 1]],
         columns=["gene_id", "bit1", "bit2", "bit3", "bit4"],
     )
-    decoder = PixelDecoder(image_datastore, merfish_bits=4, num_gpus=1, verbose=0)
+    decoder = PixelDecoder(
+        image_datastore, merfish_bits=4, num_gpus=1, verbose=0, decoder="cosid"
+    )
     decoder._df_barcodes_loaded = pd.DataFrame(
         {
-            "detection": range(5),
-            "gene_id": ["A", "A", "A", "Blank1", "Blank1"],
-            "magnitude_mean": [0.5, 0.5, 1.5, 1.5, 2.0],
-            "area": [4, 4, 4, 4, 4],
-            "distance_min": [0.1] * 5,
+            "detection": range(7),
+            "gene_id": ["A", "A", "A", "Blank1", "Blank1", "A", "A"],
+            "magnitude_mean": [0.5, 0.5, 1.5, 1.5, 2.0, np.nan, 3.0],
+            "area": 4,
+            "distance_min": 0.1,
         }
     )
 
@@ -563,6 +582,95 @@ def test_blank_fraction_histogram_includes_upper_edges_and_matches_known_counts(
     assert decoder._df_filtered_barcodes["detection"].tolist() == expected_ids
 
 
+@pytest.mark.unit
+@pytest.mark.gpu
+@pytest.mark.parametrize(
+    "target, retained, reached",
+    [(0.05, 8, False), (0.55, 8, True), (0.65, 10, True)],
+)
+def test_blank_fraction_groups_equal_bin_scores(
+    cuda, image_datastore, target, retained, reached
+):
+    """Select complete equal-score bins and report unreachable targets.
+
+    Parameters
+    ----------
+    cuda : module
+        CuPy module with CUDA available.
+    image_datastore : qi2labDataStore
+        Acquisition with one coding and one blank barcode.
+    target : float
+        Gross misidentification target.
+    retained : int
+        Expected count of retained transcripts.
+    reached : bool
+        Whether the target is achievable.
+    """
+    image_datastore.codebook = pd.DataFrame(
+        [["A", 1, 1, 1, 1], ["Blank1", 1, 1, 1, 1]],
+        columns=["gene_id", "bit1", "bit2", "bit3", "bit4"],
+    )
+    decoder = PixelDecoder(image_datastore, merfish_bits=4, verbose=0, decoder="cosid")
+    decoder._df_barcodes_loaded = pd.DataFrame(
+        {
+            "gene_id": ["A", "A", "A", "Blank1"] * 2 + ["A", "Blank1"],
+            "magnitude_mean": [0.5] * 4 + [1.5] * 4 + [2.5] * 2,
+            "area": 4,
+            "distance_min": 0.1,
+        }
+    )
+    decoder._filter_all_barcodes_blank_fraction(
+        target_gross_misid_rate=target,
+        intensity_bins=[0, 1, 2, 3],
+        voxel_number_bins=[0, 4],
+        vector_distance_bins=[0, 0.1],
+    )
+    result = decoder._blank_fraction_filter_results
+    sweep = result["threshold_sweep"]
+    np.testing.assert_array_equal(sweep["threshold"], [0.25, 0.5])
+    np.testing.assert_array_equal(sweep["kept_transcripts"], [8, 10])
+    np.testing.assert_allclose(sweep["gross_misid_rate"], [0.5, 0.6])
+    assert result["target_reached"] is reached
+    assert result["achieved_gross_misid_rate"] == pytest.approx(
+        0.5 if retained == 8 else 0.6
+    )
+    assert decoder._df_filtered_barcodes.index.tolist() == list(range(retained))
+
+
+@pytest.mark.unit
+@pytest.mark.gpu
+def test_blank_fraction_handles_constant_features(cuda, image_datastore):
+    """Use one occupied bin when all component features are identical.
+
+    Parameters
+    ----------
+    cuda : module
+        CuPy module with CUDA available.
+    image_datastore : qi2labDataStore
+        Acquisition with one coding and one blank barcode.
+    """
+    image_datastore.codebook = pd.DataFrame(
+        [["A", 1, 1, 1, 1], ["Blank1", 1, 1, 1, 1]],
+        columns=["gene_id", "bit1", "bit2", "bit3", "bit4"],
+    )
+    decoder = PixelDecoder(image_datastore, merfish_bits=4, verbose=0, decoder="cosid")
+    decoder._df_barcodes_loaded = pd.DataFrame(
+        {
+            "gene_id": ["A"] * 9 + ["Blank1"],
+            "magnitude_mean": 1.0,
+            "area": 4,
+            "distance_min": 0.1,
+        }
+    )
+    decoder._filter_all_barcodes_blank_fraction()
+    result = decoder._blank_fraction_filter_results
+    np.testing.assert_array_equal(result["all_histogram"], [[[10]]])
+    np.testing.assert_array_equal(result["blank_histogram"], [[[1]]])
+    assert result["target_reached"] is False
+    assert result["achieved_gross_misid_rate"] == pytest.approx(0.2)
+    assert len(decoder._df_filtered_barcodes) == 10
+
+
 @pytest.mark.integration
 @pytest.mark.gpu
 @pytest.mark.parametrize("use_flow", [False, True])
@@ -571,7 +679,7 @@ def test_blank_fraction_histogram_includes_upper_edges_and_matches_known_counts(
 def test_bits_decode_in_round_one_before_world_mapping(
     cuda, image_datastore, use_flow, use_chromatic
 ):
-    from merfish3danalysis.qi2labDataStore import qi2labDataStore
+    from ist3d.qi2labDataStore import qi2labDataStore
 
     datastore = image_datastore
     datastore.voxel_size_zyx_um = [0.5, 0.25, 0.25]
@@ -646,9 +754,14 @@ def test_bits_decode_in_round_one_before_world_mapping(
     )
     datastore = qi2labDataStore(datastore.datastore_path)
     decoder = PixelDecoder(
-        datastore, merfish_bits=6, num_gpus=1, verbose=0, decode_mode="3d"
+        datastore,
+        merfish_bits=6,
+        num_gpus=1,
+        verbose=0,
+        decode_mode="3d",
+        decoder="cosid",
     )
-    datastore.save_decode_normalization_vectors(None, np.ones(6), np.ones(6))
+    datastore.save_decode_normalization_vectors(None, "cosid", np.ones(6), np.ones(6))
     image_data, _, _, _, decoded_image = decoder.decode_one_tile(
         tile_idx=0,
         gpu_id=0,
@@ -683,12 +796,12 @@ def test_bits_decode_in_round_one_before_world_mapping(
     # named-run decoding and cell assignment through the actual library APIs.
     from roifile import roiwrite
 
-    from merfish3danalysis.cli.qi2lab_microscopes.segment_fiducial import run_cellpose
-    from merfish3danalysis.DataRegistration import (
+    from ist3d.cli.qi2lab_microscopes.segment_fiducial import run_cellpose
+    from ist3d.DataRegistration import (
         DataRegistration,
         GlobalRegistrationConfig,
     )
-    from merfish3danalysis.utils.cellpose_rois import extract_pixel_rois
+    from ist3d.utils.cellpose_rois import extract_pixel_rois
 
     fiducial = (reference.max(axis=0) * 60000).astype(np.uint16)
     datastore.save_local_corrected_image(fiducial, tile=0, round=0)
@@ -724,6 +837,7 @@ def test_bits_decode_in_round_one_before_world_mapping(
 
     datastore.save_decode_normalization_vectors(
         "coordinate_check",
+        "cosid",
         np.ones(6),
         np.ones(6),
         metadata={"source": "synthetic intensities"},
@@ -736,12 +850,12 @@ def test_bits_decode_in_round_one_before_world_mapping(
         verbose=0,
         decode_mode="3d",
         decode_run_key="coordinate_check",
+        decoder="cosid",
     )
     named_decoder.decode_all_tiles(
         assign_to_cells=True,
         magnitude_threshold=1.0,
         minimum_pixels=8,
-        filter_method="lr",
     )
     reopened = qi2labDataStore(datastore.datastore_path)
     local = reopened.load_local_decoded_spots(0, decode_run_key="coordinate_check")
@@ -752,14 +866,19 @@ def test_bits_decode_in_round_one_before_world_mapping(
     assert filtered["gene_id"].tolist() == ["A", "B"]
     assert filtered["cell_id"].tolist() == [1, 0]
     assert reopened.load_local_decoded_spots(0) is None
-    histogram, cosine = reopened.load_decode_normalization_vectors("coordinate_check")
+    histogram, cosine = reopened.load_decode_normalization_vectors(
+        "coordinate_check", "cosid"
+    )
     np.testing.assert_array_equal(histogram, np.ones(6))
     np.testing.assert_array_equal(cosine, np.ones(6))
 
 
 @pytest.mark.integration
 @pytest.mark.gpu
-def test_blank_fraction_uses_collapsed_transcript_population(image_datastore):
+@pytest.mark.parametrize("decoder_method", ["viterbi", "cosid"])
+def test_blank_fraction_uses_collapsed_transcript_population(
+    decoder_method, image_datastore
+):
     """Calculate blank statistics after both duplicate-removal steps.
 
     Parameters
@@ -796,7 +915,7 @@ def test_blank_fraction_uses_collapsed_transcript_population(image_datastore):
     table["global_y"] = 0.0
     for tile in range(2):
         datastore.save_local_decoded_spots(table.loc[table.tile_idx == tile], tile)
-    decoder = PixelDecoder(datastore, merfish_bits=4, verbose=0)
+    decoder = PixelDecoder(datastore, merfish_bits=4, verbose=0, decoder=decoder_method)
     decoder.optimize_filtering(assign_to_cells=False)
     diagnostics = decoder._blank_fraction_filter_results
     assert diagnostics["all_histogram"].sum() == 2

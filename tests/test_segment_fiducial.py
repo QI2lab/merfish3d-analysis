@@ -9,7 +9,7 @@ from roifile import ImagejRoi, roiread, roiwrite
 from shapely.geometry import Polygon
 from typer.testing import CliRunner
 
-from merfish3danalysis.cli.qi2lab_microscopes import segment_fiducial
+from ist3d.cli.qi2lab_microscopes import segment_fiducial
 
 
 @pytest.mark.unit

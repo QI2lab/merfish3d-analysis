@@ -7,7 +7,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from merfish3danalysis.DataRegistration import _cleanup_fusion_worker_semaphore
+from ist3d.DataRegistration import _cleanup_fusion_worker_semaphore
 
 pytestmark = pytest.mark.skipif(os.name != "posix", reason="POSIX named semaphores")
 
@@ -36,7 +36,7 @@ import multiprocessing as mp
 from joblib import Parallel, delayed
 from joblib.externals.loky import get_reusable_executor
 from multiview_stitcher import misc_utils
-from merfish3danalysis.DataRegistration import _direct_zarr_fusion_kwargs
+from ist3d.DataRegistration import _direct_zarr_fusion_kwargs
 
 def work(remove_first):
     from multiprocessing.synchronize import sem_unlink

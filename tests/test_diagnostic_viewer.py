@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from merfish3danalysis.viewer.diagnostics import diagnostic_channel_data
+from ist3d.viewer.diagnostics import diagnostic_channel_data
 
 
 @pytest.mark.unit
@@ -34,7 +34,7 @@ def test_ndv_diagnostics_displays_channels_and_point_overlays(monkeypatch):
     import ndv
     from qtpy import QtWidgets
 
-    from merfish3danalysis.viewer.diagnostics import show_diagnostic_images
+    from ist3d.viewer.diagnostics import show_diagnostic_images
 
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
     created = []

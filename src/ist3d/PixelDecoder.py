@@ -1,0 +1,1467 @@
+"""Select the ist3d decoder and share transcript postprocessing."""
+
+import hashlib
+import itertools
+import multiprocessing as mp
+import os
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any, Literal
+
+import cupy as cp
+import numpy as np
+import pandas as pd
+import rtree
+from cupyx.scipy.spatial import KDTree
+from scipy.spatial import cKDTree
+from shapely.geometry import Point, Polygon
+
+from ist3d.qi2labDataStore import qi2labDataStore
+from ist3d.utils.chromatic import (
+    ChromaticAffineEstimationConfig as ChromaticAffineEstimationConfig,
+)
+from ist3d.utils.chromatic import (
+    fit_rna_chromatic_affine,
+    ufish_weighted_centroids,
+)
+from ist3d.utils.cosine import (
+    DEFAULT_DECODE_DISTANCE_THRESHOLD as DEFAULT_DECODE_DISTANCE_THRESHOLD,
+)
+from ist3d.utils.cosine import (
+    DEFAULT_DECODE_MAGNITUDE_THRESHOLD as COSID_DECODE_MAGNITUDE_THRESHOLD,
+)
+from ist3d.utils.cosine import (
+    DEFAULT_UFISH_THRESHOLD as DEFAULT_UFISH_THRESHOLD,
+)
+from ist3d.utils.cosine import (
+    CosineOptimizationConfig as CosineOptimizationConfig,
+)
+from ist3d.utils.decode_warping import (
+    load_bit_round_transform_zyx_um,
+    load_optimizer_chromatic_affine,
+    map_reference_points_to_round,
+    map_round_points_to_reference,
+)
+from ist3d.utils.spacing import round_spacing_um
+
+DEFAULT_DECODE_LOWPASS_SIGMA = (3.0, 1.0, 1.0)
+DEFAULT_DECODE_MAGNITUDE_THRESHOLD = (1.5, 10.0)
+DEFAULT_2D_MINIMUM_PIXELS = 7
+DEFAULT_3D_MINIMUM_PIXELS = 16
+_SPAWN_CONTEXT = mp.get_context("spawn")
+DecoderMethod = Literal["viterbi", "cosid"]
+
+
+def _start_gpu_worker_process(
+    *,
+    target: object,
+    args: tuple,
+    physical_gpu_id: int,
+) -> mp.Process:
+    """Start a worker with only its assigned physical GPU visible.
+
+    Worker arguments use local GPU index 0.
+
+    Parameters
+    ----------
+    target : object
+        Worker function passed to :class:`multiprocessing.Process`.
+    args : tuple
+        Worker arguments. These should use local GPU index 0 because the child
+        process sees only ``physical_gpu_id``.
+    physical_gpu_id : int
+        Physical GPU index to expose to the child process.
+    """
+    previous_visible_devices = os.environ.get("CUDA_VISIBLE_DEVICES")
+    os.environ["CUDA_VISIBLE_DEVICES"] = str(int(physical_gpu_id))
+    try:
+        process = _SPAWN_CONTEXT.Process(target=target, args=args)
+        process.start()
+    finally:
+        if previous_visible_devices is None:
+            os.environ.pop("CUDA_VISIBLE_DEVICES", None)
+        else:
+            os.environ["CUDA_VISIBLE_DEVICES"] = previous_visible_devices
+    return process
+
+
+def _join_gpu_workers(processes: Sequence[mp.Process], label: str) -> None:
+    """Join GPU workers and raise RuntimeError if any worker failed.
+
+    Parameters
+    ----------
+    processes : Sequence[multiprocessing.Process]
+        Worker processes to join.
+    label : str
+        Human-readable worker group name used in the error message.
+    """
+    errors = []
+    for process in processes:
+        process.join()
+        if process.exitcode not in (0, None):
+            errors.append(
+                f"{label} worker pid={process.pid} failed with "
+                f"exitcode={process.exitcode}."
+            )
+    if errors:
+        raise RuntimeError(f"{label} failed:\n" + "\n".join(errors))
+
+
+class PixelDecoder:
+    """Decode a preprocessed qi2lab datastore with ist3d-viterbi or ist3d-cosid.
+
+    Both methods use the same registered acquisition, chromatic estimator,
+    duplicate collapse, blank-fraction filter, and output format. Their
+    normalization, pixel calling and component measurements retain their own
+    mathematical conventions.
+
+    Parameters
+    ----------
+    datastore : qi2labDataStore
+        Datastore containing preprocessed images, transforms, and codebook.
+    merfish_bits : int, default 16
+        Number of MERFISH readout bits.
+    num_gpus : int, default 1
+        Number of GPUs used by the decoder.
+    verbose : int, default 1
+        Progress verbosity.
+    decoder : {'viterbi', 'cosid'}, default 'viterbi'
+        Decoding strategy.
+    z_range : Sequence[int] or None, default None
+        Half-open Z-index range. None selects all planes.
+    decode_mode : {'auto', '2d', '3d'}, default 'auto'
+        Connected-component extraction mode.
+    estimate_chromatic_affines : bool, default False
+        Estimate RNA-derived chromatic corrections during normalization.
+    chromatic_affine_config : ChromaticAffineEstimationConfig or None
+        Shared U-FISH centroid localization and 3D RANSAC parameters.
+    excluded_gene_ids : Sequence[str] or None, default None
+        Viterbi codeword exclusions during normalization.
+    normalization_features : {'all', 'cells'} or None, default None
+        Viterbi training population. None selects cells, falling back to all
+        features without segmentation. CoSiD uses its native training selection.
+    cosine_config : CosineOptimizationConfig or None, default None
+        CoSiD histogram, training selection, and regularization parameters.
+    ufish_threshold : float, default 0.05
+        Strict U-FISH mask cutoff for chromatic localization and CoSiD decoding.
+        Viterbi pixel decoding retains prediction-weighted intensities.
+    decode_run_key : str or None, default None
+        Optional run name for separate normalization and decoded output.
+    """
+
+    def __new__(
+        cls, *args: Any, decoder: DecoderMethod = "viterbi", **kwargs: Any
+    ) -> "PixelDecoder":
+        """Select the private decoder implementation.
+
+        Parameters
+        ----------
+        args : tuple
+            Positional constructor arguments.
+        decoder : {'viterbi', 'cosid'}, default 'viterbi'
+            Decoding strategy.
+        kwargs : dict
+            Keyword constructor arguments.
+        """
+        if cls is PixelDecoder:
+            if decoder == "viterbi":
+                from ist3d.decoding._viterbi import _ViterbiDecoder
+
+                cls = _ViterbiDecoder
+            elif decoder == "cosid":
+                from ist3d.decoding._cosid import _CoSiDDecoder
+
+                cls = _CoSiDDecoder
+            else:
+                raise ValueError("decoder must be 'viterbi' or 'cosid'.")
+        return object.__new__(cls)
+
+    def __init__(
+        self,
+        datastore: qi2labDataStore,
+        merfish_bits: int = 16,
+        num_gpus: int = 1,
+        verbose: int = 1,
+        *,
+        decoder: DecoderMethod = "viterbi",
+        z_range: Sequence[int] | None = None,
+        decode_mode: Literal["auto", "2d", "3d"] = "auto",
+        estimate_chromatic_affines: bool = False,
+        chromatic_affine_config: ChromaticAffineEstimationConfig | None = None,
+        excluded_gene_ids: Sequence[str] | None = None,
+        normalization_features: Literal["all", "cells"] | None = None,
+        cosine_config: CosineOptimizationConfig | None = None,
+        ufish_threshold: float = DEFAULT_UFISH_THRESHOLD,
+        decode_run_key: str | None = None,
+    ) -> None:
+        """Initialize the selected decoding workflow.
+
+        Parameters
+        ----------
+        datastore : qi2labDataStore
+            Preprocessed acquisition and codebook.
+        merfish_bits : int, default 16
+            Number of MERFISH readout bits.
+        num_gpus : int, default 1
+            Number of decoding GPUs.
+        verbose : int, default 1
+            Progress verbosity.
+        decoder : {'viterbi', 'cosid'}, default 'viterbi'
+            Decoding strategy.
+        z_range : Sequence[int] or None, default None
+            Half-open Z-index range.
+        decode_mode : {'auto', '2d', '3d'}, default 'auto'
+            Connected-component extraction mode.
+        estimate_chromatic_affines : bool, default False
+            Estimate chromatic transforms during normalization.
+        chromatic_affine_config : ChromaticAffineEstimationConfig or None
+            Shared U-FISH centroid and RANSAC settings.
+        excluded_gene_ids : Sequence[str] or None, default None
+            Viterbi codeword exclusions during normalization.
+        normalization_features : {'all', 'cells'} or None, default None
+            Viterbi training population; None selects cells.
+        cosine_config : CosineOptimizationConfig or None, default None
+            CoSiD normalization settings.
+        ufish_threshold : float, default 0.05
+            Strict mask threshold for chromatic localization and CoSiD.
+        decode_run_key : str or None, default None
+            Optional normalization and decoded-output run name.
+        """
+        self._decoder = decoder
+        self._datastore = datastore
+        self._datastore_path = Path(datastore.datastore_path)
+        self._n_merfish_bits = merfish_bits
+        self._num_gpus = num_gpus
+        self._verbose = verbose
+        self._barcodes_filtered = False
+        self._blank_fraction_filter_results = None
+        self._estimate_chromatic_affines = bool(estimate_chromatic_affines)
+        self._chromatic_affine_config = (
+            chromatic_affine_config or ChromaticAffineEstimationConfig()
+        )
+        if not 0 <= ufish_threshold <= 1:
+            raise ValueError("ufish_threshold must be between zero and one.")
+        self._ufish_threshold = float(ufish_threshold)
+        if decode_mode not in {"auto", "2d", "3d"}:
+            raise ValueError("decode_mode must be one of 'auto', '2d', or '3d'.")
+        self._decode_mode = decode_mode
+        self._effective_decode_mode = (
+            ("2d" if datastore.microscope_type == "2D" else "3d")
+            if decode_mode == "auto"
+            else decode_mode
+        )
+        self._is_3D = self._effective_decode_mode == "3d"
+        self._decode_run_key = datastore._validate_decode_run_key(decode_run_key)
+        self._z_crop = z_range is not None
+        self._z_range = [0, None] if z_range is None else list(z_range)
+        self._z_slice = slice(*self._z_range)
+        self._initialize_decoder(
+            excluded_gene_ids, normalization_features, cosine_config
+        )
+
+    @property
+    def decoder(self) -> DecoderMethod:
+        """Selected decoding strategy."""
+        return self._decoder
+
+    @contextmanager
+    def gpu_worker_session(self) -> Iterator["PixelDecoder"]:
+        """Keep a decoding session open; Viterbi retains its original workers."""
+        yield self
+
+    def _decode_options(
+        self,
+        lowpass_sigma: Sequence[float] | None,
+        magnitude_threshold: float | Sequence[float] | None,
+        normalization_method: Literal["iterative", "global", "none"],
+        distance_threshold: float,
+    ) -> dict:
+        """Select the native decoder's pixel-calling arguments.
+
+        Parameters
+        ----------
+        lowpass_sigma : Sequence[float] or None
+            Viterbi Gaussian ZYX standard deviations in pixels.
+        magnitude_threshold : float or Sequence[float] or None
+            CoSiD lower limit or Viterbi lower and upper magnitude limits.
+        normalization_method : {'iterative', 'global', 'none'}
+            Viterbi normalization source.
+        distance_threshold : float
+            Unit-codeword distance cutoff.
+        """
+        if self._decoder == "viterbi":
+            if distance_threshold != DEFAULT_DECODE_DISTANCE_THRESHOLD:
+                raise ValueError("Viterbi uses the fixed HW4/HD4 distance cutoff.")
+            if magnitude_threshold is not None and np.ndim(magnitude_threshold) == 0:
+                raise ValueError("Viterbi requires lower and upper magnitude limits.")
+            return {
+                "lowpass_sigma": lowpass_sigma,
+                "magnitude_threshold": magnitude_threshold,
+                "normalization_method": normalization_method,
+            }
+        if normalization_method != "iterative" or (
+            lowpass_sigma is not None
+            and tuple(lowpass_sigma) != DEFAULT_DECODE_LOWPASS_SIGMA
+        ):
+            raise ValueError(
+                "Lowpass and normalization_method options are Viterbi-only."
+            )
+        if magnitude_threshold is not None and np.ndim(magnitude_threshold) != 0:
+            raise ValueError("CoSiD requires a scalar minimum magnitude.")
+        return {
+            "magnitude_threshold": COSID_DECODE_MAGNITUDE_THRESHOLD
+            if magnitude_threshold is None
+            else float(magnitude_threshold),
+            "distance_threshold": distance_threshold,
+        }
+
+    def optimize_normalization_by_decoding(
+        self,
+        n_random_tiles: int = 5,
+        n_iterations: int = 10,
+        minimum_pixels: float | None = None,
+        *,
+        lowpass_sigma: Sequence[float] | None = DEFAULT_DECODE_LOWPASS_SIGMA,
+        magnitude_threshold: Sequence[float] | None = None,
+        tile_indices: Sequence[int] | None = None,
+        estimate_chromatic_affines: bool | None = None,
+        excluded_gene_ids: Sequence[str] | None = None,
+    ) -> None:
+        """Learn normalization and optional chromatic corrections.
+
+        Parameters
+        ----------
+        n_random_tiles : int, default 5
+            Number of signal-containing training tiles.
+        n_iterations : int, default 10
+            Maximum number of fit iterations.
+        minimum_pixels : float or None, default None
+            Viterbi training component size; CoSiD uses its own configuration.
+        lowpass_sigma : Sequence[float] or None, default (3, 1, 1)
+            Viterbi Gaussian ZYX standard deviations in pixels.
+        magnitude_threshold : Sequence[float] or None, default None
+            Viterbi training magnitude limits.
+        tile_indices : Sequence[int] or None, default None
+            Explicit training tile candidates.
+        estimate_chromatic_affines : bool or None, default None
+            Override the instance's chromatic estimation setting.
+        excluded_gene_ids : Sequence[str] or None, default None
+            Viterbi codeword exclusions during fitting.
+        """
+        options = {
+            "tile_indices": tile_indices,
+            "estimate_chromatic_affines": estimate_chromatic_affines,
+        }
+        if self._decoder == "viterbi":
+            options.update(
+                minimum_pixels=minimum_pixels,
+                lowpass_sigma=lowpass_sigma,
+                magnitude_threshold=magnitude_threshold,
+                excluded_gene_ids=excluded_gene_ids,
+            )
+        elif (
+            minimum_pixels is not None
+            or magnitude_threshold is not None
+            or excluded_gene_ids
+            or (
+                lowpass_sigma is not None
+                and tuple(lowpass_sigma) != DEFAULT_DECODE_LOWPASS_SIGMA
+            )
+        ):
+            raise ValueError("Specify CoSiD training settings in cosine_config.")
+        self._fit_normalization(n_random_tiles, n_iterations, **options)
+
+    def decode_one_tile(
+        self,
+        tile_idx: int = 0,
+        gpu_id: int = 0,
+        display_results: bool = False,
+        return_results: bool = False,
+        lowpass_sigma: Sequence[float] | None = DEFAULT_DECODE_LOWPASS_SIGMA,
+        magnitude_threshold: float | Sequence[float] | None = None,
+        minimum_pixels: float | None = None,
+        *,
+        normalization_method: Literal["iterative", "global", "none"] = "iterative",
+        distance_threshold: float = DEFAULT_DECODE_DISTANCE_THRESHOLD,
+    ) -> tuple[np.ndarray, ...] | None:
+        """Decode one tile with the selected normalization strategy.
+
+        Parameters
+        ----------
+        tile_idx : int, default 0
+            Zero-based tile index.
+        gpu_id : int, default 0
+            CUDA device index.
+        display_results : bool, default False
+            Display diagnostic images.
+        return_results : bool, default False
+            Return diagnostic arrays.
+        lowpass_sigma : Sequence[float] or None, default (3, 1, 1)
+            Viterbi Gaussian ZYX standard deviations in pixels.
+        magnitude_threshold : float or Sequence[float] or None, default None
+            CoSiD minimum magnitude (0.75) or Viterbi magnitude range (1.5, 10).
+        minimum_pixels : float or None, default None
+            Minimum component size; defaults to 7 pixels or 16 voxels.
+        normalization_method : {'iterative', 'global', 'none'}, default 'iterative'
+            Viterbi normalization source.
+        distance_threshold : float, default 0.5176
+            CoSiD maximum distance to a unit codeword. Viterbi uses the fixed cutoff.
+
+        Returns
+        -------
+        tuple of numpy.ndarray or None
+            Diagnostic images when requested, in the selected decoder's format.
+        """
+        return self._decode_one_tile(
+            tile_idx=tile_idx,
+            gpu_id=gpu_id,
+            display_results=display_results,
+            return_results=return_results,
+            minimum_pixels=minimum_pixels,
+            **self._decode_options(
+                lowpass_sigma,
+                magnitude_threshold,
+                normalization_method,
+                distance_threshold,
+            ),
+        )
+
+    def decode_all_tiles(
+        self,
+        assign_to_cells: bool = True,
+        lowpass_sigma: Sequence[float] | None = DEFAULT_DECODE_LOWPASS_SIGMA,
+        magnitude_threshold: float | Sequence[float] | None = None,
+        minimum_pixels: float | None = None,
+        *,
+        normalization_method: Literal["iterative", "global", "none"] = "iterative",
+        distance_threshold: float = DEFAULT_DECODE_DISTANCE_THRESHOLD,
+        duplicate_radius_xy: float | None = None,
+        duplicate_radius_z: float | None = None,
+        target_gross_misid_rate: float = 0.05,
+    ) -> None:
+        """Decode all tiles and apply the shared transcript postprocessing.
+
+        Parameters
+        ----------
+        assign_to_cells : bool, default True
+            Assign transcripts to segmented cells.
+        lowpass_sigma : Sequence[float] or None, default (3, 1, 1)
+            Viterbi Gaussian ZYX standard deviations in pixels.
+        magnitude_threshold : float or Sequence[float] or None, default None
+            CoSiD minimum magnitude or Viterbi magnitude range.
+        minimum_pixels : float or None, default None
+            Minimum component size; defaults to 7 pixels or 16 voxels.
+        normalization_method : {'iterative', 'global', 'none'}, default 'iterative'
+            Viterbi normalization source.
+        distance_threshold : float, default 0.5176
+            CoSiD distance cutoff. Viterbi uses the fixed cutoff.
+        duplicate_radius_xy : float or None, default None
+            Within-tile XY collapse radius in microns. None uses three X pixels.
+        duplicate_radius_z : float or None, default None
+            Within-tile Z collapse radius in microns. None uses one Z step.
+        target_gross_misid_rate : float, default 0.05
+            Blank-fraction filtering target.
+        """
+        self._decode_all_tiles(
+            assign_to_cells=assign_to_cells,
+            minimum_pixels=minimum_pixels,
+            duplicate_radius_xy=duplicate_radius_xy,
+            duplicate_radius_z=duplicate_radius_z,
+            target_gross_misid_rate=target_gross_misid_rate,
+            **self._decode_options(
+                lowpass_sigma,
+                magnitude_threshold,
+                normalization_method,
+                distance_threshold,
+            ),
+        )
+
+    def _load_tile_coordinates(self) -> None:
+        """Load the physical coordinates of the current registered tile."""
+        if self._decode_mode == "3d" and self._image_data.shape[1] < 2:
+            raise ValueError(
+                "decode_mode='3d' requires at least two z planes after applying "
+                "z_range."
+            )
+        voxel_size_zyx_um = self._datastore.voxel_size_zyx_um
+        self._pixel_size = voxel_size_zyx_um[1]
+        self._axial_step = voxel_size_zyx_um[0]
+
+        stage_metadata = self._datastore.load_local_stage_position_zyx_um(
+            tile=self._tile_idx, round=0
+        )
+        stage_origin = None
+        camera_to_stage_affine = np.eye(4, dtype=np.float32)
+        if stage_metadata is not None:
+            stage_origin, camera_to_stage_affine = stage_metadata
+            stage_origin = np.asarray(stage_origin, dtype=np.float32)
+            camera_to_stage_affine = np.asarray(
+                camera_to_stage_affine, dtype=np.float32
+            )
+
+        affine, origin, spacing = self._datastore.load_global_coord_xforms_um(
+            tile=self._tile_idx
+        )
+        if affine is None or origin is None or spacing is None:
+            if self._is_3D:
+                affine = np.eye(4)
+                origin = (
+                    stage_origin
+                    if stage_origin is not None
+                    else np.zeros(3, dtype=np.float32)
+                )
+                spacing = self._datastore.voxel_size_zyx_um
+            else:
+                affine = np.eye(4)
+                if stage_origin is None:
+                    origin = np.zeros(3, dtype=np.float32)
+                elif stage_origin.size == 2:
+                    origin = np.asarray(
+                        [0, stage_origin[0], stage_origin[1]], dtype=np.float32
+                    )
+                else:
+                    origin = stage_origin
+                spacing = self._datastore.voxel_size_zyx_um
+
+        self._affine = np.asarray(affine, dtype=np.float32)
+        self._origin = np.asarray(origin, dtype=np.float32)
+        self._spacing = round_spacing_um(spacing).astype(np.float32)
+        self._camera_to_stage_affine = camera_to_stage_affine
+
+    def _chromatic_pairs_from_barcodes(
+        self, tile_idx: int, table: pd.DataFrame, gpu_id: int = 0
+    ) -> dict[float, cp.ndarray]:
+        """Pair native U-FISH centroids for decoded on bits across wavelengths.
+
+        Parameters
+        ----------
+        tile_idx : int
+            Zero-based tile index.
+        table : pandas.DataFrame
+            Decoded components in the local reference frame.
+        gpu_id : int, default 0
+            CUDA device index.
+
+        Returns
+        -------
+        dict[float, cupy.ndarray]
+            Source and reference centers in physical ZYX microns, followed by
+            correspondence weight, grouped by alternate wavelength.
+        """
+        config = self._chromatic_affine_config
+        table = table.loc[
+            table.area.ge(config.min_area)
+            & ~table.gene_id.str.lower().str.startswith("blank")
+        ]
+        if table.empty:
+            return {}
+        bit_wavelengths = np.asarray(
+            [
+                float(
+                    self._datastore.load_local_wavelengths_um(tile=tile_idx, bit=bit)[1]
+                )
+                for bit in self._datastore.bit_ids[: self._n_merfish_bits]
+            ]
+        )
+        reference = float(bit_wavelengths.min())
+        pairs = {}
+        round_mappings = {}
+        round_flows = {}
+        radii = (config.patch_radius_z, config.patch_radius_xy, config.patch_radius_xy)
+        with cp.cuda.Device(gpu_id):
+            spacing = cp.asarray(self._datastore.voxel_size_zyx_um, dtype=cp.float64)
+            radius = cp.asarray(radii, dtype=cp.float64)
+            positions = cp.asarray(table[["z", "y", "x"]].to_numpy()) * spacing
+            on_bits = (
+                cp.asarray(
+                    table[[f"on_bit_{index + 1}" for index in range(4)]].to_numpy()
+                )
+                - 1
+            )
+            wavelengths = cp.asarray(bit_wavelengths)[on_bits]
+            mixed = (wavelengths == reference).any(axis=1) & (
+                wavelengths != reference
+            ).any(axis=1)
+            positions, on_bits, wavelengths = (
+                positions[mixed],
+                on_bits[mixed],
+                wavelengths[mixed],
+            )
+            localized = cp.full((*on_bits.shape, 3), cp.nan, dtype=cp.float64)
+            weights = cp.zeros(on_bits.shape, dtype=cp.float64)
+            for bit in range(self._n_merfish_bits):
+                rows, slots = cp.nonzero(on_bits == bit)
+                if not rows.size:
+                    continue
+                bit_id = self._datastore.bit_ids[bit]
+                round_id, transform = load_bit_round_transform_zyx_um(
+                    self._datastore, tile=tile_idx, bit_id=bit_id
+                )
+                if round_id is not None and round_id not in round_flows:
+                    round_flows[round_id] = (
+                        self._datastore.load_local_sofima_flow_field(
+                            tile=tile_idx, round=round_id, return_future=False
+                        )
+                    )
+                flow = round_flows.get(round_id)
+                round_mappings[bit] = (transform, flow)
+                chromatic = cp.asarray(
+                    load_optimizer_chromatic_affine(
+                        self._datastore, wavelength_um=float(bit_wavelengths[bit])
+                    ),
+                    dtype=cp.float64,
+                )
+                inverse = cp.linalg.inv(chromatic)
+                expected = map_reference_points_to_round(
+                    positions[rows],
+                    round_transform_zyx_um=transform,
+                    spacing_zyx_um=spacing,
+                    loaded_flow_field=flow,
+                )
+                native = (expected @ inverse[:3, :3].T + inverse[:3, 3]) / spacing
+                finite_queries = cp.all(cp.isfinite(native), axis=1)
+                rows, slots, native = (
+                    rows[finite_queries],
+                    slots[finite_queries],
+                    native[finite_queries],
+                )
+                if not rows.size:
+                    continue
+                spots = self._datastore.load_local_feature_predictor_spots(
+                    tile_idx, bit_id
+                )
+                if spots is None:
+                    raise FileNotFoundError(
+                        f"Missing U-FISH localizations for {bit_id}."
+                    )
+                if spots.empty:
+                    continue
+                peaks = cp.asarray(spots[["z", "y", "x"]].to_numpy(dtype=np.float64))
+                finite = cp.all(cp.isfinite(peaks), axis=1)
+                if not finite.any():
+                    continue
+                valid_indices = cp.flatnonzero(finite)
+                tree = KDTree(peaks[valid_indices] / radius)
+                _, match = tree.query(native / radius, k=1)
+                match = valid_indices[match]
+                keep = cp.all(cp.abs(peaks[match] - native) <= radius, axis=1)
+                rows, slots, match = rows[keep], slots[keep], match[keep]
+                if not rows.size:
+                    continue
+                intensity = cp.asarray(
+                    self._datastore.load_local_readout_image(
+                        tile_idx, bit_id, return_future=False
+                    ),
+                    dtype=cp.float32,
+                )
+                prediction = cp.asarray(
+                    self._datastore.load_local_feature_predictor_image(
+                        tile_idx, bit_id, return_future=False
+                    )
+                )
+                masked = cp.where(prediction > self._ufish_threshold, intensity, 0)
+                centers, totals = ufish_weighted_centroids(
+                    masked, cp.rint(peaks[match]).astype(cp.int64), radii
+                )
+                corrected = (centers * spacing) @ chromatic[:3, :3].T + chromatic[:3, 3]
+                registered = map_round_points_to_reference(
+                    corrected,
+                    round_transform_zyx_um=transform,
+                    spacing_zyx_um=spacing,
+                    loaded_flow_field=flow,
+                    initial_reference_points=positions[rows],
+                )
+                confidence = cp.asarray(
+                    spots["sum_decon_pixels"].to_numpy(dtype=np.float64)
+                )[match]
+                valid = (
+                    (totals > 0)
+                    & cp.all(cp.isfinite(registered), axis=1)
+                    & cp.isfinite(confidence)
+                    & (confidence > 0)
+                )
+                localized[rows[valid], slots[valid]] = registered[valid]
+                weights[rows[valid], slots[valid]] = confidence[valid]
+                del intensity, prediction, masked
+            for first, second in itertools.permutations(range(4), 2):
+                valid = (
+                    (wavelengths[:, first] == reference)
+                    & (wavelengths[:, second] != reference)
+                    & (weights[:, first] > 0)
+                    & (weights[:, second] > 0)
+                )
+                for bit in cp.asnumpy(cp.unique(on_bits[valid, second])):
+                    rows = valid & (on_bits[:, second] == bit)
+                    transform, flow = round_mappings[bit]
+                    mapped = map_reference_points_to_round(
+                        cp.concatenate(
+                            (localized[rows, second], localized[rows, first])
+                        ),
+                        round_transform_zyx_um=transform,
+                        spacing_zyx_um=spacing,
+                        loaded_flow_field=flow,
+                    )
+                    source, target = cp.split(mapped, 2)
+                    confidence = cp.sqrt(weights[rows, first] * weights[rows, second])
+                    wavelength = float(bit_wavelengths[bit])
+                    pairs.setdefault(wavelength, []).append(
+                        cp.column_stack((source, target, confidence))
+                    )
+            return {key: cp.concatenate(value, axis=0) for key, value in pairs.items()}
+
+    def _update_chromatic_affines(
+        self, correspondences: dict[float, list[np.ndarray | cp.ndarray]]
+    ) -> bool:
+        """Compose RNA-derived residuals with the current channel corrections.
+
+        Parameters
+        ----------
+        correspondences : dict[float, list[numpy.ndarray]]
+            Native-round paired ZYX centers in microns and confidence weight,
+            grouped by alternate emission wavelength.
+
+        Returns
+        -------
+        bool
+            Whether any physical correction changed.
+        """
+        wavelengths = sorted(
+            {
+                float(self._datastore.load_local_wavelengths_um(tile=0, bit=bit)[1])
+                for bit in self._datastore.bit_ids[: self._n_merfish_bits]
+            }
+        )
+        reference = wavelengths[0]
+        config = self._chromatic_affine_config
+        spacing = self._datastore.voxel_size_zyx_um
+        image_shape = self._datastore.image_shape(
+            self._datastore.local_image_path(0, "corrected_data", bit=0)
+        )
+        estimate_z = image_shape[0] > 1
+        threshold = (
+            max(
+                config.residual_threshold_um,
+                config.residual_threshold_z_spacing_fraction * spacing[0],
+            )
+            if estimate_z
+            else config.residual_threshold_um
+        )
+        channels = {}
+        changed = False
+        for index, wavelength in enumerate(wavelengths):
+            previous = load_optimizer_chromatic_affine(
+                self._datastore, wavelength_um=wavelength
+            )
+            matrix = (
+                np.eye(4, dtype=np.float32) if wavelength == reference else previous
+            )
+            diagnostics = {"input_pairs": 0, "used_pairs": 0}
+            estimated = False
+            if wavelength != reference and correspondences.get(wavelength):
+                with cp.cuda.Device(0):
+                    pairs = cp.concatenate(
+                        [cp.asarray(batch) for batch in correspondences[wavelength]],
+                        axis=0,
+                    )
+                    residual, diagnostics = fit_rna_chromatic_affine(
+                        pairs[:, :3],
+                        pairs[:, 3:6],
+                        weights=pairs[:, 6],
+                        config=config,
+                        residual_threshold_um=threshold,
+                        estimate_z=estimate_z,
+                    )
+                    if residual is not None:
+                        matrix = cp.asnumpy(
+                            (residual @ cp.asarray(previous)).astype(cp.float32)
+                        )
+                        estimated = True
+            diagnostics = {
+                key: value
+                for key, value in diagnostics.items()
+                if not isinstance(value, float) or np.isfinite(value)
+            }
+            changed |= not np.array_equal(matrix, previous)
+            key = f"wavelength_{wavelength:.6f}"
+            channels[key] = {
+                "channel_index": index,
+                "channel_name": key,
+                "wavelength_um": wavelength,
+                "reference_channel": wavelength == reference,
+                "affine_zyx_um": matrix.tolist(),
+                "diagnostics": diagnostics,
+                "status": (
+                    "identity_reference"
+                    if wavelength == reference
+                    else "estimated"
+                    if estimated
+                    else "retained"
+                ),
+            }
+        self._datastore.save_chromatic_affine_transforms_zyx_um(
+            {
+                "reference_wavelength_um": reference,
+                "voxel_size_zyx_um": self._datastore.voxel_size_zyx_um,
+                "estimator": "decoded_rna_ufish_centroid_z_translation_yx_radial_scale_ransac",
+                "channels": channels,
+            }
+        )
+        return changed
+
+    def _save_barcodes(self) -> None:
+        """Save local or filtered global transcript tables."""
+        if self._barcodes_filtered:
+            self._datastore.save_global_filtered_decoded_spots(
+                self._df_filtered_barcodes, decode_run_key=self._decode_run_key
+            )
+        else:
+            self._datastore.save_local_decoded_spots(
+                self._df_barcodes,
+                tile=self._tile_idx,
+                decode_run_key=self._decode_run_key,
+            )
+
+    def _load_all_barcodes(self) -> None:
+        """Load the unfiltered local transcript tables."""
+        tables = []
+        for tile in self._datastore.tile_ids:
+            table = self._datastore.load_local_decoded_spots(
+                tile, decode_run_key=self._decode_run_key
+            )
+            if table is None:
+                raise FileNotFoundError(f"Missing decoded transcripts for {tile}.")
+            tables.append(table)
+        self._df_barcodes_loaded = pd.concat(tables, ignore_index=True)
+        if self._df_barcodes_loaded.empty:
+            if "gene_id" not in self._df_barcodes_loaded:
+                self._df_barcodes_loaded["gene_id"] = pd.Series(dtype="string")
+            for column in ("area", "distance_min", "magnitude_mean"):
+                if column not in self._df_barcodes_loaded:
+                    self._df_barcodes_loaded[column] = pd.Series(dtype=np.float32)
+        required = {"gene_id", "area", "distance_min", "magnitude_mean"}
+        if not required.issubset(self._df_barcodes_loaded.columns):
+            raise ValueError(
+                "Local transcript tables lack decoding features. Re-decode the tiles."
+            )
+        valid = self._df_barcodes_loaded["gene_id"].notna() & self._df_barcodes_loaded[
+            "gene_id"
+        ].astype(str).str.strip().ne("")
+        self._df_barcodes_loaded = self._df_barcodes_loaded.loc[valid].reset_index(
+            drop=True
+        )
+        self._barcodes_filtered = False
+
+    @staticmethod
+    def _warp_pixel(
+        pixel_space_point: np.ndarray | cp.ndarray,
+        spacing: np.ndarray,
+        origin: np.ndarray,
+        affine: np.ndarray,
+        camera_to_stage_affine: np.ndarray | None = None,
+    ) -> np.ndarray | cp.ndarray:
+        """Warp pixel space point to physical space point.
+
+        Parameters
+        ----------
+        pixel_space_point : numpy.ndarray or cupy.ndarray
+            Native ZYX pixel coordinates, either one point or an N by 3
+            array, including any crop offset.
+        spacing : np.ndarray
+            Z, Y, X voxel sizes in micrometers.
+        origin : np.ndarray
+            Z, Y, X image origin in micrometers, before the camera transform.
+        affine : np.ndarray
+            4x4 global physical transform, applied after the camera transform.
+        camera_to_stage_affine : np.ndarray | None, optional
+            Camera-to-stage affine transform from datastore stage metadata.
+
+        Returns
+        -------
+        transformed_space_point : numpy.ndarray or cupy.ndarray
+            Global Z, Y, X coordinates in micrometers.
+        """
+        xp = cp.get_array_module(pixel_space_point)
+        physical_space_point = xp.asarray(
+            pixel_space_point, dtype=xp.float64
+        ) * xp.asarray(spacing) + xp.asarray(origin)
+        if camera_to_stage_affine is not None:
+            camera = xp.asarray(camera_to_stage_affine)
+            physical_space_point = (
+                physical_space_point @ camera[:3, :3].T + camera[:3, 3]
+            )
+        transform = xp.asarray(affine)
+        return physical_space_point @ transform[:3, :3].T + transform[:3, 3]
+
+    def _codebook_fingerprint(self) -> str:
+        """Return a deterministic fingerprint of active codebook IDs and bits."""
+        digest = hashlib.sha256()
+        matrix = np.ascontiguousarray(self._codebook_matrix, dtype=np.int8)
+        digest.update(np.asarray(matrix.shape, dtype=np.int64).tobytes())
+        for gene_id in self._gene_ids:
+            encoded = str(gene_id).encode("utf-8")
+            digest.update(len(encoded).to_bytes(8, byteorder="little"))
+            digest.update(encoded)
+        digest.update(matrix.tobytes())
+        return digest.hexdigest()
+
+    def _default_minimum_pixels(self) -> int:
+        """Return the default final component size."""
+        return DEFAULT_3D_MINIMUM_PIXELS if self._is_3D else DEFAULT_2D_MINIMUM_PIXELS
+
+    @property
+    def decoded_barcodes(self) -> pd.DataFrame:
+        """
+        Decoded barcodes from the most recent ``decode_one_tile`` call.
+
+        Returns
+        -------
+        pd.DataFrame
+            Copy of the latest per-tile barcode table, or an empty table before decoding.
+        """
+        if not hasattr(self, "_df_barcodes"):
+            return pd.DataFrame()
+        return self._df_barcodes.copy()
+
+    def save_decoded_barcodes(self) -> None:
+        """Save decoded barcodes from the most recent decoding/filtering step."""
+        self._save_barcodes()
+
+    def _filter_all_barcodes_blank_fraction(
+        self,
+        target_gross_misid_rate: float = 0.05,
+        intensity_bins: Sequence[float] | None = None,
+        voxel_number_bins: Sequence[float] | None = None,
+        vector_distance_bins: Sequence[float] | None = None,
+    ) -> None:
+        """Filter collapsed transcripts using their feature-bin blank fractions.
+
+        Parameters
+        ----------
+        target_gross_misid_rate : float, default 0.05
+            Target ratio of retained calls per blank barcode to calls per barcode.
+        intensity_bins : Sequence[float] or None
+            Scaled L2 magnitude bin edges. None uses intensity deciles.
+        voxel_number_bins : Sequence[float] or None
+            Component size in pixels or voxels. None uses integer sizes or deciles.
+        vector_distance_bins : Sequence[float] or None
+            Minimum unit-codeword distance bin edges. None uses equal-width bins.
+        """
+        columns = ["magnitude_mean", "area", "distance_min"]
+        missing = sorted({"gene_id", *columns} - set(self._df_barcodes_loaded.columns))
+        if missing:
+            raise ValueError(
+                "Blank-fraction filtering requires columns: "
+                + ", ".join(missing)
+                + ". Re-decode the tiles."
+            )
+
+        annotated = self._df_barcodes_loaded.copy()
+        features = annotated[columns].to_numpy(dtype=np.float64, copy=False)
+        annotated[["voxel_intensity", "voxel_number", "vector_distance"]] = features
+        is_blank = (
+            annotated["gene_id"]
+            .astype("string")
+            .str.lower()
+            .str.startswith("blank", na=False)
+            .to_numpy(dtype=bool)
+        )
+        annotated["is_blank"] = is_blank
+        valid = np.isfinite(features).all(axis=1)
+        flat_bins = np.full(len(annotated), -1, dtype=np.int64)
+        fractions = np.full(len(annotated), np.nan)
+        keep = np.zeros(len(annotated), dtype=bool)
+        diagnostics = {
+            "target_gross_misid_rate": float(target_gross_misid_rate),
+            "chosen_threshold": np.nan,
+            "achieved_gross_misid_rate": np.inf,
+            "target_reached": False,
+            "all_histogram": np.zeros((0, 0, 0), dtype=np.int64),
+            "blank_histogram": np.zeros((0, 0, 0), dtype=np.int64),
+            "blank_fraction_histogram": np.zeros((0, 0, 0), dtype=float),
+            "intensity_bins": np.array([], dtype=float),
+            "voxel_number_bins": np.array([], dtype=float),
+            "vector_distance_bins": np.array([], dtype=float),
+            "threshold_sweep": pd.DataFrame(
+                columns=["threshold", "gross_misid_rate", "kept_transcripts"]
+            ),
+        }
+
+        if annotated.empty:
+            diagnostics["reason"] = "no_transcripts"
+        elif not valid.any():
+            diagnostics["reason"] = "no_valid_features"
+        elif self._blank_count <= 0:
+            keep = valid
+            diagnostics["reason"] = "no_blank_barcodes"
+        elif not is_blank[valid].any():
+            keep = valid
+            diagnostics["reason"] = "no_blank_transcripts"
+        else:
+            edges = []
+            quantiles = np.linspace(0, 1, 11)
+            for axis, supplied in enumerate(
+                (intensity_bins, voxel_number_bins, vector_distance_bins)
+            ):
+                values = features[valid, axis]
+                if supplied is not None:
+                    bins = np.asarray(supplied, dtype=float)
+                elif axis == 0:
+                    bins = np.quantile(values, quantiles)
+                elif axis == 1:
+                    lower = int(np.floor(values.min()))
+                    upper = int(np.ceil(values.max()))
+                    if upper - lower + 1 <= 10:
+                        bins = np.arange(lower - 0.5, upper + 1.5, 1.0)
+                    else:
+                        bins = np.unique(np.floor(np.quantile(values, quantiles)))
+                        if bins[0] > lower:
+                            bins = np.insert(bins, 0, float(lower))
+                        if bins[-1] <= upper:
+                            bins = np.append(bins, float(upper + 1))
+                        bins -= 0.5
+                else:
+                    bins = np.linspace(values.min(), values.max(), 11)
+
+                bins = np.unique(np.asarray(bins, dtype=float))
+                bins = bins[np.isfinite(bins)]
+                if supplied is not None:
+                    if bins.size < 2:
+                        raise ValueError(
+                            "Explicit histogram edges must contain at least two finite values."
+                        )
+                else:
+                    if bins.size < 2:
+                        center = float(values.mean())
+                        bins = np.array([center - 0.5, center + 0.5])
+                    elif np.allclose(bins[0], bins[-1]):
+                        center = float(bins[0])
+                        bins = np.array([center - 0.5, center + 0.5])
+                    bins[0] = min(bins[0], float(values.min()))
+                    bins[-1] = max(bins[-1], float(values.max()))
+                # Include the upper edge of the last bin.
+                bins[-1] = np.nextafter(bins[-1], np.inf)
+                edges.append(bins)
+
+            diagnostics.update(
+                intensity_bins=edges[0],
+                voxel_number_bins=edges[1],
+                vector_distance_bins=edges[2],
+            )
+            shape = tuple(len(bins) - 1 for bins in edges)
+            data = cp.asarray(features)
+            indices = cp.column_stack(
+                [
+                    cp.searchsorted(cp.asarray(bins), data[:, axis], side="right") - 1
+                    for axis, bins in enumerate(edges)
+                ]
+            )
+            in_range = valid & cp.asnumpy(
+                cp.all((indices >= 0) & (indices < cp.asarray(shape)), axis=1)
+            )
+            if not in_range.any():
+                diagnostics["reason"] = "no_transcripts_in_histogram_range"
+            else:
+                bins = cp.ravel_multi_index(tuple(indices[in_range].T), dims=shape)
+                all_histogram = cp.zeros(int(np.prod(shape)), dtype=cp.int32)
+                blank_histogram = cp.zeros_like(all_histogram)
+                cp.add.at(all_histogram, bins, 1)
+                blank_bins = bins[is_blank[in_range]]
+                if blank_bins.size:
+                    cp.add.at(blank_histogram, blank_bins, 1)
+
+                nonempty = all_histogram > 0
+                fraction_histogram = cp.full(
+                    all_histogram.shape, cp.nan, dtype=cp.float32
+                )
+                fraction_histogram[nonempty] = (
+                    blank_histogram[nonempty] / all_histogram[nonempty]
+                )
+                flat_bins[in_range] = cp.asnumpy(bins)
+                fractions[in_range] = cp.asnumpy(fraction_histogram[bins])
+
+                all_histogram = cp.asnumpy(all_histogram).reshape(shape)
+                blank_histogram = cp.asnumpy(blank_histogram).reshape(shape)
+                fraction_histogram = cp.asnumpy(fraction_histogram).reshape(shape)
+                nonempty = all_histogram > 0
+
+                # Group bins with equal blank fractions before accumulating counts.
+                thresholds, groups = np.unique(
+                    fraction_histogram[nonempty], return_inverse=True
+                )
+                total = np.zeros(len(thresholds), dtype=np.int64)
+                blank = np.zeros_like(total)
+                np.add.at(total, groups, all_histogram[nonempty])
+                np.add.at(blank, groups, blank_histogram[nonempty])
+                total = np.cumsum(total)
+                blank = np.cumsum(blank)
+                rates = (
+                    (blank / float(self._blank_count))
+                    / (total / float(self._barcode_count))
+                    if self._barcode_count > 0
+                    else np.full(len(thresholds), np.inf)
+                )
+
+                passing = np.flatnonzero(rates <= target_gross_misid_rate)
+                # Retain the most calls meeting the target, or the lowest
+                # achievable gross rate when no threshold meets the target.
+                selected = passing[-1] if passing.size else rates.argmin()
+                threshold = float(thresholds[selected])
+                keep = in_range & (fractions <= threshold)
+                diagnostics.update(
+                    chosen_threshold=threshold,
+                    achieved_gross_misid_rate=float(rates[selected]),
+                    target_reached=bool(passing.size),
+                    all_histogram=all_histogram,
+                    blank_histogram=blank_histogram,
+                    blank_fraction_histogram=fraction_histogram,
+                    threshold_sweep=pd.DataFrame(
+                        {
+                            "threshold": thresholds.astype(float),
+                            "gross_misid_rate": rates,
+                            "kept_transcripts": total,
+                        }
+                    ),
+                )
+
+        annotated["blank_fraction_bin"] = flat_bins
+        annotated["blank_fraction"] = fractions
+        annotated["blank_fraction_keep"] = keep
+        self._blank_fraction_filter_results = diagnostics
+        self._df_filtered_barcodes = annotated.loc[keep].copy()
+        self._df_filtered_barcodes["cell_id"] = -1
+        self._barcodes_filtered = True
+        if self._verbose > 1:
+            print(
+                f"Blank fraction threshold: {diagnostics['chosen_threshold']}; "
+                f"estimated gross misidentification rate: "
+                f"{diagnostics['achieved_gross_misid_rate']}"
+            )
+
+    def _assign_cells(self) -> None:
+        """Assign cells to barcodes using Cellpose ROIs."""
+        rois = self._datastore.load_global_cellpose_roi_zip()
+        if rois is None:
+            return
+
+        shapely_polygons = []
+        for coordinates in rois.values():
+            shapely_polygon = Polygon(np.asarray(coordinates)[:, ::-1])
+            if shapely_polygon:
+                shapely_polygons.append(shapely_polygon)
+
+        rtree_index = rtree.index.Index()
+        for polygon_idx, polygon in enumerate(shapely_polygons):
+            try:
+                rtree_index.insert(polygon_idx, polygon.bounds)
+            except rtree.RTreeError as e:
+                print(f"Failed to insert polygon into R-tree: {e}")
+
+        def check_point(row: pd.Series):  # noqa
+            """Check if point is within a polygon.
+
+            Parameters
+            ----------
+            row : pd.Series
+                Row containing global coordinates.
+
+            Returns
+            -------
+            cell_id : int
+                Cell ID. Returns 0 if not found.
+            """
+            point = Point(row["global_y"], row["global_x"])
+
+            candidate_ids = list(rtree_index.intersection(point.bounds))
+            for candidate_id in candidate_ids:
+                if shapely_polygons[candidate_id].contains(point):
+                    return candidate_id + 1
+            return 0
+
+        self._df_filtered_barcodes["cell_id"] = self._df_filtered_barcodes.apply(
+            check_point, axis=1
+        )
+
+    def _remove_duplicates_in_tile_overlap(self, radius: float = 0.75) -> None:
+        """Remove same-gene duplicates in tile overlap, retaining the lower distance.
+
+        Parameters
+        ----------
+        radius : float, default 0.75
+            3D radius, in microns, for duplicate removal.
+        """
+        if self._df_barcodes_loaded.empty:
+            return
+        self._df_barcodes_loaded = self._df_barcodes_loaded.reset_index(drop=True)
+
+        coords = self._df_barcodes_loaded[["global_z", "global_y", "global_x"]].values
+        tile_idxs = self._df_barcodes_loaded["tile_idx"].values
+        gene_ids = self._df_barcodes_loaded["gene_id"].values
+        distance_min = self._df_barcodes_loaded["distance_min"].to_numpy(
+            dtype=float, copy=False
+        )
+
+        tree = cKDTree(coords)
+        pairs = tree.query_pairs(radius)
+
+        rows_to_drop = set()
+        distances = []
+        for i, j in pairs:
+            if tile_idxs[i] != tile_idxs[j] and gene_ids[i] == gene_ids[j]:
+                if (distance_min[i], i) <= (distance_min[j], j):
+                    rows_to_drop.add(j)
+                    distances.append(distance_min[j])
+                else:
+                    rows_to_drop.add(i)
+                    distances.append(distance_min[i])
+
+        self._df_barcodes_loaded = self._df_barcodes_loaded.drop(
+            rows_to_drop
+        ).reset_index(drop=True)
+
+        avg_distance = np.mean(distances) if distances else 0
+        dropped_count = len(rows_to_drop)
+
+        if self._verbose > 1:
+            print(
+                "Average distance_min of dropped points (overlap): " + str(avg_distance)
+            )
+            print("Dropped points: " + str(dropped_count))
+
+    def _remove_duplicates_within_tile(
+        self,
+        radius_xy: float | None = None,
+        radius_z: float | None = None,
+    ) -> None:
+        """Collapse cross-plane near-duplicate detections within each tile.
+
+        Two rows are considered neighbors if and only if:
+        1) They belong to the same tile (``tile_idx``),
+        2) Their XY separation is within ``radius_xy`` (microns),
+        3) They are in different Z planes and their absolute Z separation is
+           within ``radius_z`` (microns), and
+        4) Their identity matches (``gene_id`` is equal).
+
+        For each connected component (cluster) under this neighbor relation,
+        keep exactly one row : the one with the smallest ``distance_min``.
+        Ties are broken deterministically by original row index
+        (lower index wins).
+
+        Parameters
+        ----------
+        radius_xy : float or None, default None
+            Neighborhood radius in the XY plane, in microns. None uses three
+            X pixels to allow lateral centroid drift between adjacent planes.
+        radius_z : float or None, default None
+            Neighborhood half-extent along Z, in microns. None uses one Z step.
+
+        Modifies
+        --------
+        self._df_barcodes_loaded : pandas.DataFrame
+            Drops non-winning rows per cluster; resets index at the end.
+
+        Notes
+        -----
+        Expected columns : ``global_z``, ``global_y``, ``global_x``,
+        ``tile_idx``, ``gene_id``, ``distance_min``.
+        """
+        df = self._df_barcodes_loaded
+        if df.empty or len(df) < 2:
+            return
+
+        spacing = self._datastore.voxel_size_zyx_um
+        radius_xy = 3 * spacing[-1] if radius_xy is None else float(radius_xy)
+        radius_z = spacing[0] if radius_z is None else float(radius_z)
+
+        # Stable order & deterministic tie-breaks
+        df = df.reset_index(drop=True)
+
+        coords = df[["global_z", "global_y", "global_x"]].to_numpy(
+            dtype=float, copy=False
+        )
+        tiles = df["tile_idx"].to_numpy()
+        genes = df[
+            "gene_id"
+        ].to_numpy()  # dtype can be int/str/object; equality works elementwise
+        dmin = df["distance_min"].to_numpy(dtype=float, copy=False)
+
+        rows_to_drop: set[int] = set()
+
+        # Union-Find (Disjoint Set)
+        def uf_find(parent: np.ndarray, x: int) -> int:
+            """
+            Find a component representative and compress its parent path.
+
+            Parameters
+            ----------
+            parent : np.ndarray
+                Disjoint-set parent indices, updated by path compression.
+            x : int
+                Element whose representative is requested.
+
+            Returns
+            -------
+            int
+                Representative element of the connected component.
+            """
+            while parent[x] != x:
+                parent[x] = parent[parent[x]]
+                x = parent[x]
+            return x
+
+        def uf_union(parent: np.ndarray, rank: np.ndarray, a: int, b: int) -> None:
+            """
+            Join two connected components using their tree ranks.
+
+            Parameters
+            ----------
+            parent : np.ndarray
+                Disjoint-set parent indices, updated by path compression.
+            rank : np.ndarray
+                Disjoint-set tree ranks, updated when components are joined.
+            a : int
+                First element to join.
+            b : int
+                Second element to join.
+            """
+            ra, rb = uf_find(parent, a), uf_find(parent, b)
+            if ra == rb:
+                return
+            if rank[ra] < rank[rb]:
+                parent[ra] = rb
+            elif rank[ra] > rank[rb]:
+                parent[rb] = ra
+            else:
+                parent[rb] = ra
+                rank[ra] += 1
+
+        # Process each tile independently
+        for t in np.unique(tiles):
+            local_idx = np.flatnonzero(tiles == t)
+            if local_idx.size < 2:
+                continue
+
+            sub = coords[local_idx]
+            z_local = sub[:, 0]
+            xy_local = sub[:, 1:3]  # (Y, X)
+            genes_local = genes[local_idx]
+
+            # 1) XY-near candidate pairs
+            tree = cKDTree(xy_local)
+            pairs_local = tree.query_pairs(r=radius_xy)
+            if not pairs_local:
+                continue
+
+            # 2) Filter by cross-plane Z window *and same gene_id*
+            filtered_pairs = [
+                (i, j)
+                for (i, j) in pairs_local
+                if (0.0 < abs(z_local[i] - z_local[j]) <= radius_z)
+                and (genes_local[i] == genes_local[j])
+            ]
+            if not filtered_pairs:
+                continue
+
+            # 3) Union-Find over local nodes
+            n = local_idx.size
+            parent = np.arange(n)
+            rank = np.zeros(n, dtype=np.int8)
+            for i_loc, j_loc in filtered_pairs:
+                uf_union(parent, rank, i_loc, j_loc)
+
+            # 4) Gather components
+            comps: dict[int, list[int]] = {}
+            for i_loc in range(n):
+                r = uf_find(parent, i_loc)
+                comps.setdefault(r, []).append(i_loc)
+
+            # 5) Keep exactly one best per multi-member component
+            for members in comps.values():
+                if len(members) < 2:
+                    continue
+                glob_members = local_idx[np.asarray(members)]
+                # Lexicographic: primary key is distance_min, then row index.
+                best_global = glob_members[
+                    np.lexsort((glob_members, dmin[glob_members]))
+                ][0]
+                for g in glob_members:
+                    if g != best_global:
+                        rows_to_drop.add(g)
+
+        if rows_to_drop:
+            df = df.drop(index=list(rows_to_drop)).reset_index(drop=True)
+
+        if getattr(self, "_verbose", 0) > 1:
+            dropped = (
+                dmin[list(rows_to_drop)] if rows_to_drop else np.array([], dtype=float)
+            )
+            avg = float(dropped.mean()) if dropped.size else 0.0
+            print(
+                "Average distance_min of dropped points (within-tile, same gene, clusters): "
+                + str(avg)
+            )
+            print("Dropped points: " + str(len(rows_to_drop)))
+
+        self._df_barcodes_loaded = df
+
+    def optimize_filtering(
+        self,
+        assign_to_cells: bool = True,
+        duplicate_radius_xy: float | None = None,
+        duplicate_radius_z: float | None = None,
+        target_gross_misid_rate: float = 0.05,
+    ) -> None:
+        """Collapse and filter previously decoded local transcripts.
+
+        Parameters
+        ----------
+        assign_to_cells : bool, default True
+            Assign transcripts to segmented cells.
+        duplicate_radius_xy : float or None, default None
+            Within-tile duplicate XY radius in microns. None uses three pixels.
+        duplicate_radius_z : float or None, default None
+            Within-tile duplicate Z radius in microns. None uses one Z step.
+        target_gross_misid_rate : float, default 0.05
+            Gross misidentification-rate target for blank-fraction filtering.
+        """
+        self._load_all_barcodes()
+        if not self._is_3D:
+            self._remove_duplicates_within_tile(
+                radius_xy=duplicate_radius_xy, radius_z=duplicate_radius_z
+            )
+        if len(self._datastore.tile_ids) > 1:
+            self._remove_duplicates_in_tile_overlap()
+        self._filter_all_barcodes_blank_fraction(
+            target_gross_misid_rate=float(target_gross_misid_rate)
+        )
+        if assign_to_cells:
+            self._assign_cells()
+        self._save_barcodes()
+        if self._verbose:
+            print(f"Number of retained barcodes: {len(self._df_filtered_barcodes)}")
+
+    def _decoded_z_to_source_z(
+        self, decoded_z: pd.Series | np.ndarray | cp.ndarray
+    ) -> pd.Series | np.ndarray | cp.ndarray:
+        """Map cropped Z coordinates to source plane indices.
+
+        Parameters
+        ----------
+        decoded_z : pandas.Series or numpy.ndarray or cupy.ndarray
+            Z coordinates in the cropped image, in pixels.
+        """
+        return float(self._z_range[0]) + decoded_z
+
+    @property
+    def decoded_image(self) -> np.ndarray:
+        """
+        Decoded pixel-label image from the most recent ``decode_one_tile`` call.
+
+        Returns
+        -------
+        np.ndarray
+            Copy of the latest decoded ZYX label image, or an empty array before decoding.
+        """
+        if not hasattr(self, "_decoded_image"):
+            return np.empty((0,), dtype=np.int16)
+        return cp.asnumpy(self._decoded_image).copy()

@@ -2,8 +2,8 @@
 
 import pytest
 
-from merfish3danalysis.qi2labDataStore import qi2labDataStore
-from merfish3danalysis.utils.dataio import resolve_datastore_path
+from ist3d.qi2labDataStore import qi2labDataStore
+from ist3d.utils.dataio import resolve_datastore_path
 
 
 @pytest.mark.integration

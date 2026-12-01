@@ -8,9 +8,9 @@ from roifile import roiread, roiwrite
 from tifffile import TiffFile
 from yaozarrs import open_group
 
-import merfish3danalysis.DataRegistration as registration_module
-from merfish3danalysis.cli.qi2lab_microscopes import segment_fiducial
-from merfish3danalysis.qi2labDataStore import qi2labDataStore
+import ist3d.DataRegistration as registration_module
+from ist3d.cli.qi2lab_microscopes import segment_fiducial
+from ist3d.qi2labDataStore import qi2labDataStore
 
 
 @pytest.mark.integration
@@ -408,7 +408,7 @@ def test_two_tile_registration_fuses_directly_to_zarr(
         .ome_metadata()
     )
     if register_rounds:
-        from merfish3danalysis.utils.decode_warping import (
+        from ist3d.utils.decode_warping import (
             warp_bit_image_to_reference,
             warp_image_to_reference_frame,
         )

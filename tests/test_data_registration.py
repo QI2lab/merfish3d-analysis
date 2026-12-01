@@ -6,7 +6,7 @@ from unittest.mock import Mock
 import numpy as np
 import pytest
 
-from merfish3danalysis.DataRegistration import (
+from ist3d.DataRegistration import (
     DataRegistration,
     GlobalRegistrationConfig,
 )
@@ -16,9 +16,9 @@ from merfish3danalysis.DataRegistration import (
 @pytest.mark.parametrize(
     "module",
     [
-        "merfish3danalysis.DataRegistration",
-        pytest.param("merfish3danalysis.PixelDecoder", marks=pytest.mark.gpu),
-        "merfish3danalysis.cli.statphysbio_simulation.convert_to_datastore",
+        "ist3d.DataRegistration",
+        pytest.param("ist3d.PixelDecoder", marks=pytest.mark.gpu),
+        "ist3d.cli.statphysbio_simulation.convert_to_datastore",
     ],
 )
 def test_processing_import_preserves_application_multiprocessing_context(module):
@@ -81,8 +81,8 @@ def test_fiducial_deconvolution_restores_generated_point_source(
 
     from scipy.ndimage import convolve
 
-    from merfish3danalysis.DataRegistration import _load_deconvolve_fiducial_round
-    from merfish3danalysis.utils.rlgc import chunked_rlgc
+    from ist3d.DataRegistration import _load_deconvolve_fiducial_round
+    from ist3d.utils.rlgc import chunked_rlgc
 
     # A normalized anisotropic PSF conserves photons when imaging a point
     # source. The unused identity PSF must not replace its recorded calibration.
@@ -127,6 +127,10 @@ def test_fiducial_deconvolution_restores_generated_point_source(
         datastore.load_local_corrected_image(tile=0, round=0, return_future=False),
         native,
     )
+    decon_path = datastore.local_image_path(0, "decon_data", round=0)
+    resumed = _load_deconvolve_fiducial_round(registration, "round001", 0, chunked_rlgc)
+    np.testing.assert_array_equal(resumed, recovered)
+    assert datastore.local_image_path(0, "decon_data", round=0) == decon_path
 
 
 @pytest.mark.integration
@@ -135,7 +139,7 @@ def test_fiducial_deconvolution_restores_generated_point_source(
 def test_readout_processing_switches_from_deconvolved_to_corrected_images(
     image_datastore,
 ):
-    """Switch readouts to corrected pixels using fiducial-only deconvolution.
+    """Reuse deconvolution when the predictor model or input selection changes.
 
     Parameters
     ----------
@@ -150,10 +154,10 @@ def test_readout_processing_switches_from_deconvolved_to_corrected_images(
     from ufish.api import UFish
     from yaozarrs import open_group
 
-    from merfish3danalysis.cli.qi2lab_microscopes import preprocess
-    from merfish3danalysis.qi2labDataStore import qi2labDataStore
-    from merfish3danalysis.utils.psf import generate_qi2lab_psf
-    from merfish3danalysis.utils.ufish import (
+    from ist3d.cli.qi2lab_microscopes import preprocess
+    from ist3d.qi2labDataStore import qi2labDataStore
+    from ist3d.utils.psf import generate_qi2lab_psf
+    from ist3d.utils.ufish import (
         load_ufish_model,
         resolve_ufish_weights_path,
     )
@@ -190,6 +194,7 @@ def test_readout_processing_switches_from_deconvolved_to_corrected_images(
         perform_deformable_registration=False,
         overwrite_outputs=True,
         num_gpus=1,
+        ufish_model="simfish",
         verbose=0,
     )
     registration.register_all_tiles()
@@ -199,6 +204,16 @@ def test_readout_processing_switches_from_deconvolved_to_corrected_images(
 
     products = open_group(datastore.tile_scene_path).attrs["qi2lab"]["products"]
     decon_revision = products["tile0000/bit001/decon_data"]["revision"]
+    decon_revisions = {
+        key: product["revision"]
+        for key, product in products.items()
+        if key.endswith("/decon_data")
+    }
+    transforms = [
+        datastore.load_local_round_transform_zyx_um(0, round_id)
+        for round_id in datastore.round_ids
+    ]
+    simfish_prediction = datastore.load_local_feature_predictor_image(0, 0, False)
     model = UFish(device="cuda:0")
     weights_file = resolve_ufish_weights_path(None)
     custom_cache = datastore.datastore_path.parent / "ufish-cache"
@@ -208,11 +223,46 @@ def test_readout_processing_switches_from_deconvolved_to_corrected_images(
     model = UFish(device="cuda:0", local_store_path=str(custom_cache))
     load_ufish_model(model)
     assert Path(model.weight_path) == custom_weights
+    _, generic_prediction = model.predict(
+        old_deconvolved, axes="zyx", blend_3d=False, batch_size=1
+    )
+    assert not np.allclose(generic_prediction, simfish_prediction)
+    for bit in datastore.bit_ids:
+        datastore.local_feature_predictor_spots_path(
+            datastore.tile_ids[0], bit
+        ).unlink()
+    registration = DataRegistration(
+        datastore,
+        decon_fiducial=False,
+        decon_readout=True,
+        perform_deformable_registration=False,
+        num_gpus=1,
+        verbose=0,
+    )
+    registration.register_all_tiles()
+    np.testing.assert_allclose(
+        datastore.load_local_feature_predictor_image(0, 0, False),
+        generic_prediction,
+        atol=1e-5,
+    )
+    products = open_group(datastore.tile_scene_path).attrs["qi2lab"]["products"]
+    assert {
+        key: product["revision"]
+        for key, product in products.items()
+        if key.endswith("/decon_data")
+    } == decon_revisions
+    for round_id, transform in zip(datastore.round_ids, transforms, strict=True):
+        np.testing.assert_array_equal(
+            datastore.load_local_round_transform_zyx_um(0, round_id), transform
+        )
     corrected_spots, expected_prediction = model.predict(
         image, axes="zyx", blend_3d=False, batch_size=1
     )
     datastore.save_local_feature_predictor_image(
-        expected_prediction, tile=0, bit=0, source_image="corrected_data"
+        expected_prediction,
+        tile=0,
+        bit=0,
+        source_image="corrected_data",
     )
     datastore.save_local_feature_predictor_spots(corrected_spots, tile=0, bit=0)
     registration.overwrite_outputs = False
@@ -345,7 +395,10 @@ def test_complete_local_tiles_still_run_requested_global_registration(
                     image, tile=tile, bit=bit
                 )
                 registration.datastore.save_local_feature_predictor_image(
-                    image, tile=tile, bit=bit, source_image="decon_data"
+                    image,
+                    tile=tile,
+                    bit=bit,
+                    source_image="decon_data",
                 )
                 registration.datastore.save_local_feature_predictor_spots(
                     pd.DataFrame({"z": [0], "y": [0], "x": [0]}), tile=tile, bit=bit
@@ -384,8 +437,8 @@ def test_fiducial_worker_saves_physical_transform_that_restores_generated_image(
 
     from scipy.ndimage import gaussian_filter
 
-    import merfish3danalysis.DataRegistration as registration_module
-    from merfish3danalysis.utils.multiview_registration import (
+    import ist3d.DataRegistration as registration_module
+    from ist3d.utils.multiview_registration import (
         warp_array_to_reference_gpu,
     )
 
@@ -471,7 +524,7 @@ def test_readout_worker_preserves_native_pixels_and_clips_spot_rois_at_edges(
     import pandas as pd
     import ufish.api
 
-    import merfish3danalysis.DataRegistration as registration_module
+    import ist3d.DataRegistration as registration_module
 
     z, y, x = np.indices((9, 9, 9))
     native = (100 * z + 10 * y + x + 1).astype(np.uint16)
@@ -644,7 +697,10 @@ def test_predictor_completion_requires_current_input_revision(registration, sour
     if source == "decon_data":
         datastore.save_local_deconvolved_readout_image(image * 2, tile=0, bit=0)
     datastore.save_local_feature_predictor_image(
-        image, tile=0, bit=0, source_image=source
+        image,
+        tile=0,
+        bit=0,
+        source_image=source,
     )
     datastore.save_local_feature_predictor_spots(
         pd.DataFrame({"z": [0], "y": [0], "x": [0]}), tile=0, bit=0

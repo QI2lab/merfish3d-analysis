@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 from scipy.optimize import approx_fprime
 
-from merfish3danalysis.utils.cosine import (
+from ist3d.utils.cosine import (
     CosineOptimizationConfig,
     _bounded_bfgs,
     cosine_loss,
@@ -190,13 +190,15 @@ def test_cosine_fit_and_decode_masked_readout_acquisition(image_datastore):
     image_datastore : qi2labDataStore
         Single-tile six-bit acquisition initialized through the datastore API.
     """
-    from merfish3danalysis.PixelDecoder import PixelDecoder
-    from merfish3danalysis.qi2labDataStore import qi2labDataStore
+    from ist3d.PixelDecoder import PixelDecoder
+    from ist3d.qi2labDataStore import qi2labDataStore
 
     datastore = image_datastore
     gains, _ = _populate_masked_acquisition(datastore)
     run = "cosine"
-    decoder = PixelDecoder(datastore, merfish_bits=6, verbose=0, decode_run_key=run)
+    decoder = PixelDecoder(
+        datastore, merfish_bits=6, verbose=0, decode_run_key=run, decoder="cosid"
+    )
     with decoder.gpu_worker_session():
         decoder.optimize_normalization_by_decoding(n_random_tiles=1, n_iterations=3)
         cached = decoder._tile_cache[0].images
@@ -210,14 +212,16 @@ def test_cosine_fit_and_decode_masked_readout_acquisition(image_datastore):
         }
     assert not decoder._tile_cache
     histogram, divisors, metadata = datastore.load_decode_normalization_vectors(
-        run, include_metadata=True
+        run, "cosid", include_metadata=True
     )
     np.testing.assert_array_equal(histogram, gains + 2)
     assert np.all(divisors > 0)
     assert metadata["iterations"][0]["sampled_pixels"] == 27
 
     reopened = qi2labDataStore(datastore.datastore_path, validate=False)
-    decoder = PixelDecoder(reopened, merfish_bits=6, verbose=0, decode_run_key=run)
+    decoder = PixelDecoder(
+        reopened, merfish_bits=6, verbose=0, decode_run_key=run, decoder="cosid"
+    )
     decoder.decode_one_tile()
     barcodes = decoder.decoded_barcodes.sort_values(["z", "y"])
     assert barcodes.gene_id.tolist() == ["A", "Blank1", "A"]
@@ -245,7 +249,7 @@ def test_training_pixel_selection_uses_area_magnitude_and_blank_codewords(
     """
     import pandas as pd
 
-    from merfish3danalysis.PixelDecoder import PixelDecoder
+    from ist3d.PixelDecoder import PixelDecoder
 
     codebook = np.array([[1, 1, 1, 1, 0, 0], [1, 1, 0, 0, 1, 1]])
     image_datastore.codebook = pd.DataFrame(
@@ -259,6 +263,7 @@ def test_training_pixel_selection_uses_area_magnitude_and_blank_codewords(
         merfish_bits=6,
         verbose=0,
         cosine_config=CosineOptimizationConfig(max_pixels_per_plane=cap),
+        decoder="cosid",
     )
     # Four-, five-, twelve-, and thirteen-pixel components, plus an otherwise
     # eligible component with magnitude below the training cutoff.
@@ -271,7 +276,9 @@ def test_training_pixel_selection_uses_area_magnitude_and_blank_codewords(
         (20, 3, 6, 0, 0.4),
     ]:
         image[:, 0, y, x : x + width] = codebook[gene, :, None] * amplitude
-    image_datastore.save_decode_normalization_vectors(None, np.ones(6), np.ones(6))
+    image_datastore.save_decode_normalization_vectors(
+        None, "cosid", np.ones(6), np.ones(6)
+    )
     decoder._load_cosine_normalization_vectors()
     decoder._image_data = image
     decoder._tile_idx = 0
@@ -318,11 +325,11 @@ def test_gpu_session_falls_back_to_host_under_existing_memory_budget(image_datas
     image_datastore : qi2labDataStore
         Real six-bit acquisition.
     """
-    from merfish3danalysis.PixelDecoder import PixelDecoder
+    from ist3d.PixelDecoder import PixelDecoder
 
     datastore = image_datastore
     gains, expected = _populate_masked_acquisition(datastore, (8, 128, 128))
-    decoder = PixelDecoder(datastore, merfish_bits=6, verbose=0)
+    decoder = PixelDecoder(datastore, merfish_bits=6, verbose=0, decoder="cosid")
     pool = cp.get_default_memory_pool()
     original_limit = pool.get_limit()
     pool.free_all_blocks()
@@ -344,7 +351,7 @@ def test_gpu_session_falls_back_to_host_under_existing_memory_budget(image_datas
     finally:
         pool.set_limit(size=original_limit)
         pool.free_all_blocks()
-    histogram, _ = image_datastore.load_decode_normalization_vectors()
+    histogram, _ = image_datastore.load_decode_normalization_vectors(None, "cosid")
     np.testing.assert_array_equal(histogram, gains + 2)
     decoder.decode_all_tiles(assign_to_cells=False)
     for tile in range(datastore.num_tiles):
@@ -365,12 +372,12 @@ def test_persistent_spawned_worker_fits_multiple_stages(image_datastore, tmp_pat
     tmp_path : pathlib.Path
         Temporary exchange directory.
     """
-    from merfish3danalysis.PixelDecoder import (
+    from ist3d.PixelDecoder import (
         _SPAWN_CONTEXT,
         _join_gpu_workers,
         _start_gpu_worker_process,
     )
-    from merfish3danalysis.utils.decoder_workers import DecodeStage, _worker_loop
+    from ist3d.utils.decoder_workers import DecodeStage, _worker_loop
 
     gains, _ = _populate_masked_acquisition(image_datastore)
     parent, child = _SPAWN_CONTEXT.Pipe()

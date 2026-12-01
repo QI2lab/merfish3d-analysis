@@ -55,7 +55,7 @@ def _require_cuda() -> object:
 
 @pytest.mark.unit
 def test_phase_shift_uses_maximum_overlap_alias_on_every_axis() -> None:
-    from merfish3danalysis.utils.multiview_registration import (
+    from ist3d.utils.multiview_registration import (
         _maximum_overlap_phase_shift_px,
     )
 
@@ -70,7 +70,7 @@ def test_phase_shift_uses_maximum_overlap_alias_on_every_axis() -> None:
 def test_phase_candidate_selection_rejects_large_noise_peak_on_every_axis() -> None:
     from skimage.registration import phase_cross_correlation
 
-    from merfish3danalysis.utils.multiview_registration import (
+    from ist3d.utils.multiview_registration import (
         _select_phase_correlation_pull_shift_px,
     )
 
@@ -108,7 +108,7 @@ def test_phase_candidate_selection_rejects_large_noise_peak_on_every_axis() -> N
 def test_register_pair_to_fixed_rejects_known_one_plane_alias() -> None:
     _require_cuda()
     pytest.importorskip("cucim")
-    from merfish3danalysis.utils.multiview_registration import register_pair_to_fixed
+    from ist3d.utils.multiview_registration import register_pair_to_fixed
 
     fixed, moving = _cucim_tiny_overlap_alias_images()
     spacing_zyx_um = (0.32, 0.098, 0.098)
@@ -133,7 +133,7 @@ def test_register_pair_to_fixed_recovers_z_shift_for_warp_contract(
     from scipy.ndimage import shift as ndi_shift
     from yaozarrs import open_group
 
-    from merfish3danalysis.utils.multiview_registration import (
+    from ist3d.utils.multiview_registration import (
         register_pair_to_fixed,
         warp_array_to_reference_gpu,
     )
@@ -198,7 +198,7 @@ def test_register_pair_to_fixed_residual_uses_valid_lateral_overlap() -> None:
     pytest.importorskip("cucim")
     from scipy.ndimage import shift as ndi_shift
 
-    from merfish3danalysis.utils.multiview_registration import register_pair_to_fixed
+    from ist3d.utils.multiview_registration import register_pair_to_fixed
 
     shape = (24, 48, 48)
     z, y, x = np.indices(shape)

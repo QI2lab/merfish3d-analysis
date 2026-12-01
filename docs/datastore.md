@@ -69,7 +69,7 @@ import numpy as np
 import pandas as pd
 from tifffile import imread
 
-from merfish3danalysis.qi2labDataStore import qi2labDataStore
+from ist3d.qi2labDataStore import qi2labDataStore
 
 # define the datastore directory and create the datastore
 root_path = Path(r"/path/to/dataset/")
@@ -233,7 +233,8 @@ revision, which the datastore API resolves.
     ├── codewords/
     │   ├── tiles/
     │   ├── global_filtered/
-    │   └── normalization/             # histogram and cosine divisors
+    │   ├── normalization/
+    │   └── optimization/
     ├── cell_boundaries/
     │   ├── cell_rois.zip
     │   └── pixel_rois.zip
@@ -247,13 +248,6 @@ The projection Scene is created during fiducial fusion and holds the Cellpose
 labels. ImageJ ROIs are stored under `cell_boundaries/` in global and pixel
 coordinates. Per-tile and filtered global codewords are stored under
 `codewords/`; named decode runs use `runs/<run>/` within those folders.
-
-Cosine normalization is stored in `codewords/normalization/default.json` or
-`codewords/normalization/runs/<run>.json`. Each file contains
-`histogram_divisors`, `cosine_divisors`, and the fit metadata. Both vectors
-are saved in one atomic update. Older background-based fits are not reused.
-The decoded transcript Parquet and CSV formats are unchanged; `distance_mean`
-and `magnitude_max` record additional component measurements.
 
 ## Metadata conventions
 

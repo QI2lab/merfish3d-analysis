@@ -10,13 +10,13 @@ smFISH experiment on post-mortem human olfactory bulb tissue.
 ## Preliminaries
 
 You need to make sure you have a working `uv` environment with
-`merfish3d-analysis` properly installed, `proseg` installed if you plan to run
+`ist3d` properly installed, `proseg` installed if you plan to run
 downstream RNA-based segmentation refinement, and our human olfactory bulb 3D
 MERFISH dataset downloaded. The dataset is approximately 0.7 TB, and you will
 need roughly another 0.5 TB for the `qi2labDataStore` used for registration,
 segmentation, pixel decoding, filtering, and cell assignment.
 
-- [merfish3d-analysis](https://www.github.com/qi2lab/merfish3d-analysis)
+- [ist3d](https://www.github.com/qi2lab/merfish3d-analysis)
 - [Raw 3D Human olfactory bulb MERFISH data](https://www.dropbox.com/scl/fo/gwtgsfoa5t65b0wszzamn/ANIjNG6s6RZRHaplw6xCJeQ?rlkey=wzsoq3f0gou4az64yv794r8pi&st=nj1q2fhh&dl=0)
 - [proseg](https://github.com/dcjones/proseg)
 
@@ -41,7 +41,7 @@ In the downloaded data, the directory structure should be as follows:
 
 ## Processing steps
 
-All required processing commands are installed with `merfish3d-analysis` and
+All required processing commands are installed with `ist3d` and
 should be invoked through `uv run`. Commands that support multiple GPUs accept
 `--num-gpus`; the default is one GPU. The commands below reproduce the
 two-GPU workflow used for this dataset.
@@ -109,20 +109,19 @@ uv run qi2lab-segment /path/to/data --normalization 0.5 99.0 --cellprob-threshol
 
 ### Pixel decoding, chromatic-affine estimation, and FDR filtering
 
-Because there are 2 smFISH bits at the end of the codebook, we instruct the `merfish3d-analysis` pixel decoder to process only the initial 16 bits of the codebook.
+Because there are 2 smFISH bits at the end of the codebook, we instruct the `ist3d` pixel decoder to process only the initial 16 bits of the codebook.
 
 ```bash
 uv run qi2lab-decode /path/to/data \
   --num-gpus 2 \
   --merfish-bits 16 \
+  --decoder viterbi \
   --estimate-chromatic-affines
 ```
 
-During cosine normalization, `--estimate-chromatic-affines` matches on bits
-to U-FISH peaks, refines their masked-intensity centroids, and estimates the
-shared radial XY scale and ZYX translations with RANSAC. The cumulative
-calibration is saved in the datastore and used for final decoding. Training
-and final tile decoding use the requested two GPUs.
+For either decoder, `--estimate-chromatic-affines` matches decoded RNA on bits to native U-FISH peaks and fits the shared centroid-based 3D RANSAC correction. The resulting calibration is stored in the datastore and
+used by the final decoding pass. Normalization and final tile decoding both use
+the requested two GPUs.
 
 ### Datastore viewing
 

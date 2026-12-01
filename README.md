@@ -1,8 +1,8 @@
-# merfish3d-analysis
+# ist3d
 
 _WARNING: under active development._ Please expect breaking changes.
 
-GPU accelerated post-processing for 2D / 3D iterative barcoded FISH data. This package is currently **NVIDIA only** and **Linux only**. Documentation, including examples, is available at [https://qi2lab.github.io/merfish3d-analysis/](https://qi2lab.github.io/merfish3d-analysis/).
+GPU accelerated post-processing for 2D / 3D iterative barcoded FISH data. Select **ist3d-viterbi** or **ist3d-cosid** at decoding time; both use the same preprocessing, chromatic correction, and transcript postprocessing. This package is currently **NVIDIA only** and **Linux only**. Documentation, including examples, is available at [https://qi2lab.github.io/merfish3d-analysis/](https://qi2lab.github.io/merfish3d-analysis/).
 
 ## Associated preprint publication
 [GPU-accelerated, self-optimizing processing for 3D multiplexed iterative RNA-FISH experiments](https://www.biorxiv.org/content/10.1101/2025.10.10.681751v1).
@@ -31,8 +31,8 @@ curl -LsSf https://astral.sh/uv/install.sh | sh
 Clone the repository and enter it:
 
 ```bash
-git clone https://github.com/QI2lab/merfish3d-analysis
-cd merfish3d-analysis
+git clone https://github.com/QI2lab/merfish3d-analysis ist3d
+cd ist3d
 ```
 
 Create and sync the environment:

@@ -12,7 +12,7 @@ preprocessing CLI to select a model. Regenerate the stored predictions when
 changing models.
 
 ```python
-from merfish3danalysis.DataRegistration import DataRegistration
+from ist3d.DataRegistration import DataRegistration
 
 registration = DataRegistration(datastore=datastore, ufish_model=None)
 ```
@@ -20,7 +20,7 @@ registration = DataRegistration(datastore=datastore, ufish_model=None)
 ## RLGC deconvolution and PSFs
 
 ```python
-from merfish3danalysis.utils.rlgc import chunked_rlgc
+from ist3d.utils.rlgc import chunked_rlgc
 
 deconvolved = chunked_rlgc(image=image_zyx, psf=psf_zyx, gpu_id=0, crop_yx=2048)
 ```
@@ -65,53 +65,79 @@ uv run qi2lab-preprocess /path/to/experiment --fiducial-registration-only --over
 
 ## Pixel decoding
 
-The decoder implements the mathematical method of
-[CoSiD](https://doi.org/10.1093/bioinformatics/btag707) using the existing GPU,
-datastore, and registration APIs. Before warping, retain the native processed
-intensity where the U-FISH prediction is strictly greater than 0.05 and set
-the remaining pixels to zero. There is no prediction weighting, low-pass
-filtering, background vector, or intensity clipping.
+Use the same preprocessed datastore for either decoder. The package has one
+`PixelDecoder` API and a `--decoder viterbi|cosid` option in both
+`qi2lab-decode` and `sim-decode`. The default is `viterbi`.
 
-For each readout, divide by its fixed positive-intensity histogram divisor
-and its learned cosine divisor. Decode the resulting unit intensity vector
-against the unit codebook. A pixel must pass both the distance and minimum
-magnitude cutoffs; the maximum magnitude is unrestricted.
+### ist3d-viterbi
+
+Viterbi retains prediction-weighted readout intensities, Gaussian smoothing,
+foreground/background normalization, and iterative barcode-based
+normalization. The existing normalization feature selection (all pixels or
+cells) and optimization-only codeword exclusions remain available. The
+HW4/HD4 distance cutoff remains 0.5176. Magnitude ranges and smoothing retain
+their existing acquisition-specific defaults. The general CLI uses five
+normalization rounds; the simulation CLI uses three.
+
+```python
+from ist3d.PixelDecoder import PixelDecoder
+
+decoder = PixelDecoder(
+    datastore,
+    decoder="viterbi",
+    normalization_features="all",
+    decode_run_key="viterbi",
+    estimate_chromatic_affines=True,
+)
+decoder.optimize_normalization_by_decoding(n_random_tiles=5, n_iterations=3)
+decoder.decode_all_tiles()
+```
+
+The Viterbi magnitude interval uses `--magnitude-threshold LOWER UPPER`.
+The existing `--normalization-method`, `--normalization-features`,
+`--optimization-exclusions-file`, and Gaussian `--lowpass-sigma` settings
+apply to Viterbi, not CoSiD.
+
+### ist3d-cosid
+
+This decoder independently implements the mathematical method of
+[CoSiD](https://doi.org/10.1093/bioinformatics/btag707). Before warping, retain
+processed intensity where U-FISH is strictly greater than 0.05, setting
+other pixels to zero. There is no prediction weighting or low-pass filter.
+
+Divide each readout by its positive-intensity histogram divisor and learned
+cosine divisor, then compare unit pixel vectors with the unit codebook. Both
+the angular distance and minimum magnitude must pass; there is no maximum
+magnitude cutoff.
 
 | Setting | Default |
 | --- | ---: |
 | Histogram quantile | 0.9 |
 | Training magnitude | 1.0 |
 | Training distance | 0.5176 |
-| Training XY component area | 5–12 pixels |
+| Training XY area | 5–12 pixels |
 | Training sample limit | 100,000 pixels per plane |
-| Entropy penalty | 2.0 |
 | L2 penalty | 0.01 |
+| Entropy penalty | 2.0 |
 | Maximum fitting iterations | 10 |
 | Final magnitude | 0.75 |
 | Final distance | 0.5176 |
 
-Training uses accepted XY components, including blank codewords, independently
-of Cellpose segmentation and final 2D or 3D extraction. CuPy evaluates the
-positive-intensity histograms, training traces, regularized objective and
-analytic gradient. A bounded, projected BFGS solver fits the positive readout
-divisors on the GPU without SciPy optimization. Pixel assignment and component
-measurements also run on the GPU. The decoder reuses the existing CUDA worker
-allocation and RLGC memory budget, retaining registered tiles and intermediate
-arrays on the GPU when memory permits. Host-backed processing is retained for
-larger tiles. Select the final extraction mode
-with `--decode-mode auto|2d|3d`. Auto follows the microscope type; the
-default minimum component sizes remain seven pixels in 2D and sixteen
-voxels in 3D.
+Training includes accepted blank codewords and does not depend on Cellpose
+segmentation. CuPy evaluates the objective and gradient, with both
+regularization terms weighted by the training-pixel count. A bounded projected
+BFGS solver learns positive divisors. GPU workers and the existing RLGC
+memory allocation retain registered tiles on device when possible, with the
+existing host-backed fallback.
 
 ```python
-from merfish3danalysis.PixelDecoder import (
-    CosineOptimizationConfig,
-    PixelDecoder,
-)
+from ist3d.PixelDecoder import CosineOptimizationConfig, PixelDecoder
 
 decoder = PixelDecoder(
-    datastore=datastore,
+    datastore,
+    decoder="cosid",
     cosine_config=CosineOptimizationConfig(),
+    decode_run_key="cosid",
     estimate_chromatic_affines=True,
 )
 with decoder.gpu_worker_session():
@@ -119,35 +145,67 @@ with decoder.gpu_worker_session():
     decoder.decode_all_tiles(magnitude_threshold=0.75, distance_threshold=0.5176)
 ```
 
-The CLI also shares this session across normalization and decoding. Keep the
-preprocessed images and round registration fixed within a session; changes to
-the chromatic correction invalidate the cached warps automatically. Standalone
-normalization and all-tile decoding calls manage their own sessions. Fitting
-stops before the maximum iteration count only when consecutive training pixel
-selections and codeword assignments agree, chromatic transforms are unchanged,
-and further fitting meets the existing solver tolerances.
+Use `--cosid-magnitude-threshold` for the final CoSiD magnitude and
+`--distance-threshold` for its distance cutoff. The `--fit-*`,
+`--histogram-quantile`, `--penalty-l2`, and `--penalty-entropy` options set
+the CoSiD normalization configuration. Fitting exits early only when
+consecutive assignments and training pixels agree, the chromatic transform
+is unchanged, and the solver's existing convergence criteria are met.
 
-The optional GPU chromatic fit matches decoded on bits to native U-FISH peak
-positions and refines them using masked-intensity weighted centroids. The
-constrained RNA RANSAC fit estimates a shared radial XY scale and ZYX
-translations relative to the shortest emission wavelength. Residuals are
-fitted in native-round physical coordinates and composed with the cumulative
-chromatic correction. A single-plane acquisition has no axial information.
+### Shared chromatic estimation and postprocessing
 
-```bash
-uv run qi2lab-decode /path/to/experiment --estimate-chromatic-affines
+Both methods use the same optional U-FISH centroid chromatic estimator.
+Decoded nonblank on bits are matched to native U-FISH peaks and refined using
+masked intensities. RANSAC estimates ZYX translation and a shared radial XY
+scale relative to the shortest emission wavelength; residuals are composed
+with the current physical correction. A single-plane acquisition has no
+axial information. The Python API exposes `ChromaticAffineEstimationConfig`;
+the CLI exposes `--estimate-chromatic-affines` to enable fitting.
+
+Both methods support `--decode-mode auto|2d|3d`. Auto follows the microscope
+type. Default minimum sizes are seven pixels (2D) and sixteen voxels (3D).
+Within-tile Z duplicates and neighboring-tile overlaps are collapsed before
+the shared blank-fraction filter and optional cell assignment. The default
+gross misidentification target is 0.05, using the ratio of calls per blank
+codeword to calls per codeword. Filtering uses magnitude, component area,
+and minimum codeword distance.
+
+`--decode-run-key` isolates local and filtered outputs and learned vectors
+without copying the preprocessed acquisition. The unqualified default output
+can be replaced by either decoder. Viterbi profiles use the `global` and
+`iterative` kinds; CoSiD uses `cosid`.
+
+```python
+histogram, divisors, metadata = datastore.load_decode_normalization_vectors(
+    "cosid", "cosid", include_metadata=True
+)
 ```
 
-Use `--fit-magnitude-threshold`, `--fit-min-area`, `--fit-max-area`,
-`--histogram-quantile`, `--penalty-entropy`, and `--penalty-l2` to change
-normalization settings. The final magnitude and distance cutoffs are separate.
-Use `--skip-optimization` to reuse a completed cosine fit; normalization from
-the previous decoder must be recomputed. Reprocessing saved local transcripts
-with `--reprocess-existing` does not refit or decode pixels.
+Use `--skip-optimization` with an existing profile, or
+`--reprocess-existing` to collapse and filter existing local transcripts.
 
-Within-tile and neighboring-tile duplicates are collapsed before the selected
-transcript filter, `--filter-method blank_fraction|lr`. The default
-blank-fraction gross misidentification target remains 0.05.
+### Reproduce the 4T1 tissue comparison
+
+Use the shared RLGC-ON datastore, generic U-FISH, rigid registration (SOFIMA
+off), and 2D extraction with a three-pixel minimum. The comparison uses
+training tiles `[45, 11, 18, 10, 23]`.
+
+| Setting | ist3d-viterbi | ist3d-cosid |
+| --- | --- | --- |
+| Fit iterations | 3 | 10 |
+| Training population | All features | Native CoSiD |
+| Final magnitude | 0.7–10.0 | At least 0.75 |
+| L2 / entropy | Not applicable | 0.01 / 0.1 |
+| Final distance | 0.5176 | 0.5176 |
+
+The earlier Viterbi result predates the shared U-FISH-centroid chromatic
+estimator. To replay that result exactly, retain its saved global and
+iterative normalization profiles and its saved chromatic calibration;
+similarly retain the tuned CoSiD profile and calibration. Reapply the
+corresponding calibration through the datastore API, decode with the
+appropriate saved profile, and restore the acquisition's prior calibration
+afterward. A fresh Viterbi fit now uses the shared estimator and is not
+expected to reproduce the historical chromatic fit.
 
 ## Cellpose segmentation
 

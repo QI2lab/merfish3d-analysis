@@ -17,10 +17,10 @@ import typer
 from cellpose import io, models
 from roifile import roiread, roiwrite
 
-from merfish3danalysis.qi2labDataStore import qi2labDataStore
-from merfish3danalysis.utils.cellpose_rois import global_rois
-from merfish3danalysis.utils.dataio import resolve_datastore_path
-from merfish3danalysis.utils.spacing import round_spacing_um
+from ist3d.qi2labDataStore import qi2labDataStore
+from ist3d.utils.cellpose_rois import global_rois
+from ist3d.utils.dataio import resolve_datastore_path
+from ist3d.utils.spacing import round_spacing_um
 
 app = typer.Typer(pretty_exceptions_enable=False)
 

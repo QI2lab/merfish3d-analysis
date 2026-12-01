@@ -21,15 +21,18 @@ import numpy as np
 import pytest
 from typer.testing import CliRunner
 
-from merfish3danalysis.PixelDecoder import (
+from ist3d.PixelDecoder import (
     DEFAULT_2D_MINIMUM_PIXELS,
     DEFAULT_3D_MINIMUM_PIXELS,
+    DEFAULT_DECODE_LOWPASS_SIGMA,
 )
-from merfish3danalysis.utils.cosine import DEFAULT_DECODE_MAGNITUDE_THRESHOLD
-from merfish3danalysis.utils.ufish import DEFAULT_UFISH_MODEL
+from ist3d.utils.cosine import (
+    DEFAULT_DECODE_MAGNITUDE_THRESHOLD as COSID_MAGNITUDE_THRESHOLD,
+)
+from ist3d.utils.ufish import DEFAULT_UFISH_MODEL
 
 DEFAULT_TESTS_DATA_DIR = Path(__file__).resolve().parent / "data"
-PERFORMANCE_REPORT_ENV = "MERFISH3D_PERFORMANCE_REPORT"
+PERFORMANCE_REPORT_ENV = "IST3D_PERFORMANCE_REPORT"
 DEFAULT_PERFORMANCE_REPORT = str(DEFAULT_TESTS_DATA_DIR / "simulation_performance.json")
 AXIAL_SPACING_UM = ("0.315", "1.0", "1.5")
 SIMULATION_DATASET_DIRS = {
@@ -41,7 +44,14 @@ DECONVOLVE_BY_AXIAL_SPACING_UM = {
 }
 F1_ACCURACY_ALLOWANCE = 0.02
 SIMULATION_TARGET_GROSS_MISID_RATE = 0.05
-SIMULATION_NORMALIZATION_ITERATIONS = 10
+SIMULATION_NORMALIZATION_ITERATIONS = 3
+COSID_NORMALIZATION_ITERATIONS = 10
+DEFAULT_LOWPASS_SIGMA = DEFAULT_DECODE_LOWPASS_SIGMA
+SIMULATION_MAGNITUDE_THRESHOLDS = {
+    "0.315": (0.9, 10.0),
+    "1.0": (0.7, 10.0),
+    "1.5": (0.2, 10.0),
+}
 SIMULATION_MINIMUM_PIXELS = {
     "0.315": DEFAULT_3D_MINIMUM_PIXELS,
     "1.0": DEFAULT_2D_MINIMUM_PIXELS,
@@ -224,20 +234,20 @@ def simulation_dataset_dirs(simulation_dataset_root: Path) -> dict[str, Path]:
 @pytest.fixture(scope="session")
 def simulation_api() -> dict[str, Any]:
     """Import callable APIs used by the former notebook workflow."""
-    from merfish3danalysis.cli.statphysbio_simulation.calculate_F1 import (
+    from ist3d.cli.statphysbio_simulation.calculate_F1 import (
         calculate_F1,
     )
-    from merfish3danalysis.cli.statphysbio_simulation.convert_simulation_to_experiment import (
+    from ist3d.cli.statphysbio_simulation.convert_simulation_to_experiment import (
         convert_simulation,
     )
-    from merfish3danalysis.cli.statphysbio_simulation.convert_to_datastore import (
+    from ist3d.cli.statphysbio_simulation.convert_to_datastore import (
         convert_data,
     )
-    from merfish3danalysis.cli.statphysbio_simulation.pixeldecode import (
+    from ist3d.cli.statphysbio_simulation.pixeldecode import (
         decode_pixels,
     )
-    from merfish3danalysis.DataRegistration import DataRegistration
-    from merfish3danalysis.qi2labDataStore import qi2labDataStore
+    from ist3d.DataRegistration import DataRegistration
+    from ist3d.qi2labDataStore import qi2labDataStore
 
     return {
         "DataRegistration": DataRegistration,
@@ -473,6 +483,7 @@ def _prepare_preprocessed_magnitude_case(
     run_calibration_decode: bool = True,
 ) -> dict[str, Any]:
     """Prepare one simulation case once before decode-only magnitude sweeps."""
+    decoder_method = case_spec["decoder_method"]
     dataset_variant = case_spec["dataset_variant"]
     axial_spacing_um = case_spec["axial_spacing_um"]
     ufish_model_name = case_spec["ufish_model_name"]
@@ -496,11 +507,16 @@ def _prepare_preprocessed_magnitude_case(
         pytest.skip(
             f"No F1 search radius configured for axial spacing {axial_spacing_um}."
         )
-    default_magnitude_threshold = DEFAULT_DECODE_MAGNITUDE_THRESHOLD
+    default_minimum_pixels = SIMULATION_MINIMUM_PIXELS[axial_spacing_um]
+    default_magnitude_threshold = (
+        SIMULATION_MAGNITUDE_THRESHOLDS[axial_spacing_um]
+        if decoder_method == "viterbi"
+        else COSID_MAGNITUDE_THRESHOLD
+    )
 
     case_root = _prepare_case_workspace(source_case_dir, tmp_path)
     case_label = (
-        f"{dataset_variant}-{axial_spacing_um}-{ufish_model_name}-{preprocess_mode}-"
+        f"{decoder_method}-{dataset_variant}-{axial_spacing_um}-{ufish_model_name}-{preprocess_mode}-"
         f"{case_spec.get('registration_mode', 'affine')}"
     )
     setup_timings = _run_simulation_case_setup(
@@ -513,16 +529,25 @@ def _prepare_preprocessed_magnitude_case(
         synthetic_chromatic_aberration=synthetic_chromatic_aberration,
     )
     if run_calibration_decode:
+        default_minimum_pixels = SIMULATION_MINIMUM_PIXELS[axial_spacing_um]
         calibration_label = f"{case_label}-calibration"
         calibration_start = time.perf_counter()
         print(f"[{calibration_label}] decode_pixels: start", flush=True)
         simulation_api["decode_pixels"](
             case_root / "sim_acquisition",
-            magnitude_threshold=default_magnitude_threshold,
+            minimum_pixels_per_RNA=default_minimum_pixels,
+            decoder=decoder_method,
+            magnitude_threshold=default_magnitude_threshold
+            if decoder_method == "viterbi"
+            else None,
+            cosid_magnitude_threshold=default_magnitude_threshold
+            if decoder_method == "cosid"
+            else COSID_MAGNITUDE_THRESHOLD,
             skip_optimization=False,
-            normalization_iterations=SIMULATION_NORMALIZATION_ITERATIONS,
+            normalization_iterations=SIMULATION_NORMALIZATION_ITERATIONS
+            if decoder_method == "viterbi"
+            else COSID_NORMALIZATION_ITERATIONS,
             estimate_chromatic_affines=estimate_chromatic_affines,
-            filter_method="blank_fraction",
             target_gross_misid_rate=SIMULATION_TARGET_GROSS_MISID_RATE,
         )
         setup_timings["decode_calibration"] = time.perf_counter() - calibration_start
@@ -547,14 +572,16 @@ def _run_simulation_decode_and_f1(
     case_root: Path,
     simulation_api: dict[str, Any],
     search_radius: float,
-    magnitude_threshold: float,
+    lowpass_sigma: tuple[float, float, float],
+    magnitude_threshold: tuple[float, float] | float,
     case_label: str,
     minimum_pixels_per_rna: int | None = None,
     skip_optimization: bool = False,
     duplicate_radius_xy: float | None = None,
     duplicate_radius_z: float | None = None,
-    normalization_iterations: int = SIMULATION_NORMALIZATION_ITERATIONS,
+    normalization_iterations: int | None = None,
     estimate_chromatic_affines: bool = False,
+    decoder_method: str = "viterbi",
 ) -> tuple[dict[str, float], dict[str, float], dict[str, float]]:
     """Run simulation decode and f1."""
     acquisition_root = case_root / "sim_acquisition"
@@ -565,13 +592,19 @@ def _run_simulation_decode_and_f1(
     simulation_api["decode_pixels"](
         acquisition_root,
         minimum_pixels_per_RNA=minimum_pixels_per_rna,
-        magnitude_threshold=magnitude_threshold,
+        lowpass_sigma=lowpass_sigma,
+        decoder=decoder_method,
+        magnitude_threshold=magnitude_threshold
+        if decoder_method == "viterbi"
+        else None,
+        cosid_magnitude_threshold=magnitude_threshold
+        if decoder_method == "cosid"
+        else COSID_MAGNITUDE_THRESHOLD,
         skip_optimization=skip_optimization,
         duplicate_radius_xy=duplicate_radius_xy,
         duplicate_radius_z=duplicate_radius_z,
         normalization_iterations=normalization_iterations,
         estimate_chromatic_affines=estimate_chromatic_affines,
-        filter_method="blank_fraction",
         target_gross_misid_rate=SIMULATION_TARGET_GROSS_MISID_RATE,
     )
     timings_seconds["decode_pixels"] = time.perf_counter() - start
@@ -618,9 +651,11 @@ def _run_simulation_pipeline(
     perform_deformable_registration: bool = False,
     synthetic_chromatic_aberration: bool = False,
     estimate_chromatic_affines: bool = False,
-    magnitude_threshold: float = DEFAULT_DECODE_MAGNITUDE_THRESHOLD,
+    lowpass_sigma: tuple[float, float, float] = DEFAULT_LOWPASS_SIGMA,
+    magnitude_threshold: tuple[float, float] | float = (0.9, 10.0),
     minimum_pixels_per_rna: int | None = None,
     case_label: str | None = None,
+    decoder_method: str = "viterbi",
 ) -> tuple[dict[str, float], dict[str, float], dict[str, float]]:
     """Run a simulation from conversion through scoring.
 
@@ -642,12 +677,16 @@ def _run_simulation_pipeline(
         Apply the synthetic readout perturbation during conversion.
     estimate_chromatic_affines : bool, default False
         Estimate chromatic transforms during decoder calibration.
-    magnitude_threshold : float
-        Minimum normalized pixel magnitude.
+    lowpass_sigma : tuple[float, float, float]
+        Decoder smoothing sigma in ZYX pixels.
+    magnitude_threshold : tuple[float, float] or float
+        Viterbi magnitude interval or CoSiD minimum magnitude.
     minimum_pixels_per_rna : int or None
         Minimum connected region size. None uses the decoder default.
     case_label : str or None
         Progress label. None uses the case directory name.
+    decoder_method : str, default "viterbi"
+        Decoding strategy.
     """
     if case_label is None:
         case_label = case_root.name
@@ -664,7 +703,9 @@ def _run_simulation_pipeline(
         case_root,
         simulation_api,
         search_radius,
+        lowpass_sigma=lowpass_sigma,
         magnitude_threshold=magnitude_threshold,
+        decoder_method=decoder_method,
         minimum_pixels_per_rna=minimum_pixels_per_rna,
         case_label=case_label,
         estimate_chromatic_affines=estimate_chromatic_affines,
@@ -791,6 +832,7 @@ def _run_standard_simulation_case(
     chromatic_case: tuple[str, bool, bool],
     registration_case: tuple[str, bool],
     work_root: Path,
+    decoder_method: str,
 ) -> dict[str, Any]:
     """Run one standard simulation pipeline case."""
     dataset_variant, _ = dataset_case
@@ -809,11 +851,15 @@ def _run_standard_simulation_case(
             f"No F1 search radius configured for axial spacing {axial_spacing_um}."
         )
     default_minimum_pixels = SIMULATION_MINIMUM_PIXELS[axial_spacing_um]
-    default_magnitude_threshold = DEFAULT_DECODE_MAGNITUDE_THRESHOLD
+    default_magnitude_threshold = (
+        SIMULATION_MAGNITUDE_THRESHOLDS[axial_spacing_um]
+        if decoder_method == "viterbi"
+        else COSID_MAGNITUDE_THRESHOLD
+    )
 
     case_root = _prepare_case_workspace(source_case_dir, work_root)
     case_label = (
-        f"{dataset_variant}-{axial_spacing_um}-{ufish_model_name}-{preprocess_mode}-"
+        f"{decoder_method}-{dataset_variant}-{axial_spacing_um}-{ufish_model_name}-{preprocess_mode}-"
         f"{registration_mode}-"
         f"{chromatic_mode}"
     )
@@ -827,25 +873,31 @@ def _run_standard_simulation_case(
         synthetic_chromatic_aberration=synthetic_chromatic_aberration,
         estimate_chromatic_affines=estimate_chromatic_affines,
         magnitude_threshold=default_magnitude_threshold,
+        decoder_method=decoder_method,
+        minimum_pixels_per_rna=default_minimum_pixels,
         case_label=case_label,
     )
 
     record = {
+        "decoder": decoder_method,
         "dataset_variant": dataset_variant,
         "axial_spacing_um": axial_spacing_um,
         "ufish_model": ufish_model_name,
         "preprocess_mode": preprocess_mode,
         "decon_fiducial": deconvolve,
         "decon_readout": deconvolve,
-        "filter_method": "blank_fraction",
         "target_gross_misid_rate": SIMULATION_TARGET_GROSS_MISID_RATE,
-        "normalization_iterations": SIMULATION_NORMALIZATION_ITERATIONS,
+        "normalization_iterations": SIMULATION_NORMALIZATION_ITERATIONS
+        if decoder_method == "viterbi"
+        else COSID_NORMALIZATION_ITERATIONS,
         "registration_mode": registration_mode,
         "perform_deformable_registration": perform_deformable_registration,
         "chromatic_mode": chromatic_mode,
         "synthetic_chromatic_aberration": synthetic_chromatic_aberration,
         "estimate_chromatic_affines": estimate_chromatic_affines,
-        "magnitude_threshold_lower": default_magnitude_threshold,
+        "magnitude_threshold_lower": default_magnitude_threshold[0]
+        if decoder_method == "viterbi"
+        else default_magnitude_threshold,
         "minimum_pixels_per_rna": default_minimum_pixels,
         "f1_search_radius_um": search_radius,
         "timings_seconds": timings_seconds,
@@ -909,7 +961,7 @@ def test_published_simulation_cli_preprocessing_at_1_5_um(
         )
         result = runner.invoke(example["app"], [str(acquisition_root), "--local-only"])
     else:
-        from merfish3danalysis.cli.statphysbio_simulation import register_and_deconvolve
+        from ist3d.cli.statphysbio_simulation import register_and_deconvolve
 
         result = runner.invoke(register_and_deconvolve.app, [str(acquisition_root)])
     assert result.exit_code == 0, (result.output, result.exception)
@@ -954,7 +1006,7 @@ def test_qi2lab_fiducial_only_then_no_decon_preprocessing(
     tmp_path : Path
         Workspace for the converted acquisition.
     """
-    from merfish3danalysis.cli.qi2lab_microscopes import preprocess
+    from ist3d.cli.qi2lab_microscopes import preprocess
 
     case_root = _prepare_case_workspace(
         simulation_dataset_dirs["uniform"] / "1.5", tmp_path
@@ -1032,13 +1084,27 @@ def test_qi2lab_fiducial_only_then_no_decon_preprocessing(
 @pytest.mark.integration
 @pytest.mark.gpu
 @pytest.mark.parametrize(
-    "decode_run_key", [None, "integration_run"], ids=["default-run", "named-run"]
+    "decoder_method,decode_run_key,normalization_features,check_exclusions",
+    [
+        pytest.param(
+            "viterbi", None, "all", False, id="viterbi-default-run-all-features"
+        ),
+        pytest.param("viterbi", "integration_run", None, False, id="viterbi-named-run"),
+        pytest.param(
+            "viterbi", "exclusion_baseline", None, True, id="viterbi-excluded-cells"
+        ),
+        pytest.param("cosid", None, None, False, id="cosid-default-run"),
+        pytest.param("cosid", "integration_run", None, False, id="cosid-named-run"),
+    ],
 )
 def test_qi2lab_commands_decode_simulation_ground_truth(
     simulation_dataset_dirs,
     simulation_api,
     tmp_path,
+    decoder_method,
     decode_run_key,
+    normalization_features,
+    check_exclusions,
 ):
     """Run the standard qi2lab commands with deconvolution at 0.315 µm.
 
@@ -1050,10 +1116,16 @@ def test_qi2lab_commands_decode_simulation_ground_truth(
         Conversion, datastore, and scoring functions for the simulations.
     tmp_path : Path
         Workspace for the converted acquisition.
+    decoder_method : str
+        Decoding strategy.
     decode_run_key : str or None
         Named output and normalization run, or None for the default run.
+    normalization_features : str or None
+        Selection of features used for normalization, or None for the default.
+    check_exclusions : bool
+        Check cell-restricted fitting with an excluded gene.
     """
-    from merfish3danalysis.cli.qi2lab_microscopes import pixeldecode, preprocess
+    from ist3d.cli.qi2lab_microscopes import pixeldecode, preprocess
 
     case_root = _prepare_case_workspace(
         simulation_dataset_dirs["uniform"] / "0.315", tmp_path
@@ -1085,11 +1157,14 @@ def test_qi2lab_commands_decode_simulation_ground_truth(
         assert prediction is not None and prediction.shape == corrected.shape
         assert datastore.load_local_feature_predictor_spots(0, bit) is not None
 
-    arguments = [
-        str(acquisition_root),
-        "--magnitude-threshold",
-        "0.75",
-    ]
+    arguments = [str(acquisition_root), "--decoder", decoder_method]
+    arguments.extend(
+        ["--magnitude-threshold", "0.9", "10"]
+        if decoder_method == "viterbi"
+        else ["--cosid-magnitude-threshold", "0.75"]
+    )
+    if normalization_features is not None:
+        arguments.extend(["--normalization-features", normalization_features])
     if decode_run_key is not None:
         arguments.extend(["--decode-run-key", decode_run_key])
     result = runner.invoke(pixeldecode.app, arguments)
@@ -1108,10 +1183,25 @@ def test_qi2lab_commands_decode_simulation_ground_truth(
     assert (
         datastore.load_global_filtered_decoded_spots(decode_run_key=other_run) is None
     )
-    histogram, cosine = datastore.load_decode_normalization_vectors(decode_run_key)
-    assert np.all(histogram > 0) and np.all(cosine > 0)
-    metadata = datastore.load_decode_normalization_metadata(decode_run_key)
-    assert metadata["iterations"][0]["sampled_pixels"] > 0
+    if decoder_method == "viterbi":
+        for kind in ("global", "iterative"):
+            normalization, background = datastore.load_decode_normalization_vectors(
+                decode_run_key, kind
+            )
+            assert normalization is not None
+            assert background is not None
+            metadata = datastore.load_decode_normalization_metadata(
+                decode_run_key, kind
+            )
+            assert metadata["normalization_features"] == (
+                normalization_features or "cells"
+            )
+    else:
+        histogram, cosine, metadata = datastore.load_decode_normalization_vectors(
+            decode_run_key, "cosid", include_metadata=True
+        )
+        assert np.all(histogram > 0) and np.all(cosine > 0)
+        assert metadata["iterations"][0]["sampled_pixels"] > 0
     scores = simulation_api["calculate_F1"](
         case_root, search_radius=1.0, decode_run_key=decode_run_key
     )
@@ -1128,12 +1218,14 @@ def test_qi2lab_commands_decode_simulation_ground_truth(
     )
 
     if decode_run_key is None:
-        from merfish3danalysis.cli.statphysbio_simulation import sweep_f1
+        from ist3d.cli.statphysbio_simulation import sweep_f1
 
         result = runner.invoke(
             sweep_f1.app,
             [
                 str(case_root),
+                "--decoder",
+                decoder_method,
                 "--mag-threshold-range",
                 "0.9",
                 "1.0",
@@ -1153,6 +1245,8 @@ def test_qi2lab_commands_decode_simulation_ground_truth(
             "min_pixels": 16.0,
             "mag_lower_thresh": 0.9,
         }
+        if decoder_method == "viterbi":
+            parameters["mag_upper_thresh"] = 2.0
         assert list(records) == [str(parameters)]
         # Sweep candidates deliberately vary decoding cutoffs. Their saved
         # scores must describe the resulting codewords, including poor fits.
@@ -1160,9 +1254,90 @@ def test_qi2lab_commands_decode_simulation_ground_truth(
         assert scores["True Positives"] > 0
         assert records[str(parameters)] == scores
 
+    if check_exclusions:
+        import pandas as pd
+        from roifile import ImagejRoi, roiwrite
+        from shapely.geometry import Point, Polygon
+
+        from ist3d.PixelDecoder import PixelDecoder
+
+        # Reuse the real first optimization iteration to select an abundant,
+        # nonblank gene and a cell ROI containing only part of the field.
+        baseline = pd.read_parquet(
+            datastore.decoded_temporary_dir(decode_run_key, iteration=0)
+            / "tile000_temp_decoded.parquet"
+        )
+        genes = baseline["gene_id"].astype("string")
+        excluded_gene = (
+            genes[~genes.str.lower().str.startswith("blank")].value_counts().index[0]
+        )
+        x_min, x_max = (
+            baseline["global_x"].min() - 1,
+            baseline["global_x"].quantile(0.75),
+        )
+        y_min, y_max = baseline["global_y"].min() - 1, baseline["global_y"].max() + 1
+        roi = ImagejRoi.frompoints(
+            np.array([[x_min, y_min], [x_max, y_min], [x_max, y_max], [x_min, y_max]])
+        )
+        roiwrite(datastore.cellpose_global_rois_path(), [roi], mode="w")
+        polygon = Polygon(next(iter(datastore.load_global_cellpose_roi_zip().values())))
+
+        run = "excluded_cells"
+        decoder = PixelDecoder(
+            datastore,
+            merfish_bits=datastore.num_bits,
+            num_gpus=1,
+            verbose=0,
+            decode_run_key=run,
+            normalization_features="cells",
+        )
+        decoder.optimize_normalization_by_decoding(
+            n_random_tiles=1,
+            n_iterations=1,
+            magnitude_threshold=(0.9, 10),
+            excluded_gene_ids=[excluded_gene, excluded_gene],
+        )
+
+        optimization = pd.read_parquet(
+            datastore.decoded_temporary_dir(run, iteration=0)
+            / "tile000_temp_decoded.parquet"
+        )
+        assert (genes == excluded_gene).any()
+        assert not (optimization["gene_id"] == excluded_gene).any()
+        inside = np.array(
+            [
+                polygon.covers(Point(x, y))
+                for x, y in zip(
+                    optimization["global_x"], optimization["global_y"], strict=True
+                )
+            ]
+        )
+        assert inside.any() and (~inside).any()
+        pd.testing.assert_frame_equal(
+            decoder._df_barcodes_loaded.reset_index(drop=True),
+            optimization.loc[inside].reset_index(drop=True),
+        )
+        metadata = datastore.load_decode_normalization_metadata(run, "iterative")
+        assert metadata["excluded_gene_ids"] == [excluded_gene]
+        assert metadata["normalization_features"] == "cells"
+        global_cells, _ = datastore.load_decode_normalization_vectors(run, "global")
+        global_all, _ = datastore.load_decode_normalization_vectors(
+            decode_run_key, "global"
+        )
+        assert not np.allclose(global_cells, global_all)
+
+        # Exclusions apply to fitting only; the final decoder still calls that gene.
+        decoder.decode_one_tile(
+            tile_idx=0,
+            magnitude_threshold=(0.9, 10),
+            normalization_method="iterative",
+        )
+        assert (decoder.decoded_barcodes["gene_id"] == excluded_gene).any()
+
 
 @pytest.mark.integration
 @pytest.mark.gpu
+@pytest.mark.parametrize("decoder_method", ["viterbi", "cosid"])
 def test_simulation_standard_matrix(
     simulation_dataset_dirs: dict[str, Path],
     simulation_api: dict[str, Any],
@@ -1172,6 +1347,7 @@ def test_simulation_standard_matrix(
     simulation_standard_ufish_model: tuple[str, str | None],
     simulation_standard_chromatic_case: tuple[str, bool, bool],
     tmp_path: Path,
+    decoder_method: str,
 ) -> None:
     """Require ground-truth accuracy for both affine and SOFIMA processing."""
     affine_result = _run_standard_simulation_case(
@@ -1184,6 +1360,7 @@ def test_simulation_standard_matrix(
         simulation_standard_chromatic_case,
         ("affine", False),
         tmp_path / "affine",
+        decoder_method,
     )
     _assert_standard_result_valid(affine_result)
 
@@ -1197,6 +1374,7 @@ def test_simulation_standard_matrix(
         simulation_standard_chromatic_case,
         ("sofima", True),
         tmp_path / "sofima",
+        decoder_method,
     )
     _assert_standard_result_valid(sofima_result)
 
@@ -1219,16 +1397,21 @@ def test_simulation_standard_matrix(
 
 
 @pytest.fixture(
-    params=EXHAUSTIVE_SIMULATION_MATRIX,
+    params=[
+        {**case, "decoder_method": method}
+        for case in EXHAUSTIVE_SIMULATION_MATRIX
+        for method in ("viterbi", "cosid")
+    ],
     ids=[
         (
             f"{case['dataset_variant']}-"
             f"{case['axial_spacing_um']}-"
             f"{case['ufish_model_name']}-"
             f"{case['preprocess_mode']}-"
-            f"{case['registration_mode']}"
+            f"{case['registration_mode']}-{method}"
         )
         for case in EXHAUSTIVE_SIMULATION_MATRIX
+        for method in ("viterbi", "cosid")
     ],
 )
 def simulation_exhaustive_case_spec(request: pytest.FixtureRequest) -> dict[str, Any]:
@@ -1265,6 +1448,7 @@ def simulation_full_case_result(
     case_label = simulation_full_preprocessed_case["case_label"]
     search_radius = simulation_full_preprocessed_case["search_radius"]
     setup_timings = simulation_full_preprocessed_case["setup_timings"]
+    decoder_method = case_spec["decoder_method"]
     dataset_variant = case_spec["dataset_variant"]
     axial_spacing_um = case_spec["axial_spacing_um"]
     ufish_model_name = case_spec["ufish_model_name"]
@@ -1276,13 +1460,20 @@ def simulation_full_case_result(
     synthetic_chromatic_aberration = case_spec["synthetic_chromatic_aberration"]
     estimate_chromatic_affines = case_spec["estimate_chromatic_affines"]
     default_minimum_pixels = SIMULATION_MINIMUM_PIXELS[axial_spacing_um]
-    default_magnitude_threshold = DEFAULT_DECODE_MAGNITUDE_THRESHOLD
+    default_magnitude_threshold = (
+        SIMULATION_MAGNITUDE_THRESHOLDS[axial_spacing_um]
+        if decoder_method == "viterbi"
+        else COSID_MAGNITUDE_THRESHOLD
+    )
 
     f1_results, decode_timings, performance_metrics = _run_simulation_decode_and_f1(
         case_root,
         simulation_api,
         search_radius,
+        lowpass_sigma=DEFAULT_LOWPASS_SIGMA,
         magnitude_threshold=default_magnitude_threshold,
+        decoder_method=decoder_method,
+        minimum_pixels_per_rna=default_minimum_pixels,
         case_label=case_label,
         skip_optimization=True,
     )
@@ -1292,21 +1483,28 @@ def simulation_full_case_result(
     }
     timings_seconds["total"] = sum(timings_seconds.values())
     record = {
+        "decoder": decoder_method,
         "dataset_variant": dataset_variant,
         "axial_spacing_um": axial_spacing_um,
         "ufish_model": ufish_model_name,
         "preprocess_mode": preprocess_mode,
         "decon_fiducial": deconvolve,
         "decon_readout": deconvolve,
-        "filter_method": "blank_fraction",
         "target_gross_misid_rate": SIMULATION_TARGET_GROSS_MISID_RATE,
-        "normalization_iterations": SIMULATION_NORMALIZATION_ITERATIONS,
+        "normalization_iterations": SIMULATION_NORMALIZATION_ITERATIONS
+        if decoder_method == "viterbi"
+        else COSID_NORMALIZATION_ITERATIONS,
         "registration_mode": registration_mode,
         "perform_deformable_registration": perform_deformable_registration,
         "chromatic_mode": chromatic_mode,
         "synthetic_chromatic_aberration": synthetic_chromatic_aberration,
         "estimate_chromatic_affines": estimate_chromatic_affines,
-        "magnitude_threshold_lower": default_magnitude_threshold,
+        "magnitude_threshold_lower": default_magnitude_threshold[0]
+        if decoder_method == "viterbi"
+        else default_magnitude_threshold,
+        "lowpass_sigma": list(DEFAULT_LOWPASS_SIGMA)
+        if decoder_method == "viterbi"
+        else None,
         "minimum_pixels_per_rna": default_minimum_pixels,
         "f1_search_radius_um": search_radius,
         "timings_seconds": timings_seconds,

@@ -15,7 +15,7 @@ def test_lateral_chunks_resume_to_shared_kl_budget(caplog):
     except cp.cuda.runtime.CUDARuntimeError:
         pytest.skip("requires CUDA")
 
-    from merfish3danalysis.utils.rlgc import chunked_rlgc
+    from ist3d.utils.rlgc import chunked_rlgc
 
     truth = np.full((9, 47, 63), 3.5, dtype=np.float32)
     truth[3, 7, 8] = 5000

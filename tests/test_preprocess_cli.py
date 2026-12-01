@@ -5,8 +5,8 @@ import pytest
 import typer
 from typer.testing import CliRunner
 
-from merfish3danalysis.cli.qi2lab_microscopes import preprocess
-from merfish3danalysis.qi2labDataStore import qi2labDataStore
+from ist3d.cli.qi2lab_microscopes import preprocess
+from ist3d.qi2labDataStore import qi2labDataStore
 
 
 @pytest.mark.integration

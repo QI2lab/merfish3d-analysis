@@ -6,8 +6,8 @@ import pandas as pd
 import pytest
 from tifffile import imwrite
 
-from merfish3danalysis.cli.statphysbio_simulation.build_figure import build_figure
-from merfish3danalysis.qi2labDataStore import qi2labDataStore
+from ist3d.cli.statphysbio_simulation.build_figure import build_figure
+from ist3d.qi2labDataStore import qi2labDataStore
 
 
 @pytest.mark.integration

@@ -3,7 +3,7 @@ import pytest
 import tifffile
 from typer.testing import CliRunner
 
-from merfish3danalysis.cli.qi2lab_microscopes import fuseall
+from ist3d.cli.qi2lab_microscopes import fuseall
 
 
 @pytest.mark.integration
@@ -13,11 +13,11 @@ def test_fuseall_writes_tiffs_in_fused_directory_after_fiducial_fusion(
 ):
     from yaozarrs import open_group, v06
 
-    from merfish3danalysis.DataRegistration import (
+    from ist3d.DataRegistration import (
         DataRegistration,
         GlobalRegistrationConfig,
     )
-    from merfish3danalysis.viewer.fused import load_fused_channels
+    from ist3d.viewer.fused import load_fused_channels
 
     datastore = image_datastore
     storage = {"chunks": (3, 5, 7), "shards": (6, 15, 21)} if sharded else {}

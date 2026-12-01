@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from merfish3danalysis.utils.decode_warping import warp_bit_image_to_reference
+from ist3d.utils.decode_warping import warp_bit_image_to_reference
 
 
 @pytest.mark.integration
@@ -10,7 +10,7 @@ def test_decode_samples_persisted_round_chromatic_and_deformable_transforms(
     image_datastore,
 ):
     """A readout is sampled once using the stored reference-to-native chain."""
-    from merfish3danalysis.qi2labDataStore import qi2labDataStore
+    from ist3d.qi2labDataStore import qi2labDataStore
 
     datastore = image_datastore
     datastore_path = datastore.datastore_path
@@ -106,8 +106,8 @@ def test_decode_samples_persisted_round_chromatic_and_deformable_transforms(
     # With no applicable optimizer estimate, chromatic correction is identity.
     assert bead_warp[1, 2, 4] == pytest.approx(274.0, abs=1e-4)
 
-    from merfish3danalysis.viewer.models import WarpChainOptions
-    from merfish3danalysis.viewer.warping import load_local_warped_image_channels
+    from ist3d.viewer.models import WarpChainOptions
+    from ist3d.viewer.warping import load_local_warped_image_channels
 
     preview = load_local_warped_image_channels(
         datastore,
@@ -129,7 +129,7 @@ def test_decode_samples_persisted_round_chromatic_and_deformable_transforms(
 def test_reference_point_mapping_uses_physical_round_and_flow_lattice():
     import cupy as cp
 
-    from merfish3danalysis.utils.decode_warping import (
+    from ist3d.utils.decode_warping import (
         map_reference_points_to_round,
         map_round_points_to_reference,
     )

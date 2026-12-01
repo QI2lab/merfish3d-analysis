@@ -12,7 +12,7 @@ import zarr
 from tifffile import imread
 from tqdm import tqdm
 
-from merfish3danalysis.utils.spacing import round_pixel_size_um
+from ist3d.utils.spacing import round_pixel_size_um
 
 app = typer.Typer(pretty_exceptions_enable=False)
 
@@ -26,7 +26,7 @@ def create_overview_image(root_path: Path, n_tiles: int = 2) -> None:
     approach with minor modifications.
 
     It is currently hard-coded to work with the Zhuang lab example as part of
-    the merfish3d-analysis documentation.
+    the ist3d documentation.
 
     Parameters
     ----------

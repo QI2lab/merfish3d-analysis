@@ -12,8 +12,8 @@ from pathlib import Path
 
 import typer
 
-from merfish3danalysis.qi2labDataStore import qi2labDataStore
-from merfish3danalysis.utils.dataio import resolve_datastore_path
+from ist3d.qi2labDataStore import qi2labDataStore
+from ist3d.utils.dataio import resolve_datastore_path
 
 app = typer.Typer(pretty_exceptions_enable=False)
 
@@ -26,7 +26,7 @@ def local_register_data(root_path: Path) -> None:
     root_path : Path
         path to experiment or qi2labdatastore directory
     """
-    from merfish3danalysis.DataRegistration import DataRegistration
+    from ist3d.DataRegistration import DataRegistration
 
     # initialize datastore
     datastore_path = resolve_datastore_path(root_path)
@@ -66,7 +66,7 @@ def global_register_data(
         directory when fusion runs. Fusion also creates the projection Scene.
         Default = True.
     """
-    from merfish3danalysis.DataRegistration import (
+    from ist3d.DataRegistration import (
         DataRegistration,
         GlobalRegistrationConfig,
     )

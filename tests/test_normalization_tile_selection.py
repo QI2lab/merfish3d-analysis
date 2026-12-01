@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from merfish3danalysis.PixelDecoder import PixelDecoder
+from ist3d.PixelDecoder import PixelDecoder
 
 pytestmark = [
     pytest.mark.gpu,
@@ -11,21 +11,25 @@ pytestmark = [
 ]
 
 
-@pytest.fixture
-def decoder(image_datastore):
+@pytest.fixture(params=["viterbi", "cosid"])
+def decoder(image_datastore, request):
     """Populate tiles with and without fiducial signal.
 
     Parameters
     ----------
     image_datastore : qi2labDataStore
         Six-tile synthetic acquisition.
+    request : pytest.FixtureRequest
+        Selected decoder method.
     """
     for tile in range(6):
         image = np.full((3, 32, 48), 100, dtype=np.uint16)
         if tile in (2, 4, 5):
             image[1, 12:20, 18:26] = 1000
         image_datastore.save_local_corrected_image(image, tile=tile, round=0)
-    return PixelDecoder(image_datastore, merfish_bits=4, num_gpus=1, verbose=0)
+    return PixelDecoder(
+        image_datastore, merfish_bits=4, num_gpus=1, verbose=0, decoder=request.param
+    )
 
 
 @pytest.mark.unit
@@ -70,3 +74,23 @@ def test_normalization_selects_persisted_fiducial_signal(decoder, deconvolved):
             )
             datastore.save_local_deconvolved_fiducial_image(image, tile=tile, round=0)
     assert decoder._select_normalization_tiles(1)[0] in {2, 4, 5}
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("has_cell", [False, True])
+def test_normalization_screens_fiducial_signal_inside_cell_mask(decoder, has_cell):
+    if decoder.decoder != "viterbi":
+        pytest.skip("cell-restricted training is Viterbi-only")
+    from roifile import ImagejRoi, roiwrite
+
+    roi_path = decoder._datastore.cellpose_global_rois_path()
+    roi_path.parent.mkdir(parents=True, exist_ok=True)
+    rois = (
+        [ImagejRoi.frompoints([[6, 2], [12, 2], [12, 5], [6, 5]])] if has_cell else []
+    )
+    roiwrite(roi_path, rois, mode="w")
+    if has_cell:
+        assert decoder._select_normalization_tiles(1, [4]) == [4]
+    else:
+        with pytest.raises(ValueError, match="No normalization tiles"):
+            decoder._select_normalization_tiles(1, [4])

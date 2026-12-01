@@ -9,12 +9,12 @@ import pandas as pd
 import pytest
 from matplotlib import colormaps
 
-from merfish3danalysis.utils.decode_warping import (
+from ist3d.utils.decode_warping import (
     compose_optional_warp_transform_zyx_um,
 )
-from merfish3danalysis.viewer.colors import transcript_color_hex
-from merfish3danalysis.viewer.display import ViewerDisplayModel
-from merfish3danalysis.viewer.models import (
+from ist3d.viewer.colors import transcript_color_hex
+from ist3d.viewer.display import ViewerDisplayModel
+from ist3d.viewer.models import (
     ChannelStack,
     DisplayContext,
     LazyGlobalChannelData,
@@ -27,8 +27,8 @@ from merfish3danalysis.viewer.models import (
     WarpChainOptions,
     warp_chain_label,
 )
-from merfish3danalysis.viewer.ndv import apply_lut_channel_labels
-from merfish3danalysis.viewer.overlays import (
+from ist3d.viewer.ndv import apply_lut_channel_labels
+from ist3d.viewer.overlays import (
     PointOverlayIndex,
     PolylineGeometry,
     ZPolylineGeometry,
@@ -39,13 +39,13 @@ from merfish3danalysis.viewer.overlays import (
     local_datastore_transcript_index,
     local_transcript_index,
 )
-from merfish3danalysis.viewer.repository import ViewerDataRepository
-from merfish3danalysis.viewer.sparse import (
+from ist3d.viewer.repository import ViewerDataRepository
+from ist3d.viewer.sparse import (
     SparseVispyOverlay,
     selected_line_data,
     selected_point_data,
 )
-from merfish3danalysis.viewer.warping import (
+from ist3d.viewer.warping import (
     load_local_warped_image_channels,
     selected_warp_label,
 )
@@ -128,7 +128,7 @@ def test_ndv_transcript_and_boundary_align_with_anisotropic_fused_image(
 ):
     from qtpy import QtWidgets
 
-    from merfish3danalysis.viewer.view import DatastoreNdvView
+    from ist3d.viewer.view import DatastoreNdvView
 
     monkeypatch.setenv("NDV_GUI_FRONTEND", "qt")
     monkeypatch.setenv("NDV_CANVAS_BACKEND", "vispy")
@@ -325,7 +325,7 @@ def test_apply_lut_channel_labels_sets_image_and_cell_boundary_colors(
     """Viewer LUT labels apply only to image-backed NDV channels."""
     from qtpy import QtWidgets
 
-    from merfish3danalysis.viewer.view import DatastoreNdvView
+    from ist3d.viewer.view import DatastoreNdvView
 
     monkeypatch.setenv("NDV_GUI_FRONTEND", "qt")
     monkeypatch.setenv("NDV_CANVAS_BACKEND", "vispy")
@@ -372,7 +372,7 @@ def test_global_viewer_retains_projection_labels_on_fused_grid(
     from scipy.ndimage import gaussian_filter, label
     from skimage.data import binary_blobs
 
-    from merfish3danalysis.viewer.view import DatastoreNdvView
+    from ist3d.viewer.view import DatastoreNdvView
 
     monkeypatch.setenv("NDV_GUI_FRONTEND", "qt")
     monkeypatch.setenv("NDV_CANVAS_BACKEND", "vispy")
@@ -833,7 +833,7 @@ def test_sparse_overlay_recreates_visuals_when_dimension_changes(monkeypatch) ->
     """Sparse VisPy overlays do not reuse 2D line visuals for 3D data."""
     from qtpy import QtWidgets
 
-    from merfish3danalysis.viewer.view import DatastoreNdvView
+    from ist3d.viewer.view import DatastoreNdvView
 
     monkeypatch.setenv("NDV_GUI_FRONTEND", "qt")
     monkeypatch.setenv("NDV_CANVAS_BACKEND", "vispy")
@@ -911,8 +911,8 @@ def test_controller_enables_view_mode_after_datastore_load(image_datastore) -> N
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from qtpy import QtWidgets
 
-    from merfish3danalysis.viewer.controller import DatastoreViewerWindow
-    from merfish3danalysis.viewer.datastore import load_datastore_for_viewer
+    from ist3d.viewer.controller import DatastoreViewerWindow
+    from ist3d.viewer.datastore import load_datastore_for_viewer
 
     qt_app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
     window = DatastoreViewerWindow()
@@ -954,7 +954,7 @@ def test_controller_reenables_controls_after_showing_stack() -> None:
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from qtpy import QtWidgets
 
-    from merfish3danalysis.viewer.controller import DatastoreViewerWindow
+    from ist3d.viewer.controller import DatastoreViewerWindow
 
     qt_app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
     window = DatastoreViewerWindow()
@@ -1004,7 +1004,7 @@ def test_controller_transcript_controls_remain_enabled_after_showing_stack() -> 
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from qtpy import QtWidgets
 
-    from merfish3danalysis.viewer.controller import DatastoreViewerWindow
+    from ist3d.viewer.controller import DatastoreViewerWindow
 
     qt_app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
     window = DatastoreViewerWindow()
@@ -1059,8 +1059,8 @@ def test_controller_local_apply_updates_existing_viewer(image_datastore) -> None
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from qtpy import QtCore, QtWidgets
 
-    from merfish3danalysis.viewer.controller import DatastoreViewerWindow
-    from merfish3danalysis.viewer.datastore import load_datastore_for_viewer
+    from ist3d.viewer.controller import DatastoreViewerWindow
+    from ist3d.viewer.datastore import load_datastore_for_viewer
 
     qt_app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
     window = DatastoreViewerWindow()

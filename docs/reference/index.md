@@ -1,6 +1,6 @@
 # API Reference
 
-Welcome to the API Reference for MERFISH3D Analysis.
+Welcome to the API Reference for IST3D Analysis.
 
 Select a module or class below for detailed documentation:
 

@@ -6,8 +6,8 @@ import pytest
 from ndstorage import NDTiffDataset
 from tifffile import imwrite
 
-from merfish3danalysis.cli.qi2lab_microscopes.create_datastore import convert_data
-from merfish3danalysis.qi2labDataStore import qi2labDataStore
+from ist3d.cli.qi2lab_microscopes.create_datastore import convert_data
+from ist3d.qi2labDataStore import qi2labDataStore
 
 
 @pytest.mark.integration

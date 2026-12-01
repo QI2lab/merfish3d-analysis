@@ -4,8 +4,8 @@ import numpy as np
 import pytest
 import tensorstore as ts
 
-from merfish3danalysis.qi2labDataStore import qi2labDataStore
-from merfish3danalysis.viewer.fused import load_fused_channels
+from ist3d.qi2labDataStore import qi2labDataStore
+from ist3d.viewer.fused import load_fused_channels
 
 
 @pytest.mark.integration
@@ -17,7 +17,7 @@ def test_viewer_loads_real_scene_owned_fusion(image_datastore):
     image_datastore : qi2labDataStore
         Datastore fixture with two overlapping tiles.
     """
-    from merfish3danalysis.DataRegistration import (
+    from ist3d.DataRegistration import (
         DataRegistration,
         GlobalRegistrationConfig,
     )
@@ -126,7 +126,7 @@ def test_fused_viewer_displays_distinct_channel_pixels_and_physical_coordinates(
     import ndv
     from qtpy import QtWidgets
 
-    from merfish3danalysis.viewer.fused import view_fused_channels
+    from ist3d.viewer.fused import view_fused_channels
 
     datastore = qi2labDataStore(tmp_path / "qi2labdatastore")
     pixels = np.arange(120, dtype=np.uint16).reshape(1, 3, 2, 4, 5)

@@ -8,8 +8,8 @@ import pytest
 from roifile import roiread
 from typer.testing import CliRunner
 
-import merfish3danalysis.qi2labDataStore as datastore_module
-from merfish3danalysis.cli.qi2lab_microscopes import segment_fiducial
+import ist3d.qi2labDataStore as datastore_module
+from ist3d.cli.qi2lab_microscopes import segment_fiducial
 
 EXAMPLE_PATH = (
     Path(__file__).resolve().parents[1]

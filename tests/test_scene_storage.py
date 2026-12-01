@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 from yaozarrs import open_group, v06
 
-from merfish3danalysis.storage.ome import (
+from ist3d.storage.ome import (
     ConcurrentSceneUpdateError,
     initialize_scene,
     publish_image,
@@ -18,7 +18,7 @@ from merfish3danalysis.storage.ome import (
 
 @pytest.mark.unit
 def test_new_scene_is_valid_and_has_no_measured_position(tmp_path):
-    from merfish3danalysis.qi2labDataStore import qi2labDataStore
+    from ist3d.qi2labDataStore import qi2labDataStore
 
     datastore = qi2labDataStore(tmp_path / "qi2labdatastore")
     assert datastore.tile_scene_path == datastore.datastore_path / "tiles.ome.zarr"
@@ -39,7 +39,7 @@ def test_new_scene_is_valid_and_has_no_measured_position(tmp_path):
 
 @pytest.mark.unit
 def test_previous_root_scene_requires_regenerating_datastore(tmp_path):
-    from merfish3danalysis.qi2labDataStore import qi2labDataStore
+    from ist3d.qi2labDataStore import qi2labDataStore
 
     path = tmp_path / "qi2labdatastore"
     initialize_scene(path)
@@ -222,7 +222,7 @@ def test_conflicting_stage_batch_does_not_replace_committed_pair(image_datastore
 
 @pytest.mark.unit
 def test_disjoint_worker_transform_updates_survive_reopen(image_datastore):
-    from merfish3danalysis.qi2labDataStore import qi2labDataStore
+    from ist3d.qi2labDataStore import qi2labDataStore
 
     path = image_datastore.tile_scene_path
     group = open_group(path)
@@ -270,7 +270,7 @@ def test_disjoint_worker_transform_updates_survive_reopen(image_datastore):
 
 @pytest.mark.unit
 def test_concurrent_tile_metadata_updates_survive_reopen(image_datastore):
-    from merfish3danalysis.qi2labDataStore import qi2labDataStore
+    from ist3d.qi2labDataStore import qi2labDataStore
 
     with ProcessPoolExecutor(max_workers=2, mp_context=get_context("spawn")) as pool:
         futures = [
@@ -307,7 +307,7 @@ def test_concurrent_tile_metadata_updates_survive_reopen(image_datastore):
 def test_scene_preserves_nominal_channel_slots_and_linker_overrides(image_datastore):
     import pandas as pd
 
-    from merfish3danalysis.qi2labDataStore import qi2labDataStore
+    from ist3d.qi2labDataStore import qi2labDataStore
 
     datastore = image_datastore
     original = datastore.experiment_order.copy()
@@ -347,7 +347,7 @@ def test_scene_preserves_nominal_channel_slots_and_linker_overrides(image_datast
 def test_scene_preserves_acquisition_channel_order(image_datastore):
     import json
 
-    from merfish3danalysis.qi2labDataStore import qi2labDataStore
+    from ist3d.qi2labDataStore import qi2labDataStore
 
     datastore = image_datastore
     channels = list(datastore.channels_in_data)
@@ -392,7 +392,7 @@ def test_scene_preserves_acquisition_counts(image_datastore, name):
     assert getattr(datastore, name) == count
     assert path.read_bytes() == original_metadata
     if name == "num_bits":
-        from merfish3danalysis.qi2labDataStore import qi2labDataStore
+        from ist3d.qi2labDataStore import qi2labDataStore
 
         reopened = qi2labDataStore(datastore.datastore_path)
         assert reopened.num_bits == count
@@ -401,7 +401,7 @@ def test_scene_preserves_acquisition_counts(image_datastore, name):
 
 @pytest.mark.unit
 def test_setting_bit_count_before_scene_updates_bit_ids(tmp_path):
-    from merfish3danalysis.qi2labDataStore import qi2labDataStore
+    from ist3d.qi2labDataStore import qi2labDataStore
 
     datastore = qi2labDataStore(tmp_path / "qi2labdatastore")
     datastore.num_bits = 2
@@ -423,7 +423,7 @@ def test_rejected_experiment_order_preserves_acquisition(
 ):
     import pandas as pd
 
-    from merfish3danalysis.qi2labDataStore import qi2labDataStore
+    from ist3d.qi2labDataStore import qi2labDataStore
 
     datastore = qi2labDataStore(tmp_path / "qi2labdatastore")
     datastore.channels_in_data = ["fiducial", "readout1", "readout2"]
@@ -711,7 +711,7 @@ def test_sofima_field_uses_xyz_pixels_and_patch_centered_lattice(image_datastore
         reference_shape_zyx_px=(8, 10, 12),
         moving_shape_zyx_px=(8, 10, 12),
     )
-    from merfish3danalysis.qi2labDataStore import qi2labDataStore
+    from ist3d.qi2labDataStore import qi2labDataStore
 
     datastore = qi2labDataStore(image_datastore.datastore_path, validate=False)
     updated, metadata = datastore.load_local_sofima_flow_field(

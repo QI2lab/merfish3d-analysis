@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from merfish3danalysis.DataRegistration import DataRegistration
+from ist3d.DataRegistration import DataRegistration
 
 
 @pytest.mark.unit

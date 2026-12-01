@@ -2,10 +2,11 @@
 
 from functools import partial
 from pathlib import Path
+from typing import Literal
 
 import typer
 
-from merfish3danalysis.cli.qi2lab_microscopes.pixeldecode import (
+from ist3d.cli.qi2lab_microscopes.pixeldecode import (
     decode_pixels as _decode_pixels,
 )
 
@@ -19,7 +20,11 @@ app = typer.Typer(pretty_exceptions_enable=False)
 
 
 @app.command()
-def main(root_path: Path, reprocess_existing: bool = False) -> None:
+def main(
+    root_path: Path,
+    reprocess_existing: bool = False,
+    decoder: Literal["viterbi", "cosid"] = "viterbi",
+) -> None:
     """Decode the Zhuang experiment using its dataset-specific parameters.
 
     Parameters
@@ -28,9 +33,13 @@ def main(root_path: Path, reprocess_existing: bool = False) -> None:
         Zhuang experiment or datastore directory.
     reprocess_existing : bool, default=False
         Reprocess existing decoded outputs using the selected parameters.
+    decoder : {'viterbi', 'cosid'}, default 'viterbi'
+        Decoding strategy.
     """
     root_path = root_path.expanduser().resolve()
-    decode_pixels(root_path=root_path, reprocess_existing=reprocess_existing)
+    decode_pixels(
+        root_path=root_path, reprocess_existing=reprocess_existing, decoder=decoder
+    )
 
 
 if __name__ == "__main__":

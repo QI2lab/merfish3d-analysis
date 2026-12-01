@@ -3,8 +3,8 @@
 import numpy as np
 import pytest
 
-from merfish3danalysis.utils.metrics import calculate_F1_with_radius
-from merfish3danalysis.utils.ufish import resolve_ufish_weights_path
+from ist3d.utils.metrics import calculate_F1_with_radius
+from ist3d.utils.ufish import resolve_ufish_weights_path
 
 
 @pytest.mark.unit
@@ -16,6 +16,7 @@ def test_ufish_resolves_local_weights_and_leaves_alias_caching_to_upstream(tmp_p
         "finetune_models/v1.0.1-simfish_model.onnx"
     )
     assert resolve_ufish_weights_path(None) == "v1.0-alldata-ufish_c32.onnx"
+    assert resolve_ufish_weights_path(None) == resolve_ufish_weights_path("generic")
 
 
 @pytest.mark.unit
@@ -103,9 +104,7 @@ def test_simulation_f1_uses_voxel_centers_axis_order_and_physical_radius(
 
     import pandas as pd
 
-    command = importlib.import_module(
-        "merfish3danalysis.cli.statphysbio_simulation.calculate_F1"
-    )
+    command = importlib.import_module("ist3d.cli.statphysbio_simulation.calculate_F1")
     # The 3x8x10 image has Z centers 1, 3, 5 um and voxel support [0, 6] um.
     # Centered ground-truth X,Y columns correspond to image Y,X, with offsets
     # 1.75 and 1.125 um.

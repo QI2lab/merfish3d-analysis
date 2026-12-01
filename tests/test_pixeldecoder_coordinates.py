@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from merfish3danalysis.PixelDecoder import PixelDecoder
+from ist3d.PixelDecoder import PixelDecoder
 
 
 @pytest.mark.unit
@@ -43,7 +43,7 @@ def test_persisted_stage_camera_and_global_coordinates(
     image_datastore, tile, origin, global_shift, expected
 ):
     """The decoder maps reopened tile coordinates to the same physical world."""
-    from merfish3danalysis.qi2labDataStore import qi2labDataStore
+    from ist3d.qi2labDataStore import qi2labDataStore
 
     datastore = image_datastore
     camera = np.array(
@@ -78,7 +78,7 @@ def test_distinct_global_grid_and_stage_survive_reopen(image_datastore, global_f
     """Global registration and measured stage remain independent Scene values."""
     from yaozarrs import open_group, v06
 
-    from merfish3danalysis.qi2labDataStore import qi2labDataStore
+    from ist3d.qi2labDataStore import qi2labDataStore
 
     datastore = image_datastore
     stage = np.array([10, 20, 30], dtype=np.float32)

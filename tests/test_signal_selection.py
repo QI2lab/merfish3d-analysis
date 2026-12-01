@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from merfish3danalysis.utils.imageprocessing import image_has_signal
+from ist3d.utils.imageprocessing import image_has_signal
 
 
 @pytest.mark.unit

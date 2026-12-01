@@ -6,7 +6,7 @@ from cellpose import utils
 from roifile import ImagejRoi
 from shapely.geometry import Polygon
 
-from merfish3danalysis.utils.cellpose_rois import (
+from ist3d.utils.cellpose_rois import (
     extract_pixel_rois,
     global_rois,
 )

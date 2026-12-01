@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from merfish3danalysis.viewer.datastore import load_datastore_for_viewer
+from ist3d.viewer.datastore import load_datastore_for_viewer
 
 
 @pytest.mark.integration

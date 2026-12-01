@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from merfish3danalysis.utils.imageprocessing import estimate_shading
+from ist3d.utils.imageprocessing import estimate_shading
 
 
 @pytest.mark.integration
