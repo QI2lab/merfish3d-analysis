@@ -12,6 +12,8 @@ import json
 import re
 from collections.abc import Collection, Mapping, Sequence
 from concurrent.futures import TimeoutError
+from contextlib import AbstractContextManager
+from copy import deepcopy
 from itertools import product
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar, Literal
@@ -22,6 +24,7 @@ from numpy.typing import ArrayLike
 from yaozarrs import DimSpec, open_group, v06
 from yaozarrs.write.v06 import write_image
 
+from ist3d.storage._scene_update import batch_scene_updates, read_scene
 from ist3d.utils.spacing import (
     round_pixel_size_um,
     round_spacing_um,
@@ -83,6 +86,14 @@ class qi2labDataStore:
     def fiducial_projection_path(self) -> Path:
         """Return the Scene containing the fiducial projection and labels."""
         return self._datastore_path / "fiducial_projection.ome.zarr"
+
+    def batch_updates(self) -> AbstractContextManager[None]:
+        """Batch native tile metadata writes into one validated Scene publication.
+
+        Array writes remain synchronous; related metadata is visible through
+        the datastore inside the batch and published atomically on exit.
+        """
+        return batch_scene_updates(self._tile_scene_path)
 
     def fused_scene_path(self, fusion_type: str = "fiducial") -> Path:
         """Return the separate Scene for a fiducial or full-data fusion.
@@ -149,7 +160,7 @@ class qi2labDataStore:
         fusion_type = "fiducial" if image_name is None else "all_channels"
         scene_path = self.fused_scene_path(fusion_type)
         if scene_path.exists():
-            products = open_group(scene_path).attrs["qi2lab"]["products"]
+            products = read_scene(scene_path).attrs["qi2lab"]["products"]
             product = products.get(self._FUSED_SCENE_SELECTIONS[fusion_type])
             if product is not None:
                 return scene_path / product["path"]
@@ -182,7 +193,7 @@ class qi2labDataStore:
                 "fusion_type must be 'fiducial' or 'all_channels'."
             ) from exc
         scene_path = self._ensure_fused_scene(fusion_type)
-        products = open_group(scene_path).attrs["qi2lab"]["products"]
+        products = read_scene(scene_path).attrs["qi2lab"]["products"]
         previous = products.get(selection)
         revision = uuid4().hex
         return (
@@ -274,7 +285,7 @@ class qi2labDataStore:
         entity_id = ids[selection] if isinstance(selection, int) else selection
         if entity_id not in ids:
             raise ValueError(f"Invalid round or bit: {selection}")
-        state = open_group(self._tile_scene_path).attrs.get("qi2lab", {})
+        state = read_scene(self._tile_scene_path).attrs.get("qi2lab", {})
         product = state.get("products", {}).get(f"{tile_id}/{entity_id}/{image_name}")
         if product is not None:
             return self._tile_scene_path / product["path"]
@@ -376,7 +387,7 @@ class qi2labDataStore:
                     raise ValueError(f"Invalid feature predictor source: {source}")
                 tile_id = self._tile_ids[tile] if isinstance(tile, int) else tile
                 bit_id = self._bit_ids[bit] if isinstance(bit, int) else bit
-                products = open_group(self._tile_scene_path).attrs["qi2lab"]["products"]
+                products = read_scene(self._tile_scene_path).attrs["qi2lab"]["products"]
                 current = products.get(f"{tile_id}/{bit_id}/{source}")
                 if current is None or current["revision"] != attributes.get(
                     "source_revision"
@@ -436,7 +447,7 @@ class qi2labDataStore:
         ids = self._round_ids if round is not None else self._bit_ids
         selection = round if round is not None else bit
         entity_id = ids[selection] if isinstance(selection, int) else selection
-        products = open_group(self._tile_scene_path).attrs["qi2lab"]["products"]
+        products = read_scene(self._tile_scene_path).attrs["qi2lab"]["products"]
         source = products.get(f"{tile_id}/{entity_id}/corrected_data")
         return source is not None and source["revision"] == revision
 
@@ -490,7 +501,7 @@ class qi2labDataStore:
         revision = metadata.get(self._FEATURE_PREDICTOR_REVISION_KEY)
         if revision is None:
             return None
-        products = open_group(self._tile_scene_path).attrs["qi2lab"]["products"]
+        products = read_scene(self._tile_scene_path).attrs["qi2lab"]["products"]
         predictor = products.get(
             f"{tile}/{bit}/{self.feature_predictor_folder_name}_data"
         )
@@ -694,10 +705,10 @@ class qi2labDataStore:
             chromatic calibration is present.
         """
         try:
-            attributes = open_group(self._tile_scene_path).attrs.get("qi2lab", {})
+            attributes = read_scene(self._tile_scene_path).attrs.get("qi2lab", {})
         except (FileNotFoundError, json.JSONDecodeError, ValueError):
             return {}
-        calibration = attributes.get("chromatic_calibration", {})
+        calibration = deepcopy(attributes.get("chromatic_calibration", {}))
         if isinstance(calibration, dict):
             if "voxel_size_zyx_um" in calibration:
                 calibration["voxel_size_zyx_um"] = round_spacing_um(
@@ -807,7 +818,7 @@ class qi2labDataStore:
         value : int
             New number of rounds.
         """
-        state = open_group(self._tile_scene_path).attrs["qi2lab"]
+        state = read_scene(self._tile_scene_path).attrs["qi2lab"]
         if state.get("tile_ids") and value != len(state["experiment_order"]):
             raise ValueError("Number of rounds does not match the tile Scene.")
         self._num_rounds = value
@@ -833,7 +844,7 @@ class qi2labDataStore:
         value : int
             Number of bits.
         """
-        state = open_group(self._tile_scene_path).attrs["qi2lab"]
+        state = read_scene(self._tile_scene_path).attrs["qi2lab"]
         if state.get("tile_ids") and value != int(
             np.max(np.asarray(state["experiment_order"])[:, 1:])
         ):
@@ -862,7 +873,7 @@ class qi2labDataStore:
         value : int
             New number of tiles.
         """
-        state = open_group(self._tile_scene_path).attrs["qi2lab"]
+        state = read_scene(self._tile_scene_path).attrs["qi2lab"]
         if state.get("tile_ids") and value != len(state["tile_ids"]):
             raise ValueError("Number of tiles does not match the tile Scene.")
         self._num_tiles = value
@@ -905,7 +916,7 @@ class qi2labDataStore:
         channels : list[Any] or None
             Acquisition channel names or indices in their stored order.
         """
-        state = open_group(self._tile_scene_path).attrs["qi2lab"]
+        state = read_scene(self._tile_scene_path).attrs["qi2lab"]
         if state.get("tile_ids") and state.get("channels_in_data") != channels:
             raise ValueError("Acquisition channels do not match the tile Scene.")
 
@@ -1274,7 +1285,7 @@ class qi2labDataStore:
         order : pandas.DataFrame
             Proposed round-by-channel acquisition order, including empty channel slots.
         """
-        state = open_group(self._tile_scene_path).attrs["qi2lab"]
+        state = read_scene(self._tile_scene_path).attrs["qi2lab"]
         if state.get("tile_ids") and not np.array_equal(
             order.to_numpy(), np.asarray(state.get("experiment_order"))
         ):
@@ -2082,9 +2093,9 @@ class qi2labDataStore:
                 continue
             merged.update(self.load_image_metadata(image_path))
 
-        state = open_group(self._tile_scene_path).attrs.get("qi2lab", {})
+        state = read_scene(self._tile_scene_path).attrs.get("qi2lab", {})
         key = f"{kind}/{entity_root.parent.name}/{entity_root.name}"
-        merged.update(state.get("entity_metadata", {}).get(key, {}))
+        merged.update(deepcopy(state.get("entity_metadata", {}).get(key, {})))
 
         if kind == "readouts":
             wavelengths = state.get("readout_wavelengths_um", {}).get(
@@ -2438,7 +2449,7 @@ class qi2labDataStore:
 
             if not scene_selection or not scene_frame:
                 raise ValueError("A Scene image needs a selection and a frame.")
-            products = open_group(scene_path).attrs["qi2lab"]["products"]
+            products = read_scene(scene_path).attrs["qi2lab"]["products"]
             previous = products.get(scene_selection)
             publish_image(
                 scene_path,
@@ -2536,9 +2547,7 @@ class qi2labDataStore:
                 "This datastore does not contain tiles.ome.zarr; regenerate it "
                 "from the acquisition data for the current layout."
             )
-        if not isinstance(
-            open_group(self._tile_scene_path).ome_metadata(strict=True), v06.Scene
-        ):
+        if not isinstance(read_scene(self._tile_scene_path).metadata, v06.Scene):
             raise ValueError("tiles.ome.zarr must contain an OME-NGFF 0.6 Scene.")
 
         # directory structure as defined by qi2lab spec
@@ -2569,7 +2578,7 @@ class qi2labDataStore:
             self._datastore_path
             / "acquisition/experiment_order/experiment_order.parquet"
         )
-        scene_state = open_group(self._tile_scene_path).attrs["qi2lab"]
+        scene_state = read_scene(self._tile_scene_path).attrs["qi2lab"]
         if scene_state.get("tile_ids"):
             if not order_path.is_file():
                 raise ValueError("Experiment order is missing for the tile Scene.")
@@ -2650,7 +2659,7 @@ class qi2labDataStore:
 
         # validate fiducial and readout bits data
         if self._datastore_state["Corrected"] and validate:
-            state = open_group(self._tile_scene_path).attrs["qi2lab"]
+            state = read_scene(self._tile_scene_path).attrs["qi2lab"]
             bits_by_round = state.get("bits_by_round", {})
             if (
                 state.get("tile_ids") != self._tile_ids
@@ -2918,7 +2927,7 @@ class qi2labDataStore:
                     self._round_ids, self._experiment_order.to_numpy(), strict=True
                 )
             }
-            state = open_group(self._tile_scene_path).attrs["qi2lab"]
+            state = read_scene(self._tile_scene_path).attrs["qi2lab"]
             if not state.get("tile_ids"):
                 try:
                     publish_acquisition_scene(
@@ -2931,7 +2940,7 @@ class qi2labDataStore:
                     )
                 except ConcurrentSceneUpdateError:
                     pass
-                state = open_group(self._tile_scene_path).attrs["qi2lab"]
+                state = read_scene(self._tile_scene_path).attrs["qi2lab"]
             if (
                 state["tile_ids"] != self._tile_ids
                 or state["bits_by_round"] != bits_by_round
@@ -3338,8 +3347,8 @@ class qi2labDataStore:
             print("'round' must be integer index or string identifier")
             return None
 
-        group = open_group(self._tile_scene_path)
-        scene = group.ome_metadata(strict=True)
+        group = read_scene(self._tile_scene_path)
+        scene = group.metadata
         names = [f"{tile_id}/{round_id}/stage", f"{tile_id}/{round_id}/camera"]
         statuses = group.attrs["qi2lab"]["transform_status"]
         if any(statuses.get(name) != "calculated" for name in names):
@@ -3424,8 +3433,8 @@ class qi2labDataStore:
             raise ValueError(
                 "Stage coordinates and the 4x4 camera affine must be valid."
             )
-        group = open_group(self._tile_scene_path)
-        scene = group.ome_metadata(strict=True)
+        group = read_scene(self._tile_scene_path)
+        scene = group.metadata
         names = [f"{tile_id}/{round_id}/stage", f"{tile_id}/{round_id}/camera"]
         transforms = {
             transform.name: transform
@@ -3536,7 +3545,7 @@ class qi2labDataStore:
 
         try:
             if bit is not None:
-                state = open_group(self._tile_scene_path).attrs.get("qi2lab", {})
+                state = read_scene(self._tile_scene_path).attrs.get("qi2lab", {})
                 values = state.get("readout_wavelengths_um", {})[
                     f"{tile_id}/{local_id}"
                 ]
@@ -3932,14 +3941,12 @@ class qi2labDataStore:
         else:
             print("'round' must be integer index or string identifier")
             return None
-        group = open_group(self._tile_scene_path)
+        group = read_scene(self._tile_scene_path)
         name = f"{tile_id}/{round_id}/local"
         if group.attrs["qi2lab"]["transform_status"][name] != "calculated":
             return None
         transform = next(
-            t
-            for t in group.ome_metadata(strict=True).scene.coordinateTransformations
-            if t.name == name
+            t for t in group.metadata.scene.coordinateTransformations if t.name == name
         )
         if isinstance(transform, v06.IdentityTransformation):
             return np.eye(4, dtype=np.float32)
@@ -4006,12 +4013,10 @@ class qi2labDataStore:
             or abs(np.linalg.det(matrix[:3, :3])) < 1e-12
         ):
             raise ValueError("Local registration must be an invertible 4x4 affine.")
-        group = open_group(self._tile_scene_path)
+        group = read_scene(self._tile_scene_path)
         name = f"{tile_id}/{round_id}/local"
         previous = next(
-            t
-            for t in group.ome_metadata(strict=True).scene.coordinateTransformations
-            if t.name == name
+            t for t in group.metadata.scene.coordinateTransformations if t.name == name
         )
         replacement = v06.AffineTransformation(
             name=name,
@@ -4233,11 +4238,11 @@ class qi2labDataStore:
         try:
             from ist3d.storage.ome import publish_sofima_field
 
-            group = open_group(self._tile_scene_path)
+            group = read_scene(self._tile_scene_path)
             name = f"{tile_id}/{round_id}/deformable"
             previous = next(
                 t
-                for t in group.ome_metadata(strict=True).scene.coordinateTransformations
+                for t in group.metadata.scene.coordinateTransformations
                 if t.name == name
             )
             state = group.attrs["qi2lab"]
@@ -4435,7 +4440,7 @@ class qi2labDataStore:
             attributes = self._load_entity_attributes(
                 entity_root, image_names=("corrected_data",)
             )
-            products = open_group(self._tile_scene_path).attrs["qi2lab"]["products"]
+            products = read_scene(self._tile_scene_path).attrs["qi2lab"]["products"]
             source = products.get(f"{tile_id}/{round_id}/corrected_data")
             if source is not None:
                 attributes["source_revision"] = source["revision"]
@@ -4623,7 +4628,7 @@ class qi2labDataStore:
             attributes = self._load_entity_attributes(
                 entity_root, image_names=("corrected_data",)
             )
-            products = open_group(self._tile_scene_path).attrs["qi2lab"]["products"]
+            products = read_scene(self._tile_scene_path).attrs["qi2lab"]["products"]
             source = products.get(f"{tile_id}/{bit_id}/corrected_data")
             if source is not None:
                 attributes["source_revision"] = source["revision"]
@@ -4795,7 +4800,7 @@ class qi2labDataStore:
                     raise ValueError(
                         f"Invalid feature predictor source: {source_image}"
                     )
-                products = open_group(self._tile_scene_path).attrs["qi2lab"]["products"]
+                products = read_scene(self._tile_scene_path).attrs["qi2lab"]["products"]
                 source = products.get(f"{tile_id}/{local_id}/{source_image}")
                 if source is None:
                     raise ValueError(
@@ -4885,7 +4890,7 @@ class qi2labDataStore:
             print("feature_predictor localizations not found.")
             return None
         else:
-            products = open_group(self._tile_scene_path).attrs["qi2lab"]["products"]
+            products = read_scene(self._tile_scene_path).attrs["qi2lab"]["products"]
             predictor = products.get(
                 f"{tile_id}/{bit_id}/{self.feature_predictor_folder_name}_data"
             )
@@ -4973,7 +4978,7 @@ class qi2labDataStore:
         import pyarrow.parquet as pq
 
         table = pa.Table.from_pandas(spot_df, preserve_index=False)
-        products = open_group(self._tile_scene_path).attrs["qi2lab"]["products"]
+        products = read_scene(self._tile_scene_path).attrs["qi2lab"]["products"]
         predictor = products.get(
             f"{tile_id}/{bit_id}/{self.feature_predictor_folder_name}_data"
         )
@@ -5026,7 +5031,7 @@ class qi2labDataStore:
             print("'tile' must be integer index or string identifier")
             return None
 
-        group = open_group(self._tile_scene_path)
+        group = read_scene(self._tile_scene_path)
         names = [
             f"{tile_id}/global",
             f"{tile_id}/decoder_origin",
@@ -5037,9 +5042,7 @@ class qi2labDataStore:
             return None, None, None
         transforms = {
             transform.name: transform
-            for transform in group.ome_metadata(
-                strict=True
-            ).scene.coordinateTransformations
+            for transform in group.metadata.scene.coordinateTransformations
         }
         affine, origin, spacing = (transforms[name] for name in names)
         if not (
@@ -5109,8 +5112,8 @@ class qi2labDataStore:
             or not np.array_equal(matrix[3], [0, 0, 0, 1])
         ):
             raise ValueError("Global affine, origin, and spacing must be valid.")
-        group = open_group(self._tile_scene_path)
-        scene = group.ome_metadata(strict=True)
+        group = read_scene(self._tile_scene_path)
+        scene = group.metadata
         names = [
             f"{tile_id}/global",
             f"{tile_id}/decoder_origin",

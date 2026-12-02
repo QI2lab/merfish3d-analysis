@@ -11,7 +11,7 @@ import numpy as np
 from yaozarrs import ZarrGroup, open_group, v06
 from yaozarrs.write.v06 import write_image, write_scene
 
-from ist3d.storage._scene_update import update_scene
+from ist3d.storage._scene_update import read_scene, update_scene
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -687,10 +687,8 @@ def publish_sofima_field(
     if np.any(spacing <= 0) or np.any(stride <= 0):
         raise ValueError("Field spacing and stride must be positive.")
 
-    group = open_group(path)
-    current = group.ome_metadata(strict=True)
-    if not isinstance(current, v06.Scene):
-        raise ValueError("Expected an NGFF 0.6 Scene.")
+    group = read_scene(path)
+    current = group.metadata
     _expected_transform_index(
         current,
         group.attrs["qi2lab"]["transform_status"],
@@ -898,10 +896,8 @@ def publish_image(
     """
     if not selection:
         raise ValueError("An image selection is required.")
-    current = open_group(path)
-    current_scene = current.ome_metadata(strict=True)
-    if not isinstance(current_scene, v06.Scene):
-        raise ValueError("Expected an NGFF 0.6 Scene.")
+    current = read_scene(path)
+    current_scene = current.metadata
     _check_revision(current.attrs["qi2lab"]["products"], selection, expected_revision)
     _image_frame(current_scene, image, frame)
     revision = uuid4().hex

@@ -192,56 +192,57 @@ def convert_data(
         # Write the same fiducial for each round, as the data is already locally registered.
         # The metadata tells us fiducial is the 39th entry
         # The Zhuang data is both transposed and flipped, which we fix when writing the data
-        psf_idx = 0
-        for _round_idx, round_id in enumerate(
-            tqdm(datastore.round_ids, desc="round", leave=False)
-        ):
-            datastore.save_local_corrected_image(
-                np.squeeze(np.swapaxes(raw_image[38, :], 1, 2)),
-                tile=tile_idx,
-                psf_idx=psf_idx,
-                gain_correction=True,
-                hotpixel_correction=False,
-                shading_correction=False,
-                round=round_id,
-            )
-            datastore.save_local_stage_position_zyx_um(
-                stage_positions[tile_idx, :],
-                affine_zyx_px,
-                tile=tile_idx,
-                round=round_id,
-            )
-            datastore.save_local_wavelengths_um(
-                (wavelengths_um[psf_idx, 0], wavelengths_um[psf_idx, 1]),
-                tile=tile_idx,
-                round=round_id,
-            )
+        with datastore.batch_updates():
+            psf_idx = 0
+            for _round_idx, round_id in enumerate(
+                tqdm(datastore.round_ids, desc="round", leave=False)
+            ):
+                datastore.save_local_corrected_image(
+                    np.squeeze(np.swapaxes(raw_image[38, :], 1, 2)),
+                    tile=tile_idx,
+                    psf_idx=psf_idx,
+                    gain_correction=True,
+                    hotpixel_correction=False,
+                    shading_correction=False,
+                    round=round_id,
+                )
+                datastore.save_local_stage_position_zyx_um(
+                    stage_positions[tile_idx, :],
+                    affine_zyx_px,
+                    tile=tile_idx,
+                    round=round_id,
+                )
+                datastore.save_local_wavelengths_um(
+                    (wavelengths_um[psf_idx, 0], wavelengths_um[psf_idx, 1]),
+                    tile=tile_idx,
+                    round=round_id,
+                )
 
-        # write all readouts
-        # The bits go in order of the codebook
-        # The Zhuang data is both transposed and flipped, which we fix when writing the data
-        psf_idx = 1
-        for bit_idx, bit_id in enumerate(
-            tqdm(datastore.bit_ids, desc="bit", leave=False)
-        ):
-            datastore.save_local_corrected_image(
-                np.squeeze(np.swapaxes(raw_image[bit_idx, :], 1, 2)),
-                tile=tile_idx,
-                psf_idx=psf_idx,
-                gain_correction=True,
-                hotpixel_correction=False,
-                shading_correction=False,
-                bit=bit_id,
-            )
-            datastore.save_local_wavelengths_um(
-                (wavelengths_um[psf_idx, 0], wavelengths_um[psf_idx, 1]),
-                tile=tile_idx,
-                bit=bit_idx,
-            )
-            if psf_idx == 2:
-                psf_idx = 1
-            else:
-                psf_idx = 2
+            # write all readouts
+            # The bits go in order of the codebook
+            # The Zhuang data is both transposed and flipped, which we fix when writing the data
+            psf_idx = 1
+            for bit_idx, bit_id in enumerate(
+                tqdm(datastore.bit_ids, desc="bit", leave=False)
+            ):
+                datastore.save_local_corrected_image(
+                    np.squeeze(np.swapaxes(raw_image[bit_idx, :], 1, 2)),
+                    tile=tile_idx,
+                    psf_idx=psf_idx,
+                    gain_correction=True,
+                    hotpixel_correction=False,
+                    shading_correction=False,
+                    bit=bit_id,
+                )
+                datastore.save_local_wavelengths_um(
+                    (wavelengths_um[psf_idx, 0], wavelengths_um[psf_idx, 1]),
+                    tile=tile_idx,
+                    bit=bit_idx,
+                )
+                if psf_idx == 2:
+                    psf_idx = 1
+                else:
+                    psf_idx = 2
 
     # Match qi2lab sampling and BaSiC estimation in the stored image orientation.
     illuminations = []

@@ -734,3 +734,111 @@ def test_sofima_field_uses_xyz_pixels_and_patch_centered_lattice(image_datastore
     assert (
         updated_deformation.output == transforms[f"{original.name}/to_physical"].input
     )
+
+
+@pytest.mark.integration
+def test_batched_acquisition_products_remain_readable_and_aligned(image_datastore):
+    """Publish related images and physical transforms together.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition initialized through the datastore API.
+    """
+    import pandas as pd
+
+    from ist3d.qi2labDataStore import qi2labDataStore
+
+    datastore = image_datastore
+    pixels = np.arange(60, dtype=np.uint16).reshape(3, 4, 5)
+    spots = pd.DataFrame({"z": [1], "y": [2], "x": [3]})
+    camera = np.diag([1, -1, 1, 1]).astype(np.float32)
+    transform = np.eye(4, dtype=np.float32)
+    transform[:3, 3] = [0.4, 0.2, -0.4]
+    path = datastore.tile_scene_path
+    before = (path / "zarr.json").read_bytes()
+    with datastore.batch_updates():
+        datastore.save_local_stage_position_zyx_um([1, 2, 3], camera, 0, 0)
+        datastore.save_local_round_transform_zyx_um(transform, 0, 1)
+        datastore.save_local_corrected_image(pixels, tile=0, bit=0)
+        datastore.save_local_wavelengths_um((0.65, 0.69), tile=0, bit=0)
+        datastore.save_local_feature_predictor_image(
+            pixels.astype(np.float32), tile=0, bit=0, source_image="corrected_data"
+        )
+        datastore.save_local_feature_predictor_spots(spots, tile=0, bit=0)
+        np.testing.assert_array_equal(
+            datastore.load_local_corrected_image(0, bit=0, return_future=False),
+            pixels,
+        )
+        pd.testing.assert_frame_equal(
+            datastore.load_local_feature_predictor_spots(0, 0), spots
+        )
+        assert (path / "zarr.json").read_bytes() == before
+    open_group(path).validate(strict=True)
+    reopened = qi2labDataStore(datastore.datastore_path, validate=False)
+    origin, affine = reopened.load_local_stage_position_zyx_um(0, 0)
+    np.testing.assert_array_equal(origin, [1, 2, 3])
+    np.testing.assert_array_equal(affine, camera)
+    np.testing.assert_allclose(
+        reopened.load_local_round_transform_zyx_um(0, 1), transform
+    )
+    assert reopened.load_local_wavelengths_um(0, bit=0) == (0.65, 0.69)
+    np.testing.assert_array_equal(
+        reopened.load_local_feature_predictor_image(0, 0, return_future=False),
+        pixels,
+    )
+    assert reopened.local_feature_predictor_spots_are_current("tile0000", "bit001")
+    pd.testing.assert_frame_equal(
+        reopened.load_local_feature_predictor_spots(0, 0), spots
+    )
+
+
+@pytest.mark.integration
+def test_batch_preserves_concurrent_disjoint_products(image_datastore):
+    """Commit a real tile batch over another worker's disjoint update.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition initialized through the datastore API.
+    """
+    datastore = image_datastore
+    pixels = np.ones((2, 3, 4), dtype=np.uint16)
+    with ProcessPoolExecutor(max_workers=1, mp_context=get_context("spawn")) as pool:
+        with datastore.batch_updates():
+            datastore.save_local_corrected_image(pixels, tile=0, bit=0)
+            pool.submit(
+                datastore.save_local_corrected_image, pixels * 2, tile=1, bit=0
+            ).result()
+            datastore.save_local_round_transform_zyx_um(np.eye(4), 0, 0)
+    for tile in range(2):
+        np.testing.assert_array_equal(
+            datastore.load_local_corrected_image(tile, bit=0, return_future=False),
+            pixels * (tile + 1),
+        )
+    open_group(datastore.tile_scene_path).validate(strict=True)
+
+
+@pytest.mark.integration
+def test_batch_conflict_preserves_other_workers_committed_image(image_datastore):
+    """An overlapping image revision invalidates the whole pending batch.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition initialized through the datastore API.
+    """
+    datastore = image_datastore
+    pixels = np.ones((2, 3, 4), dtype=np.uint16)
+    with ProcessPoolExecutor(max_workers=1, mp_context=get_context("spawn")) as pool:
+        with pytest.raises(ConcurrentSceneUpdateError), datastore.batch_updates():
+            datastore.save_local_corrected_image(pixels, tile=0, bit=0)
+            datastore.save_local_round_transform_zyx_um(np.eye(4), 0, 0)
+            pool.submit(
+                datastore.save_local_corrected_image, pixels * 2, tile=0, bit=0
+            ).result()
+    np.testing.assert_array_equal(
+        datastore.load_local_corrected_image(0, bit=0, return_future=False), pixels * 2
+    )
+    assert datastore.load_local_round_transform_zyx_um(0, 0) is None
+    open_group(datastore.tile_scene_path).validate(strict=True)

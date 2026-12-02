@@ -707,54 +707,55 @@ def _process_fiducial_rounds_on_gpu(
 
         spacing_zyx_um = dr._datastore.voxel_size_zyx_um
         reference_float = reference_image.astype(np.float32, copy=False)
-        for round_id in round_list:
-            decon = _load_deconvolve_fiducial_round(
-                dr=dr,
-                round_id=round_id,
-                gpu_id=local_gpu_id,
-                chunked_rlgc=chunked_rlgc,
-            )
-            clear_rlgc_caches(clear_memory_pool=True)
-            _release_worker_gpu_memory(cp)
-
-            _registration_diag(
-                "fiducial_phase_registration_start "
-                f"tile={dr._tile_id} round={round_id} "
-                f"fixed_shape={tuple(int(v) for v in reference_image.shape)} "
-                f"moving_shape={tuple(int(v) for v in decon.shape)} "
-                f"spacing_zyx_um={tuple(float(v) for v in spacing_zyx_um)}",
-                enabled=dr._registration_diagnostics,
-            )
-            start_time = timeit.default_timer()
-            local_transform_zyx_um = register_pair_to_fixed(
-                reference_float,
-                decon.astype(np.float32, copy=False),
-                spacing_zyx_um=spacing_zyx_um,
-                diagnostics=dr._registration_diagnostics,
-            )
-            clear_rlgc_caches(clear_memory_pool=True)
-            _release_worker_gpu_memory(cp)
-            dr._datastore.save_local_round_transform_zyx_um(
-                transform_zyx_um=local_transform_zyx_um,
-                tile=dr._tile_id,
-                round=round_id,
-            )
-            _registration_diag(
-                "fiducial_phase_registration_done "
-                f"tile={dr._tile_id} round={round_id} "
-                f"elapsed_s={timeit.default_timer() - start_time:.2f}",
-                enabled=dr._registration_diagnostics,
-            )
-
-            if dr._verbose >= 1:
-                print(
-                    time_stamp(),
-                    f"Finished fiducial tile id: {dr._tile_id}; round id: {round_id}.",
+        with dr._datastore.batch_updates():
+            for round_id in round_list:
+                decon = _load_deconvolve_fiducial_round(
+                    dr=dr,
+                    round_id=round_id,
+                    gpu_id=local_gpu_id,
+                    chunked_rlgc=chunked_rlgc,
                 )
-            result_queue.put(("result", round_id, int(dr._crop_yx_decon)))
-            del decon
-            clear_rlgc_caches(clear_memory_pool=True)
-            _release_worker_gpu_memory(cp)
+                clear_rlgc_caches(clear_memory_pool=True)
+                _release_worker_gpu_memory(cp)
+
+                _registration_diag(
+                    "fiducial_phase_registration_start "
+                    f"tile={dr._tile_id} round={round_id} "
+                    f"fixed_shape={tuple(int(v) for v in reference_image.shape)} "
+                    f"moving_shape={tuple(int(v) for v in decon.shape)} "
+                    f"spacing_zyx_um={tuple(float(v) for v in spacing_zyx_um)}",
+                    enabled=dr._registration_diagnostics,
+                )
+                start_time = timeit.default_timer()
+                local_transform_zyx_um = register_pair_to_fixed(
+                    reference_float,
+                    decon.astype(np.float32, copy=False),
+                    spacing_zyx_um=spacing_zyx_um,
+                    diagnostics=dr._registration_diagnostics,
+                )
+                clear_rlgc_caches(clear_memory_pool=True)
+                _release_worker_gpu_memory(cp)
+                dr._datastore.save_local_round_transform_zyx_um(
+                    transform_zyx_um=local_transform_zyx_um,
+                    tile=dr._tile_id,
+                    round=round_id,
+                )
+                _registration_diag(
+                    "fiducial_phase_registration_done "
+                    f"tile={dr._tile_id} round={round_id} "
+                    f"elapsed_s={timeit.default_timer() - start_time:.2f}",
+                    enabled=dr._registration_diagnostics,
+                )
+
+                if dr._verbose >= 1:
+                    print(
+                        time_stamp(),
+                        f"Finished fiducial tile id: {dr._tile_id}; round id: {round_id}.",
+                    )
+                result_queue.put(("result", round_id, int(dr._crop_yx_decon)))
+                del decon
+                clear_rlgc_caches(clear_memory_pool=True)
+                _release_worker_gpu_memory(cp)
 
         clear_rlgc_caches(clear_memory_pool=True)
         _release_worker_gpu_memory(cp)
@@ -818,79 +819,80 @@ def _process_sofima_rounds_on_gpu(
             )
         fixed = fixed.astype(np.float32, copy=False)
 
-        for round_id in round_list:
-            moving = load_fiducial(
-                tile=dr._tile_id,
-                round=round_id,
-                return_future=False,
-            )
-            if moving is None:
-                raise RuntimeError(
-                    f"Missing moving fiducial for tile={dr._tile_id} round={round_id}."
+        with dr._datastore.batch_updates():
+            for round_id in round_list:
+                moving = load_fiducial(
+                    tile=dr._tile_id,
+                    round=round_id,
+                    return_future=False,
                 )
-            transform_zyx_um = dr._datastore.load_local_round_transform_zyx_um(
-                tile=dr._tile_id,
-                round=round_id,
-            )
-            if transform_zyx_um is None:
-                raise RuntimeError(
-                    f"Missing local affine transform for tile={dr._tile_id} "
-                    f"round={round_id}."
+                if moving is None:
+                    raise RuntimeError(
+                        f"Missing moving fiducial for tile={dr._tile_id} round={round_id}."
+                    )
+                transform_zyx_um = dr._datastore.load_local_round_transform_zyx_um(
+                    tile=dr._tile_id,
+                    round=round_id,
                 )
+                if transform_zyx_um is None:
+                    raise RuntimeError(
+                        f"Missing local affine transform for tile={dr._tile_id} "
+                        f"round={round_id}."
+                    )
 
-            _release_worker_gpu_memory(cp)
-            warp_start_time = timeit.default_timer()
-            warped = warp_array_to_reference_gpu(
-                moving,
-                transform_zyx_um=transform_zyx_um,
-                spacing_zyx_um=spacing_zyx_um,
-                reference_shape=fixed.shape,
-                gpu_id=local_gpu_id,
-                diagnostics=dr._registration_diagnostics,
-            )
-            _registration_diag(
-                "fiducial_affine_warp "
-                f"tile={dr._tile_id} round={round_id} "
-                f"shape={tuple(int(v) for v in moving.shape)} "
-                f"elapsed_s={timeit.default_timer() - warp_start_time:.2f}",
-                enabled=dr._registration_diagnostics,
-            )
-            clear_rlgc_caches(clear_memory_pool=True)
-            _release_worker_gpu_memory(cp)
+                _release_worker_gpu_memory(cp)
+                warp_start_time = timeit.default_timer()
+                warped = warp_array_to_reference_gpu(
+                    moving,
+                    transform_zyx_um=transform_zyx_um,
+                    spacing_zyx_um=spacing_zyx_um,
+                    reference_shape=fixed.shape,
+                    gpu_id=local_gpu_id,
+                    diagnostics=dr._registration_diagnostics,
+                )
+                _registration_diag(
+                    "fiducial_affine_warp "
+                    f"tile={dr._tile_id} round={round_id} "
+                    f"shape={tuple(int(v) for v in moving.shape)} "
+                    f"elapsed_s={timeit.default_timer() - warp_start_time:.2f}",
+                    enabled=dr._registration_diagnostics,
+                )
+                clear_rlgc_caches(clear_memory_pool=True)
+                _release_worker_gpu_memory(cp)
 
-            sofima_start_time = timeit.default_timer()
-            sofima_flow_field, metadata = estimate_sofima_flow_field_xyz_px(
-                fixed,
-                warped.astype(np.float32, copy=False),
-                config=dr._sofima_config,
-            )
-            dr._datastore.save_local_sofima_flow_field(
-                sofima_flow_field,
-                tile=dr._tile_id,
-                round=round_id,
-                reference_round=reference_round_id,
-                map_stride_zyx_px=metadata["map_stride_zyx_px"],
-                map_box_start_xyz_px=metadata["map_box_start_xyz_px"],
-                map_box_size_xyz_px=metadata["map_box_size_xyz_px"],
-                reference_shape_zyx_px=fixed.shape,
-                moving_shape_zyx_px=warped.shape,
-                sofima_status=metadata.get("status", "ok"),
-                valid_flow_vectors=metadata.get("valid_flow_vectors"),
-            )
-            _registration_diag(
-                "fiducial_sofima_done "
-                f"tile={dr._tile_id} round={round_id} "
-                f"status={metadata.get('status', 'ok')} "
-                f"valid_flow_vectors={metadata.get('valid_flow_vectors')} "
-                f"elapsed_s={timeit.default_timer() - sofima_start_time:.2f}",
-                enabled=dr._registration_diagnostics,
-            )
-            result_queue.put(("result", round_id, None))
-            del moving, warped, sofima_flow_field
-            clear_rlgc_caches(clear_memory_pool=True)
-            _release_worker_gpu_memory(cp)
+                sofima_start_time = timeit.default_timer()
+                sofima_flow_field, metadata = estimate_sofima_flow_field_xyz_px(
+                    fixed,
+                    warped.astype(np.float32, copy=False),
+                    config=dr._sofima_config,
+                )
+                dr._datastore.save_local_sofima_flow_field(
+                    sofima_flow_field,
+                    tile=dr._tile_id,
+                    round=round_id,
+                    reference_round=reference_round_id,
+                    map_stride_zyx_px=metadata["map_stride_zyx_px"],
+                    map_box_start_xyz_px=metadata["map_box_start_xyz_px"],
+                    map_box_size_xyz_px=metadata["map_box_size_xyz_px"],
+                    reference_shape_zyx_px=fixed.shape,
+                    moving_shape_zyx_px=warped.shape,
+                    sofima_status=metadata.get("status", "ok"),
+                    valid_flow_vectors=metadata.get("valid_flow_vectors"),
+                )
+                _registration_diag(
+                    "fiducial_sofima_done "
+                    f"tile={dr._tile_id} round={round_id} "
+                    f"status={metadata.get('status', 'ok')} "
+                    f"valid_flow_vectors={metadata.get('valid_flow_vectors')} "
+                    f"elapsed_s={timeit.default_timer() - sofima_start_time:.2f}",
+                    enabled=dr._registration_diagnostics,
+                )
+                result_queue.put(("result", round_id, None))
+                del moving, warped, sofima_flow_field
+                clear_rlgc_caches(clear_memory_pool=True)
+                _release_worker_gpu_memory(cp)
 
-        del fixed
+            del fixed
         clear_rlgc_caches(clear_memory_pool=True)
         _release_worker_gpu_memory(cp)
     except Exception:
@@ -1116,175 +1118,182 @@ def _apply_bits_on_gpu(dr, bit_list: list, gpu_id: int = 0) -> bool:  # noqa: AN
     from ist3d.utils.rlgc import chunked_rlgc, clear_rlgc_caches
 
     spacing_zyx_um = dr._datastore.voxel_size_zyx_um
-    for bit_id in bit_list:
-        r_idx = dr._datastore.load_local_round_linker(tile=dr._tile_id, bit=bit_id) - 1
-        decon_on_disk = dr._has_valid_deconvolved_readout_image(bit_id=bit_id)
-        feature_predictor_on_disk = dr._has_valid_feature_predictor_outputs(
-            bit_id=bit_id
-        )
-
-        if (
-            (decon_on_disk or not dr._decon_readout)
-            and feature_predictor_on_disk
-            and not dr._overwrite_outputs
-        ):
-            continue
-
-        if (
-            (dr._decon_readout and not decon_on_disk)
-            or (not feature_predictor_on_disk)
-            or dr._overwrite_outputs
-        ):
-            # load data
-            corrected_image = dr._datastore.load_local_corrected_image(
-                tile=dr._tile_id, bit=bit_id, return_future=False
+    with dr._datastore.batch_updates():
+        for bit_id in bit_list:
+            r_idx = (
+                dr._datastore.load_local_round_linker(tile=dr._tile_id, bit=bit_id) - 1
             )
-            _registration_diag(
-                "bit_start "
-                f"tile={dr._tile_id} bit={bit_id} linked_round={dr._round_ids[r_idx]} "
-                f"raw_shape={tuple(int(v) for v in corrected_image.shape)} "
-                f"spacing_zyx_um={tuple(float(v) for v in spacing_zyx_um)}",
-                enabled=dr._registration_diagnostics,
+            decon_on_disk = dr._has_valid_deconvolved_readout_image(bit_id=bit_id)
+            feature_predictor_on_disk = dr._has_valid_feature_predictor_outputs(
+                bit_id=bit_id
             )
 
-            # deconvolution
-            if dr._decon_readout and decon_on_disk and not dr._overwrite_outputs:
-                predictor_input_image = (
-                    dr._datastore.load_local_deconvolved_readout_image(
-                        tile=dr._tile_id, bit=bit_id, return_future=False
-                    )
-                )
-            elif dr._decon_readout:
-                start_time = timeit.default_timer()
-                metadata = dr._datastore.load_image_metadata(
-                    dr._datastore.local_image_path(
-                        dr._tile_id, "corrected_data", bit=bit_id
-                    )
-                )
-                predictor_input_image = _run_chunked_rlgc_remembering_crop(
-                    dr=dr,
-                    chunked_rlgc=chunked_rlgc,
-                    image=corrected_image,
-                    psf=_resolve_psf(dr._psfs, metadata["psf_idx"]),
-                    gpu_id=local_gpu_id,
-                    release_memory=True,
-                )
-                predictor_input_image = predictor_input_image.clip(0, 2**16 - 1).astype(
-                    np.uint16
+            if (
+                (decon_on_disk or not dr._decon_readout)
+                and feature_predictor_on_disk
+                and not dr._overwrite_outputs
+            ):
+                continue
+
+            if (
+                (dr._decon_readout and not decon_on_disk)
+                or (not feature_predictor_on_disk)
+                or dr._overwrite_outputs
+            ):
+                # load data
+                corrected_image = dr._datastore.load_local_corrected_image(
+                    tile=dr._tile_id, bit=bit_id, return_future=False
                 )
                 _registration_diag(
-                    "bit_decon "
+                    "bit_start "
+                    f"tile={dr._tile_id} bit={bit_id} linked_round={dr._round_ids[r_idx]} "
+                    f"raw_shape={tuple(int(v) for v in corrected_image.shape)} "
+                    f"spacing_zyx_um={tuple(float(v) for v in spacing_zyx_um)}",
+                    enabled=dr._registration_diagnostics,
+                )
+
+                # deconvolution
+                if dr._decon_readout and decon_on_disk and not dr._overwrite_outputs:
+                    predictor_input_image = (
+                        dr._datastore.load_local_deconvolved_readout_image(
+                            tile=dr._tile_id, bit=bit_id, return_future=False
+                        )
+                    )
+                elif dr._decon_readout:
+                    start_time = timeit.default_timer()
+                    metadata = dr._datastore.load_image_metadata(
+                        dr._datastore.local_image_path(
+                            dr._tile_id, "corrected_data", bit=bit_id
+                        )
+                    )
+                    predictor_input_image = _run_chunked_rlgc_remembering_crop(
+                        dr=dr,
+                        chunked_rlgc=chunked_rlgc,
+                        image=corrected_image,
+                        psf=_resolve_psf(dr._psfs, metadata["psf_idx"]),
+                        gpu_id=local_gpu_id,
+                        release_memory=True,
+                    )
+                    predictor_input_image = predictor_input_image.clip(
+                        0, 2**16 - 1
+                    ).astype(np.uint16)
+                    _registration_diag(
+                        "bit_decon "
+                        f"tile={dr._tile_id} bit={bit_id} "
+                        f"input_shape={tuple(int(v) for v in corrected_image.shape)} "
+                        f"output_shape={tuple(int(v) for v in predictor_input_image.shape)} "
+                        f"elapsed_s={timeit.default_timer() - start_time:.2f}",
+                        enabled=dr._registration_diagnostics,
+                    )
+                    dr._datastore.save_local_deconvolved_readout_image(
+                        predictor_input_image,
+                        tile=dr._tile_id,
+                        bit=bit_id,
+                    )
+                else:
+                    predictor_input_image = corrected_image
+
+                ufish = UFish(device=f"cuda:{local_gpu_id}")
+                load_ufish_model(ufish, dr._ufish_model)
+                start_time = timeit.default_timer()
+                feature_predictor_loc, feature_predictor_data = ufish.predict(
+                    predictor_input_image, axes="zyx", blend_3d=False, batch_size=1
+                )
+                _registration_diag(
+                    "bit_ufish "
                     f"tile={dr._tile_id} bit={bit_id} "
-                    f"input_shape={tuple(int(v) for v in corrected_image.shape)} "
-                    f"output_shape={tuple(int(v) for v in predictor_input_image.shape)} "
+                    f"image_shape={tuple(int(v) for v in predictor_input_image.shape)} "
+                    f"spots={len(feature_predictor_loc)} "
                     f"elapsed_s={timeit.default_timer() - start_time:.2f}",
                     enabled=dr._registration_diagnostics,
                 )
-                dr._datastore.save_local_deconvolved_readout_image(
-                    predictor_input_image,
+                feature_predictor_loc = feature_predictor_loc.rename(
+                    columns={"axis-0": "z", "axis-1": "y", "axis-2": "x"}
+                )
+                del ufish
+                torch.cuda.empty_cache()
+                gc.collect()
+
+                _registration_diag(
+                    "bit_feature_predictor_done "
+                    f"tile={dr._tile_id} bit={bit_id} "
+                    f"round={dr._round_ids[r_idx]} "
+                    f"image_shape={tuple(int(v) for v in predictor_input_image.shape)} "
+                    f"feature_shape={tuple(int(v) for v in feature_predictor_data.shape)} "
+                    f"spots={len(feature_predictor_loc)}",
+                    enabled=dr._registration_diagnostics,
+                )
+
+                # feature_predictor ROI sums
+                roi_z, roi_y, roi_x = 7, 5, 5
+
+                def sum_pixels_in_roi(row, image, roi_dims):  # noqa
+                    """Sum image intensities in the clipped ZYX ROI centered on a spot.
+
+                    Parameters
+                    ----------
+                    row : pandas.Series
+                        Feature predictor spot row containing ``z``, ``y``, and
+                        ``x`` coordinates.
+                    image : numpy.ndarray
+                        ZYX image from which to sample intensities.
+                    roi_dims : tuple[int, int, int]
+                        ROI shape in ZYX pixels.
+                    """
+                    z, y, x = row["z"], row["y"], row["x"]
+                    rz, ry, rx = roi_dims
+                    zmin = max(0, z - rz // 2)
+                    ymin = max(0, y - ry // 2)
+                    xmin = max(0, x - rx // 2)
+                    zmax = min(image.shape[0], z - rz // 2 + rz)
+                    ymax = min(image.shape[1], y - ry // 2 + ry)
+                    xmax = min(image.shape[2], x - rx // 2 + rx)
+                    roi = image[
+                        int(zmin) : int(zmax),
+                        int(ymin) : int(ymax),
+                        int(xmin) : int(xmax),
+                    ]
+                    return np.sum(roi)
+
+                feature_predictor_loc["sum_prob_pixels"] = feature_predictor_loc.apply(
+                    sum_pixels_in_roi,
+                    axis=1,
+                    image=feature_predictor_data,
+                    roi_dims=(roi_z, roi_y, roi_x),
+                )
+                feature_predictor_loc["sum_decon_pixels"] = feature_predictor_loc.apply(
+                    sum_pixels_in_roi,
+                    axis=1,
+                    image=predictor_input_image,
+                    roi_dims=(roi_z, roi_y, roi_x),
+                )
+
+                feature_predictor_loc["tile_idx"] = dr._tile_ids.index(dr._tile_id)
+                feature_predictor_loc["bit_idx"] = dr._bit_ids.index(bit_id) + 1
+                feature_predictor_loc["tile_z_px"] = feature_predictor_loc["z"]
+                feature_predictor_loc["tile_y_px"] = feature_predictor_loc["y"]
+                feature_predictor_loc["tile_x_px"] = feature_predictor_loc["x"]
+
+                # save results
+                dr._datastore.save_local_feature_predictor_image(
+                    feature_predictor_data,
                     tile=dr._tile_id,
                     bit=bit_id,
+                    source_image="decon_data"
+                    if dr._decon_readout
+                    else "corrected_data",
                 )
-            else:
-                predictor_input_image = corrected_image
-
-            ufish = UFish(device=f"cuda:{local_gpu_id}")
-            load_ufish_model(ufish, dr._ufish_model)
-            start_time = timeit.default_timer()
-            feature_predictor_loc, feature_predictor_data = ufish.predict(
-                predictor_input_image, axes="zyx", blend_3d=False, batch_size=1
-            )
-            _registration_diag(
-                "bit_ufish "
-                f"tile={dr._tile_id} bit={bit_id} "
-                f"image_shape={tuple(int(v) for v in predictor_input_image.shape)} "
-                f"spots={len(feature_predictor_loc)} "
-                f"elapsed_s={timeit.default_timer() - start_time:.2f}",
-                enabled=dr._registration_diagnostics,
-            )
-            feature_predictor_loc = feature_predictor_loc.rename(
-                columns={"axis-0": "z", "axis-1": "y", "axis-2": "x"}
-            )
-            del ufish
-            torch.cuda.empty_cache()
-            gc.collect()
-
-            _registration_diag(
-                "bit_feature_predictor_done "
-                f"tile={dr._tile_id} bit={bit_id} "
-                f"round={dr._round_ids[r_idx]} "
-                f"image_shape={tuple(int(v) for v in predictor_input_image.shape)} "
-                f"feature_shape={tuple(int(v) for v in feature_predictor_data.shape)} "
-                f"spots={len(feature_predictor_loc)}",
-                enabled=dr._registration_diagnostics,
-            )
-
-            # feature_predictor ROI sums
-            roi_z, roi_y, roi_x = 7, 5, 5
-
-            def sum_pixels_in_roi(row, image, roi_dims):  # noqa
-                """Sum image intensities in the clipped ZYX ROI centered on a spot.
-
-                Parameters
-                ----------
-                row : pandas.Series
-                    Feature predictor spot row containing ``z``, ``y``, and
-                    ``x`` coordinates.
-                image : numpy.ndarray
-                    ZYX image from which to sample intensities.
-                roi_dims : tuple[int, int, int]
-                    ROI shape in ZYX pixels.
-                """
-                z, y, x = row["z"], row["y"], row["x"]
-                rz, ry, rx = roi_dims
-                zmin = max(0, z - rz // 2)
-                ymin = max(0, y - ry // 2)
-                xmin = max(0, x - rx // 2)
-                zmax = min(image.shape[0], z - rz // 2 + rz)
-                ymax = min(image.shape[1], y - ry // 2 + ry)
-                xmax = min(image.shape[2], x - rx // 2 + rx)
-                roi = image[
-                    int(zmin) : int(zmax), int(ymin) : int(ymax), int(xmin) : int(xmax)
-                ]
-                return np.sum(roi)
-
-            feature_predictor_loc["sum_prob_pixels"] = feature_predictor_loc.apply(
-                sum_pixels_in_roi,
-                axis=1,
-                image=feature_predictor_data,
-                roi_dims=(roi_z, roi_y, roi_x),
-            )
-            feature_predictor_loc["sum_decon_pixels"] = feature_predictor_loc.apply(
-                sum_pixels_in_roi,
-                axis=1,
-                image=predictor_input_image,
-                roi_dims=(roi_z, roi_y, roi_x),
-            )
-
-            feature_predictor_loc["tile_idx"] = dr._tile_ids.index(dr._tile_id)
-            feature_predictor_loc["bit_idx"] = dr._bit_ids.index(bit_id) + 1
-            feature_predictor_loc["tile_z_px"] = feature_predictor_loc["z"]
-            feature_predictor_loc["tile_y_px"] = feature_predictor_loc["y"]
-            feature_predictor_loc["tile_x_px"] = feature_predictor_loc["x"]
-
-            # save results
-            dr._datastore.save_local_feature_predictor_image(
-                feature_predictor_data,
-                tile=dr._tile_id,
-                bit=bit_id,
-                source_image="decon_data" if dr._decon_readout else "corrected_data",
-            )
-            dr._datastore.save_local_feature_predictor_spots(
-                feature_predictor_loc, tile=dr._tile_id, bit=bit_id
-            )
-            if dr._verbose >= 1:
-                print(
-                    time_stamp(),
-                    f"Finished readout tile id: {dr._tile_id}; bit id: {bit_id}.",
+                dr._datastore.save_local_feature_predictor_spots(
+                    feature_predictor_loc, tile=dr._tile_id, bit=bit_id
                 )
+                if dr._verbose >= 1:
+                    print(
+                        time_stamp(),
+                        f"Finished readout tile id: {dr._tile_id}; bit id: {bit_id}.",
+                    )
 
-            del predictor_input_image, feature_predictor_data, feature_predictor_loc
-            gc.collect()
+                del predictor_input_image, feature_predictor_data, feature_predictor_loc
+                gc.collect()
 
     try:
         clear_rlgc_caches(clear_memory_pool=False)
@@ -2084,30 +2093,33 @@ class DataRegistration:
                 f"elapsed_s={timeit.default_timer() - registration_start_time:.2f}",
             )
 
-        for tile_idx, (msim, transform) in enumerate(
-            zip(msims, global_transforms, strict=True)
-        ):
-            affine = np.asarray(transform).squeeze()
-            if registration_config.affine_round_decimals is not None:
-                affine = np.round(
-                    affine,
-                    int(registration_config.affine_round_decimals),
+        with self._datastore.batch_updates():
+            for tile_idx, (msim, transform) in enumerate(
+                zip(msims, global_transforms, strict=True)
+            ):
+                affine = np.asarray(transform).squeeze()
+                if registration_config.affine_round_decimals is not None:
+                    affine = np.round(
+                        affine,
+                        int(registration_config.affine_round_decimals),
+                    )
+                msi_utils.set_affine_transform(
+                    msim,
+                    param_utils.affine_to_xaffine(affine),
+                    transform_key=global_transform_key,
+                    base_transform_key=stage_transform_key,
                 )
-            msi_utils.set_affine_transform(
-                msim,
-                param_utils.affine_to_xaffine(affine),
-                transform_key=global_transform_key,
-                base_transform_key=stage_transform_key,
-            )
-            sim = msi_utils.get_sim_from_msim(msim)
-            origin = si_utils.get_origin_from_sim(sim, asarray=True)
-            spacing = round_spacing_um(si_utils.get_spacing_from_sim(sim, asarray=True))
-            self._datastore.save_global_coord_xforms_um(
-                affine_zyx_um=affine,
-                origin_zyx_um=origin,
-                spacing_zyx_um=spacing,
-                tile=tile_idx,
-            )
+                sim = msi_utils.get_sim_from_msim(msim)
+                origin = si_utils.get_origin_from_sim(sim, asarray=True)
+                spacing = round_spacing_um(
+                    si_utils.get_spacing_from_sim(sim, asarray=True)
+                )
+                self._datastore.save_global_coord_xforms_um(
+                    affine_zyx_um=affine,
+                    origin_zyx_um=origin,
+                    spacing_zyx_um=spacing,
+                    tile=tile_idx,
+                )
 
         self.fuse_global_fiducial_views(
             msims=msims,

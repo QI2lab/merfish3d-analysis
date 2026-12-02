@@ -681,49 +681,50 @@ def convert_data(
                     position_list, tile_idx, ndtiff_metadata
                 )
 
-                datastore.save_local_stage_position_zyx_um(
-                    stage_pos_zyx_um, affine_zyx_px, tile=tile_idx, round=round_idx
-                )
+                with datastore.batch_updates():
+                    datastore.save_local_stage_position_zyx_um(
+                        stage_pos_zyx_um, affine_zyx_px, tile=tile_idx, round=round_idx
+                    )
 
-                for channel_idx in range(num_ch):
-                    data_camera_corrected = _correct_channel_image(
-                        raw_image, channel_idx, illuminations
-                    )
-                    wavelengths_um = (
-                        ex_wavelengths_um[channel_idx],
-                        em_wavelengths_um[channel_idx],
-                    )
-                    if channel_idx == 0:
-                        datastore.save_local_corrected_image(
-                            data_camera_corrected,
-                            tile=tile_idx,
-                            psf_idx=0,
-                            gain_correction=gain_corrected,
-                            hotpixel_correction=hot_pixel_corrected,
-                            shading_correction=False,
-                            round=round_idx,
+                    for channel_idx in range(num_ch):
+                        data_camera_corrected = _correct_channel_image(
+                            raw_image, channel_idx, illuminations
                         )
-                        datastore.save_local_wavelengths_um(
-                            wavelengths_um,
-                            tile=tile_idx,
-                            round=round_idx,
+                        wavelengths_um = (
+                            ex_wavelengths_um[channel_idx],
+                            em_wavelengths_um[channel_idx],
                         )
-                    else:
-                        bit_idx = int(experiment_order[round_idx, channel_idx]) - 1
-                        datastore.save_local_corrected_image(
-                            data_camera_corrected,
-                            tile=tile_idx,
-                            psf_idx=channel_idx,
-                            gain_correction=gain_corrected,
-                            hotpixel_correction=hot_pixel_corrected,
-                            shading_correction=False,
-                            bit=bit_idx,
-                        )
-                        datastore.save_local_wavelengths_um(
-                            wavelengths_um,
-                            tile=tile_idx,
-                            bit=bit_idx,
-                        )
+                        if channel_idx == 0:
+                            datastore.save_local_corrected_image(
+                                data_camera_corrected,
+                                tile=tile_idx,
+                                psf_idx=0,
+                                gain_correction=gain_corrected,
+                                hotpixel_correction=hot_pixel_corrected,
+                                shading_correction=False,
+                                round=round_idx,
+                            )
+                            datastore.save_local_wavelengths_um(
+                                wavelengths_um,
+                                tile=tile_idx,
+                                round=round_idx,
+                            )
+                        else:
+                            bit_idx = int(experiment_order[round_idx, channel_idx]) - 1
+                            datastore.save_local_corrected_image(
+                                data_camera_corrected,
+                                tile=tile_idx,
+                                psf_idx=channel_idx,
+                                gain_correction=gain_corrected,
+                                hotpixel_correction=hot_pixel_corrected,
+                                shading_correction=False,
+                                bit=bit_idx,
+                            )
+                            datastore.save_local_wavelengths_um(
+                                wavelengths_um,
+                                tile=tile_idx,
+                                bit=bit_idx,
+                            )
 
         datastore_state = datastore.datastore_state.copy()
         datastore_state.update({"Corrected": True})

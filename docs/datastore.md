@@ -268,6 +268,13 @@ coordinates. Per-tile and filtered global codewords are stored under
 
 Nearly all parameters are accessible as class properties and all data has helper functions for reading and writing. The full API reference is available at [qi2labDataStore](reference/classes/qi2labDataStore.md).
 
+Group related tile writes in `with datastore.batch_updates():`. Pixel writes
+retain their immutable image revisions; the datastore publishes and validates
+the combined Scene metadata once on successful exit. The writing worker can
+read pending products within the context, while other workers see the
+committed Scene. Concurrent disjoint updates are preserved and overlapping
+revision conflicts are rejected.
+
 ## Image access and coordinates
 
 The fused fiducial image and its maximum projection share the downsampled
