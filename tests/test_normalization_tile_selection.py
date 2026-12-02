@@ -11,7 +11,7 @@ pytestmark = [
 ]
 
 
-@pytest.fixture(params=["viterbi", "cosid"])
+@pytest.fixture(params=["iterative", "cosid"])
 def decoder(image_datastore, request):
     """Populate tiles with and without fiducial signal.
 
@@ -79,8 +79,8 @@ def test_normalization_selects_persisted_fiducial_signal(decoder, deconvolved):
 @pytest.mark.unit
 @pytest.mark.parametrize("has_cell", [False, True])
 def test_normalization_screens_fiducial_signal_inside_cell_mask(decoder, has_cell):
-    if decoder.decoder != "viterbi":
-        pytest.skip("cell-restricted training is Viterbi-only")
+    if decoder.decoder != "iterative":
+        pytest.skip("cell-restricted training is ist3d-iterative-only")
     from roifile import ImagejRoi, roiwrite
 
     roi_path = decoder._datastore.cellpose_global_rois_path()

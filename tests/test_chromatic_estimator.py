@@ -68,7 +68,7 @@ def test_missing_axial_support_preserves_identity_z():
 @pytest.mark.integration
 @pytest.mark.gpu
 @pytest.mark.parametrize("image_datastore", ["six_bits_one_tile"], indirect=True)
-@pytest.mark.parametrize("decoder_method", ["viterbi", "cosid"])
+@pytest.mark.parametrize("decoder_method", ["iterative", "cosid"])
 def test_ufish_ransac_chromatic_fit_from_decoded_volume(
     image_datastore, decoder_method
 ):
@@ -146,10 +146,10 @@ def test_ufish_ransac_chromatic_fit_from_decoded_volume(
     )
     options = (
         {"lowpass_sigma": None, "magnitude_threshold": (0.7, 10)}
-        if decoder_method == "viterbi"
+        if decoder_method == "iterative"
         else {}
     )
-    if decoder_method == "viterbi":
+    if decoder_method == "iterative":
         # This isolated-spot fixture has essentially zero background and too
         # little foreground to estimate a global percentile reliably. Use
         # known intensity divisors to test localization and the shared fit.

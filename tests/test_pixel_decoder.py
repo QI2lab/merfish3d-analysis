@@ -100,7 +100,7 @@ def test_cosine_pixel_decoding_uses_distance_and_minimum_magnitude(
         ("A", 1, (0.3, 0.4, 0.01), (0.2, 0.1), [0, 1]),
     ],
 )
-@pytest.mark.parametrize("decoder_method", ["viterbi", "cosid"])
+@pytest.mark.parametrize("decoder_method", ["iterative", "cosid"])
 def test_overlap_duplicates_require_same_gene_distinct_tile_and_physical_radius(
     decoder_method,
     image_datastore,
@@ -132,7 +132,7 @@ def test_overlap_duplicates_require_same_gene_distinct_tile_and_physical_radius(
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("decoder_method", ["viterbi", "cosid"])
+@pytest.mark.parametrize("decoder_method", ["iterative", "cosid"])
 def test_within_tile_duplicates_follow_physical_clusters_and_preserve_identity(
     decoder_method,
     image_datastore,
@@ -875,7 +875,7 @@ def test_bits_decode_in_round_one_before_world_mapping(
 
 @pytest.mark.integration
 @pytest.mark.gpu
-@pytest.mark.parametrize("decoder_method", ["viterbi", "cosid"])
+@pytest.mark.parametrize("decoder_method", ["iterative", "cosid"])
 def test_blank_fraction_uses_collapsed_transcript_population(
     decoder_method, image_datastore
 ):

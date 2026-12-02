@@ -1,4 +1,4 @@
-"""Iterative normalization and Viterbi pixel decoding."""
+"""Foreground/background normalization and soft-decision pixel decoding."""
 
 import gc
 import operator
@@ -261,8 +261,8 @@ def _optimize_norm_worker(
     cp.get_default_pinned_memory_pool().free_all_blocks()
 
 
-class _ViterbiDecoder(PixelDecoder):
-    """Retain the native iterative normalization and pixel-calling algorithm."""
+class _IterativeDecoder(PixelDecoder):
+    """Decode pixels with iterative median-based normalization."""
 
     def _initialize_decoder(
         self,
@@ -270,7 +270,7 @@ class _ViterbiDecoder(PixelDecoder):
         normalization_features: Literal["all", "cells"] | None,
         cosine_config: CosineOptimizationConfig | None,
     ) -> None:
-        """Initialize iterative Viterbi normalization.
+        """Initialize foreground and background normalization.
 
         Parameters
         ----------

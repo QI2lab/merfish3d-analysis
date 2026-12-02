@@ -22,7 +22,7 @@ def decode_pixels(
     root_path: Path,
     minimum_pixels_per_RNA: int = 7,
     *,
-    decoder: Literal["viterbi", "cosid"] = "viterbi",
+    decoder: Literal["iterative", "cosid"] = "iterative",
     magnitude_threshold: float | tuple[float, float] | None = None,
 ) -> None:
     """Perform pixel decoding.
@@ -33,10 +33,10 @@ def decode_pixels(
         path to experiment
     minimum_pixels_per_RNA : int
         minimum pixels with same barcode ID required to call a spot. Default = 7.
-    decoder : {'viterbi', 'cosid'}, default 'viterbi'
+    decoder : {'iterative', 'cosid'}, default 'iterative'
         Decoding strategy.
     magnitude_threshold : float or tuple or None, default None
-        CoSiD minimum or Viterbi magnitude range.
+        CoSiD minimum or ist3d-iterative magnitude range.
     """
     # initialize datastore
     datastore_path = resolve_datastore_path(root_path)
@@ -45,7 +45,7 @@ def decode_pixels(
 
     # initialize decodor class
     if magnitude_threshold is None:
-        magnitude_threshold = (0.2, 10.0) if decoder == "viterbi" else 0.75
+        magnitude_threshold = (0.2, 10.0) if decoder == "iterative" else 0.75
     pixel_decoder = PixelDecoder(
         datastore=datastore,
         decoder=decoder,
@@ -126,14 +126,14 @@ def decode_pixels(
 
 
 @app.command()
-def main(root_path: Path, decoder: Literal["viterbi", "cosid"] = "viterbi") -> None:
+def main(root_path: Path, decoder: Literal["iterative", "cosid"] = "iterative") -> None:
     """Decode and compare one Zhuang tile with MERLIN.
 
     Parameters
     ----------
     root_path : Path
         Zhuang experiment or datastore directory used for the single-tile comparison.
-    decoder : {'viterbi', 'cosid'}, default 'viterbi'
+    decoder : {'iterative', 'cosid'}, default 'iterative'
         Decoding strategy.
     """
     root_path = root_path.expanduser().resolve()

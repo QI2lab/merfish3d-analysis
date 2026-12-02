@@ -92,9 +92,9 @@ class _CoSiDDecoder(PixelDecoder):
         Parameters
         ----------
         excluded_gene_ids : Sequence[str] or None
-            Viterbi-only exclusions; must be empty.
+            Gene exclusions for ist3d-iterative; must be empty.
         normalization_features : {'all', 'cells'} or None
-            Viterbi-only training population; must be None.
+            Training population for ist3d-iterative; must be None.
         cosine_config : CosineOptimizationConfig or None
             CoSiD normalization parameters.
         """

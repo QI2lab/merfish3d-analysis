@@ -115,7 +115,7 @@ Because there are 2 smFISH bits at the end of the codebook, we instruct the `ist
 uv run qi2lab-decode /path/to/data \
   --num-gpus 2 \
   --merfish-bits 16 \
-  --decoder viterbi \
+  --decoder iterative \
   --estimate-chromatic-affines
 ```
 

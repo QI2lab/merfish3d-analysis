@@ -8,7 +8,7 @@ from roifile import ImagejRoi, roiwrite
 from typer.testing import CliRunner
 
 from ist3d.cli.qi2lab_microscopes import pixeldecode
-from ist3d.decoding._viterbi import _ViterbiDecoder
+from ist3d.decoding._iterative import _IterativeDecoder
 from ist3d.PixelDecoder import PixelDecoder
 
 
@@ -31,7 +31,7 @@ def test_named_run_workers_share_one_normalization_cache(
     """
     import multiprocessing as mp
 
-    from ist3d.decoding._viterbi import decode_tiles_worker
+    from ist3d.decoding._iterative import decode_tiles_worker
 
     datastore = image_datastore
     rng = np.random.default_rng(52)
@@ -206,7 +206,7 @@ def test_global_normalization_pixel_selection_excludes_noncell_voxels() -> None:
     )
     cell_mask = np.asarray([[False, False], [False, True]])
 
-    selected = _ViterbiDecoder._normalization_pixels(image, cell_mask)
+    selected = _IterativeDecoder._normalization_pixels(image, cell_mask)
 
     np.testing.assert_array_equal(selected, np.asarray((2.0, 4.0)))
 

@@ -1620,14 +1620,14 @@ class qi2labDataStore:
         decode_run_key : str or None
             Optional decoded-output run key. None reads the default vectors.
         kind : {'global', 'iterative', 'cosid'}
-            Viterbi global or iterative normalization, or CoSiD divisors.
+            ist3d-iterative global or iterative normalization, or CoSiD divisors.
         include_metadata : bool, default False
             Return provenance from the same persisted snapshot as the vectors.
 
         Returns
         -------
         tuple
-            Viterbi foreground and background vectors, or CoSiD histogram and
+            ist3d-iterative foreground and background vectors, or CoSiD histogram and
             learned divisors, optionally followed by their metadata.
         """
         if kind in {"global", "iterative"}:
@@ -1686,11 +1686,11 @@ class qi2labDataStore:
         decode_run_key : str or None
             Optional decoded-output run key. None writes the default vectors.
         kind : {'global', 'iterative', 'cosid'}
-            Viterbi global or iterative normalization, or CoSiD divisors.
+            ist3d-iterative global or iterative normalization, or CoSiD divisors.
         normalization_vector : ArrayLike
-            Viterbi foreground normalization or CoSiD histogram divisors.
+            ist3d-iterative foreground normalization or CoSiD histogram divisors.
         background_vector : ArrayLike
-            Viterbi background normalization or learned CoSiD divisors.
+            ist3d-iterative background normalization or learned CoSiD divisors.
         decode_mode : str or None, default None
             Decode mode metadata.
         metadata : Mapping[str, Any] or None, default None

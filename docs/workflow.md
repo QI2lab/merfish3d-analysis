@@ -179,16 +179,16 @@ fused image revision and starts from the beginning.
 ```mermaid
 flowchart TD
     A["Preprocessed qi2lab datastore"] --> B{"Decoder choice"}
-    B --> V["ist3d-viterbi: weighted readouts and iterative normalization"]
+    B --> I["ist3d-iterative: weighted readouts and median normalization"]
     B --> C["ist3d-cosid: masked readouts and cosine normalization"]
-    V --> D["Pixel decoding and component extraction"]
+    I --> D["Pixel decoding and component extraction"]
     C --> D
-    D --> E["Z and tile duplicate collapse"]
+    D --> E["Axial collapse in 2D and tile overlap collapse"]
     E --> F["Blank-fraction filtering"]
     F --> G["Cell assignment and shared output"]
 ```
 
-Select `--decoder viterbi` or `--decoder cosid` in the decoding CLI.
+Select `--decoder iterative` or `--decoder cosid` in the decoding CLI.
 Both methods optionally estimate chromatic correction from decoded on bits
 matched to native U-FISH peaks. Masked-intensity centroids and 3D RANSAC
 estimate a cumulative radial XY scale and ZYX translation in physical

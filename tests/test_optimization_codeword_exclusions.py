@@ -11,7 +11,7 @@ from ist3d.cli.qi2lab_microscopes.pixeldecode import (
     _optimization_exclusions_path,
     decode_pixels,
 )
-from ist3d.decoding._viterbi import _ViterbiDecoder
+from ist3d.decoding._iterative import _IterativeDecoder
 from ist3d.PixelDecoder import PixelDecoder
 from ist3d.qi2labDataStore import qi2labDataStore
 
@@ -112,7 +112,7 @@ def test_excluded_winner_becomes_background_without_index_fallback() -> None:
     decoded = np.asarray([0, 1, 2, 1, -1], dtype=np.int16)
     nearest = np.asarray([0, 1, 2, 1, 1], dtype=np.int16)
 
-    _ViterbiDecoder._suppress_excluded_codeword_assignments(decoded, nearest, (1,))
+    _IterativeDecoder._suppress_excluded_codeword_assignments(decoded, nearest, (1,))
 
     np.testing.assert_array_equal(decoded, np.asarray([0, -1, 2, -1, -1]))
 
@@ -123,7 +123,7 @@ def test_exclusion_indices_are_converted_for_array_module() -> None:
     decoded = cp.asarray([0, 1, 2], dtype=cp.int16)
     nearest = cp.asarray([0, 1, 2], dtype=cp.int16)
 
-    _ViterbiDecoder._suppress_excluded_codeword_assignments(decoded, nearest, (1,))
+    _IterativeDecoder._suppress_excluded_codeword_assignments(decoded, nearest, (1,))
 
     assert decoded.dtype == nearest.dtype
     np.testing.assert_array_equal(cp.asnumpy(decoded), np.asarray([0, -1, 2]))

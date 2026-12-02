@@ -23,7 +23,7 @@ app.pretty_exceptions_enable = False
 def sweep_decode_params(
     root_path: Path,
     *,
-    decoder: DecoderMethod = "viterbi",
+    decoder: DecoderMethod = "iterative",
     mag_threshold_range: tuple[float, float] = (1.0, 2.0),
     mag_threshold_step: float = 0.1,
     minimum_pixels_range: tuple[float, float] = (3.0, 11.0),
@@ -35,7 +35,7 @@ def sweep_decode_params(
     ----------
     root_path : Path
         The root path of the experiment.
-    decoder : {'viterbi', 'cosid'}, default 'viterbi'
+    decoder : {'iterative', 'cosid'}, default 'iterative'
         Decoding strategy.
     mag_threshold_range : tuple, default [1.0,2.0]
         The range of minimum magnitude threshold to sweep through.
@@ -73,7 +73,7 @@ def sweep_decode_params(
                 "mag_lower_thresh": round(mag, 2),
             }
 
-            if decoder == "viterbi":
+            if decoder == "iterative":
                 params["mag_upper_thresh"] = 2.0
             try:
                 print(
@@ -84,7 +84,7 @@ def sweep_decode_params(
                     root_path=root_path / "sim_acquisition",
                     decoder=decoder,
                     magnitude_threshold=(round(mag, 2), 2.0)
-                    if decoder == "viterbi"
+                    if decoder == "iterative"
                     else None,
                     cosid_magnitude_threshold=round(mag, 2),
                     minimum_pixels_per_RNA=int(pixels),

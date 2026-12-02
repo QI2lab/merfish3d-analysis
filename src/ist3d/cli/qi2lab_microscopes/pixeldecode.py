@@ -169,7 +169,7 @@ def decode_pixels(
     num_gpus: int = 1,
     minimum_pixels_per_RNA: int | None = None,
     *,
-    decoder: DecoderMethod = "viterbi",
+    decoder: DecoderMethod = "iterative",
     magnitude_threshold: tuple[float, float] | None = None,
     cosid_magnitude_threshold: float = COSID_DECODE_MAGNITUDE_THRESHOLD,
     lowpass_sigma: tuple[float, float, float] = DEFAULT_DECODE_LOWPASS_SIGMA,
@@ -210,28 +210,28 @@ def decode_pixels(
         Number of GPUs.
     minimum_pixels_per_RNA : int or None
         Minimum final component size. None uses the extraction-mode default.
-    decoder : {'viterbi', 'cosid'}, default 'viterbi'
+    decoder : {'iterative', 'cosid'}, default 'iterative'
         Decoding strategy.
     magnitude_threshold : tuple[float, float] or None, default None
-        Viterbi magnitude interval. None uses the acquisition sampling preset.
+        ist3d-iterative magnitude interval. None uses the acquisition sampling preset.
     cosid_magnitude_threshold : float, default 0.75
         CoSiD minimum final scaled pixel magnitude.
     lowpass_sigma : tuple[float, float, float], default (3, 1, 1)
-        Viterbi Gaussian ZYX standard deviations in pixels.
+        ist3d-iterative Gaussian ZYX standard deviations in pixels.
     normalization_method : {'iterative', 'global', 'none'}, default 'iterative'
-        Viterbi normalization source.
+        ist3d-iterative normalization source.
     normalization_features : {'all', 'cells'} or None, default None
-        Viterbi training population; None selects cells.
+        ist3d-iterative training population; None selects cells.
     optimization_exclusions_file : pathlib.Path or None, default None
-        Viterbi gene IDs excluded during normalization, one per line.
+        ist3d-iterative gene IDs excluded during normalization, one per line.
     distance_threshold : float, default 0.5176
-        CoSiD final distance cutoff; Viterbi retains the fixed HW4/HD4 cutoff.
+        CoSiD final distance cutoff; ist3d-iterative retains the fixed HW4/HD4 cutoff.
     ufish_threshold : float, default 0.05
         Strict U-FISH mask threshold for CoSiD and shared chromatic localization.
     normalization_tiles : int, default 20
         Number of signal-containing training tiles.
     normalization_iterations : int or None, default None
-        Fit iterations; defaults to 5 for Viterbi and 10 for CoSiD.
+        Fit iterations; defaults to 5 for ist3d-iterative and 10 for CoSiD.
     histogram_quantile : float, default 0.9
         Quantile of positive integer intensity bins for prescaling.
     fit_magnitude_threshold : float, default 1.0
@@ -270,9 +270,9 @@ def decode_pixels(
         Optional normalization and decoded-output run name.
     """
     if optimization_exclusions_file is not None:
-        if decoder != "viterbi":
+        if decoder != "iterative":
             raise typer.BadParameter(
-                "Optimization exclusions require the Viterbi decoder.",
+                "Optimization exclusions require the ist3d-iterative decoder.",
                 param_hint="--optimization-exclusions-file",
             )
         if skip_optimization:

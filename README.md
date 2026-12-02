@@ -2,7 +2,7 @@
 
 _WARNING: under active development._ Please expect breaking changes.
 
-GPU accelerated post-processing for 2D / 3D iterative barcoded FISH data. Select **ist3d-viterbi** or **ist3d-cosid** at decoding time; both use the same preprocessing, chromatic correction, and transcript postprocessing. This package is currently **NVIDIA only** and **Linux only**. Documentation, including examples, is available at [https://qi2lab.github.io/merfish3d-analysis/](https://qi2lab.github.io/merfish3d-analysis/).
+GPU accelerated post-processing for 2D / 3D iterative barcoded FISH data. Select **ist3d-iterative** or **ist3d-cosid** at decoding time; both use the same preprocessing, chromatic correction, and transcript postprocessing. This package is currently **NVIDIA only** and **Linux only**. Documentation, including examples, is available at [https://qi2lab.github.io/merfish3d-analysis/](https://qi2lab.github.io/merfish3d-analysis/).
 
 ## Associated preprint publication
 [GPU-accelerated, self-optimizing processing for 3D multiplexed iterative RNA-FISH experiments](https://www.biorxiv.org/content/10.1101/2025.10.10.681751v1).

@@ -23,7 +23,7 @@ app = typer.Typer(pretty_exceptions_enable=False)
 def main(
     root_path: Path,
     reprocess_existing: bool = False,
-    decoder: Literal["viterbi", "cosid"] = "viterbi",
+    decoder: Literal["iterative", "cosid"] = "iterative",
 ) -> None:
     """Decode the Zhuang experiment using its dataset-specific parameters.
 
@@ -33,7 +33,7 @@ def main(
         Zhuang experiment or datastore directory.
     reprocess_existing : bool, default=False
         Reprocess existing decoded outputs using the selected parameters.
-    decoder : {'viterbi', 'cosid'}, default 'viterbi'
+    decoder : {'iterative', 'cosid'}, default 'iterative'
         Decoding strategy.
     """
     root_path = root_path.expanduser().resolve()

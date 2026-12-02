@@ -66,37 +66,45 @@ uv run qi2lab-preprocess /path/to/experiment --fiducial-registration-only --over
 ## Pixel decoding
 
 Use the same preprocessed datastore for either decoder. The package has one
-`PixelDecoder` API and a `--decoder viterbi|cosid` option in both
-`qi2lab-decode` and `sim-decode`. The default is `viterbi`.
+`PixelDecoder` API and a `--decoder iterative|cosid` option in both
+`qi2lab-decode` and `sim-decode`. The default is `iterative`.
 
-### ist3d-viterbi
+### ist3d-iterative
 
-Viterbi retains prediction-weighted readout intensities, Gaussian smoothing,
-foreground/background normalization, and iterative barcode-based
-normalization. The existing normalization feature selection (all pixels or
-cells) and optimization-only codeword exclusions remain available. The
-HW4/HD4 distance cutoff remains 0.5176. Magnitude ranges and smoothing retain
-their existing acquisition-specific defaults. The general CLI uses five
-normalization rounds; the simulation CLI uses three.
+The iterative decoder uses U-FISH-weighted readouts and optional Gaussian
+smoothing. Initial background and foreground estimates are the medians of
+per-tile lower and upper intensity deciles pooled across sampled tiles, with
+background subtraction before foreground estimation. Each normalization round
+updates the bit-wise estimates using median off-bit and on-bit mean
+intensities from accepted nonblank transcripts.
+
+For decoding, each bit is scaled as `(I - background) / foreground` and
+clipped to [0, 1]. The decoder matches L2-normalized traces
+to unit-normalized codewords by Euclidean distance, subject to magnitude
+and distance cutoffs. The HW4/HD4 distance cutoff is 0.5176.
+
+Normalization can use all features or those inside segmented cells, and
+codeword exclusions apply only during optimization. The general CLI uses
+five normalization rounds; the simulation CLI uses three.
 
 ```python
 from ist3d.PixelDecoder import PixelDecoder
 
 decoder = PixelDecoder(
     datastore,
-    decoder="viterbi",
+    decoder="iterative",
     normalization_features="all",
-    decode_run_key="viterbi",
+    decode_run_key="iterative",
     estimate_chromatic_affines=True,
 )
 decoder.optimize_normalization_by_decoding(n_random_tiles=5, n_iterations=3)
 decoder.decode_all_tiles()
 ```
 
-The Viterbi magnitude interval uses `--magnitude-threshold LOWER UPPER`.
+The iterative decoder's magnitude interval uses `--magnitude-threshold LOWER UPPER`.
 The existing `--normalization-method`, `--normalization-features`,
 `--optimization-exclusions-file`, and Gaussian `--lowpass-sigma` settings
-apply to Viterbi, not CoSiD.
+apply to `ist3d-iterative`, not CoSiD.
 
 ### ist3d-cosid
 
@@ -107,7 +115,7 @@ other pixels to zero. There is no prediction weighting or low-pass filter.
 
 Divide each readout by its positive-intensity histogram divisor and learned
 cosine divisor, then compare unit pixel vectors with the unit codebook. Both
-the angular distance and minimum magnitude must pass; there is no maximum
+the unit-vector distance and minimum magnitude must pass; there is no maximum
 magnitude cutoff.
 
 | Setting | Default |
@@ -164,16 +172,16 @@ the CLI exposes `--estimate-chromatic-affines` to enable fitting.
 
 Both methods support `--decode-mode auto|2d|3d`. Auto follows the microscope
 type. Default minimum sizes are seven pixels (2D) and sixteen voxels (3D).
-Within-tile Z duplicates and neighboring-tile overlaps are collapsed before
-the shared blank-fraction filter and optional cell assignment. The default
+Within-tile axial duplicates in 2D decoding and neighboring-tile overlaps
+are collapsed before the shared blank-fraction filter and optional cell assignment. The default
 gross misidentification target is 0.05, using the ratio of calls per blank
 codeword to calls per codeword. Filtering uses magnitude, component area,
 and minimum codeword distance.
 
 `--decode-run-key` isolates local and filtered outputs and learned vectors
 without copying the preprocessed acquisition. The unqualified default output
-can be replaced by either decoder. Viterbi profiles use the `global` and
-`iterative` kinds; CoSiD uses `cosid`.
+can be replaced by either decoder. `ist3d-iterative` profiles use the
+`global` and `iterative` kinds; CoSiD uses `cosid`.
 
 ```python
 histogram, divisors, metadata = datastore.load_decode_normalization_vectors(
@@ -190,7 +198,7 @@ Use the shared RLGC-ON datastore, generic U-FISH, rigid registration (SOFIMA
 off), and 2D extraction with a three-pixel minimum. The comparison uses
 training tiles `[45, 11, 18, 10, 23]`.
 
-| Setting | ist3d-viterbi | ist3d-cosid |
+| Setting | ist3d-iterative | ist3d-cosid |
 | --- | --- | --- |
 | Fit iterations | 3 | 10 |
 | Training population | All features | Native CoSiD |
@@ -198,13 +206,13 @@ training tiles `[45, 11, 18, 10, 23]`.
 | L2 / entropy | Not applicable | 0.01 / 0.1 |
 | Final distance | 0.5176 | 0.5176 |
 
-The earlier Viterbi result predates the shared U-FISH-centroid chromatic
+The earlier iterative-decoder result predates the shared U-FISH-centroid chromatic
 estimator. To replay that result exactly, retain its saved global and
 iterative normalization profiles and its saved chromatic calibration;
 similarly retain the tuned CoSiD profile and calibration. Reapply the
 corresponding calibration through the datastore API, decode with the
 appropriate saved profile, and restore the acquisition's prior calibration
-afterward. A fresh Viterbi fit now uses the shared estimator and is not
+afterward. A fresh iterative fit now uses the shared estimator and is not
 expected to reproduce the historical chromatic fit.
 
 ## Cellpose segmentation

@@ -50,7 +50,7 @@ DEFAULT_DECODE_MAGNITUDE_THRESHOLD = (1.5, 10.0)
 DEFAULT_2D_MINIMUM_PIXELS = 7
 DEFAULT_3D_MINIMUM_PIXELS = 16
 _SPAWN_CONTEXT = mp.get_context("spawn")
-DecoderMethod = Literal["viterbi", "cosid"]
+DecoderMethod = Literal["iterative", "cosid"]
 
 
 def _start_gpu_worker_process(
@@ -109,7 +109,7 @@ def _join_gpu_workers(processes: Sequence[mp.Process], label: str) -> None:
 
 
 class PixelDecoder:
-    """Decode a preprocessed qi2lab datastore with ist3d-viterbi or ist3d-cosid.
+    """Decode a preprocessed qi2lab datastore with ist3d-iterative or ist3d-cosid.
 
     Both methods use the same registered acquisition, chromatic estimator,
     duplicate collapse, blank-fraction filter, and output format. Their
@@ -126,7 +126,7 @@ class PixelDecoder:
         Number of GPUs used by the decoder.
     verbose : int, default 1
         Progress verbosity.
-    decoder : {'viterbi', 'cosid'}, default 'viterbi'
+    decoder : {'iterative', 'cosid'}, default 'iterative'
         Decoding strategy.
     z_range : Sequence[int] or None, default None
         Half-open Z-index range. None selects all planes.
@@ -137,21 +137,21 @@ class PixelDecoder:
     chromatic_affine_config : ChromaticAffineEstimationConfig or None
         Shared U-FISH centroid localization and 3D RANSAC parameters.
     excluded_gene_ids : Sequence[str] or None, default None
-        Viterbi codeword exclusions during normalization.
+        ist3d-iterative codeword exclusions during normalization.
     normalization_features : {'all', 'cells'} or None, default None
-        Viterbi training population. None selects cells, falling back to all
+        ist3d-iterative training population. None selects cells, falling back to all
         features without segmentation. CoSiD uses its native training selection.
     cosine_config : CosineOptimizationConfig or None, default None
         CoSiD histogram, training selection, and regularization parameters.
     ufish_threshold : float, default 0.05
         Strict U-FISH mask cutoff for chromatic localization and CoSiD decoding.
-        Viterbi pixel decoding retains prediction-weighted intensities.
+        ist3d-iterative pixel decoding retains prediction-weighted intensities.
     decode_run_key : str or None, default None
         Optional run name for separate normalization and decoded output.
     """
 
     def __new__(
-        cls, *args: Any, decoder: DecoderMethod = "viterbi", **kwargs: Any
+        cls, *args: Any, decoder: DecoderMethod = "iterative", **kwargs: Any
     ) -> "PixelDecoder":
         """Select the private decoder implementation.
 
@@ -159,22 +159,22 @@ class PixelDecoder:
         ----------
         args : tuple
             Positional constructor arguments.
-        decoder : {'viterbi', 'cosid'}, default 'viterbi'
+        decoder : {'iterative', 'cosid'}, default 'iterative'
             Decoding strategy.
         kwargs : dict
             Keyword constructor arguments.
         """
         if cls is PixelDecoder:
-            if decoder == "viterbi":
-                from ist3d.decoding._viterbi import _ViterbiDecoder
+            if decoder == "iterative":
+                from ist3d.decoding._iterative import _IterativeDecoder
 
-                cls = _ViterbiDecoder
+                cls = _IterativeDecoder
             elif decoder == "cosid":
                 from ist3d.decoding._cosid import _CoSiDDecoder
 
                 cls = _CoSiDDecoder
             else:
-                raise ValueError("decoder must be 'viterbi' or 'cosid'.")
+                raise ValueError("decoder must be 'iterative' or 'cosid'.")
         return object.__new__(cls)
 
     def __init__(
@@ -184,7 +184,7 @@ class PixelDecoder:
         num_gpus: int = 1,
         verbose: int = 1,
         *,
-        decoder: DecoderMethod = "viterbi",
+        decoder: DecoderMethod = "iterative",
         z_range: Sequence[int] | None = None,
         decode_mode: Literal["auto", "2d", "3d"] = "auto",
         estimate_chromatic_affines: bool = False,
@@ -207,7 +207,7 @@ class PixelDecoder:
             Number of decoding GPUs.
         verbose : int, default 1
             Progress verbosity.
-        decoder : {'viterbi', 'cosid'}, default 'viterbi'
+        decoder : {'iterative', 'cosid'}, default 'iterative'
             Decoding strategy.
         z_range : Sequence[int] or None, default None
             Half-open Z-index range.
@@ -218,9 +218,9 @@ class PixelDecoder:
         chromatic_affine_config : ChromaticAffineEstimationConfig or None
             Shared U-FISH centroid and RANSAC settings.
         excluded_gene_ids : Sequence[str] or None, default None
-            Viterbi codeword exclusions during normalization.
+            ist3d-iterative codeword exclusions during normalization.
         normalization_features : {'all', 'cells'} or None, default None
-            Viterbi training population; None selects cells.
+            ist3d-iterative training population; None selects cells.
         cosine_config : CosineOptimizationConfig or None, default None
             CoSiD normalization settings.
         ufish_threshold : float, default 0.05
@@ -267,7 +267,7 @@ class PixelDecoder:
 
     @contextmanager
     def gpu_worker_session(self) -> Iterator["PixelDecoder"]:
-        """Keep a decoding session open; Viterbi retains its original workers."""
+        """Keep a decoding session open; ist3d-iterative uses one-shot workers."""
         yield self
 
     def _decode_options(
@@ -282,19 +282,23 @@ class PixelDecoder:
         Parameters
         ----------
         lowpass_sigma : Sequence[float] or None
-            Viterbi Gaussian ZYX standard deviations in pixels.
+            ist3d-iterative Gaussian ZYX standard deviations in pixels.
         magnitude_threshold : float or Sequence[float] or None
-            CoSiD lower limit or Viterbi lower and upper magnitude limits.
+            CoSiD lower limit or ist3d-iterative lower and upper magnitude limits.
         normalization_method : {'iterative', 'global', 'none'}
-            Viterbi normalization source.
+            ist3d-iterative normalization source.
         distance_threshold : float
             Unit-codeword distance cutoff.
         """
-        if self._decoder == "viterbi":
+        if self._decoder == "iterative":
             if distance_threshold != DEFAULT_DECODE_DISTANCE_THRESHOLD:
-                raise ValueError("Viterbi uses the fixed HW4/HD4 distance cutoff.")
+                raise ValueError(
+                    "ist3d-iterative uses the fixed HW4/HD4 distance cutoff."
+                )
             if magnitude_threshold is not None and np.ndim(magnitude_threshold) == 0:
-                raise ValueError("Viterbi requires lower and upper magnitude limits.")
+                raise ValueError(
+                    "ist3d-iterative requires lower and upper magnitude limits."
+                )
             return {
                 "lowpass_sigma": lowpass_sigma,
                 "magnitude_threshold": magnitude_threshold,
@@ -305,7 +309,7 @@ class PixelDecoder:
             and tuple(lowpass_sigma) != DEFAULT_DECODE_LOWPASS_SIGMA
         ):
             raise ValueError(
-                "Lowpass and normalization_method options are Viterbi-only."
+                "Lowpass and normalization_method require ist3d-iterative."
             )
         if magnitude_threshold is not None and np.ndim(magnitude_threshold) != 0:
             raise ValueError("CoSiD requires a scalar minimum magnitude.")
@@ -335,25 +339,25 @@ class PixelDecoder:
         n_random_tiles : int, default 5
             Number of signal-containing training tiles.
         n_iterations : int, default 10
-            Maximum number of fit iterations.
+            Iterative refinement rounds or maximum CoSiD fit iterations.
         minimum_pixels : float or None, default None
-            Viterbi training component size; CoSiD uses its own configuration.
+            ist3d-iterative training component size; CoSiD uses its own configuration.
         lowpass_sigma : Sequence[float] or None, default (3, 1, 1)
-            Viterbi Gaussian ZYX standard deviations in pixels.
+            ist3d-iterative Gaussian ZYX standard deviations in pixels.
         magnitude_threshold : Sequence[float] or None, default None
-            Viterbi training magnitude limits.
+            ist3d-iterative training magnitude limits.
         tile_indices : Sequence[int] or None, default None
             Explicit training tile candidates.
         estimate_chromatic_affines : bool or None, default None
             Override the instance's chromatic estimation setting.
         excluded_gene_ids : Sequence[str] or None, default None
-            Viterbi codeword exclusions during fitting.
+            ist3d-iterative codeword exclusions during fitting.
         """
         options = {
             "tile_indices": tile_indices,
             "estimate_chromatic_affines": estimate_chromatic_affines,
         }
-        if self._decoder == "viterbi":
+        if self._decoder == "iterative":
             options.update(
                 minimum_pixels=minimum_pixels,
                 lowpass_sigma=lowpass_sigma,
@@ -398,15 +402,15 @@ class PixelDecoder:
         return_results : bool, default False
             Return diagnostic arrays.
         lowpass_sigma : Sequence[float] or None, default (3, 1, 1)
-            Viterbi Gaussian ZYX standard deviations in pixels.
+            ist3d-iterative Gaussian ZYX standard deviations in pixels.
         magnitude_threshold : float or Sequence[float] or None, default None
-            CoSiD minimum magnitude (0.75) or Viterbi magnitude range (1.5, 10).
+            CoSiD minimum magnitude (0.75) or ist3d-iterative magnitude range (1.5, 10).
         minimum_pixels : float or None, default None
             Minimum component size; defaults to 7 pixels or 16 voxels.
         normalization_method : {'iterative', 'global', 'none'}, default 'iterative'
-            Viterbi normalization source.
+            ist3d-iterative normalization source.
         distance_threshold : float, default 0.5176
-            CoSiD maximum distance to a unit codeword. Viterbi uses the fixed cutoff.
+            CoSiD maximum distance to a unit codeword. ist3d-iterative uses the fixed cutoff.
 
         Returns
         -------
@@ -447,15 +451,15 @@ class PixelDecoder:
         assign_to_cells : bool, default True
             Assign transcripts to segmented cells.
         lowpass_sigma : Sequence[float] or None, default (3, 1, 1)
-            Viterbi Gaussian ZYX standard deviations in pixels.
+            ist3d-iterative Gaussian ZYX standard deviations in pixels.
         magnitude_threshold : float or Sequence[float] or None, default None
-            CoSiD minimum magnitude or Viterbi magnitude range.
+            CoSiD minimum magnitude or ist3d-iterative magnitude range.
         minimum_pixels : float or None, default None
             Minimum component size; defaults to 7 pixels or 16 voxels.
         normalization_method : {'iterative', 'global', 'none'}, default 'iterative'
-            Viterbi normalization source.
+            ist3d-iterative normalization source.
         distance_threshold : float, default 0.5176
-            CoSiD distance cutoff. Viterbi uses the fixed cutoff.
+            CoSiD distance cutoff. ist3d-iterative uses the fixed cutoff.
         duplicate_radius_xy : float or None, default None
             Within-tile XY collapse radius in microns. None uses three X pixels.
         duplicate_radius_z : float or None, default None

@@ -510,7 +510,7 @@ def _prepare_preprocessed_magnitude_case(
     default_minimum_pixels = SIMULATION_MINIMUM_PIXELS[axial_spacing_um]
     default_magnitude_threshold = (
         SIMULATION_MAGNITUDE_THRESHOLDS[axial_spacing_um]
-        if decoder_method == "viterbi"
+        if decoder_method == "iterative"
         else COSID_MAGNITUDE_THRESHOLD
     )
 
@@ -538,14 +538,14 @@ def _prepare_preprocessed_magnitude_case(
             minimum_pixels_per_RNA=default_minimum_pixels,
             decoder=decoder_method,
             magnitude_threshold=default_magnitude_threshold
-            if decoder_method == "viterbi"
+            if decoder_method == "iterative"
             else None,
             cosid_magnitude_threshold=default_magnitude_threshold
             if decoder_method == "cosid"
             else COSID_MAGNITUDE_THRESHOLD,
             skip_optimization=False,
             normalization_iterations=SIMULATION_NORMALIZATION_ITERATIONS
-            if decoder_method == "viterbi"
+            if decoder_method == "iterative"
             else COSID_NORMALIZATION_ITERATIONS,
             estimate_chromatic_affines=estimate_chromatic_affines,
             target_gross_misid_rate=SIMULATION_TARGET_GROSS_MISID_RATE,
@@ -581,7 +581,7 @@ def _run_simulation_decode_and_f1(
     duplicate_radius_z: float | None = None,
     normalization_iterations: int | None = None,
     estimate_chromatic_affines: bool = False,
-    decoder_method: str = "viterbi",
+    decoder_method: str = "iterative",
 ) -> tuple[dict[str, float], dict[str, float], dict[str, float]]:
     """Run simulation decode and f1."""
     acquisition_root = case_root / "sim_acquisition"
@@ -595,7 +595,7 @@ def _run_simulation_decode_and_f1(
         lowpass_sigma=lowpass_sigma,
         decoder=decoder_method,
         magnitude_threshold=magnitude_threshold
-        if decoder_method == "viterbi"
+        if decoder_method == "iterative"
         else None,
         cosid_magnitude_threshold=magnitude_threshold
         if decoder_method == "cosid"
@@ -655,7 +655,7 @@ def _run_simulation_pipeline(
     magnitude_threshold: tuple[float, float] | float = (0.9, 10.0),
     minimum_pixels_per_rna: int | None = None,
     case_label: str | None = None,
-    decoder_method: str = "viterbi",
+    decoder_method: str = "iterative",
 ) -> tuple[dict[str, float], dict[str, float], dict[str, float]]:
     """Run a simulation from conversion through scoring.
 
@@ -680,12 +680,12 @@ def _run_simulation_pipeline(
     lowpass_sigma : tuple[float, float, float]
         Decoder smoothing sigma in ZYX pixels.
     magnitude_threshold : tuple[float, float] or float
-        Viterbi magnitude interval or CoSiD minimum magnitude.
+        ist3d-iterative magnitude interval or CoSiD minimum magnitude.
     minimum_pixels_per_rna : int or None
         Minimum connected region size. None uses the decoder default.
     case_label : str or None
         Progress label. None uses the case directory name.
-    decoder_method : str, default "viterbi"
+    decoder_method : str, default "iterative"
         Decoding strategy.
     """
     if case_label is None:
@@ -853,7 +853,7 @@ def _run_standard_simulation_case(
     default_minimum_pixels = SIMULATION_MINIMUM_PIXELS[axial_spacing_um]
     default_magnitude_threshold = (
         SIMULATION_MAGNITUDE_THRESHOLDS[axial_spacing_um]
-        if decoder_method == "viterbi"
+        if decoder_method == "iterative"
         else COSID_MAGNITUDE_THRESHOLD
     )
 
@@ -888,7 +888,7 @@ def _run_standard_simulation_case(
         "decon_readout": deconvolve,
         "target_gross_misid_rate": SIMULATION_TARGET_GROSS_MISID_RATE,
         "normalization_iterations": SIMULATION_NORMALIZATION_ITERATIONS
-        if decoder_method == "viterbi"
+        if decoder_method == "iterative"
         else COSID_NORMALIZATION_ITERATIONS,
         "registration_mode": registration_mode,
         "perform_deformable_registration": perform_deformable_registration,
@@ -896,7 +896,7 @@ def _run_standard_simulation_case(
         "synthetic_chromatic_aberration": synthetic_chromatic_aberration,
         "estimate_chromatic_affines": estimate_chromatic_affines,
         "magnitude_threshold_lower": default_magnitude_threshold[0]
-        if decoder_method == "viterbi"
+        if decoder_method == "iterative"
         else default_magnitude_threshold,
         "minimum_pixels_per_rna": default_minimum_pixels,
         "f1_search_radius_um": search_radius,
@@ -1087,11 +1087,13 @@ def test_qi2lab_fiducial_only_then_no_decon_preprocessing(
     "decoder_method,decode_run_key,normalization_features,check_exclusions",
     [
         pytest.param(
-            "viterbi", None, "all", False, id="viterbi-default-run-all-features"
+            "iterative", None, "all", False, id="iterative-default-run-all-features"
         ),
-        pytest.param("viterbi", "integration_run", None, False, id="viterbi-named-run"),
         pytest.param(
-            "viterbi", "exclusion_baseline", None, True, id="viterbi-excluded-cells"
+            "iterative", "integration_run", None, False, id="iterative-named-run"
+        ),
+        pytest.param(
+            "iterative", "exclusion_baseline", None, True, id="iterative-excluded-cells"
         ),
         pytest.param("cosid", None, None, False, id="cosid-default-run"),
         pytest.param("cosid", "integration_run", None, False, id="cosid-named-run"),
@@ -1160,7 +1162,7 @@ def test_qi2lab_commands_decode_simulation_ground_truth(
     arguments = [str(acquisition_root), "--decoder", decoder_method]
     arguments.extend(
         ["--magnitude-threshold", "0.9", "10"]
-        if decoder_method == "viterbi"
+        if decoder_method == "iterative"
         else ["--cosid-magnitude-threshold", "0.75"]
     )
     if normalization_features is not None:
@@ -1183,7 +1185,7 @@ def test_qi2lab_commands_decode_simulation_ground_truth(
     assert (
         datastore.load_global_filtered_decoded_spots(decode_run_key=other_run) is None
     )
-    if decoder_method == "viterbi":
+    if decoder_method == "iterative":
         for kind in ("global", "iterative"):
             normalization, background = datastore.load_decode_normalization_vectors(
                 decode_run_key, kind
@@ -1245,7 +1247,7 @@ def test_qi2lab_commands_decode_simulation_ground_truth(
             "min_pixels": 16.0,
             "mag_lower_thresh": 0.9,
         }
-        if decoder_method == "viterbi":
+        if decoder_method == "iterative":
             parameters["mag_upper_thresh"] = 2.0
         assert list(records) == [str(parameters)]
         # Sweep candidates deliberately vary decoding cutoffs. Their saved
@@ -1337,7 +1339,7 @@ def test_qi2lab_commands_decode_simulation_ground_truth(
 
 @pytest.mark.integration
 @pytest.mark.gpu
-@pytest.mark.parametrize("decoder_method", ["viterbi", "cosid"])
+@pytest.mark.parametrize("decoder_method", ["iterative", "cosid"])
 def test_simulation_standard_matrix(
     simulation_dataset_dirs: dict[str, Path],
     simulation_api: dict[str, Any],
@@ -1400,7 +1402,7 @@ def test_simulation_standard_matrix(
     params=[
         {**case, "decoder_method": method}
         for case in EXHAUSTIVE_SIMULATION_MATRIX
-        for method in ("viterbi", "cosid")
+        for method in ("iterative", "cosid")
     ],
     ids=[
         (
@@ -1411,7 +1413,7 @@ def test_simulation_standard_matrix(
             f"{case['registration_mode']}-{method}"
         )
         for case in EXHAUSTIVE_SIMULATION_MATRIX
-        for method in ("viterbi", "cosid")
+        for method in ("iterative", "cosid")
     ],
 )
 def simulation_exhaustive_case_spec(request: pytest.FixtureRequest) -> dict[str, Any]:
@@ -1462,7 +1464,7 @@ def simulation_full_case_result(
     default_minimum_pixels = SIMULATION_MINIMUM_PIXELS[axial_spacing_um]
     default_magnitude_threshold = (
         SIMULATION_MAGNITUDE_THRESHOLDS[axial_spacing_um]
-        if decoder_method == "viterbi"
+        if decoder_method == "iterative"
         else COSID_MAGNITUDE_THRESHOLD
     )
 
@@ -1492,7 +1494,7 @@ def simulation_full_case_result(
         "decon_readout": deconvolve,
         "target_gross_misid_rate": SIMULATION_TARGET_GROSS_MISID_RATE,
         "normalization_iterations": SIMULATION_NORMALIZATION_ITERATIONS
-        if decoder_method == "viterbi"
+        if decoder_method == "iterative"
         else COSID_NORMALIZATION_ITERATIONS,
         "registration_mode": registration_mode,
         "perform_deformable_registration": perform_deformable_registration,
@@ -1500,10 +1502,10 @@ def simulation_full_case_result(
         "synthetic_chromatic_aberration": synthetic_chromatic_aberration,
         "estimate_chromatic_affines": estimate_chromatic_affines,
         "magnitude_threshold_lower": default_magnitude_threshold[0]
-        if decoder_method == "viterbi"
+        if decoder_method == "iterative"
         else default_magnitude_threshold,
         "lowpass_sigma": list(DEFAULT_LOWPASS_SIGMA)
-        if decoder_method == "viterbi"
+        if decoder_method == "iterative"
         else None,
         "minimum_pixels_per_rna": default_minimum_pixels,
         "f1_search_radius_um": search_radius,
