@@ -39,7 +39,6 @@ from ist3d.utils.dataio import time_stamp
 from ist3d.utils.decode_warping import (
     optimizer_calibration_is_applicable,
 )
-from ist3d.utils.imageprocessing import image_has_signal
 from ist3d.utils.rlgc import _gpu_memory_budget
 from ist3d.utils.spacing import round_spacing_um
 
@@ -306,14 +305,11 @@ class _IterativeDecoder(PixelDecoder):
 
     def _load_normalization_cell_polygons(self) -> list[Polygon]:
         """Load valid global Cellpose polygons once for normalization masking."""
-        if getattr(self, "_normalization_features", "cells") == "all":
+        if self._normalization_features == "all":
             self._normalization_cell_segmentation_present = False
             return []
-        cached = getattr(self, "_normalization_cell_polygons", None)
-        if cached is not None:
-            if not hasattr(self, "_normalization_cell_segmentation_present"):
-                self._normalization_cell_segmentation_present = True
-            return cached
+        if self._normalization_cell_polygons is not None:
+            return self._normalization_cell_polygons
 
         outlines = None
         segmentation_geometry_exists = (
@@ -322,9 +318,7 @@ class _IterativeDecoder(PixelDecoder):
         )
 
         if segmentation_geometry_exists:
-            outlines = self._datastore.load_global_cellpose_roi_zip()
-            if outlines is None:
-                outlines = self._datastore.load_global_cellpose_outlines()
+            outlines = self._datastore.load_global_cellpose_boundaries()
 
         polygons = []
         for coordinates in (outlines or {}).values():
@@ -337,7 +331,7 @@ class _IterativeDecoder(PixelDecoder):
 
         self._normalization_cell_polygons = polygons
         self._normalization_cell_segmentation_present = segmentation_geometry_exists
-        if polygons and getattr(self, "_verbose", 0) >= 1:
+        if polygons and self._verbose >= 1:
             print(
                 time_stamp(),
                 "Restricting global and iterative normalization to segmented cells.",
@@ -365,10 +359,7 @@ class _IterativeDecoder(PixelDecoder):
 
         shape_zyx = tuple(int(value) for value in image_shape_zyx)
         cache_key = (str(tile_id), shape_zyx, int(self._z_range[0]))
-        mask_cache = getattr(self, "_normalization_cell_mask_cache", None)
-        if mask_cache is None:
-            mask_cache = {}
-            self._normalization_cell_mask_cache = mask_cache
+        mask_cache = self._normalization_cell_mask_cache
         if cache_key in mask_cache:
             return mask_cache[cache_key]
 
@@ -586,7 +577,7 @@ class _IterativeDecoder(PixelDecoder):
             "scope": "iterative_optimization",
             "excluded_gene_ids": list(self._optimization_excluded_gene_ids),
             "codebook_sha256": self._codebook_fingerprint(),
-            "normalization_features": getattr(self, "_normalization_features", "cells"),
+            "normalization_features": self._normalization_features,
         }
 
     def _normalization_features_match_metadata(
@@ -605,7 +596,7 @@ class _IterativeDecoder(PixelDecoder):
             if isinstance(metadata, dict)
             else "cells"
         )
-        return cached_features == getattr(self, "_normalization_features", "cells")
+        return cached_features == self._normalization_features
 
     @staticmethod
     def _suppress_excluded_codeword_assignments(
@@ -688,6 +679,35 @@ class _IterativeDecoder(PixelDecoder):
 
                 return cp.asnumpy(all_barcodes)
 
+    def _validated_normalization_vectors(
+        self, normalization_vector: np.ndarray, background_vector: np.ndarray
+    ) -> tuple[cp.ndarray, cp.ndarray]:
+        """Validate stored bit vectors and load them on the active CUDA device.
+
+        Parameters
+        ----------
+        normalization_vector : numpy.ndarray
+            Positive bit-wise foreground divisors.
+        background_vector : numpy.ndarray
+            Bit-wise intensity backgrounds.
+        """
+        normalization_vector = np.asarray(normalization_vector)
+        background_vector = np.asarray(background_vector)
+        if (
+            normalization_vector.ndim != 1
+            or background_vector.ndim != 1
+            or normalization_vector.size < self._n_merfish_bits
+            or background_vector.size < self._n_merfish_bits
+            or not np.all(np.isfinite(normalization_vector))
+            or not np.all(np.isfinite(background_vector))
+            or np.any(normalization_vector <= 0)
+        ):
+            raise ValueError(
+                "Cached normalization vectors must be finite one-dimensional "
+                "arrays covering every bit, with positive normalization values."
+            )
+        return cp.asarray(normalization_vector), cp.asarray(background_vector)
+
     def _load_global_normalization_vectors(
         self,
         gpu_id: int = 0,
@@ -723,23 +743,11 @@ class _IterativeDecoder(PixelDecoder):
                 and background_vector is not None
                 and self._normalization_features_match_metadata(metadata)
             ):
-                normalization_vector = np.asarray(normalization_vector)
-                background_vector = np.asarray(background_vector)
-                if (
-                    normalization_vector.ndim != 1
-                    or background_vector.ndim != 1
-                    or normalization_vector.size < self._n_merfish_bits
-                    or background_vector.size < self._n_merfish_bits
-                    or not np.all(np.isfinite(normalization_vector))
-                    or not np.all(np.isfinite(background_vector))
-                    or np.any(normalization_vector <= 0)
-                ):
-                    raise ValueError(
-                        "Cached normalization vectors must be finite one-dimensional "
-                        "arrays covering every bit, with positive normalization values."
+                self._global_normalization_vector, self._global_background_vector = (
+                    self._validated_normalization_vectors(
+                        normalization_vector, background_vector
                     )
-                self._global_normalization_vector = cp.asarray(normalization_vector)
-                self._global_background_vector = cp.asarray(background_vector)
+                )
                 self._global_normalization_loaded = True
             else:
                 self._global_normalization_vectors(
@@ -990,23 +998,12 @@ class _IterativeDecoder(PixelDecoder):
                         "normalization_features setting. Re-run qi2lab-decode "
                         "without --skip-optimization to fit the selected features."
                     )
-                normalization_vector = np.asarray(normalization_vector)
-                background_vector = np.asarray(background_vector)
-                if (
-                    normalization_vector.ndim != 1
-                    or background_vector.ndim != 1
-                    or normalization_vector.size < self._n_merfish_bits
-                    or background_vector.size < self._n_merfish_bits
-                    or not np.all(np.isfinite(normalization_vector))
-                    or not np.all(np.isfinite(background_vector))
-                    or np.any(normalization_vector <= 0)
-                ):
-                    raise ValueError(
-                        "Cached normalization vectors must be finite one-dimensional "
-                        "arrays covering every bit, with positive normalization values."
-                    )
-                self._iterative_normalization_vector = cp.asarray(normalization_vector)
-                self._iterative_background_vector = cp.asarray(background_vector)
+                (
+                    self._iterative_normalization_vector,
+                    self._iterative_background_vector,
+                ) = self._validated_normalization_vectors(
+                    normalization_vector, background_vector
+                )
                 self._iterative_normalization_loaded = True
             else:
                 if getattr(self, "_df_barcodes_loaded", None) is None:
@@ -2170,61 +2167,6 @@ class _IterativeDecoder(PixelDecoder):
                         self._distance_image,
                         self._decoded_image,
                     )
-
-    def _select_normalization_tiles(
-        self, count: int, tile_indices: Sequence[int] | None = None
-    ) -> list[int]:
-        """Sample tiles once each until enough contain fiducial signal or none remain.
-
-        Explicit indices restrict the candidates and preserve their order. Screen
-        the requested Z range and, when present, the round-1 cell mask. Use fewer
-        tiles with a warning if the candidates are exhausted; fail if none qualify.
-
-        Parameters
-        ----------
-        count : int
-            Requested number of signal-containing tiles when sampling the datastore.
-        tile_indices : Sequence[int] or None, default None
-            Explicit zero-based candidate tile indices in the desired order. If given,
-            inspect all unique candidates rather than limiting selection to ``count``.
-        """
-        if count < 1:
-            raise ValueError("The normalization tile count must be at least 1.")
-        all_tiles = list(range(len(self._datastore.tile_ids)))
-        candidates = (
-            list(dict.fromkeys(tile_indices))
-            if tile_indices is not None
-            else sample(all_tiles, len(all_tiles))
-        )
-        if any(tile < 0 or tile >= len(all_tiles) for tile in candidates):
-            raise ValueError("Normalization tile index is outside the datastore.")
-        target = (
-            len(candidates) if tile_indices is not None else min(count, len(candidates))
-        )
-        selected = []
-        for tile in candidates:
-            tile_id = self._datastore.tile_ids[tile]
-            image = self._datastore.load_local_fiducial_image(
-                tile=tile_id, round=0, return_future=False
-            )[self._z_slice]
-            mask = self._normalization_cell_mask_for_tile(
-                tile_id=tile_id, image_shape_zyx=image.shape
-            )
-            if image_has_signal(image, mask=mask):
-                selected.append(tile)
-            if len(selected) == target:
-                break
-        if not selected:
-            raise ValueError(
-                "No normalization tiles contain fiducial signal above background."
-            )
-        if len(selected) < target:
-            warnings.warn(
-                f"Only {len(selected)} of {target} requested normalization tiles contain signal; "
-                "using all available signal tiles.",
-                stacklevel=2,
-            )
-        return selected
 
     def _fit_normalization(
         self,

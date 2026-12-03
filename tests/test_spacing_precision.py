@@ -180,7 +180,7 @@ def test_global_fusion_receives_rounded_downsampled_spacing(
     if fail_projection:
         monkeypatch.setattr(
             registration_module,
-            "_write_zarr_max_projection_tiff",
+            "write_fiducial_projection_tiff",
             Mock(side_effect=OSError("disk full")),
         )
         with pytest.raises(OSError, match="disk full"):

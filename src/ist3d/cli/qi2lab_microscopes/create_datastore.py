@@ -25,14 +25,15 @@ from tqdm import tqdm
 from ist3d.qi2labDataStore import qi2labDataStore
 from ist3d.utils.dataio import read_metadatafile, resolve_datastore_path
 from ist3d.utils.imageprocessing import (
+    _apply_illumination,
+    estimate_and_apply_illumination,
+    replace_hot_pixels,
+)
+from ist3d.utils.imageprocessing import (
     _readout_bit_ids as _readout_bit_ids,
 )
 from ist3d.utils.imageprocessing import (
     _sample_readout_tile_bit_pairs as _sample_readout_tile_bit_pairs,
-)
-from ist3d.utils.imageprocessing import (
-    estimate_and_apply_illumination,
-    replace_hot_pixels,
 )
 from ist3d.utils.psf import (
     QI2LAB_DEFAULT_IMMERSION_RI,
@@ -182,6 +183,55 @@ def _camera_binning(metadata: dict, ndtiff_metadata: dict, camera: str) -> int:
     raise ValueError(f"Unsupported {camera} binning metadata: {binning_str!r}.")
 
 
+def _match_acquisition_shape(
+    image: np.ndarray,
+    expected_shape: tuple[int, ...],
+    round_idx: int,
+    tile_idx: int,
+) -> np.ndarray:
+    """Replace missing-channel stacks or trim excess leading Z planes.
+
+    Parameters
+    ----------
+    image : numpy.ndarray
+        Raw acquisition in CZYX order.
+    expected_shape : tuple[int, ...]
+        Shape of the first native CZYX stack.
+    round_idx : int
+        Zero-based imaging round index.
+    tile_idx : int
+        Zero-based tile index.
+    """
+    if image.shape == expected_shape:
+        return image
+    if image.shape[0] < expected_shape[0]:
+        print(f"\nround={round_idx + 1}; tile={tile_idx + 1}")
+        print("Found shape: " + str(image.shape))
+        print("Correct shape: " + str(expected_shape))
+        print("Replacing data with zeros.\n")
+        return np.zeros(expected_shape, dtype=np.uint16)
+    return image[:, image.shape[1] - expected_shape[1] :, :].copy()
+
+
+def _camera_corrected_counts(
+    image: np.ndarray, offset: float, e_per_ADU: float
+) -> np.ndarray:
+    """Convert native camera ADU to nonnegative uint16 detector counts.
+
+    Parameters
+    ----------
+    image : numpy.ndarray
+        Raw acquired pixels in ADU.
+    offset : float
+        Baseline subtracted in ADU.
+    e_per_ADU : float
+        Conversion gain in electrons per ADU.
+    """
+    corrected = (image.astype(np.float32) - offset) * e_per_ADU
+    corrected[corrected < 0.0] = 0.0
+    return corrected.astype(np.uint16)
+
+
 def _correct_channel_image(
     raw_image: np.ndarray,
     channel_idx: int,
@@ -198,10 +248,10 @@ def _correct_channel_image(
     illuminations : numpy.ndarray | None
         Channel illumination maps, or None to skip shading correction.
     """
-    channel_image = np.squeeze(raw_image[channel_idx, :]).astype(np.float32)
-    if illuminations is not None:
-        channel_image = channel_image / illuminations[channel_idx, :]
-    return channel_image.clip(0, 2**16 - 1).astype(np.uint16)
+    return _apply_illumination(
+        np.squeeze(raw_image[channel_idx, :]),
+        None if illuminations is None else illuminations[channel_idx, :],
+    )
 
 
 def _stage_position_zyx_um(
@@ -590,30 +640,16 @@ def convert_data(
                 elif camera == "flir":
                     if tile_idx == 0 and round_idx == 0:
                         correct_shape = raw_image.shape
-                if raw_image is None or raw_image.shape != correct_shape:
-                    if raw_image.shape[0] < correct_shape[0]:
-                        print(
-                            "\nround="
-                            + str(round_idx + 1)
-                            + "; tile="
-                            + str(tile_idx + 1)
-                        )
-                        print("Found shape: " + str(raw_image.shape))
-                        print("Correct shape: " + str(correct_shape))
-                        print("Replacing data with zeros.\n")
-                        raw_image = np.zeros(correct_shape, dtype=np.uint16)
-                    else:
-                        size_to_trim = raw_image.shape[1] - correct_shape[1]
-                        raw_image = raw_image[:, size_to_trim:, :].copy()
+                raw_image = _match_acquisition_shape(
+                    raw_image, correct_shape, round_idx, tile_idx
+                )
 
                 # Correct if channels were acquired in reverse order (red->purple)
                 if channel_order == "reversed":
                     raw_image = np.flip(raw_image, axis=0)
 
                 # Correct for known camera gain and offset
-                raw_image = (raw_image.astype(np.float32) - offset) * e_per_ADU
-                raw_image[raw_image < 0.0] = 0.0
-                raw_image = raw_image.astype(np.uint16)
+                raw_image = _camera_corrected_counts(raw_image, offset, e_per_ADU)
                 gain_corrected = True
 
                 # Correct for known hot pixel map

@@ -19,25 +19,6 @@ from ist3d.viewer.models import (
 
 
 @dataclass(frozen=True)
-class _GlobalBaseImage:
-    """Selected global base image for NDV display.
-
-    Parameters
-    ----------
-    image_zyx : Any
-        Selected intensity volume, maximum projection, or empty Z, Y, X canvas.
-    shape_zyx : tuple[int, int, int]
-        Canvas dimensions in Z, Y, X order.
-    labels : list[str]
-        Display labels in image channel order.
-    """
-
-    image_zyx: Any
-    shape_zyx: tuple[int, int, int]
-    labels: list[str]
-
-
-@dataclass(frozen=True)
 class PointOverlayIndex:
     """Reusable Z-indexed transcript point coordinates and gene ids.
 
@@ -181,56 +162,71 @@ def _empty_point_index(shape_zyx: tuple[int, int, int]) -> PointOverlayIndex:
     return PointOverlayIndex.from_points(empty_coords, empty_genes, shape_zyx)
 
 
-def global_datastore_transcript_index(
-    datastore_transcripts: Any,
+def build_transcript_index(
+    transcripts: Any,
     shape_zyx: tuple[int, int, int],
     origin_zyx_um: Any,
     spacing_zyx_um: Any,
+    *,
+    source: str,
+    affine_zyx_um: np.ndarray | None = None,
 ) -> PointOverlayIndex:
-    """
-    Build a reusable global datastore transcript index.
+    """Index physical transcript coordinates on a global or local image grid.
 
     Parameters
     ----------
-    datastore_transcripts : Any
-        Final datastore transcript table.
+    transcripts : pandas.DataFrame or None
+        Datastore global_z/global_y/global_x/gene_id columns, or external
+        z/y/x/gene columns. Coordinates are in micrometers.
     shape_zyx : tuple[int, int, int]
-        Fused image shape.
-    origin_zyx_um : Any
-        Fused image origin in Z, Y, X microns.
-    spacing_zyx_um : Any
-        Fused image spacing in Z, Y, X microns.
-
-    Returns
-    -------
-    PointOverlayIndex
-        Indexed datastore transcript coordinates.
+        Target image shape in Z, Y, X order.
+    origin_zyx_um : ArrayLike
+        Image origin in Z, Y, X micrometers.
+    spacing_zyx_um : ArrayLike
+        Image voxel spacing in Z, Y, X micrometers.
+    source : str
+        Datastore, Proseg, or Baysor transcript source.
+    affine_zyx_um : numpy.ndarray or None, default None
+        Tile-to-global physical affine for a local view; None selects the fused grid.
     """
-    if datastore_transcripts is None or len(datastore_transcripts) == 0:
+    if transcripts is None or len(transcripts) == 0:
         return _empty_point_index(shape_zyx)
-    required_columns = {"global_y", "global_x", "gene_id"}
-    if not required_columns.issubset(datastore_transcripts.columns):
+    columns = (
+        ["global_z", "global_y", "global_x"]
+        if source == "datastore"
+        else ["z", "y", "x"]
+    )
+    gene_column = "gene_id" if source == "datastore" else "gene"
+    planar = (
+        source == "datastore"
+        and affine_zyx_um is None
+        and columns[0] not in transcripts.columns
+    )
+    required = {gene_column, *(columns[1:] if planar else columns)}
+    if not required.issubset(transcripts.columns):
         return _empty_point_index(shape_zyx)
+    genes = transcripts[gene_column].astype(str).to_numpy(dtype=object, copy=False)
+    if planar:
+        origin = np.asarray(origin_zyx_um, dtype=float)
+        spacing = round_spacing_um(spacing_zyx_um)
+        yx = transcripts[columns[1:]].to_numpy(dtype=float, copy=False)
+        coords = np.column_stack([np.zeros(len(yx)), (yx - origin[1:]) / spacing[1:]])
+        return PointOverlayIndex.from_points(coords, genes, shape_zyx)
 
-    origin = np.asarray(origin_zyx_um, dtype=float)
-    spacing = round_spacing_um(spacing_zyx_um)
-    coords_yx_um = datastore_transcripts[["global_y", "global_x"]].to_numpy(
-        dtype=float,
-        copy=False,
-    )
-    coords_yx = (coords_yx_um - origin[1:]) / spacing[1:]
-    if "global_z" in datastore_transcripts.columns:
-        coords_z_um = datastore_transcripts["global_z"].to_numpy(
-            dtype=float, copy=False
+    coords = transcripts[columns].to_numpy(dtype=float, copy=False)
+    if affine_zyx_um is None:
+        coords = (coords - np.asarray(origin_zyx_um, dtype=float)) / round_spacing_um(
+            spacing_zyx_um
         )
-        coords_z = (coords_z_um - origin[0]) / spacing[0]
-    else:
-        coords_z = np.zeros(coords_yx.shape[0], dtype=float)
-    coords_zyx = np.column_stack([coords_z, coords_yx[:, 0], coords_yx[:, 1]])
-    genes = (
-        datastore_transcripts["gene_id"].astype(str).to_numpy(dtype=object, copy=False)
+        return PointOverlayIndex.from_points(coords, genes, shape_zyx)
+    return _local_point_index_from_global_zyx_um(
+        coords,
+        genes,
+        shape_zyx=shape_zyx,
+        affine_zyx_um=affine_zyx_um,
+        origin_zyx_um=origin_zyx_um,
+        spacing_zyx_um=spacing_zyx_um,
     )
-    return PointOverlayIndex.from_points(coords_zyx, genes, shape_zyx)
 
 
 def _local_point_index_from_global_zyx_um(
@@ -293,102 +289,6 @@ def _local_point_index_from_global_zyx_um(
         np.asarray(genes, dtype=object)[in_tile_bounds],
         shape_zyx,
     )
-
-
-def local_datastore_transcript_index(
-    datastore_transcripts: Any,
-    shape_zyx: tuple[int, int, int],
-    affine_zyx_um: np.ndarray,
-    origin_zyx_um: np.ndarray,
-    spacing_zyx_um: np.ndarray,
-) -> PointOverlayIndex:
-    """
-    Build local tile transcript coordinates from global datastore coordinates.
-
-    Parameters
-    ----------
-    datastore_transcripts : Any
-        Final datastore transcript table with global coordinates.
-    shape_zyx : tuple[int, int, int]
-        Output Z, Y, X shape.
-    affine_zyx_um : numpy.ndarray
-        Tile-to-global affine.
-    origin_zyx_um : numpy.ndarray
-        Tile physical origin.
-    spacing_zyx_um : numpy.ndarray
-        Tile spacing.
-
-    Returns
-    -------
-    PointOverlayIndex
-        Indexed local point coordinates.
-    """
-    if datastore_transcripts is None or len(datastore_transcripts) == 0:
-        return _empty_point_index(shape_zyx)
-    required_columns = {"global_z", "global_y", "global_x", "gene_id"}
-    if not required_columns.issubset(datastore_transcripts.columns):
-        return _empty_point_index(shape_zyx)
-
-    coords_zyx = datastore_transcripts[["global_z", "global_y", "global_x"]].to_numpy(
-        dtype=float,
-        copy=False,
-    )
-    genes = (
-        datastore_transcripts["gene_id"]
-        .astype(str)
-        .to_numpy(
-            dtype=object,
-            copy=False,
-        )
-    )
-    return _local_point_index_from_global_zyx_um(
-        coords_zyx,
-        genes,
-        shape_zyx=shape_zyx,
-        affine_zyx_um=affine_zyx_um,
-        origin_zyx_um=origin_zyx_um,
-        spacing_zyx_um=spacing_zyx_um,
-    )
-
-
-def global_transcript_index(
-    transcripts: Any,
-    shape_zyx: tuple[int, int, int],
-    origin_zyx_um: Any,
-    spacing_zyx_um: Any,
-) -> PointOverlayIndex:
-    """
-    Build a reusable global transcript index from x, y, z, gene columns.
-
-    Parameters
-    ----------
-    transcripts : Any
-        Transcript table.
-    shape_zyx : tuple[int, int, int]
-        Fused image shape.
-    origin_zyx_um : Any
-        Fused image origin in Z, Y, X microns.
-    spacing_zyx_um : Any
-        Fused image spacing in Z, Y, X microns.
-
-    Returns
-    -------
-    PointOverlayIndex
-        Indexed transcript coordinates.
-    """
-    if transcripts is None or len(transcripts) == 0:
-        return _empty_point_index(shape_zyx)
-    required_columns = {"x", "y", "z", "gene"}
-    if not required_columns.issubset(transcripts.columns):
-        return _empty_point_index(shape_zyx)
-
-    origin = np.asarray(origin_zyx_um, dtype=float)
-    spacing = round_spacing_um(spacing_zyx_um)
-    coords_xyz = transcripts[["x", "y", "z"]].to_numpy(dtype=float, copy=False)
-    coords_zyx = coords_xyz[:, [2, 1, 0]]
-    coords_px = (coords_zyx - origin) / spacing
-    genes = transcripts["gene"].astype(str).to_numpy(dtype=object, copy=False)
-    return PointOverlayIndex.from_points(coords_px, genes, shape_zyx)
 
 
 def _global_zyx_um_to_tile_zyx_px(
@@ -478,53 +378,6 @@ def _tile_global_bounds_zyx_um(
     )
     global_corners_zyx = (homogeneous @ affine_zyx_um.T)[:, :3]
     return global_corners_zyx.min(axis=0), global_corners_zyx.max(axis=0)
-
-
-def local_transcript_index(
-    transcripts: Any,
-    shape_zyx: tuple[int, int, int],
-    affine_zyx_um: np.ndarray,
-    origin_zyx_um: np.ndarray,
-    spacing_zyx_um: np.ndarray,
-) -> PointOverlayIndex:
-    """
-    Build local tile transcript coordinates from x, y, z transcript coordinates.
-
-    Parameters
-    ----------
-    transcripts : Any
-        Transcript table with x, y, z, gene columns.
-    shape_zyx : tuple[int, int, int]
-        Output Z, Y, X shape.
-    affine_zyx_um : numpy.ndarray
-        Tile-to-global affine.
-    origin_zyx_um : numpy.ndarray
-        Tile physical origin.
-    spacing_zyx_um : numpy.ndarray
-        Tile spacing.
-
-    Returns
-    -------
-    PointOverlayIndex
-        Indexed local point coordinates.
-    """
-    if transcripts is None or len(transcripts) == 0:
-        return _empty_point_index(shape_zyx)
-    required_columns = {"x", "y", "z", "gene"}
-    if not required_columns.issubset(transcripts.columns):
-        return _empty_point_index(shape_zyx)
-
-    coords_xyz = transcripts[["x", "y", "z"]].to_numpy(dtype=float, copy=False)
-    coords_zyx = coords_xyz[:, [2, 1, 0]]
-    genes = transcripts["gene"].astype(str).to_numpy(dtype=object, copy=False)
-    return _local_point_index_from_global_zyx_um(
-        coords_zyx,
-        genes,
-        shape_zyx=shape_zyx,
-        affine_zyx_um=affine_zyx_um,
-        origin_zyx_um=origin_zyx_um,
-        spacing_zyx_um=spacing_zyx_um,
-    )
 
 
 def _parse_baysor_layer(layer: Any) -> tuple[float, float] | None:
@@ -1069,150 +922,55 @@ def local_baysor_boundary_geometry(
     )
 
 
-def _global_xy_to_tile_yx(
-    global_xy: np.ndarray,
-    affine_zyx_um: np.ndarray,
-    origin_zyx_um: np.ndarray,
-    spacing_zyx_um: np.ndarray,
-) -> np.ndarray:
-    """
-    Transform global xy cell_boundary coordinates into local tile yx pixels.
-
-    Parameters
-    ----------
-    global_xy : numpy.ndarray
-        Cell boundary coordinates in global X, Y microns.
-    affine_zyx_um : np.ndarray
-        Tile-to-global affine.
-    origin_zyx_um : np.ndarray
-        Tile physical origin.
-    spacing_zyx_um : np.ndarray
-        Tile spacing.
-
-    Returns
-    -------
-    np.ndarray
-        Local tile coordinates in Y, X pixels.
-    """
-    global_zyx = np.zeros((global_xy.shape[0], 3), dtype=float)
-    global_zyx[:, 1] = global_xy[:, 1]
-    global_zyx[:, 2] = global_xy[:, 0]
-    return _global_zyx_um_to_tile_zyx_px(
-        global_zyx,
-        affine_zyx_um=affine_zyx_um,
-        origin_zyx_um=origin_zyx_um,
-        spacing_zyx_um=spacing_zyx_um,
-    )[:, 1:]
-
-
-def local_cell_boundary_geometry(
-    cell_boundaries: dict[Any, np.ndarray] | None,
-    shape_zyx: tuple[int, int, int],
-    affine_zyx_um: np.ndarray,
-    origin_zyx_um: np.ndarray,
-    spacing_zyx_um: np.ndarray,
-    line_thickness: int = 1,
-) -> PolylineGeometry:
-    """
-    Create local Cellpose cell boundary geometry.
-
-    Parameters
-    ----------
-    cell_boundaries : dict[Any, numpy.ndarray] or None
-        Cell boundaries in global X, Y coordinates.
-    shape_zyx : tuple[int, int, int]
-        Local Z, Y, X canvas shape.
-    affine_zyx_um : numpy.ndarray
-        Tile-to-global affine.
-    origin_zyx_um : numpy.ndarray
-        Tile origin in microns.
-    spacing_zyx_um : numpy.ndarray
-        Tile Z, Y, X voxel spacing in microns.
-    line_thickness : int, default=1
-        Line thickness in pixels.
-
-    Returns
-    -------
-    PolylineGeometry
-        Sparse local cell-boundary geometry.
-    """
-    if not cell_boundaries:
-        return PolylineGeometry((), shape_zyx, line_thickness)
-
-    affine = np.asarray(affine_zyx_um, dtype=float)
-    origin = np.asarray(origin_zyx_um, dtype=float)
-    spacing = round_spacing_um(spacing_zyx_um)
-    polylines: list[np.ndarray] = []
-    for cell_boundary in cell_boundaries.values():
-        global_xy = np.asarray(cell_boundary, dtype=float)
-        if global_xy.ndim != 2 or global_xy.shape[0] < 2 or global_xy.shape[1] != 2:
-            continue
-        local_yx = _global_xy_to_tile_yx(
-            global_xy,
-            affine_zyx_um=affine,
-            origin_zyx_um=origin,
-            spacing_zyx_um=spacing,
-        )
-        if (
-            local_yx[:, 0].max() < 0
-            or local_yx[:, 0].min() >= shape_zyx[1]
-            or local_yx[:, 1].max() < 0
-            or local_yx[:, 1].min() >= shape_zyx[2]
-        ):
-            continue
-        polylines.append(local_yx)
-    return PolylineGeometry(tuple(polylines), shape_zyx, line_thickness)
-
-
-def global_cell_boundary_geometry_from_source(
+def cell_boundary_geometry(
     cell_boundaries: dict[Any, np.ndarray] | None,
     shape_zyx: tuple[int, int, int],
     origin_zyx_um: Any,
     spacing_zyx_um: Any,
     line_thickness: int = 1,
+    *,
+    affine_zyx_um: np.ndarray | None = None,
 ) -> PolylineGeometry:
-    """
-    Create global cell-boundary geometry directly on the fused global canvas.
+    """Map global XY cell outlines to a fused or local YX image grid.
 
     Parameters
     ----------
-    cell_boundaries : dict[Any, np.ndarray] | None
-        Cell boundaries in global X, Y coordinates.
+    cell_boundaries : dict or None
+        Cell outlines in global X, Y micrometers.
     shape_zyx : tuple[int, int, int]
-        Global Z, Y, X canvas shape.
-    origin_zyx_um : Any
-        Global image origin in microns.
-    spacing_zyx_um : Any
-        Global Z, Y, X voxel spacing in microns.
-    line_thickness : int, default=1
-        Cell boundary line thickness in pixels.
-
-    Returns
-    -------
-    PolylineGeometry
-        Sparse global cell-boundary geometry.
+        Target image shape in Z, Y, X order.
+    origin_zyx_um : ArrayLike
+        Image origin in Z, Y, X micrometers.
+    spacing_zyx_um : ArrayLike
+        Image voxel spacing in Z, Y, X micrometers.
+    line_thickness : int, default 1
+        Outline width in display pixels.
+    affine_zyx_um : numpy.ndarray or None, default None
+        Tile-to-global physical affine for a local grid; None uses the fused grid.
     """
     if not cell_boundaries:
         return PolylineGeometry((), shape_zyx, line_thickness)
-
     origin = np.asarray(origin_zyx_um, dtype=float)
     spacing = round_spacing_um(spacing_zyx_um)
-    polylines: list[np.ndarray] = []
+    affine = None if affine_zyx_um is None else np.asarray(affine_zyx_um, dtype=float)
+    polylines = []
     for cell_boundary in cell_boundaries.values():
-        global_xy = np.asarray(cell_boundary, dtype=float)
-        if global_xy.ndim != 2 or global_xy.shape[0] < 2 or global_xy.shape[1] != 2:
+        xy = np.asarray(cell_boundary, dtype=float)
+        if xy.ndim != 2 or xy.shape[0] < 2 or xy.shape[1] != 2:
             continue
-        global_yx = global_xy[:, ::-1]
-        local_yx = (global_yx - origin[1:]) / spacing[1:]
+        if affine is None:
+            yx = (xy[:, ::-1] - origin[1:]) / spacing[1:]
+        else:
+            zyx = np.column_stack([np.zeros(len(xy)), xy[:, ::-1]])
+            yx = _global_zyx_um_to_tile_zyx_px(zyx, affine, origin, spacing)[:, 1:]
         if (
-            local_yx[:, 0].max() < 0
-            or local_yx[:, 0].min() >= shape_zyx[1]
-            or local_yx[:, 1].max() < 0
-            or local_yx[:, 1].min() >= shape_zyx[2]
+            yx[:, 0].max() < 0
+            or yx[:, 0].min() >= shape_zyx[1]
+            or yx[:, 1].max() < 0
+            or yx[:, 1].min() >= shape_zyx[2]
         ):
             continue
-        polylines.append(local_yx)
-
+        polylines.append(yx)
     return PolylineGeometry(tuple(polylines), shape_zyx, line_thickness)
 
 
@@ -1238,9 +996,7 @@ def cell_boundary_polylines_for_tile(
     PolylineGeometry or None
         Sparse local cell_boundary geometry.
     """
-    cell_boundaries = datastore.load_global_cellpose_roi_zip()
-    if cell_boundaries is None:
-        cell_boundaries = datastore.load_global_cellpose_outlines()
+    cell_boundaries = datastore.load_global_cellpose_boundaries()
     if cell_boundaries is None:
         return None
 
@@ -1248,7 +1004,7 @@ def cell_boundary_polylines_for_tile(
     if affine is None or origin is None or spacing is None:
         return None
 
-    return local_cell_boundary_geometry(
+    return cell_boundary_geometry(
         cell_boundaries,
         shape_zyx=shape_zyx,
         affine_zyx_um=np.asarray(affine, dtype=float),
@@ -1283,13 +1039,11 @@ def global_cell_boundary_geometry(
     PolylineGeometry or None
         Sparse global cell-boundary geometry.
     """
-    cell_boundaries = datastore.load_global_cellpose_roi_zip()
-    if cell_boundaries is None:
-        cell_boundaries = datastore.load_global_cellpose_outlines()
+    cell_boundaries = datastore.load_global_cellpose_boundaries()
     if cell_boundaries is None:
         return None
 
-    return global_cell_boundary_geometry_from_source(
+    return cell_boundary_geometry(
         cell_boundaries,
         shape_zyx=shape_zyx,
         origin_zyx_um=origin_zyx_um,
@@ -1341,149 +1095,6 @@ def _match_lazy_global_image_shape(
     raise ValueError("Global image shape does not match fused global image.")
 
 
-def _squeeze_leading_singleton_axes(array: Any, ndim: int) -> Any:
-    """Remove leading singleton axes without reading image data.
-
-    Parameters
-    ----------
-    array : Any
-        Lazy or eager image array.
-    ndim : int
-        Required output dimensionality.
-    """
-    squeezed = array
-    while len(squeezed.shape) > ndim and int(squeezed.shape[0]) == 1:
-        squeezed = squeezed[0]
-    if len(squeezed.shape) != ndim:
-        raise ValueError(f"Expected image data with {ndim} dimensions.")
-    return squeezed
-
-
-def _global_base_image(
-    fused_zyx: Any,
-    full_shape_zyx: tuple[int, int, int],
-    *,
-    include_fused_image: bool,
-    max_project_fused_image: bool,
-) -> _GlobalBaseImage:
-    """
-    Return the selected global base image and display labels.
-
-    Parameters
-    ----------
-    fused_zyx : Any
-        Fused global image in Z, Y, X order.
-    full_shape_zyx : tuple[int, int, int]
-        Full fused image shape.
-    include_fused_image : bool
-        Whether to use the fused image as the base.
-    max_project_fused_image : bool
-        Whether to use a lazy Z-max projection.
-
-    Returns
-    -------
-    _GlobalBaseImage
-        Selected base image and labels.
-    """
-    if include_fused_image and max_project_fused_image:
-        return _GlobalBaseImage(
-            ts.downsample(fused_zyx, (full_shape_zyx[0], 1, 1), method="max"),
-            (1, *full_shape_zyx[1:]),
-            ["global polyDT max projection"],
-        )
-    if include_fused_image:
-        return _GlobalBaseImage(
-            fused_zyx,
-            full_shape_zyx,
-            ["global polyDT fused zarr"],
-        )
-
-    shape_zyx = full_shape_zyx
-    if max_project_fused_image:
-        shape_zyx = (1, *shape_zyx[1:])
-    return _GlobalBaseImage(
-        np.broadcast_to(np.uint16(0), shape_zyx),
-        shape_zyx,
-        ["global empty canvas"],
-    )
-
-
-def _global_coords(
-    shape_zyx: tuple[int, int, int],
-    origin_zyx_um: Any,
-    spacing_zyx_um: Any,
-) -> dict[str, Any]:
-    """
-    Return NDV coordinate arrays for a global Z, Y, X image.
-
-    Parameters
-    ----------
-    shape_zyx : tuple[int, int, int]
-        Global Z, Y, X canvas shape.
-    origin_zyx_um : Any
-        Global image origin in microns.
-    spacing_zyx_um : Any
-        Global Z, Y, X voxel spacing in microns.
-
-    Returns
-    -------
-    dict[str, Any]
-        NDV coordinate arrays.
-    """
-    origin = np.asarray(origin_zyx_um, dtype=np.float32)
-    spacing = round_spacing_um(spacing_zyx_um).astype(np.float32)
-    return {
-        "c": range(1),
-        "z_um": origin[0] + np.arange(shape_zyx[0], dtype=np.float32) * spacing[0],
-        "y_um": origin[1] + np.arange(shape_zyx[1], dtype=np.float32) * spacing[1],
-        "x_um": origin[2] + np.arange(shape_zyx[2], dtype=np.float32) * spacing[2],
-    }
-
-
-def _append_global_segmentation_channel(
-    datastore: Any,
-    data: LazyGlobalChannelData,
-    labels: list[str],
-    shape_zyx: tuple[int, int, int],
-    *,
-    project_z: bool,
-) -> LazyGlobalChannelData:
-    """
-    Append a lazy Cellpose mask channel when it matches the global image.
-
-    Parameters
-    ----------
-    datastore : Any
-        qi2lab datastore-like object.
-    data : LazyGlobalChannelData
-        Current global channel data.
-    labels : list[str]
-        Channel labels updated in place.
-    shape_zyx : tuple[int, int, int]
-        Global Z, Y, X canvas shape.
-    project_z : bool
-        Whether segmentation should be max-projected.
-
-    Returns
-    -------
-    LazyGlobalChannelData
-        Updated global channel data.
-    """
-    segmentation = datastore.load_global_cellpose_segmentation_image(return_future=None)
-    if segmentation is None:
-        return data
-    try:
-        segmentation_zyx = _match_lazy_global_image_shape(
-            segmentation,
-            shape_zyx,
-            project_z=project_z,
-        )
-    except ValueError:
-        return data
-    labels.append("global Cellpose mask")
-    return data.with_image_channel(segmentation_zyx)
-
-
 def load_global_image_channels(
     datastore: Any,
     include_fused_image: bool = True,
@@ -1513,33 +1124,55 @@ def load_global_image_channels(
     if loaded_fiducial is None:
         raise ValueError("No fused global polyDT image was available to display.")
     fused_zyx, _, origin_zyx_um, spacing_zyx_um = loaded_fiducial
-    fused_zyx = _squeeze_leading_singleton_axes(fused_zyx, 3)
+    while fused_zyx.ndim > 3 and fused_zyx.shape[0] == 1:
+        fused_zyx = fused_zyx[0]
+    if fused_zyx.ndim != 3:
+        raise ValueError("Expected fused image data with three spatial dimensions.")
     full_shape_zyx = tuple(int(value) for value in fused_zyx.shape)
-    base = _global_base_image(
-        fused_zyx,
-        full_shape_zyx,
-        include_fused_image=include_fused_image,
-        max_project_fused_image=max_project_fused_image,
-    )
-    labels = list(base.labels)
-    data = LazyGlobalChannelData(
-        fused_zyx=base.image_zyx,
-        image_channels=(),
-        coords=_global_coords(base.shape_zyx, origin_zyx_um, spacing_zyx_um),
-    )
+    shape_zyx = (1, *full_shape_zyx[1:]) if max_project_fused_image else full_shape_zyx
+    if include_fused_image:
+        if max_project_fused_image:
+            image = ts.downsample(fused_zyx, (full_shape_zyx[0], 1, 1), method="max")
+            labels = ["global polyDT max projection"]
+        else:
+            image = fused_zyx
+            labels = ["global polyDT fused zarr"]
+    else:
+        image = np.broadcast_to(np.uint16(0), shape_zyx)
+        labels = ["global empty canvas"]
 
+    origin = np.asarray(origin_zyx_um, dtype=np.float32)
+    spacing = round_spacing_um(spacing_zyx_um).astype(np.float32)
+    data = LazyGlobalChannelData(
+        fused_zyx=image,
+        image_channels=(),
+        coords={
+            "c": range(1),
+            **{
+                f"{axis}_um": origin[i]
+                + np.arange(shape_zyx[i], dtype=np.float32) * spacing[i]
+                for i, axis in enumerate("zyx")
+            },
+        },
+    )
     if include_segmentation:
-        data = _append_global_segmentation_channel(
-            datastore,
-            data,
-            labels,
-            base.shape_zyx,
-            project_z=max_project_fused_image,
+        segmentation = datastore.load_global_cellpose_segmentation_image(
+            return_future=None
         )
+        if segmentation is not None:
+            try:
+                segmentation_zyx = _match_lazy_global_image_shape(
+                    segmentation, shape_zyx, project_z=max_project_fused_image
+                )
+            except ValueError:
+                pass
+            else:
+                labels.append("global Cellpose mask")
+                data = data.with_image_channel(segmentation_zyx)
 
     return GlobalChannelStack(
         stack=ChannelStack(data=data, labels=labels),
-        origin_zyx_um=np.asarray(origin_zyx_um, dtype=np.float32),
-        spacing_zyx_um=round_spacing_um(spacing_zyx_um).astype(np.float32),
+        origin_zyx_um=origin,
+        spacing_zyx_um=spacing,
         full_shape_zyx=full_shape_zyx,
     )

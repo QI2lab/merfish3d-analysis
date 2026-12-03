@@ -2,7 +2,6 @@
 
 import gc
 import hashlib
-import warnings
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
@@ -16,19 +15,14 @@ from cuvs.distance import pairwise_distance
 from tqdm.auto import trange
 
 from ist3d.PixelDecoder import PixelDecoder
-from ist3d.utils.chromatic import (
-    ChromaticAffineEstimationConfig as ChromaticAffineEstimationConfig,
-)
 from ist3d.utils.cosine import (
     DEFAULT_DECODE_DISTANCE_THRESHOLD,
     DEFAULT_DECODE_MAGNITUDE_THRESHOLD,
+    CosineOptimizationConfig,
     fit_cosine_divisors,
     histogram_divisors,
     readout_histograms,
     validate_decode_thresholds,
-)
-from ist3d.utils.cosine import (
-    CosineOptimizationConfig as CosineOptimizationConfig,
 )
 from ist3d.utils.dataio import time_stamp
 from ist3d.utils.decode_warping import (
@@ -39,7 +33,6 @@ from ist3d.utils.decoder_workers import (
     DecodeWorkerSession,
     Stage,
 )
-from ist3d.utils.imageprocessing import image_has_signal
 from ist3d.utils.rlgc import _gpu_memory_budget, _is_gpu_memory_error
 
 
@@ -178,53 +171,6 @@ class _CoSiDDecoder(PixelDecoder):
         self._histogram_divisors = prescaling
         self._cosine_divisors = divisors
         self._normalization_loaded = True
-
-    def _select_normalization_tiles(
-        self, count: int, tile_indices: Sequence[int] | None = None
-    ) -> list[int]:
-        """Select training tiles containing fiducial signal.
-
-        Parameters
-        ----------
-        count : int
-            Requested number of randomly selected signal-containing tiles.
-        tile_indices : Sequence[int] or None, default None
-            Explicit candidate tile indices. Inspect all unique candidates.
-        """
-        if count < 1:
-            raise ValueError("The normalization tile count must be at least one.")
-        all_tiles = list(range(len(self._datastore.tile_ids)))
-        rng = np.random.default_rng(self._cosine_config.random_seed)
-        candidates = (
-            list(dict.fromkeys(tile_indices))
-            if tile_indices is not None
-            else rng.permutation(all_tiles).tolist()
-        )
-        if any(tile < 0 or tile >= len(all_tiles) for tile in candidates):
-            raise ValueError("Normalization tile index is outside the datastore.")
-        target = (
-            len(candidates) if tile_indices is not None else min(count, len(candidates))
-        )
-        selected = []
-        for tile in candidates:
-            image = self._datastore.load_local_fiducial_image(
-                tile=tile, round=0, return_future=False
-            )[self._z_slice]
-            with cp.cuda.Device(0):
-                if image_has_signal(cp.asarray(image)):
-                    selected.append(tile)
-            if len(selected) == target:
-                break
-        if not selected:
-            raise ValueError(
-                "No normalization tiles contain fiducial signal above background."
-            )
-        if len(selected) < target:
-            warnings.warn(
-                f"Only {len(selected)} of {target} normalization tiles contain signal.",
-                stacklevel=2,
-            )
-        return selected
 
     @contextmanager
     def gpu_worker_session(self) -> Iterator["PixelDecoder"]:

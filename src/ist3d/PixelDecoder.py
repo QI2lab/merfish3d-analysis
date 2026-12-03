@@ -4,9 +4,11 @@ import hashlib
 import itertools
 import multiprocessing as mp
 import os
+import warnings
 from collections.abc import Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
+from random import sample
 from typing import Any, Literal
 
 import cupy as cp
@@ -47,6 +49,7 @@ from ist3d.utils.decode_warping import (
     map_round_points_to_reference,
     warp_bit_image_to_reference,
 )
+from ist3d.utils.imageprocessing import image_has_signal
 from ist3d.utils.spacing import round_spacing_um
 
 DEFAULT_DECODE_LOWPASS_SIGMA = (3.0, 1.0, 1.0)
@@ -484,6 +487,62 @@ class PixelDecoder:
                 distance_threshold,
             ),
         )
+
+    def _select_normalization_tiles(
+        self, count: int, tile_indices: Sequence[int] | None = None
+    ) -> list[int]:
+        """Select tiles with first-round fiducial signal without replacement.
+
+        Parameters
+        ----------
+        count : int
+            Requested number of training tiles.
+        tile_indices : Sequence[int] or None, default None
+            Explicit zero-based candidates. Inspect all unique candidates.
+        """
+        if count < 1:
+            raise ValueError("The normalization tile count must be at least one.")
+        all_tiles = list(range(len(self._datastore.tile_ids)))
+        if tile_indices is not None:
+            candidates = list(dict.fromkeys(tile_indices))
+        elif self._decoder == "iterative":
+            candidates = sample(all_tiles, len(all_tiles))
+        else:
+            rng = np.random.default_rng(self._cosine_config.random_seed)
+            candidates = rng.permutation(all_tiles).tolist()
+        if any(tile < 0 or tile >= len(all_tiles) for tile in candidates):
+            raise ValueError("Normalization tile index is outside the datastore.")
+        target = (
+            len(candidates) if tile_indices is not None else min(count, len(candidates))
+        )
+        selected = []
+        for tile in candidates:
+            tile_id = self._datastore.tile_ids[tile]
+            image = self._datastore.load_local_fiducial_image(
+                tile=tile_id, round=0, return_future=False
+            )[self._z_slice]
+            if self._decoder == "iterative":
+                mask = self._normalization_cell_mask_for_tile(
+                    tile_id=tile_id, image_shape_zyx=image.shape
+                )
+                has_signal = image_has_signal(image, mask=mask)
+            else:
+                with cp.cuda.Device(0):
+                    has_signal = image_has_signal(cp.asarray(image))
+            if has_signal:
+                selected.append(tile)
+            if len(selected) == target:
+                break
+        if not selected:
+            raise ValueError(
+                "No normalization tiles contain fiducial signal above background."
+            )
+        if len(selected) < target:
+            warnings.warn(
+                f"Only {len(selected)} of {target} normalization tiles contain signal.",
+                stacklevel=2,
+            )
+        return selected
 
     def _decoding_bit_ids(self) -> Iterable[str]:
         """Return decoding readouts with the requested progress display."""
@@ -1372,7 +1431,7 @@ class PixelDecoder:
         if rows_to_drop:
             df = df.drop(index=list(rows_to_drop)).reset_index(drop=True)
 
-        if getattr(self, "_verbose", 0) > 1:
+        if self._verbose > 1:
             dropped = (
                 dmin[list(rows_to_drop)] if rows_to_drop else np.array([], dtype=float)
             )

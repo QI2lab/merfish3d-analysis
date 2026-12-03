@@ -2309,6 +2309,45 @@ class qi2labDataStore:
 
         update_scene(self._tile_scene_path, update)
 
+    def _publish_transform_values(
+        self, updates: Mapping[str, tuple[type, dict[str, Any]]]
+    ) -> None:
+        """Publish related coordinate transforms from the same Scene snapshot.
+
+        Parameters
+        ----------
+        updates : mapping
+            Transform names mapped to yaozarrs model classes and parameter values.
+            Existing input and output coordinate frames are retained.
+        """
+        from ist3d.storage.ome import publish_transforms
+
+        group = read_scene(self._tile_scene_path)
+        expected = [group.transforms[name] for name in updates]
+        replacements = [
+            model(
+                name=previous.name,
+                input=previous.input,
+                output=previous.output,
+                **values,
+            )
+            for previous, (model, values) in zip(
+                expected, updates.values(), strict=True
+            )
+        ]
+        state = group.attrs["qi2lab"]
+        publish_transforms(
+            self._tile_scene_path,
+            expected,
+            replacements,
+            expected_statuses={
+                name: state["transform_status"][name] for name in updates
+            },
+            expected_revisions={
+                name: state["transform_versions"][name] for name in updates
+            },
+        )
+
     @staticmethod
     def _normalize_stage_position_zyx_um(stage_zyx_um: ArrayLike) -> np.ndarray:
         """Return ZYX stage coordinates, padding YX positions with Z=0.
@@ -2356,6 +2395,21 @@ class qi2labDataStore:
             )
             round_id = self._round_ids[r]
         return f"{tile_id}/{round_id}/{entity_id}/native"
+
+    def _corrected_image_attributes(self, root: Path) -> dict[str, Any]:
+        """Load source image metadata without duplicating acquisition associations.
+
+        Parameters
+        ----------
+        root : Path
+            Logical fiducial or readout entity path.
+        """
+        path = self._entity_image_path(root, "corrected_data")
+        attributes = self.load_image_metadata(path) if path.exists() else {}
+        # Previously written images may contain copies of these Scene fields.
+        for key in ("bit_linker", "round_linker", "excitation_um", "emission_um"):
+            attributes.pop(key, None)
+        return attributes
 
     def _save_core_image(
         self,
@@ -3197,17 +3251,13 @@ class qi2labDataStore:
         bit_linker : Sequence[int] or None
             Readout bits linked to fiducial round for one tile.
         """
-        tile_id = self._resolve_id(tile, self._tile_ids, "tile")
-        if tile_id is None:
+        entity_root = self._local_entity_root(tile, round, None)
+        if entity_root is None:
             return None
-
-        round_id = self._resolve_id(round, self._round_ids, "round")
-        if round_id is None:
-            return None
+        tile_id, round_id = entity_root.parts[-2:]
 
         try:
-            entity_root = self._fiducial_root_path / Path(tile_id) / Path(round_id)
-            attributes = self._load_entity_attributes(entity_root)
+            attributes = self._load_entity_attributes(entity_root, image_names=())
             bit_linker = attributes.get("bit_linker")
             if bit_linker is None:
                 print(tile_id, round_id)
@@ -3236,16 +3286,12 @@ class qi2labDataStore:
         round : int or str
             Round index or round id.
         """
-        tile_id = self._resolve_id(tile, self._tile_ids, "tile")
-        if tile_id is None:
+        entity_root = self._local_entity_root(tile, round, None)
+        if entity_root is None:
             return None
-
-        round_id = self._resolve_id(round, self._round_ids, "round")
-        if round_id is None:
-            return None
+        tile_id, round_id = entity_root.parts[-2:]
 
         try:
-            entity_root = self._fiducial_root_path / Path(tile_id) / Path(round_id)
             values = [int(v) for v in list(bit_linker)]
             self._save_entity_attributes(
                 entity_root_path=entity_root, updates={"bit_linker": values}
@@ -3274,17 +3320,13 @@ class qi2labDataStore:
         round_linker : int or None
             One-based fiducial round number linked to this readout.
         """
-        tile_id = self._resolve_id(tile, self._tile_ids, "tile")
-        if tile_id is None:
+        entity_root = self._local_entity_root(tile, None, bit)
+        if entity_root is None:
             return None
-
-        bit_id = self._resolve_id(bit, self._bit_ids, "bit")
-        if bit_id is None:
-            return None
+        tile_id, bit_id = entity_root.parts[-2:]
 
         try:
-            entity_root = self._readouts_root_path / Path(tile_id) / Path(bit_id)
-            attributes = self._load_entity_attributes(entity_root)
+            attributes = self._load_entity_attributes(entity_root, image_names=())
             round_linker = attributes.get("round_linker")
             if round_linker is None:
                 print(tile_id, bit_id)
@@ -3313,13 +3355,10 @@ class qi2labDataStore:
         bit : int or str
             Bit index or bit id.
         """
-        tile_id = self._resolve_id(tile, self._tile_ids, "tile")
-        if tile_id is None:
+        entity_root = self._local_entity_root(tile, None, bit)
+        if entity_root is None:
             return None
-
-        bit_id = self._resolve_id(bit, self._bit_ids, "bit")
-        if bit_id is None:
-            return None
+        tile_id, bit_id = entity_root.parts[-2:]
 
         try:
             round_index = int(round_linker) - 1
@@ -3454,16 +3493,11 @@ class qi2labDataStore:
             return None
 
         group = read_scene(self._tile_scene_path)
-        scene = group.metadata
         names = [f"{tile_id}/{round_id}/stage", f"{tile_id}/{round_id}/camera"]
         statuses = group.attrs["qi2lab"]["transform_status"]
         if any(statuses.get(name) != "calculated" for name in names):
             return None
-        transforms = {
-            transform.name: transform
-            for transform in scene.scene.coordinateTransformations
-        }
-        stage, camera = (transforms[name] for name in names)
+        stage, camera = (group.transforms[name] for name in names)
         if not isinstance(stage, v06.TranslationTransformation) or not isinstance(
             camera, v06.AffineTransformation
         ):
@@ -3502,8 +3536,6 @@ class qi2labDataStore:
         if round_id is None:
             return None
 
-        from ist3d.storage.ome import publish_transforms
-
         stage_zyx_um = self._normalize_stage_position_zyx_um(stage_zyx_um)
         camera = np.asarray(affine_zyx_px, dtype=np.float32)
         if (
@@ -3515,37 +3547,18 @@ class qi2labDataStore:
             raise ValueError(
                 "Stage coordinates and the 4x4 camera affine must be valid."
             )
-        group = read_scene(self._tile_scene_path)
-        scene = group.metadata
-        names = [f"{tile_id}/{round_id}/stage", f"{tile_id}/{round_id}/camera"]
-        transforms = {
-            transform.name: transform
-            for transform in scene.scene.coordinateTransformations
-        }
-        expected = [transforms[name] for name in names]
-        replacements = [
-            v06.TranslationTransformation(
-                name=names[0],
-                input=expected[0].input,
-                output=expected[0].output,
-                translation=stage_zyx_um.tolist(),
-            ),
-            v06.AffineTransformation(
-                name=names[1],
-                input=expected[1].input,
-                output=expected[1].output,
-                affine=camera[:3].tolist(),
-            ),
-        ]
-        state = group.attrs["qi2lab"]
-        publish_transforms(
-            self._tile_scene_path,
-            expected,
-            replacements,
-            expected_statuses={name: state["transform_status"][name] for name in names},
-            expected_revisions={
-                name: state["transform_versions"][name] for name in names
-            },
+        prefix = f"{tile_id}/{round_id}"
+        self._publish_transform_values(
+            {
+                f"{prefix}/stage": (
+                    v06.TranslationTransformation,
+                    {"translation": stage_zyx_um.tolist()},
+                ),
+                f"{prefix}/camera": (
+                    v06.AffineTransformation,
+                    {"affine": camera[:3].tolist()},
+                ),
+            }
         )
 
     def load_local_wavelengths_um(
@@ -3586,7 +3599,7 @@ class qi2labDataStore:
                     f"{tile_id}/{local_id}"
                 ]
                 return (values[0], values[1])
-            attributes = self._load_entity_attributes(entity_root)
+            attributes = self._load_entity_attributes(entity_root, image_names=())
             ex_wavelength_um = attributes["excitation_um"]
             em_wavelength_um = attributes["emission_um"]
             return (ex_wavelength_um, em_wavelength_um)
@@ -3758,19 +3771,12 @@ class qi2labDataStore:
                 )
 
         try:
-            attributes = (
-                {}
-                if auxiliary
-                else self._load_entity_attributes(entity_root, image_names=())
-            )
-            attributes.update(
-                {
-                    "gain_correction": bool(gain_correction),
-                    "hotpixel_correction": bool(hotpixel_correction),
-                    "shading_correction": bool(shading_correction),
-                    "psf_idx": int(psf_idx),
-                }
-            )
+            attributes = {
+                "gain_correction": bool(gain_correction),
+                "hotpixel_correction": bool(hotpixel_correction),
+                "shading_correction": bool(shading_correction),
+                "psf_idx": int(psf_idx),
+            }
             self._save_core_image(
                 image,
                 entity_root,
@@ -3818,9 +3824,7 @@ class qi2labDataStore:
         name = f"{tile_id}/{round_id}/local"
         if group.attrs["qi2lab"]["transform_status"][name] != "calculated":
             return None
-        transform = next(
-            t for t in group.metadata.scene.coordinateTransformations if t.name == name
-        )
+        transform = group.transforms[name]
         if isinstance(transform, v06.IdentityTransformation):
             return np.eye(4, dtype=np.float32)
         if not isinstance(transform, v06.AffineTransformation):
@@ -3856,8 +3860,6 @@ class qi2labDataStore:
         round_id = self._resolve_id(round, self._round_ids, "round")
         if round_id is None:
             return None
-        from ist3d.storage.ome import publish_transform
-
         matrix = np.asarray(transform_zyx_um, dtype=np.float32)
         if (
             matrix.shape != (4, 4)
@@ -3866,24 +3868,13 @@ class qi2labDataStore:
             or abs(np.linalg.det(matrix[:3, :3])) < 1e-12
         ):
             raise ValueError("Local registration must be an invertible 4x4 affine.")
-        group = read_scene(self._tile_scene_path)
-        name = f"{tile_id}/{round_id}/local"
-        previous = next(
-            t for t in group.metadata.scene.coordinateTransformations if t.name == name
-        )
-        replacement = v06.AffineTransformation(
-            name=name,
-            input=previous.input,
-            output=previous.output,
-            affine=np.linalg.inv(matrix)[:3].tolist(),
-        )
-        state = group.attrs["qi2lab"]
-        publish_transform(
-            self._tile_scene_path,
-            previous,
-            replacement,
-            expected_status=state["transform_status"][name],
-            expected_revision=state["transform_versions"][name],
+        self._publish_transform_values(
+            {
+                f"{tile_id}/{round_id}/local": (
+                    v06.AffineTransformation,
+                    {"affine": np.linalg.inv(matrix)[:3].tolist()},
+                ),
+            }
         )
 
     def load_local_sofima_flow_field(
@@ -4053,11 +4044,7 @@ class qi2labDataStore:
 
             group = read_scene(self._tile_scene_path)
             name = f"{tile_id}/{round_id}/deformable"
-            previous = next(
-                t
-                for t in group.metadata.scene.coordinateTransformations
-                if t.name == name
-            )
+            previous = group.transforms[name]
             state = group.attrs["qi2lab"]
             publish_sofima_field(
                 self._tile_scene_path,
@@ -4158,11 +4145,7 @@ class qi2labDataStore:
             raise ValueError(
                 "Deconvolution requires the matching corrected auxiliary grid."
             )
-        attributes = (
-            {}
-            if auxiliary
-            else self._load_entity_attributes(root, image_names=("corrected_data",))
-        )
+        attributes = {} if auxiliary else self._corrected_image_attributes(root)
         if source is not None:
             attributes["source_revision"] = source["revision"]
         try:
@@ -4421,9 +4404,7 @@ class qi2labDataStore:
         entity_root = self._readouts_root_path / Path(tile_id) / Path(local_id)
 
         try:
-            attributes = self._load_entity_attributes(
-                entity_root, image_names=("corrected_data",)
-            )
+            attributes = self._corrected_image_attributes(entity_root)
             if source_image is not None:
                 if source_image not in {"corrected_data", "decon_data"}:
                     raise ValueError(
@@ -4606,11 +4587,7 @@ class qi2labDataStore:
         statuses = group.attrs["qi2lab"]["transform_status"]
         if any(statuses.get(name) != "calculated" for name in names):
             return None, None, None
-        transforms = {
-            transform.name: transform
-            for transform in group.metadata.scene.coordinateTransformations
-        }
-        affine, origin, spacing = (transforms[name] for name in names)
+        affine, origin, spacing = (group.transforms[name] for name in names)
         if not (
             isinstance(affine, v06.AffineTransformation)
             and isinstance(origin, v06.TranslationTransformation)
@@ -4650,8 +4627,6 @@ class qi2labDataStore:
         if tile_id is None:
             return None
 
-        from ist3d.storage.ome import publish_transforms
-
         matrix = np.asarray(affine_zyx_um, dtype=np.float32)
         origin = np.asarray(origin_zyx_um, dtype=np.float32)
         spacing = round_spacing_um(spacing_zyx_um)
@@ -4666,44 +4641,21 @@ class qi2labDataStore:
             or not np.array_equal(matrix[3], [0, 0, 0, 1])
         ):
             raise ValueError("Global affine, origin, and spacing must be valid.")
-        group = read_scene(self._tile_scene_path)
-        scene = group.metadata
-        names = [
-            f"{tile_id}/global",
-            f"{tile_id}/decoder_origin",
-            f"{tile_id}/decoder_spacing",
-        ]
-        transforms = {t.name: t for t in scene.scene.coordinateTransformations}
-        expected = [transforms[name] for name in names]
-        replacements = [
-            v06.AffineTransformation(
-                name=names[0],
-                input=expected[0].input,
-                output=expected[0].output,
-                affine=matrix[:3].tolist(),
-            ),
-            v06.TranslationTransformation(
-                name=names[1],
-                input=expected[1].input,
-                output=expected[1].output,
-                translation=origin.tolist(),
-            ),
-            v06.ScaleTransformation(
-                name=names[2],
-                input=expected[2].input,
-                output=expected[2].output,
-                scale=spacing.tolist(),
-            ),
-        ]
-        state = group.attrs["qi2lab"]
-        publish_transforms(
-            self._tile_scene_path,
-            expected,
-            replacements,
-            expected_statuses={name: state["transform_status"][name] for name in names},
-            expected_revisions={
-                name: state["transform_versions"][name] for name in names
-            },
+        self._publish_transform_values(
+            {
+                f"{tile_id}/global": (
+                    v06.AffineTransformation,
+                    {"affine": matrix[:3].tolist()},
+                ),
+                f"{tile_id}/decoder_origin": (
+                    v06.TranslationTransformation,
+                    {"translation": origin.tolist()},
+                ),
+                f"{tile_id}/decoder_spacing": (
+                    v06.ScaleTransformation,
+                    {"scale": spacing.tolist()},
+                ),
+            }
         )
 
     def save_global_fiducial_projection(
@@ -5268,6 +5220,11 @@ class qi2labDataStore:
             print(exc)
             print("Error loading Cellpose ROI zip.")
             return None
+
+    def load_global_cellpose_boundaries(self) -> dict | None:
+        """Load preferred global ROI outlines, falling back only if unavailable."""
+        outlines = self.load_global_cellpose_roi_zip()
+        return self.load_global_cellpose_outlines() if outlines is None else outlines
 
     def _proseg_3d_root(self) -> Path:
         """Return the root path for Proseg 3D outputs."""

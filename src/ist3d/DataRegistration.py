@@ -14,9 +14,8 @@ SOFIMA patch center, not the image corner.
 import multiprocessing as mp
 import os
 import warnings
-from collections.abc import Iterator
 
-from ist3d.utils.dataio import time_stamp
+from ist3d.utils.dataio import time_stamp, write_fiducial_projection_tiff
 from ist3d.utils.ufish import load_ufish_model
 
 warnings.filterwarnings(
@@ -958,166 +957,40 @@ def _read_fiducial_sim(
     )
 
 
-def _iter_zarr_max_projection_tiles(
-    array: Any,
-    *,
-    dims: tuple[str, ...],
-    tile_shape_yx: tuple[int, int] = (1024, 1024),
-) -> Iterator[np.ndarray]:
-    """
-    Yield padded tiles from a streaming Z maximum projection.
-
-    Parameters
-    ----------
-    array : Any
-        Open TensorStore array containing Z, Y, and X dimensions. Any additional
-        dimensions must be singleton.
-    dims : tuple of str
-        Axis names from the image's NGFF model.
-    tile_shape_yx : tuple[int, int], default=(1024, 1024)
-        Output tile height and width.
-
-    Yields
-    ------
-    numpy.ndarray
-        One YX projection tile. Tiles at the image boundary are zero-padded to
-        ``tile_shape_yx``.
-
-    Raises
-    ------
-    ValueError
-        If required spatial axes are missing, a non-spatial axis is not
-        singleton, or the Z axis is empty.
-    """
-    if not {"z", "y", "x"}.issubset(dims):
-        raise ValueError(f"Expected z, y, and x axes in fused Zarr array; got {dims}.")
-
-    axis = {dim: dims.index(dim) for dim in dims}
-    for dim in dims:
-        if dim not in {"z", "y", "x"} and int(array.shape[axis[dim]]) != 1:
-            raise ValueError(
-                "Fused max projection requires singleton non-spatial axes; "
-                f"axis {dim!r} has size {array.shape[axis[dim]]}."
-            )
-
-    z_size = int(array.shape[axis["z"]])
-    y_size = int(array.shape[axis["y"]])
-    x_size = int(array.shape[axis["x"]])
-    z_chunk = max(1, int(array.chunk_layout.read_chunk.shape[axis["z"]]))
-    dtype = np.dtype(array.dtype.numpy_dtype)
-    tile_y, tile_x = (int(tile_shape_yx[0]), int(tile_shape_yx[1]))
-    spatial_order = [dim for dim in dims if dim in {"z", "y", "x"}]
-    transpose_order = tuple(spatial_order.index(dim) for dim in ("z", "y", "x"))
-
-    for y_start in range(0, y_size, tile_y):
-        y_stop = min(y_start + tile_y, y_size)
-        for x_start in range(0, x_size, tile_x):
-            x_stop = min(x_start + tile_x, x_size)
-            projection = None
-            for z_start in range(0, z_size, z_chunk):
-                z_stop = min(z_start + z_chunk, z_size)
-                selection: list[int | slice] = [0] * array.ndim
-                selection[axis["z"]] = slice(z_start, z_stop)
-                selection[axis["y"]] = slice(y_start, y_stop)
-                selection[axis["x"]] = slice(x_start, x_stop)
-                block = array[tuple(selection)].read().result()
-                block = np.transpose(block, transpose_order)
-                block_projection = np.max(block, axis=0)
-                if projection is None:
-                    projection = np.array(block_projection, copy=True)
-                else:
-                    np.maximum(projection, block_projection, out=projection)
-
-            if projection is None:
-                raise ValueError(
-                    "Cannot project a fused Zarr array with an empty z axis."
-                )
-            padded_tile = np.zeros((tile_y, tile_x), dtype=dtype)
-            padded_tile[: y_stop - y_start, : x_stop - x_start] = projection
-            yield padded_tile
-
-
-def _write_zarr_max_projection_tiff(
-    *,
-    array: Any,
-    dims: tuple[str, ...],
-    filename_path: Path,
-    spacing_zyx_um: np.ndarray,
-    tile_shape_yx: tuple[int, int] = (1024, 1024),
-) -> None:
-    """Write a tiled OME-TIFF Z projection without materializing the mosaic.
-
-    Parameters
-    ----------
-    array : Any
-        Open fused TensorStore array.
-    dims : tuple of str
-        Axis names from the image's NGFF model.
-    filename_path : pathlib.Path
-        Destination OME-TIFF path.
-    spacing_zyx_um : numpy.ndarray
-        Physical voxel spacing in micrometers and Z, Y, X order.
-    tile_shape_yx : tuple[int, int], default=(1024, 1024)
-        TIFF tile height and width.
-    """
-    from tifffile import TiffWriter
-
-    axis = {dim: dims.index(dim) for dim in dims}
-    shape_yx = (int(array.shape[axis["y"]]), int(array.shape[axis["x"]]))
-    dtype = np.dtype(array.dtype.numpy_dtype)
-    with TiffWriter(filename_path, bigtiff=True) as tif:
-        tif.write(
-            data=_iter_zarr_max_projection_tiles(
-                array,
-                dims=dims,
-                tile_shape_yx=tile_shape_yx,
-            ),
-            shape=shape_yx,
-            dtype=dtype,
-            tile=tile_shape_yx,
-            resolution=(
-                1e4 / round_pixel_size_um(spacing_zyx_um[2]),
-                1e4 / round_pixel_size_um(spacing_zyx_um[1]),
-            ),
-            compression="zlib",
-            compressionargs={"level": 8},
-            predictor=True,
-            photometric="minisblack",
-            resolutionunit="CENTIMETER",
-            metadata={
-                "axes": "YX",
-                "SignificantBits": int(dtype.itemsize * 8),
-                "PhysicalSizeX": round_pixel_size_um(spacing_zyx_um[2]),
-                "PhysicalSizeXUnit": "µm",
-                "PhysicalSizeY": round_pixel_size_um(spacing_zyx_um[1]),
-                "PhysicalSizeYUnit": "µm",
-            },
-        )
-
-
 def max_projection_from_fused_array(array: Any) -> np.ndarray:
-    """Return a YX max projection from a lazy fused ZYX volume.
+    """Return a YX max projection from a lazy, labeled fused volume.
 
     Parameters
     ----------
     array : tensorstore.TensorStore
-        Native fused image with labeled spatial axes.
+        Fused image with Z, Y, X axes and optional singleton nonspatial axes.
     """
+    import tensorstore as ts
+
     dims = tuple(array.domain.labels)
-    y_size, x_size = (int(array.shape[dims.index(axis)]) for axis in "yx")
-    projection = np.empty((y_size, x_size), dtype=array.dtype.numpy_dtype)
-    tile_size = 1024
-    tiles_x = (x_size + tile_size - 1) // tile_size
-    for index, tile in enumerate(_iter_zarr_max_projection_tiles(array, dims=dims)):
-        y, x = divmod(index, tiles_x)
-        y_start, x_start = y * tile_size, x * tile_size
-        y_end, x_end = (
-            min(y_start + tile_size, y_size),
-            min(x_start + tile_size, x_size),
-        )
-        projection[y_start:y_end, x_start:x_end] = tile[
-            : y_end - y_start, : x_end - x_start
-        ]
+    spatial = {"z", "y", "x"}
+    if not spatial.issubset(dims):
+        raise ValueError(f"Expected z, y, and x axes in fused Zarr array; got {dims}.")
+    for dim, size in zip(dims, array.shape, strict=True):
+        if dim not in spatial and size != 1:
+            raise ValueError(
+                "Fused max projection requires singleton non-spatial axes; "
+                f"axis {dim!r} has size {size}."
+            )
+    selection = tuple(slice(None) if dim in spatial else 0 for dim in dims)
+    volume = array[selection].transpose(["z", "y", "x"])
+    if volume.shape[0] == 0:
+        raise ValueError("Cannot project a fused Zarr array with an empty z axis.")
+    view = ts.downsample(volume, (volume.shape[0], 1, 1), method="max")[0]
+    projection = np.empty(view.shape, dtype=view.dtype.numpy_dtype)
+    # Read one lateral tile at a time, rather than loading the fused volume.
+    for y in range(0, projection.shape[0], 1024):
+        for x in range(0, projection.shape[1], 1024):
+            region = (
+                slice(y, min(y + 1024, projection.shape[0])),
+                slice(x, min(x + 1024, projection.shape[1])),
+            )
+            projection[region] = view[region].read().result()
     return projection
 
 
@@ -1936,7 +1809,6 @@ class DataRegistration:
         if fused_image is None:
             raise RuntimeError("The fused fiducial image was not published.")
         fused_array, _ = fused_image
-        dims = tuple(fused_array.domain.labels)
         projection = max_projection_from_fused_array(fused_array)
         self._datastore.save_global_fiducial_projection(
             projection,
@@ -1944,25 +1816,21 @@ class DataRegistration:
             origin_zyx_um=origin,
             spacing_zyx_um=spacing,
         )
-        del projection
 
         if create_max_proj_tiff:
             projection_start_time = timeit.default_timer()
             cellpose_path = self._datastore.fiducial_projection_tiff_path()
             cellpose_path.mkdir(parents=True, exist_ok=True)
             filename_path = cellpose_path / "fiducial_max_projection.ome.tiff"
-            _write_zarr_max_projection_tiff(
-                array=fused_array,
-                dims=dims,
-                filename_path=filename_path,
-                spacing_zyx_um=np.asarray(spacing, dtype=np.float32),
-            )
+            write_fiducial_projection_tiff(projection, filename_path, spacing)
             if self._verbose >= 1:
                 print(
                     time_stamp(),
                     "Finished fused max-projection TIFF "
                     f"elapsed_s={timeit.default_timer() - projection_start_time:.2f}",
                 )
+
+        del projection
 
         if fuse_segmentation and self._datastore.segmentation_sources:
             self._fuse_segmentation_sources(fused_array, metadata, options)

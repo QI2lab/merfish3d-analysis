@@ -420,6 +420,8 @@ def test_image_metadata_preserves_corrected_and_derived_provenance(
 
     datastore = image_datastore
     selection = {kind: 0}
+    wavelengths = (0.561, 0.59)
+    datastore.save_local_wavelengths_um(wavelengths, tile=0, **selection)
     pixels = np.ones((2, 3, 4), dtype=np.uint16)
     datastore.save_local_corrected_image(
         pixels, tile=0, psf_idx=0, shading_correction=False, **selection
@@ -440,6 +442,10 @@ def test_image_metadata_preserves_corrected_and_derived_provenance(
     deconvolved = reopened.load_image_metadata(
         reopened.local_image_path(0, "decon_data", **selection)
     )
+    association_keys = {"bit_linker", "round_linker", "excitation_um", "emission_um"}
+    assert association_keys.isdisjoint(corrected)
+    assert association_keys.isdisjoint(deconvolved)
+    assert reopened.load_local_wavelengths_um(0, **selection) == wavelengths
     assert corrected["psf_idx"] == 1
     assert corrected["shading_correction"] is True
     assert "deconvolution" not in corrected
@@ -450,6 +456,7 @@ def test_image_metadata_preserves_corrected_and_derived_provenance(
         predictor = reopened.load_image_metadata(
             reopened.local_image_path(0, "feature_predictor_data", **selection)
         )
+        assert association_keys.isdisjoint(predictor)
         assert predictor["psf_idx"] == 0
         assert predictor["shading_correction"] is False
         assert "deconvolution" not in predictor

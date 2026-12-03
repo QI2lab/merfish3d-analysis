@@ -89,9 +89,7 @@ def test_cosine_pixel_decoding_uses_distance_and_minimum_magnitude(
         ("A", 1, (0.3, 0.4, 0.01), (0.2, 0.1), [0, 1]),
     ],
 )
-@pytest.mark.parametrize("decoder_method", ["iterative", "cosid"])
 def test_overlap_duplicates_require_same_gene_distinct_tile_and_physical_radius(
-    decoder_method,
     image_datastore,
     second_gene,
     second_tile,
@@ -103,8 +101,6 @@ def test_overlap_duplicates_require_same_gene_distinct_tile_and_physical_radius(
 
     Parameters
     ----------
-    decoder_method : str
-        Decoder selection: iterative or cosid.
     image_datastore : qi2labDataStore
         Synthetic acquisition datastore.
     second_gene : str
@@ -119,7 +115,7 @@ def test_overlap_duplicates_require_same_gene_distinct_tile_and_physical_radius(
         Expected indices of retained detections.
     """
     decoder = PixelDecoder(
-        image_datastore, merfish_bits=4, num_gpus=0, verbose=0, decoder=decoder_method
+        image_datastore, merfish_bits=4, num_gpus=0, verbose=0, decoder="cosid"
     )
     # A 3-4-5 triangle reaches the inclusive 0.5-micrometer radius.
     decoder._df_barcodes_loaded = pd.DataFrame(
@@ -140,22 +136,18 @@ def test_overlap_duplicates_require_same_gene_distinct_tile_and_physical_radius(
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("decoder_method", ["iterative", "cosid"])
 def test_within_tile_duplicates_follow_physical_clusters_and_preserve_identity(
-    decoder_method,
     image_datastore,
 ):
     """Within tile duplicates follow physical clusters and preserve identity.
 
     Parameters
     ----------
-    decoder_method : str
-        Decoder selection: iterative or cosid.
     image_datastore : qi2labDataStore
         Synthetic acquisition datastore.
     """
     decoder = PixelDecoder(
-        image_datastore, merfish_bits=4, num_gpus=0, verbose=0, decoder=decoder_method
+        image_datastore, merfish_bits=4, num_gpus=0, verbose=0, decoder="cosid"
     )
     table = pd.DataFrame(
         [

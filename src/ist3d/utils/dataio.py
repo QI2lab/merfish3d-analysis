@@ -11,10 +11,57 @@ from collections.abc import Sequence
 from datetime import datetime
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 import scipy.io as sio
 import scipy.sparse as sparse
 from numpy.typing import ArrayLike
+
+
+def write_fiducial_projection_tiff(
+    projection: np.ndarray,
+    filename_path: Path,
+    spacing_zyx_um: ArrayLike,
+    tile_shape_yx: tuple[int, int] | None = (1024, 1024),
+) -> None:
+    """Write a calibrated maximum-Z YX OME-TIFF.
+
+    Parameters
+    ----------
+    projection : numpy.ndarray
+        Fiducial maximum projection in YX order.
+    filename_path : Path
+        Destination OME-TIFF.
+    spacing_zyx_um : ArrayLike
+        Source ZYX voxel spacing in micrometers.
+    tile_shape_yx : tuple[int, int] or None, default (1024, 1024)
+        TIFF tile shape; None uses strips.
+    """
+    from tifffile import imwrite
+
+    from ist3d.utils.spacing import round_pixel_size_um
+
+    y, x = (round_pixel_size_um(value) for value in spacing_zyx_um[1:])
+    imwrite(
+        filename_path,
+        projection,
+        bigtiff=True,
+        tile=tile_shape_yx,
+        resolution=(1e4 / x, 1e4 / y),
+        compression="zlib",
+        compressionargs={"level": 8},
+        predictor=True,
+        photometric="minisblack",
+        resolutionunit="CENTIMETER",
+        metadata={
+            "axes": "YX",
+            "SignificantBits": int(projection.dtype.itemsize * 8),
+            "PhysicalSizeX": x,
+            "PhysicalSizeXUnit": "µm",
+            "PhysicalSizeY": y,
+            "PhysicalSizeYUnit": "µm",
+        },
+    )
 
 
 def resolve_datastore_path(path: Path | str) -> Path:

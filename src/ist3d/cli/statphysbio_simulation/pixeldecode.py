@@ -9,7 +9,7 @@ from typing import Literal
 import typer
 
 from ist3d.cli.qi2lab_microscopes.pixeldecode import (
-    _nearest_nyquist_multiple,
+    _default_qi2lab_magnitude_threshold,
 )
 from ist3d.cli.qi2lab_microscopes.pixeldecode import (
     decode_pixels as decode_qi2lab_pixels,
@@ -32,11 +32,6 @@ from ist3d.utils.dataio import resolve_datastore_path
 app = typer.Typer(pretty_exceptions_enable=False)
 
 SIMULATION_3D_DEFAULT_MAGNITUDE_THRESHOLD = (0.9, 10.0)
-SIMULATION_2D_MAGNITUDE_THRESHOLD_BY_NYQUIST = {
-    3.0: 0.7,
-    5.0: 0.2,
-}
-SIMULATION_AXIAL_NYQUIST_STEP_UM = 0.315
 
 
 def _default_simulation_magnitude_threshold(
@@ -58,14 +53,7 @@ def _default_simulation_magnitude_threshold(
     if datastore.microscope_type != "2D":
         return SIMULATION_3D_DEFAULT_MAGNITUDE_THRESHOLD
 
-    z_step_um = float(datastore.voxel_size_zyx_um[0])
-    nyquist_multiple = z_step_um / SIMULATION_AXIAL_NYQUIST_STEP_UM
-    nearest_multiple = _nearest_nyquist_multiple(
-        SIMULATION_2D_MAGNITUDE_THRESHOLD_BY_NYQUIST,
-        nyquist_multiple,
-    )
-    lower_threshold = SIMULATION_2D_MAGNITUDE_THRESHOLD_BY_NYQUIST[nearest_multiple]
-    return (lower_threshold, 10.0)
+    return _default_qi2lab_magnitude_threshold(datastore, decode_mode="2d")
 
 
 @app.command()

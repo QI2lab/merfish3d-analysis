@@ -8,11 +8,10 @@ from pathlib import Path
 
 import numpy as np
 import typer
-from tifffile import TiffWriter
 
 from ist3d.DataRegistration import DataRegistration
 from ist3d.qi2labDataStore import qi2labDataStore
-from ist3d.utils.dataio import resolve_datastore_path
+from ist3d.utils.dataio import resolve_datastore_path, write_fiducial_projection_tiff
 
 app = typer.Typer()
 app.pretty_exceptions_enable = False
@@ -138,28 +137,12 @@ def global_register_data(
         cellpose_path = datastore.fiducial_projection_tiff_path()
         cellpose_path.mkdir(parents=True, exist_ok=True)
         filename_path = cellpose_path / filename
-        with TiffWriter(filename_path, bigtiff=True) as tif:
-            metadata = {
-                "axes": "YX",
-                "SignificantBits": 16,
-                "PhysicalSizeX": spacing_zyx_um[2],
-                "PhysicalSizeXUnit": "µm",
-                "PhysicalSizeY": spacing_zyx_um[1],
-                "PhysicalSizeYUnit": "µm",
-            }
-            options = {
-                "compression": "zlib",
-                "compressionargs": {"level": 8},
-                "predictor": True,
-                "photometric": "minisblack",
-                "resolutionunit": "CENTIMETER",
-            }
-            tif.write(
-                fiducial_max_projection,
-                resolution=(1e4 / spacing_zyx_um[1], 1e4 / spacing_zyx_um[2]),
-                **options,
-                metadata=metadata,
-            )
+        write_fiducial_projection_tiff(
+            fiducial_max_projection,
+            filename_path,
+            spacing_zyx_um,
+            tile_shape_yx=None,
+        )
 
     # update datastore state
     datastore_state = datastore.datastore_state.copy()

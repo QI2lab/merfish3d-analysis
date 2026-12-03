@@ -32,12 +32,10 @@ from ist3d.viewer.overlays import (
     PointOverlayIndex,
     PolylineGeometry,
     ZPolylineGeometry,
+    build_transcript_index,
     cell_boundary_polylines_for_tile,
     global_cell_boundary_geometry,
-    global_transcript_index,
     load_global_image_channels,
-    local_datastore_transcript_index,
-    local_transcript_index,
 )
 from ist3d.viewer.repository import ViewerDataRepository
 from ist3d.viewer.sparse import (
@@ -128,8 +126,12 @@ def test_global_viewer_uses_fused_scene_world_coordinates(image_datastore):
     np.testing.assert_allclose(result.spacing_zyx_um, [0.4, 0.2, 0.4])
     np.testing.assert_allclose(result.stack.data.coords["z_um"], [10, 10.4, 10.8, 11.2])
     transcript = pd.DataFrame({"z": [10.4], "y": [20.4], "x": [31.2], "gene": ["G"]})
-    indexed = global_transcript_index(
-        transcript, result.full_shape_zyx, result.origin_zyx_um, result.spacing_zyx_um
+    indexed = build_transcript_index(
+        transcript,
+        result.full_shape_zyx,
+        result.origin_zyx_um,
+        result.spacing_zyx_um,
+        source="proseg",
     )
     np.testing.assert_allclose(indexed.coords_sorted, [[1, 2, 3]], atol=1e-5)
     np.testing.assert_array_equal(result.stack.data[0, :, :, :], pixels)
@@ -161,8 +163,12 @@ def test_ndv_transcript_and_boundary_align_with_anisotropic_fused_image(
     datastore.save_global_fiducial_image(pixels, np.eye(4), [10, 20, 30], [2, 1, 0.5])
     result = load_global_image_channels(datastore, include_segmentation=False)
     transcripts = pd.DataFrame({"z": [12], "y": [22], "x": [31.5], "gene": ["G"]})
-    index = global_transcript_index(
-        transcripts, result.full_shape_zyx, result.origin_zyx_um, result.spacing_zyx_um
+    index = build_transcript_index(
+        transcripts,
+        result.full_shape_zyx,
+        result.origin_zyx_um,
+        result.spacing_zyx_um,
+        source="proseg",
     )
     np.testing.assert_array_equal(index.coords_sorted, [[1, 2, 3]])
     points = SparsePointLayer(index, ("G",), 10, tuple(result.spacing_zyx_um), "point")
@@ -208,12 +214,13 @@ def test_ndv_transcript_and_boundary_align_with_anisotropic_fused_image(
         local_transcripts = pd.DataFrame(
             {"z": [1], "y": [1.2], "x": [0.6], "gene": ["G"]}
         )
-        local_index = local_transcript_index(
+        local_index = build_transcript_index(
             local_transcripts,
             shape_zyx=pixels.shape,
             affine_zyx_um=np.eye(4),
             origin_zyx_um=np.zeros(3),
             spacing_zyx_um=local_spacing,
+            source="proseg",
         )
         local_points = SparsePointLayer(
             local_index, ("G",), 10, tuple(local_spacing), "point"
@@ -565,18 +572,20 @@ def test_proseg_transcripts_index_global_and_local_coordinates(tmp_path: Path) -
     origin = np.zeros(3, dtype=np.float32)
     spacing = np.ones(3, dtype=np.float32)
 
-    global_index = global_transcript_index(
+    global_index = build_transcript_index(
         transcripts,
         shape_zyx=shape,
         origin_zyx_um=origin,
         spacing_zyx_um=spacing,
+        source="proseg",
     )
-    local_index = local_transcript_index(
+    local_index = build_transcript_index(
         transcripts,
         shape_zyx=shape,
         affine_zyx_um=np.eye(4, dtype=np.float32),
         origin_zyx_um=origin,
         spacing_zyx_um=spacing,
+        source="proseg",
     )
 
     np.testing.assert_allclose(global_index.coords_sorted, [[1.0, 4.0, 2.0]])
@@ -598,11 +607,12 @@ def test_indexed_global_transcripts_reuse_transcript_index(tmp_path: Path) -> No
     _write_proseg_run(run_root)
     transcripts = pd.read_csv(run_root / "transcript_metadata_3D.csv.gz")
     shape = (4, 8, 8)
-    transcript_index = global_transcript_index(
+    transcript_index = build_transcript_index(
         transcripts,
         shape_zyx=shape,
         origin_zyx_um=np.zeros(3, dtype=np.float32),
         spacing_zyx_um=np.ones(3, dtype=np.float32),
+        source="proseg",
     )
 
     np.testing.assert_allclose(transcript_index.coords_sorted, [[1.0, 4.0, 2.0]])
@@ -974,16 +984,27 @@ def test_local_datastore_transcripts_index_from_global_coordinates() -> None:
             "tile_x": [7.0],
         }
     )
-    transcript_index = local_datastore_transcript_index(
+    transcript_index = build_transcript_index(
         datastore_transcripts,
         shape_zyx=(4, 8, 8),
         affine_zyx_um=np.eye(4, dtype=np.float32),
         origin_zyx_um=np.zeros(3, dtype=np.float32),
         spacing_zyx_um=np.ones(3, dtype=np.float32),
+        source="datastore",
     )
 
     np.testing.assert_allclose(transcript_index.coords_sorted, [[1.0, 4.0, 2.0]])
     assert transcript_index.genes_sorted.tolist() == ["GeneA"]
+
+    planar_index = build_transcript_index(
+        datastore_transcripts.drop(columns="global_z"),
+        (1, 8, 8),
+        [10, 0, 0],
+        [1, 1, 1],
+        source="datastore",
+    )
+    np.testing.assert_allclose(planar_index.coords_sorted, [[0, 4, 2]])
+    assert planar_index.genes_sorted.tolist() == ["GeneA"]
 
 
 @pytest.mark.integration

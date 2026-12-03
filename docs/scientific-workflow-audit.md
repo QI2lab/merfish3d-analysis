@@ -311,3 +311,36 @@ check its PCI identity. The 35 selected GPU cases are queued before tissue
 regeneration; the seven two-GPU cases require hardware not installed locally.
 The existing physical-index convention is unchanged: workers use devices
 0 through N-1 rather than remapping an arbitrary parent CUDA mask.
+
+## Second API and implementation audit (2026-12-02)
+
+- Removed the unused simulation `hot_pixel_image_path` argument and the
+  inactive RLGC `safe_mode` argument. Subsequent options are keyword-only
+  to avoid silently reinterpreting positional arguments. Native hot-pixel
+  correction and RLGC stopping behavior are unchanged.
+- Shared acquisition shape correction, camera correction, optical-channel
+  image storage, normalization tile selection, and iterative normalization
+  vector validation. Retained each decoder's sampling, masks, and numerical
+  calculations, and the existing simulation PSF normalization.
+- Read acquisition associations directly from Scene metadata and reused the
+  validated Scene transform models. Removed duplicate acquisition metadata
+  from newly written image arrays and consolidated transform publication.
+- Unified the viewer's transcript indexing, boundary geometry, table cache,
+  and preferred Cellpose boundary loading.
+- Replaced the custom fused-image maximum reduction with TensorStore's
+  downsample operation. The TIFF export reuses the saved projection rather
+  than reading the fused volume again.
+
+The second pass removed 662 library lines, including 426 nonblank,
+noncomment, nondocstring lines. Ruff and the documentation audit passed
+(all 3,021 named parameters and dataclass fields documented). The 379
+targeted CPU unit and integration cases passed. An actual simulation
+conversion retained identical pixels in all 24 volumes, PSFs, stage
+transforms, channel associations, and spacing. The maximum projection of
+the saved 4T1 fused volume was bitwise identical.
+
+Seventeen GPU scheduling, device assignment, memory-budget, and processing
+functions were unchanged. The worker implementation, chromatic calibration,
+decoder mathematics, and dependency configuration were not changed.
+The remaining tests requiring CUDA, including the installed MVS memory
+cleanup path, are deferred until the ongoing Zhuang job releases the GPU.

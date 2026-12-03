@@ -12,12 +12,7 @@ if TYPE_CHECKING:
 
 import numpy as np
 
-from ist3d.viewer.overlays import (
-    global_datastore_transcript_index,
-    global_transcript_index,
-    local_datastore_transcript_index,
-    local_transcript_index,
-)
+from ist3d.viewer.overlays import build_transcript_index
 
 
 class ViewerDataRepository:
@@ -26,14 +21,7 @@ class ViewerDataRepository:
     def __init__(self) -> None:
         """Initialize an empty repository."""
         self.datastore: qi2labDataStore | None = None
-        self._datastore_transcripts: pd.DataFrame | None = None
-        self._datastore_transcripts_loaded = False
-        self._datastore_transcripts_by_gene_selection: dict[
-            tuple[str, ...], pd.DataFrame | None
-        ] = {}
-        self._proseg_transcripts: dict[str, pd.DataFrame | None] = {}
-        self._baysor_transcripts: pd.DataFrame | None = None
-        self._baysor_transcripts_loaded = False
+        self._transcript_tables: dict[tuple[Any, ...], pd.DataFrame | None] = {}
         self._cellpose_boundaries: Any | None = None
         self._cellpose_boundaries_loaded = False
         self._point_indices: dict[tuple[Any, ...], PointOverlayIndex] = {}
@@ -48,12 +36,7 @@ class ViewerDataRepository:
             Source datastore.
         """
         self.datastore = datastore
-        self._datastore_transcripts = None
-        self._datastore_transcripts_loaded = False
-        self._datastore_transcripts_by_gene_selection.clear()
-        self._proseg_transcripts.clear()
-        self._baysor_transcripts = None
-        self._baysor_transcripts_loaded = False
+        self._transcript_tables.clear()
         self._cellpose_boundaries = None
         self._cellpose_boundaries_loaded = False
         self._point_indices.clear()
@@ -100,11 +83,9 @@ class ViewerDataRepository:
         PointOverlayIndex
             Cached transcript coordinate index.
         """
-        mode = "global" if tile_transform is None else "local"
         key = (
             source,
             proseg_run_name,
-            mode,
             tuple(sorted(selected_genes)),
             shape_zyx,
             self._array_key(origin_zyx_um),
@@ -114,14 +95,18 @@ class ViewerDataRepository:
         if key in self._point_indices:
             return self._point_indices[key]
         table = self.transcript_table(source, proseg_run_name, selected_genes)
-        index = self._build_transcript_index(
+        if source != "datastore":
+            table = self._filter_table_by_genes(table, selected_genes)
+        affine = None
+        if tile_transform is not None:
+            affine, origin_zyx_um, spacing_zyx_um = tile_transform
+        index = build_transcript_index(
+            table,
+            shape_zyx,
+            origin_zyx_um,
+            spacing_zyx_um,
             source=source,
-            table=table,
-            shape_zyx=shape_zyx,
-            origin_zyx_um=origin_zyx_um,
-            spacing_zyx_um=spacing_zyx_um,
-            tile_transform=tile_transform,
-            selected_genes=selected_genes,
+            affine_zyx_um=affine,
         )
         self._point_indices[key] = index
         return index
@@ -150,36 +135,29 @@ class ViewerDataRepository:
             Transcript table for the selected source.
         """
         datastore = self.require_datastore()
+        options = {}
         if source == "datastore":
-            selected_key = tuple(sorted(selected_genes))
-            if len(selected_key) > 0:
-                if selected_key not in self._datastore_transcripts_by_gene_selection:
-                    self._datastore_transcripts_by_gene_selection[selected_key] = (
-                        datastore.load_global_filtered_decoded_spots(
-                            gene_ids=selected_key,
-                            columns=("global_z", "global_y", "global_x", "gene_id"),
-                        )
-                    )
-                return self._datastore_transcripts_by_gene_selection[selected_key]
-            if not self._datastore_transcripts_loaded:
-                self._datastore_transcripts = (
-                    datastore.load_global_filtered_decoded_spots()
-                )
-                self._datastore_transcripts_loaded = True
-            return self._datastore_transcripts
-        if source == "proseg":
+            genes = tuple(sorted(selected_genes))
+            key = (source, genes)
+            load = datastore.load_global_filtered_decoded_spots
+            if genes:
+                options = {
+                    "gene_ids": genes,
+                    "columns": ("global_z", "global_y", "global_x", "gene_id"),
+                }
+        elif source == "proseg":
             run_name = "default" if proseg_run_name is None else proseg_run_name
-            if run_name not in self._proseg_transcripts:
-                self._proseg_transcripts[run_name] = (
-                    datastore.load_proseg_transcripts_3d(run_name=run_name)
-                )
-            return self._proseg_transcripts[run_name]
-        if source == "baysor":
-            if not self._baysor_transcripts_loaded:
-                self._baysor_transcripts = datastore.load_baysor_molecules_3d()
-                self._baysor_transcripts_loaded = True
-            return self._baysor_transcripts
-        raise ValueError(f"Unknown transcript source: {source}")
+            key = (source, run_name)
+            load = datastore.load_proseg_transcripts_3d
+            options = {"run_name": run_name}
+        elif source == "baysor":
+            key = (source,)
+            load = datastore.load_baysor_molecules_3d
+        else:
+            raise ValueError(f"Unknown transcript source: {source}")
+        if key not in self._transcript_tables:
+            self._transcript_tables[key] = load(**options)
+        return self._transcript_tables[key]
 
     def tile_transform(
         self, tile: str
@@ -220,64 +198,10 @@ class ViewerDataRepository:
         if self._cellpose_boundaries_loaded:
             return self._cellpose_boundaries
         datastore = self.require_datastore()
-        boundaries = datastore.load_global_cellpose_roi_zip()
-        if boundaries is None:
-            boundaries = datastore.load_global_cellpose_outlines()
+        boundaries = datastore.load_global_cellpose_boundaries()
         self._cellpose_boundaries = boundaries
         self._cellpose_boundaries_loaded = True
         return self._cellpose_boundaries
-
-    @staticmethod
-    def _build_transcript_index(
-        *,
-        source: str,
-        table: "pd.DataFrame | None",
-        shape_zyx: tuple[int, int, int],
-        origin_zyx_um: ArrayLike,
-        spacing_zyx_um: ArrayLike,
-        tile_transform: tuple[np.ndarray, np.ndarray, np.ndarray] | None,
-        selected_genes: tuple[str, ...],
-    ) -> "PointOverlayIndex":
-        """
-        Build one global or local transcript coordinate index.
-
-        Parameters
-        ----------
-        source : str
-            Transcript source name.
-        table : pandas.DataFrame or None
-            Transcript table.
-        shape_zyx : tuple[int, int, int]
-            Target Z, Y, X canvas shape.
-        origin_zyx_um : ArrayLike
-            Global image origin in microns.
-        spacing_zyx_um : ArrayLike
-            Z, Y, X voxel spacing in microns.
-        tile_transform : tuple[numpy.ndarray, numpy.ndarray, numpy.ndarray] or None
-            Tile affine, origin, and spacing for local views.
-        selected_genes : tuple[str, ...]
-            Transcript genes selected for display.
-
-        Returns
-        -------
-        PointOverlayIndex
-            Transcript coordinate index.
-        """
-        table = ViewerDataRepository._filter_table_by_genes(table, selected_genes)
-        if tile_transform is None:
-            if source == "datastore":
-                return global_datastore_transcript_index(
-                    table, shape_zyx, origin_zyx_um, spacing_zyx_um
-                )
-            return global_transcript_index(
-                table, shape_zyx, origin_zyx_um, spacing_zyx_um
-            )
-        affine, origin, spacing = tile_transform
-        if source == "datastore":
-            return local_datastore_transcript_index(
-                table, shape_zyx, affine, origin, spacing
-            )
-        return local_transcript_index(table, shape_zyx, affine, origin, spacing)
 
     @staticmethod
     def _filter_table_by_genes(
