@@ -34,7 +34,15 @@ def load_fused_channels(root_path: Path) -> list[LazyGlobalChannelData]:
     datastore_path = resolve_datastore_path(root_path)
     datastore = qi2labDataStore(datastore_path, validate=False)
     stacks = []
-    for fusion_type in ("fiducial", "all_channels"):
+    sources = datastore.segmentation_sources
+    segmentation_products = [
+        datastore.segmentation_fusion_type(role)
+        for role in ("cell", "nucleus")
+        if role in sources
+    ]
+    for fusion_type in dict.fromkeys(
+        ("fiducial", *segmentation_products, "all_channels")
+    ):
         product = datastore.load_global_fused_image(fusion_type, return_future=None)
         if product is None:
             continue
@@ -51,6 +59,8 @@ def load_fused_channels(root_path: Path) -> list[LazyGlobalChannelData]:
         image_name = (
             f"fused_{datastore.fiducial_folder_name}_zyx"
             if fusion_type == "fiducial"
+            else f"fused_{fusion_type}_zyx"
+            if fusion_type in {"nucleus", "cell"}
             else "full_dataset"
             if channel_names
             else "fused_all_channels_zyx"

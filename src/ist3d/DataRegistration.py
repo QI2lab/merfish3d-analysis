@@ -32,6 +32,7 @@ import gc
 import queue
 import timeit
 import traceback
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -217,6 +218,7 @@ def _fuse_views_to_scene(
     compression_level: int,
     extra_attributes: dict[str, Any] | None = None,
     verbose: bool = False,
+    output_stack_properties: dict[str, Any] | None = None,
 ) -> tuple[Path, dict[str, Any]]:
     """Fuse directly into a Scene because MVS cannot write v0.6 metadata.
 
@@ -226,8 +228,8 @@ def _fuse_views_to_scene(
         Datastore receiving the fused image and its NGFF v0.6 metadata.
     msims : list
         Multiscale tile images with stored ``global_registered`` transforms.
-    fusion_type : {'fiducial', 'all_channels'}
-        Select the downsampled fiducial or full-resolution fusion product.
+    fusion_type : {'fiducial', 'nucleus', 'cell', 'all_channels'}
+        Downsampled scalar volume or full-resolution multichannel product.
     output_spacing : dict[str, float]
         Output voxel spacing in micrometers, keyed by spatial axis name.
     output_chunksize : dict[str, int] or None
@@ -242,6 +244,9 @@ def _fuse_views_to_scene(
         Additional NGFF image attributes saved with the fused image.
     verbose : bool, default False
         Show progress while fusing blocks and writing pyramid levels.
+    output_stack_properties : dict or None, default None
+        Existing world grid (shape, origin and spacing keyed by spatial axes).
+        None calculates the union of the input views.
     """
     from multiview_stitcher import fusion, misc_utils, msi_utils, ngff_utils
     from multiview_stitcher import spatial_image_utils as si_utils
@@ -252,12 +257,15 @@ def _fuse_views_to_scene(
 
     global_transform_key = "global_registered"
     sims = [msi_utils.get_sim_from_msim(msim) for msim in msims]
-    if fusion_type == "fiducial":
+    if fusion_type != "all_channels":
         # MVS adds a time and a channel axis to each single-round fiducial view.
         # Publish the volume in ZYX so it shares the Scene's world axes.
         sims = [sim.squeeze(("t", "c"), drop=True) for sim in sims]
     grid = fusion.process_output_stack_properties(
-        sims, output_spacing=output_spacing, transform_key=global_transform_key
+        sims,
+        output_spacing=output_spacing,
+        transform_key=global_transform_key,
+        output_stack_properties=output_stack_properties,
     )
     spatial_dims = si_utils.get_spatial_dims_from_sim(sims[0])
     nonspatial_dims = si_utils.get_nonspatial_dims_from_sim(sims[0])
@@ -279,7 +287,7 @@ def _fuse_views_to_scene(
     affine = np.eye(4, dtype=np.float32)
     metadata_grid = grid
     scene_affine = None
-    if fusion_type == "fiducial":
+    if fusion_type != "all_channels":
         # Keep the pyramid offsets local and map the image origin to world in
         # the Scene. Napari uses the Scene affine for positioning.
         metadata_grid = {**grid, "origin": dict.fromkeys(spatial_dims, 0.0)}
@@ -1084,8 +1092,39 @@ def _write_zarr_max_projection_tiff(
         )
 
 
-def _apply_bits_on_gpu(dr, bit_list: list, gpu_id: int = 0) -> bool:  # noqa: ANN001
-    """Process readout bits and save native-frame U-FISH outputs on one GPU.
+def max_projection_from_fused_array(array: Any) -> np.ndarray:
+    """Return a YX max projection from a lazy fused ZYX volume.
+
+    Parameters
+    ----------
+    array : tensorstore.TensorStore
+        Native fused image with labeled spatial axes.
+    """
+    dims = tuple(array.domain.labels)
+    y_size, x_size = (int(array.shape[dims.index(axis)]) for axis in "yx")
+    projection = np.empty((y_size, x_size), dtype=array.dtype.numpy_dtype)
+    tile_size = 1024
+    tiles_x = (x_size + tile_size - 1) // tile_size
+    for index, tile in enumerate(_iter_zarr_max_projection_tiles(array, dims=dims)):
+        y, x = divmod(index, tiles_x)
+        y_start, x_start = y * tile_size, x * tile_size
+        y_end, x_end = (
+            min(y_start + tile_size, y_size),
+            min(x_start + tile_size, x_size),
+        )
+        projection[y_start:y_end, x_start:x_end] = tile[
+            : y_end - y_start, : x_end - x_start
+        ]
+    return projection
+
+
+def _apply_bits_on_gpu(
+    dr: "DataRegistration",
+    bit_list: list,
+    gpu_id: int = 0,
+    auxiliary_channels: Sequence[tuple[int, int]] = (),
+) -> bool:
+    """Process readout bits and optional nonbarcoded channels on one GPU.
 
     Bind the worker to physical ``gpu_id`` and optionally deconvolve readouts.
     Return True after all assigned bits have been processed.
@@ -1098,6 +1137,8 @@ def _apply_bits_on_gpu(dr, bit_list: list, gpu_id: int = 0) -> bool:  # noqa: AN
         Bit identifiers to process on this GPU.
     gpu_id : int
         Physical CUDA device index assigned to this worker.
+    auxiliary_channels : sequence of tuple of int, default ()
+        Nonbarcoded round/channel pairs assigned to this worker.
     """
     local_gpu_id = _restrict_worker_to_assigned_gpu(gpu_id)
 
@@ -1295,6 +1336,46 @@ def _apply_bits_on_gpu(dr, bit_list: list, gpu_id: int = 0) -> bool:  # noqa: AN
                 del predictor_input_image, feature_predictor_data, feature_predictor_loc
                 gc.collect()
 
+        if dr._decon_readout:
+            for round_idx, channel in auxiliary_channels:
+                if (
+                    not dr._overwrite_outputs
+                    and dr._datastore.auxiliary_deconvolution_is_current(
+                        dr._tile_id, round_idx, channel
+                    )
+                ):
+                    continue
+                image = dr._datastore.load_local_auxiliary_image(
+                    dr._tile_id, round_idx, channel, return_future=False
+                )
+                if image is None:
+                    raise FileNotFoundError("Corrected auxiliary channel is missing.")
+                metadata = dr._datastore.load_image_metadata(
+                    dr._datastore.local_auxiliary_image_path(
+                        dr._tile_id, round_idx, channel
+                    )
+                )
+                decon = _run_chunked_rlgc_remembering_crop(
+                    dr=dr,
+                    chunked_rlgc=chunked_rlgc,
+                    image=image,
+                    psf=_resolve_psf(dr._psfs, metadata["psf_idx"]),
+                    gpu_id=local_gpu_id,
+                    release_memory=True,
+                )
+                dr._datastore.save_local_deconvolved_auxiliary_image(
+                    decon.clip(0, 2**16 - 1).astype(np.uint16),
+                    dr._tile_id,
+                    round_idx,
+                    channel,
+                )
+                del image, decon
+                if dr._verbose >= 1:
+                    print(
+                        time_stamp(),
+                        f"Finished auxiliary tile={dr._tile_id}, round={round_idx}, channel={channel}.",
+                    )
+
     try:
         clear_rlgc_caches(clear_memory_pool=False)
         cp.cuda.Stream.null.synchronize()
@@ -1376,8 +1457,8 @@ class DataRegistration:
             Deconvolve fiducial images before registration. If False, use the
             corrected fiducial images directly.
         decon_readout : bool, default False
-            Deconvolve readout images before U-FISH feature prediction; registration
-            is applied when the images are loaded for decoding.
+            Deconvolve readouts before U-FISH and dedicated segmentation channels
+            without U-FISH. Readouts are aligned when loaded for decoding.
         overwrite_outputs : bool, default False
             Overwrite existing local transforms and preprocessing outputs.
         perform_deformable_registration : bool, default True
@@ -1694,6 +1775,19 @@ class DataRegistration:
             ):
                 return False
 
+        for round_idx, channel in self._datastore.auxiliary_channels:
+            if not self._datastore.local_auxiliary_image_path(
+                tile_id, round_idx, channel
+            ).exists():
+                return False
+            if (
+                self._decon_readout
+                and not self._datastore.auxiliary_deconvolution_is_current(
+                    tile_id, round_idx, channel
+                )
+            ):
+                return False
+
         return True
 
     def register_all_tiles(self, *, process_readouts: bool = True) -> None:
@@ -1741,7 +1835,7 @@ class DataRegistration:
             )
 
         if self._global_registration:
-            self.global_register()
+            self.global_register(fuse_segmentation=process_readouts)
 
     def register_one_tile(self, tile_id: int | str) -> None:
         """Register one tile.
@@ -1874,6 +1968,7 @@ class DataRegistration:
         msims: list[Any],
         *,
         create_max_proj_tiff: bool = True,
+        fuse_segmentation: bool = True,
     ) -> None:
         """Write registered views on the downsampled fiducial segmentation grid.
 
@@ -1882,7 +1977,9 @@ class DataRegistration:
         msims : list
             Multiview-stitcher images carrying global_registered transforms.
         create_max_proj_tiff : bool, default True
-            Also write the maximum-Z OME-TIFF used by Cellpose.
+            Also write the fiducial maximum-Z OME-TIFF.
+        fuse_segmentation : bool, default True
+            Fuse configured segmentation sources on the same world grid.
         """
         from multiview_stitcher import misc_utils
 
@@ -1905,7 +2002,7 @@ class DataRegistration:
             misc_utils=misc_utils,
             fusion_workers=self._global_registration_config.fusion_workers,
         )["batch_options"]
-        _, metadata = _fuse_views_to_scene(
+        reference_path, metadata = _fuse_views_to_scene(
             self._datastore,
             msims,
             fusion_type="fiducial",
@@ -1933,22 +2030,7 @@ class DataRegistration:
             raise RuntimeError("The fused fiducial image was not published.")
         fused_array, _ = fused_image
         dims = tuple(fused_array.domain.labels)
-        y_size, x_size = (int(fused_array.shape[dims.index(axis)]) for axis in "yx")
-        projection = np.empty((y_size, x_size), dtype=fused_array.dtype.numpy_dtype)
-        tile_size = 1024
-        tiles_x = (x_size + tile_size - 1) // tile_size
-        for index, tile in enumerate(
-            _iter_zarr_max_projection_tiles(fused_array, dims=dims)
-        ):
-            y, x = divmod(index, tiles_x)
-            y_start, x_start = y * tile_size, x * tile_size
-            y_end, x_end = (
-                min(y_start + tile_size, y_size),
-                min(x_start + tile_size, x_size),
-            )
-            projection[y_start:y_end, x_start:x_end] = tile[
-                : y_end - y_start, : x_end - x_start
-            ]
+        projection = max_projection_from_fused_array(fused_array)
         self._datastore.save_global_fiducial_projection(
             projection,
             affine_zyx_um=affine,
@@ -1975,6 +2057,14 @@ class DataRegistration:
                     f"elapsed_s={timeit.default_timer() - projection_start_time:.2f}",
                 )
 
+        if fuse_segmentation and self._datastore.segmentation_sources:
+            self._fuse_segmentation_sources(fused_array, metadata, options)
+            if any(
+                self._datastore.segmentation_fusion_type(role) != "fiducial"
+                for role in self._datastore.segmentation_sources
+            ):
+                self._datastore.publish_segmentation_grid(reference_path)
+
         del fused_array
 
         datastore_state = self._datastore.datastore_state.copy()
@@ -1988,9 +2078,95 @@ class DataRegistration:
                 f"elapsed_s={timeit.default_timer() - fusion_start_time:.2f}",
             )
 
+    def _fuse_segmentation_sources(
+        self,
+        reference_array: Any,
+        reference_metadata: dict[str, Any],
+        batch_options: dict[str, Any],
+    ) -> None:
+        """Fuse distinct segmentation volumes on the registered fiducial grid.
+
+        Parameters
+        ----------
+        reference_array : tensorstore.TensorStore
+            Fused reference volume defining the output shape.
+        reference_metadata : dict
+            Reference world origin and physical voxel spacing.
+        batch_options : dict
+            Existing MVS fusion worker options.
+        """
+        from multiview_stitcher import msi_utils
+
+        from ist3d.utils.multiview_registration import round_to_world_affine_zyx_um
+
+        datastore = self._datastore
+        axes = tuple(reference_array.domain.labels)
+        grid = {
+            "shape": {
+                dim: int(reference_array.shape[axes.index(dim)]) for dim in "zyx"
+            },
+            "origin": dict(
+                zip("zyx", reference_metadata["origin_zyx_um"], strict=True)
+            ),
+            "spacing": dict(
+                zip("zyx", reference_metadata["spacing_zyx_um"], strict=True)
+            ),
+        }
+        scale = dict(
+            zip("zyx", round_spacing_um(datastore.voxel_size_zyx_um), strict=True)
+        )
+        fused = {"fiducial"}
+        for role, (round_idx, _) in datastore.segmentation_sources.items():
+            product = datastore.segmentation_fusion_type(role)
+            if product in fused:
+                continue
+            views = []
+            for tile in datastore.tile_ids:
+                position, camera = datastore.load_local_stage_position_zyx_um(tile, 0)
+                global_affine, _, _ = datastore.load_global_coord_xforms_um(tile)
+                local_affine = (
+                    np.eye(4, dtype=np.float32)
+                    if round_idx == 0
+                    else datastore.load_local_round_transform_zyx_um(tile, round_idx)
+                )
+                if global_affine is None or local_affine is None:
+                    raise RuntimeError(f"Missing registration for {tile}, {role}.")
+                affine = round_to_world_affine_zyx_um(
+                    position, camera, global_affine, local_affine
+                )
+                array = datastore.load_local_segmentation_fusion_image(
+                    tile,
+                    role,
+                    decon_fiducial=self._decon_fiducial,
+                    decon_readout=self._decon_readout,
+                )
+                sim = _read_fiducial_sim(
+                    array=array,
+                    scale=scale,
+                    translation=dict(zip("zyx", np.round(position, 2), strict=True)),
+                    affine_zyx_px=affine,
+                    transform_key="global_registered",
+                )
+                views.append(msi_utils.get_msim_from_sim(sim, scale_factors=[]))
+            _fuse_views_to_scene(
+                datastore,
+                views,
+                fusion_type=product,
+                output_spacing=grid["spacing"],
+                output_chunksize=None,
+                output_stack_properties=grid,
+                batch_options=batch_options,
+                compression="blosc-zstd",
+                compression_level=1,
+                verbose=self._verbose >= 1,
+            )
+            fused.add(product)
+
     def global_register(
         self,
         create_max_proj_tiff: bool = True,
+        *,
+        fuse_segmentation: bool = True,
     ) -> None:
         """Globally register first-round fiducial tiles and write fused OME-Zarr.
 
@@ -2004,6 +2180,8 @@ class DataRegistration:
         create_max_proj_tiff : bool, default=True
             If True, write ``fiducial_projection_tiff/fiducial_max_projection.ome.tiff``
             from the downsampled fused fiducial OME-Zarr, retaining its spacing.
+        fuse_segmentation : bool, default True
+            Also fuse configured segmentation sources. False fuses fiducials only.
 
         Notes
         -----
@@ -2038,7 +2216,10 @@ class DataRegistration:
                     time_stamp(),
                     "Skipping global registration because datastore has one tile.",
                 )
-            self.fuse_global_registered(create_max_proj_tiff=create_max_proj_tiff)
+            self.fuse_global_registered(
+                create_max_proj_tiff=create_max_proj_tiff,
+                fuse_segmentation=fuse_segmentation,
+            )
             return
 
         if self._verbose >= 1:
@@ -2124,6 +2305,7 @@ class DataRegistration:
         self.fuse_global_fiducial_views(
             msims=msims,
             create_max_proj_tiff=create_max_proj_tiff,
+            fuse_segmentation=fuse_segmentation,
         )
 
         if self._verbose >= 1:
@@ -2132,6 +2314,8 @@ class DataRegistration:
     def fuse_global_registered(
         self,
         create_max_proj_tiff: bool = True,
+        *,
+        fuse_segmentation: bool = True,
     ) -> None:
         """Fuse fiducials, registering globally first when transforms are absent.
 
@@ -2145,6 +2329,8 @@ class DataRegistration:
         create_max_proj_tiff : bool, default=True
             If True, write ``fiducial_projection_tiff/fiducial_max_projection.ome.tiff``
             from the downsampled fused fiducial OME-Zarr, retaining its spacing.
+        fuse_segmentation : bool, default True
+            Also fuse configured segmentation sources. False fuses fiducials only.
         """
         if not self._global_transforms_available():
             if self._verbose >= 1:
@@ -2153,7 +2339,10 @@ class DataRegistration:
                     "Stored global transforms are incomplete; running global "
                     "registration before fusion.",
                 )
-            self.global_register(create_max_proj_tiff=create_max_proj_tiff)
+            self.global_register(
+                create_max_proj_tiff=create_max_proj_tiff,
+                fuse_segmentation=fuse_segmentation,
+            )
             return
 
         if self._verbose >= 1:
@@ -2168,6 +2357,7 @@ class DataRegistration:
         self.fuse_global_fiducial_views(
             msims=msims,
             create_max_proj_tiff=create_max_proj_tiff,
+            fuse_segmentation=fuse_segmentation,
         )
 
         if self._verbose >= 1:
@@ -2372,22 +2562,25 @@ class DataRegistration:
             )
 
         # 2) Grab all bit IDs and split into `num_gpus` chunks
-        all_bits = list(self._bit_ids)
-        chunk_size = (
-            len(all_bits) + self._num_gpus - 1
-        ) // self._num_gpus  # ceiling division
+        tasks = [("bit", bit) for bit in self._bit_ids]
+        if self._decon_readout:
+            tasks.extend(
+                ("auxiliary", slot) for slot in self._datastore.auxiliary_channels
+            )
+        chunk_size = (len(tasks) + self._num_gpus - 1) // self._num_gpus
 
         # 3) Launch one process per GPU (only as many as needed)
         processes = []
         for gpu_id in range(self._num_gpus):
             start = gpu_id * chunk_size
-            end = min(start + chunk_size, len(all_bits))
+            end = min(start + chunk_size, len(tasks))
             if start >= end:
-                break  # no more bits to assign
-
-            subset = all_bits[start:end]
+                break
+            subset = tasks[start:end]
+            bits = [value for kind, value in subset if kind == "bit"]
+            auxiliary = [value for kind, value in subset if kind == "auxiliary"]
             p = _SPAWN_CONTEXT.Process(
-                target=_apply_bits_on_gpu, args=(self, subset, gpu_id)
+                target=_apply_bits_on_gpu, args=(self, bits, gpu_id, auxiliary)
             )
             p.start()
             processes.append(p)

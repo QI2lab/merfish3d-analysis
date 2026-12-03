@@ -49,6 +49,8 @@ class qi2labDataStore:
 
     _FUSED_SCENE_SELECTIONS: ClassVar[dict[str, str]] = {
         "fiducial": "fused/fiducial",
+        "nucleus": "fused/nucleus",
+        "cell": "fused/cell",
         "all_channels": "fused/full_dataset",
     }
     # Retain the v0.6 parquet schema key for existing datastores.
@@ -96,12 +98,12 @@ class qi2labDataStore:
         return batch_scene_updates(self._tile_scene_path)
 
     def fused_scene_path(self, fusion_type: str = "fiducial") -> Path:
-        """Return the separate Scene for a fiducial or full-data fusion.
+        """Return the Scene for downsampled volumes or full-data fusion.
 
         Parameters
         ----------
         fusion_type : str
-            ``"fiducial"`` for the downsampled fiducial volume or
+            ``"fiducial"``, ``"nucleus"``, or ``"cell"`` for downsampled volumes;
             ``"all_channels"`` for the full-data fusion.
 
         Returns
@@ -111,13 +113,15 @@ class qi2labDataStore:
         """
         names = {
             "fiducial": "fiducial_fusion.ome.zarr",
+            "nucleus": "fiducial_fusion.ome.zarr",
+            "cell": "fiducial_fusion.ome.zarr",
             "all_channels": "fused.ome.zarr",
         }
         try:
             return self._datastore_path / names[fusion_type]
         except KeyError as exc:
             raise ValueError(
-                "fusion_type must be 'fiducial' or 'all_channels'."
+                "fusion_type must be 'fiducial', 'nucleus', 'cell', or 'all_channels'."
             ) from exc
 
     def _ensure_fused_scene(self, fusion_type: str) -> Path:
@@ -126,7 +130,7 @@ class qi2labDataStore:
         Parameters
         ----------
         fusion_type : str
-            ``"fiducial"`` for the downsampled volume or ``"all_channels"`` for full fusion.
+            Downsampled fiducial or segmentation role, or "all_channels".
         """
         import os
         from tempfile import TemporaryDirectory
@@ -150,21 +154,40 @@ class qi2labDataStore:
         Parameters
         ----------
         image_name : str or None
-            Logical image name. None selects the fused fiducial volume.
+            Logical image name. None selects the fiducial; configured
+            segmentation roles select their shared downsampled volume.
 
         Returns
         -------
         Path
             Fused image directory, without opening or creating it.
         """
-        fusion_type = "fiducial" if image_name is None else "all_channels"
+        if image_name is None:
+            fusion_type = "fiducial"
+        elif image_name in self.segmentation_sources:
+            fusion_type = self.segmentation_fusion_type(image_name)
+        elif image_name in ("nucleus", "cell"):
+            fusion_type = image_name
+        else:
+            fusion_type = "all_channels"
         scene_path = self.fused_scene_path(fusion_type)
         if scene_path.exists():
-            products = read_scene(scene_path).attrs["qi2lab"]["products"]
+            state = read_scene(scene_path).attrs["qi2lab"]
+            products = state["products"]
             product = products.get(self._FUSED_SCENE_SELECTIONS[fusion_type])
+            if fusion_type in ("nucleus", "cell") and (
+                state.get("segmentation_grid_revision")
+                != products.get("fused/fiducial", {}).get("revision")
+            ):
+                product = None
             if product is not None:
                 return scene_path / product["path"]
-        return scene_path / "image.ome.zarr"
+        name = (
+            f"{fusion_type}.ome.zarr"
+            if fusion_type in ("nucleus", "cell")
+            else "image.ome.zarr"
+        )
+        return scene_path / name
 
     def prepare_global_fused_image(
         self, fusion_type: str
@@ -177,7 +200,7 @@ class qi2labDataStore:
         Parameters
         ----------
         fusion_type : str
-            ``"fiducial"`` or ``"all_channels"``.
+            "fiducial", "nucleus", "cell", or "all_channels".
 
         Returns
         -------
@@ -190,7 +213,7 @@ class qi2labDataStore:
             selection = self._FUSED_SCENE_SELECTIONS[fusion_type]
         except KeyError as exc:
             raise ValueError(
-                "fusion_type must be 'fiducial' or 'all_channels'."
+                "fusion_type must be 'fiducial', 'nucleus', 'cell', or 'all_channels'."
             ) from exc
         scene_path = self._ensure_fused_scene(fusion_type)
         products = read_scene(scene_path).attrs["qi2lab"]["products"]
@@ -216,7 +239,7 @@ class qi2labDataStore:
         Parameters
         ----------
         fusion_type : str
-            ``"fiducial"`` or ``"all_channels"``.
+            "fiducial", "nucleus", "cell", or "all_channels".
         image : yaozarrs.v06.Image
             Metadata for the completed image.
         revision : str
@@ -233,7 +256,7 @@ class qi2labDataStore:
             selection = self._FUSED_SCENE_SELECTIONS[fusion_type]
         except KeyError as exc:
             raise ValueError(
-                "fusion_type must be 'fiducial' or 'all_channels'."
+                "fusion_type must be 'fiducial', 'nucleus', 'cell', or 'all_channels'."
             ) from exc
         publish_completed_image(
             self.fused_scene_path(fusion_type),
@@ -244,6 +267,44 @@ class qi2labDataStore:
             expected_revision=expected_revision,
             affine_zyx_um=scene_affine,
         )
+
+    def publish_segmentation_grid(self, reference_path: Path) -> None:
+        """Associate completed segmentation fusions with the current fiducial grid.
+
+        Parameters
+        ----------
+        reference_path : Path
+            Fused fiducial image used to define the segmentation grid.
+        """
+        from ist3d.storage._scene_update import update_scene
+        from ist3d.storage.ome import ConcurrentSceneUpdateError
+
+        path = self.fused_scene_path()
+
+        def update(
+            scene: v06.Scene, attributes: dict[str, Any]
+        ) -> tuple[v06.Scene, dict[str, Any]]:
+            """Record the shared grid revision under the Scene lock.
+
+            Parameters
+            ----------
+            scene : yaozarrs.v06.Scene
+                Current fused Scene.
+            attributes : dict
+                Current non-OME Scene metadata.
+            """
+            state = attributes["qi2lab"]
+            reference = state["products"]["fused/fiducial"]
+            if path / reference["path"] != reference_path:
+                raise ConcurrentSceneUpdateError("The fiducial fusion grid changed.")
+            for role in self.segmentation_sources:
+                product = self.segmentation_fusion_type(role)
+                if self._FUSED_SCENE_SELECTIONS[product] not in state["products"]:
+                    raise ValueError(f"Missing fused {role} volume.")
+            state["segmentation_grid_revision"] = reference["revision"]
+            return scene, attributes
+
+        update_scene(path, update)
 
     def local_image_path(
         self,
@@ -356,6 +417,321 @@ class qi2labDataStore:
         raise FileNotFoundError(
             f"Missing fusion input for tile={tile} round={round} bit={bit}."
         )
+
+    def _auxiliary_selection(
+        self, tile: int | str, round_idx: int, channel: int
+    ) -> tuple[str, str, str]:
+        """Resolve a configured nonbarcoded acquisition channel.
+
+        Parameters
+        ----------
+        tile : int or str
+            Zero-based tile index or stored identifier.
+        round_idx : int
+            Zero-based acquisition round index.
+        channel : int
+            Zero-based optical channel index.
+        """
+        if (round_idx, channel) not in self.auxiliary_channels:
+            raise ValueError("The round/channel is not a configured auxiliary source.")
+        if isinstance(tile, int):
+            if not 0 <= tile < self.num_tiles:
+                raise ValueError("Invalid tile index.")
+            tile = self.tile_ids[tile]
+        if tile not in self.tile_ids:
+            raise ValueError("Invalid tile identifier.")
+        return tile, self.round_ids[round_idx], self._auxiliary_id(round_idx, channel)
+
+    def local_auxiliary_image_path(
+        self,
+        tile: int | str,
+        round_idx: int,
+        channel: int,
+        *,
+        deconvolved: bool = False,
+    ) -> Path:
+        """Resolve a native auxiliary image product without opening its pixels.
+
+        Parameters
+        ----------
+        tile : int or str
+            Tile index or identifier.
+        round_idx : int
+            Zero-based acquisition round index.
+        channel : int
+            Zero-based optical channel index.
+        deconvolved : bool, default False
+            Select the deconvolved rather than corrected image.
+        """
+        tile_id, _, auxiliary_id = self._auxiliary_selection(tile, round_idx, channel)
+        name = "decon_data" if deconvolved else "corrected_data"
+        selection = f"{tile_id}/{auxiliary_id}/{name}"
+        state = read_scene(self._tile_scene_path).attrs["qi2lab"]
+        product = state["products"].get(selection)
+        if product is not None:
+            return self._tile_scene_path / product["path"]
+        return self._image_store_path(
+            self._tile_scene_path / "auxiliary" / tile_id / auxiliary_id / name
+        )
+
+    def save_local_auxiliary_image(
+        self,
+        image: ArrayLike,
+        tile: int | str,
+        round_idx: int,
+        channel: int,
+        wavelengths_um: Sequence[float],
+        psf_idx: int,
+        *,
+        gain_correction: bool = True,
+        hotpixel_correction: bool = False,
+        shading_correction: bool = False,
+        chunks: Sequence[int] | None = None,
+        shards: Sequence[int] | None = None,
+    ) -> None:
+        """Save a corrected nonbarcoded channel in its native ZYX frame.
+
+        Parameters
+        ----------
+        image : ArrayLike
+            Corrected three-dimensional ZYX intensities.
+        tile : int or str
+            Tile index or identifier.
+        round_idx : int
+            Zero-based acquisition round index.
+        channel : int
+            Zero-based optical channel index of a configured zero-bit slot.
+        wavelengths_um : sequence of float
+            Excitation and emission wavelengths in micrometers.
+        psf_idx : int
+            Optical-channel PSF index.
+        gain_correction : bool, default True
+            Whether camera gain and offset were corrected.
+        hotpixel_correction : bool, default False
+            Whether hot pixels were corrected.
+        shading_correction : bool, default False
+            Whether illumination was corrected.
+        chunks : sequence of int or None, default None
+            Native storage chunks.
+        shards : sequence of int or None, default None
+            Native storage shards; None disables sharding.
+        """
+        from ist3d.storage.ome import update_chromatic_metadata
+
+        tile_id, round_id, auxiliary_id = self._auxiliary_selection(
+            tile, round_idx, channel
+        )
+        pixels = np.asarray(image)
+        if pixels.ndim != 3:
+            raise ValueError("Auxiliary images must have ZYX axes.")
+        if (
+            len(wavelengths_um) != 2
+            or not np.all(np.isfinite(wavelengths_um))
+            or min(wavelengths_um) <= 0
+        ):
+            raise ValueError("Two positive finite wavelengths are required.")
+        reference = self.image_shape(
+            self.local_image_path(tile_id, "corrected_data", round=round_id)
+        )
+        if reference is not None and tuple(pixels.shape) != tuple(reference):
+            raise ValueError("Auxiliary and same-round fiducial image shapes differ.")
+        self._save_to_zarr_array(
+            pixels,
+            self.local_auxiliary_image_path(tile, round_idx, channel),
+            chunks=chunks,
+            shards=shards,
+            ome_scale=self.voxel_size_zyx_um,
+            extra_attributes={
+                "psf_idx": int(psf_idx),
+                "gain_correction": gain_correction,
+                "hotpixel_correction": hotpixel_correction,
+                "shading_correction": shading_correction,
+            },
+            scene_path=self._tile_scene_path,
+            scene_selection=f"{tile_id}/{auxiliary_id}/corrected_data",
+            scene_frame=f"{tile_id}/{round_id}/{auxiliary_id}/native",
+        )
+        update_chromatic_metadata(
+            self._tile_scene_path,
+            wavelength=(tile_id, auxiliary_id, tuple(map(float, wavelengths_um))),
+        )
+
+    def load_local_auxiliary_wavelengths_um(
+        self, tile: int | str, round_idx: int, channel: int
+    ) -> tuple[float, float]:
+        """Read excitation and emission wavelengths for an auxiliary channel.
+
+        Parameters
+        ----------
+        tile : int or str
+            Tile index or identifier.
+        round_idx : int
+            Zero-based acquisition round index.
+        channel : int
+            Zero-based optical channel index.
+        """
+        tile_id, _, auxiliary_id = self._auxiliary_selection(tile, round_idx, channel)
+        values = read_scene(self._tile_scene_path).attrs["qi2lab"][
+            "readout_wavelengths_um"
+        ][f"{tile_id}/{auxiliary_id}"]
+        return float(values[0]), float(values[1])
+
+    def auxiliary_deconvolution_is_current(
+        self, tile: int | str, round_idx: int, channel: int
+    ) -> bool:
+        """Check the deconvolution's source revision and native image shape.
+
+        Parameters
+        ----------
+        tile : int or str
+            Tile index or identifier.
+        round_idx : int
+            Zero-based acquisition round index.
+        channel : int
+            Zero-based optical channel index.
+        """
+        tile_id, _, auxiliary_id = self._auxiliary_selection(tile, round_idx, channel)
+        products = read_scene(self._tile_scene_path).attrs["qi2lab"]["products"]
+        source = products.get(f"{tile_id}/{auxiliary_id}/corrected_data")
+        product = products.get(f"{tile_id}/{auxiliary_id}/decon_data")
+        if source is None or product is None:
+            return False
+        source_path = self._tile_scene_path / source["path"]
+        path = self._tile_scene_path / product["path"]
+        return (
+            path.exists()
+            and self.load_image_metadata(path).get("source_revision")
+            == source["revision"]
+            and self.image_shape(path) == self.image_shape(source_path)
+        )
+
+    def save_local_deconvolved_auxiliary_image(
+        self, image: ArrayLike, tile: int | str, round_idx: int, channel: int
+    ) -> None:
+        """Save RLGC-corrected auxiliary pixels in the original native frame.
+
+        Parameters
+        ----------
+        image : ArrayLike
+            Deconvolved ZYX intensities on the corrected image grid.
+        tile : int or str
+            Tile index or identifier.
+        round_idx : int
+            Zero-based acquisition round index.
+        channel : int
+            Zero-based optical channel index.
+        """
+        tile_id, round_id, auxiliary_id = self._auxiliary_selection(
+            tile, round_idx, channel
+        )
+        products = read_scene(self._tile_scene_path).attrs["qi2lab"]["products"]
+        source = products.get(f"{tile_id}/{auxiliary_id}/corrected_data")
+        pixels = np.asarray(image)
+        if source is None or self.image_shape(
+            self._tile_scene_path / source["path"]
+        ) != tuple(pixels.shape):
+            raise ValueError(
+                "Deconvolution requires the matching corrected auxiliary grid."
+            )
+        self._save_to_zarr_array(
+            pixels,
+            self.local_auxiliary_image_path(tile, round_idx, channel, deconvolved=True),
+            ome_scale=self.voxel_size_zyx_um,
+            extra_attributes={"source_revision": source["revision"]},
+            scene_path=self._tile_scene_path,
+            scene_selection=f"{tile_id}/{auxiliary_id}/decon_data",
+            scene_frame=f"{tile_id}/{round_id}/{auxiliary_id}/native",
+        )
+
+    def load_local_auxiliary_image(
+        self,
+        tile: int | str,
+        round_idx: int,
+        channel: int,
+        *,
+        deconvolved: bool = False,
+        return_future: bool | None = True,
+    ) -> "np.ndarray | Future | TensorStore | None":
+        """Load a corrected or current deconvolved nonbarcoded ZYX image.
+
+        Parameters
+        ----------
+        tile : int or str
+            Tile index or identifier.
+        round_idx : int
+            Zero-based acquisition round index.
+        channel : int
+            Zero-based optical channel index.
+        deconvolved : bool, default False
+            Require a current deconvolved image rather than corrected pixels.
+        return_future : bool or None, default True
+            True returns a read future, False returns an array, None returns
+            a lazy TensorStore handle.
+        """
+        if deconvolved and not self.auxiliary_deconvolution_is_current(
+            tile, round_idx, channel
+        ):
+            return None
+        path = self.local_auxiliary_image_path(
+            tile, round_idx, channel, deconvolved=deconvolved
+        )
+        return (
+            self._load_from_zarr_array(path, return_future) if path.exists() else None
+        )
+
+    def load_local_segmentation_fusion_image(
+        self,
+        tile: int | str,
+        role: str,
+        *,
+        decon_fiducial: bool = True,
+        decon_readout: bool = True,
+    ) -> Any:
+        """Resolve a segmentation role to its native lazy MVS image.
+
+        Parameters
+        ----------
+        tile : int or str
+            Tile index or identifier.
+        role : {'nucleus', 'cell'}
+            Configured segmentation role.
+        decon_fiducial : bool, default True
+            Use current deconvolved fiducial pixels when available.
+        decon_readout : bool, default True
+            Select current deconvolved nonfiducial pixels rather than corrected pixels.
+        """
+        r, c = self.segmentation_sources[role]
+        if c == 0:
+            return self.load_local_fusion_image(
+                tile, round=r, decon_fiducial=decon_fiducial
+            )
+        bit = int(self.experiment_order.iloc[r, c])
+        if bit:
+            name = "decon_data" if decon_readout else "corrected_data"
+            if decon_readout and not self.local_deconvolution_source_is_current(
+                tile, bit=bit - 1
+            ):
+                raise FileNotFoundError(
+                    f"Current deconvolved readout missing: {tile}, {role}"
+                )
+            path = self.local_image_path(tile, name, bit=bit - 1)
+        else:
+            if decon_readout and not self.auxiliary_deconvolution_is_current(
+                tile, r, c
+            ):
+                raise FileNotFoundError(
+                    f"Current deconvolved auxiliary image missing: {tile}, {role}"
+                )
+            path = self.local_auxiliary_image_path(
+                tile, r, c, deconvolved=decon_readout
+            )
+        if not path.exists():
+            raise FileNotFoundError(path)
+        from ist3d.storage.mvs import mvs_array
+
+        group = open_group(path)
+        image = group.ome_metadata(strict=True)
+        return mvs_array(group[image.multiscales[0].datasets[0].path])
 
     def local_readout_image_name(self, tile: int | str, bit: int | str) -> str:
         """Select the readout image used by U-FISH.
@@ -1290,6 +1666,83 @@ class qi2labDataStore:
             order.to_numpy(), np.asarray(state.get("experiment_order"))
         ):
             raise ValueError("Experiment order does not match the tile Scene.")
+
+    @property
+    def segmentation_sources(self) -> dict[str, tuple[int, int]]:
+        """Segmentation roles mapped to zero-based round and optical channel."""
+        return dict(getattr(self, "_segmentation_sources", {}))
+
+    @segmentation_sources.setter
+    def segmentation_sources(self, value: Mapping[str, Sequence[int]]) -> None:
+        """Set optional nuclear and cell sources before initializing the Scene.
+
+        Parameters
+        ----------
+        value : Mapping of str to sequence of int
+            Keys are "nucleus" or "cell"; each value contains the zero-based
+            acquisition round and optical channel. Channel zero reuses the
+            fiducial, a positive bit slot reuses its readout, and a zero bit
+            slot declares an acquired nonbarcoded image.
+        """
+        sources = self._coerce_segmentation_sources(value)
+        state = read_scene(self._tile_scene_path).attrs["qi2lab"]
+        if state.get("tile_ids") and sources != self.segmentation_sources:
+            raise ValueError("Set segmentation sources before initializing tiles.")
+        self._segmentation_sources = sources
+        self._set_calibration_attribute("segmentation_sources", sources)
+
+    def _coerce_segmentation_sources(
+        self, value: Mapping[str, Sequence[int]]
+    ) -> dict[str, tuple[int, int]]:
+        """Validate segmentation source roles against the acquisition order.
+
+        Parameters
+        ----------
+        value : Mapping of str to sequence of int
+            Segmentation roles and zero-based round/channel pairs.
+        """
+        sources = {}
+        if value and self.experiment_order is None:
+            raise ValueError("Set the experiment order before segmentation sources.")
+        for role, pair in value.items():
+            if role not in {"nucleus", "cell"} or len(pair) != 2:
+                raise ValueError(
+                    "Segmentation sources require nucleus/cell round-channel pairs."
+                )
+            r, c = pair
+            if (
+                not isinstance(r, (int, np.integer))
+                or not isinstance(c, (int, np.integer))
+                or not 0 <= r < self.num_rounds
+                or not 0 <= c < self.experiment_order.shape[1]
+            ):
+                raise ValueError(f"Invalid segmentation source for {role}: {pair}.")
+            sources[role] = (int(r), int(c))
+        return sources
+
+    @property
+    def auxiliary_channels(self) -> list[tuple[int, int]]:
+        """Acquired nonbarcoded round/channel pairs designated for segmentation."""
+        return sorted(
+            {
+                (r, c)
+                for r, c in self.segmentation_sources.values()
+                if c > 0 and int(self.experiment_order.iloc[r, c]) == 0
+            }
+        )
+
+    @staticmethod
+    def _auxiliary_id(round_idx: int, channel: int) -> str:
+        """Name a nonbarcoded optical-channel slot.
+
+        Parameters
+        ----------
+        round_idx : int
+            Zero-based acquisition round index.
+        channel : int
+            Zero-based optical channel index.
+        """
+        return f"channel{round_idx + 1:03d}_{channel:03d}"
 
     @property
     def codebook(self) -> pd.DataFrame | None:
@@ -2638,6 +3091,10 @@ class qi2labDataStore:
                     attributes["exp_order"]
                 )
 
+            self._segmentation_sources = self._coerce_segmentation_sources(
+                attributes.get("segmentation_sources", {})
+            )
+
             if getattr(self, "_num_tiles", None) is not None:
                 self._tile_ids = [
                     "tile" + str(tile_idx).zfill(4)
@@ -2723,6 +3180,20 @@ class qi2labDataStore:
                 except (OSError, ValueError):
                     print(tile_id, bit_id)
                     print("Corrected readout data missing.")
+
+            for tile_id, (round_idx, channel) in product(
+                self._tile_ids, self.auxiliary_channels
+            ):
+                path = self.local_auxiliary_image_path(tile_id, round_idx, channel)
+                self._check_for_zarr_array(path)
+                reference = self.local_image_path(
+                    tile_id, "corrected_data", round=round_idx
+                )
+                if self.image_shape(path) != self.image_shape(reference):
+                    raise ValueError(
+                        f"Auxiliary and fiducial image shapes differ for {tile_id}."
+                    )
+                self.load_local_auxiliary_wavelengths_um(tile_id, round_idx, channel)
 
         # check and validate local transform and preprocessing data
         if self._datastore_state["LocalRegistered"] and validate:
@@ -2937,6 +3408,14 @@ class qi2labDataStore:
                         bit_linkers_by_round,
                         self._experiment_order.to_numpy().tolist(),
                         self._to_json_compatible(list(self._channels_in_data)),
+                        auxiliary_by_round={
+                            round_id: [
+                                self._auxiliary_id(r, c)
+                                for r, c in self.auxiliary_channels
+                                if self._round_ids[r] == round_id
+                            ]
+                            for round_id in self._round_ids
+                        },
                     )
                 except ConcurrentSceneUpdateError:
                     pass
@@ -5367,6 +5846,20 @@ class qi2labDataStore:
             round_spacing_um(attrs["spacing_zyx_um"]),
         )
 
+    def segmentation_fusion_type(self, role: str) -> str:
+        """Return the fused product for a segmentation role without duplication.
+
+        Parameters
+        ----------
+        role : {'nucleus', 'cell'}
+            Configured segmentation role.
+        """
+        sources = self.segmentation_sources
+        source = sources[role]
+        if source == (0, 0):
+            return "fiducial"
+        return next(name for name in ("cell", "nucleus") if sources.get(name) == source)
+
     def load_global_fused_image(
         self,
         fusion_type: str = "fiducial",
@@ -5381,7 +5874,7 @@ class qi2labDataStore:
         Parameters
         ----------
         fusion_type : str
-            ``"fiducial"`` or ``"all_channels"``.
+            "fiducial", "nucleus", "cell", or "all_channels".
         return_future : bool or None
             True returns a TensorStore read future, False a NumPy array, and
             None a sliceable TensorStore handle.
@@ -5391,12 +5884,13 @@ class qi2labDataStore:
         tuple or None
             Fused image and image metadata, or None when unavailable.
         """
-        if fusion_type == "fiducial":
-            image_path = self.fused_image_path()
-        elif fusion_type == "all_channels":
-            image_path = self.fused_image_path("full_dataset")
-        else:
-            raise ValueError("fusion_type must be 'fiducial' or 'all_channels'.")
+        if fusion_type not in self._FUSED_SCENE_SELECTIONS:
+            raise ValueError(
+                "fusion_type must be 'fiducial', 'nucleus', 'cell', or 'all_channels'."
+            )
+        image_path = self.fused_image_path(
+            None if fusion_type == "fiducial" else fusion_type
+        )
         if not image_path.exists():
             return None
         return (

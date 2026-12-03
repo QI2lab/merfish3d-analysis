@@ -223,6 +223,8 @@ def _readout_bit_ids(
 
     channel_bit_ids = []
     for bit_number in unique_bit_numbers:
+        if bit_number == 0:
+            continue
         if bit_number < 1 or bit_number > len(bit_ids):
             raise ValueError(
                 f"Invalid bit number {bit_number} in readout channel {channel_idx}."
@@ -325,6 +327,8 @@ def convert_data(
     noise_map_shape_yx: tuple[int, int] = (2048, 2048),
     hot_pixel_threshold: int = 100,
     max_flatfield_images: int = 100,
+    nucleus_source: tuple[int, int] | None = None,
+    cell_source: tuple[int, int] | None = None,
 ) -> None:
     """Convert qi2lab microscope data to qi2lab datastore.
 
@@ -370,7 +374,13 @@ def convert_data(
         Maximum number of unique tiles randomly sampled per flatfield from all
         tiles with round-1 fiducial signal. Eligible IDs are saved in
         ``flatfield_tile_ids.json`` in the datastore. Readouts are sampled across
-        the channel's bits.
+        the channel's bits, or its segmentation volumes when no bits are present.
+    nucleus_source : tuple of int or None, default None
+        Zero-based acquisition round and optical channel for the nuclear stain.
+    cell_source : tuple of int or None, default None
+        Zero-based acquisition round and optical channel for the cell stain.
+        For either role, channel 0 reuses a fiducial and a zero-bit slot
+        designates an acquired nonbarcoded channel.
     """
     # load illuminations if requested
     # -----------------------------------
@@ -547,6 +557,14 @@ def convert_data(
     existing_store = datastore_path.exists()
     datastore = qi2labDataStore(datastore_path)
 
+    sources = {
+        role: source
+        for role, source in (("nucleus", nucleus_source), ("cell", cell_source))
+        if source is not None
+    }
+    if existing_store and sources and datastore.segmentation_sources != sources:
+        raise ValueError("Regenerate the datastore to change segmentation sources.")
+
     if not (existing_store):
         # required user parameters
         datastore.channels_in_data = channel_names
@@ -555,6 +573,8 @@ def convert_data(
         datastore.num_rounds = num_rounds
         datastore.codebook = codebook
         datastore.experiment_order = experiment_order
+        if sources:
+            datastore.segmentation_sources = sources
         datastore.num_tiles = num_tiles
         try:
             datastore.microscope_type = metadata["experiment_type"]
@@ -687,6 +707,14 @@ def convert_data(
                     )
 
                     for channel_idx in range(num_ch):
+                        slot = (round_idx, channel_idx)
+                        bit_number = int(experiment_order[slot])
+                        if (
+                            channel_idx
+                            and bit_number == 0
+                            and slot not in datastore.auxiliary_channels
+                        ):
+                            continue
                         data_camera_corrected = _correct_channel_image(
                             raw_image, channel_idx, illuminations
                         )
@@ -701,7 +729,7 @@ def convert_data(
                                 psf_idx=0,
                                 gain_correction=gain_corrected,
                                 hotpixel_correction=hot_pixel_corrected,
-                                shading_correction=False,
+                                shading_correction=illuminations is not None,
                                 round=round_idx,
                             )
                             datastore.save_local_wavelengths_um(
@@ -709,15 +737,29 @@ def convert_data(
                                 tile=tile_idx,
                                 round=round_idx,
                             )
+                        elif slot in datastore.auxiliary_channels:
+                            datastore.save_local_auxiliary_image(
+                                data_camera_corrected.reshape(
+                                    raw_image[channel_idx].shape
+                                ),
+                                tile=tile_idx,
+                                round_idx=round_idx,
+                                channel=channel_idx,
+                                wavelengths_um=wavelengths_um,
+                                psf_idx=channel_idx,
+                                gain_correction=gain_corrected,
+                                hotpixel_correction=hot_pixel_corrected,
+                                shading_correction=illuminations is not None,
+                            )
                         else:
-                            bit_idx = int(experiment_order[round_idx, channel_idx]) - 1
+                            bit_idx = bit_number - 1
                             datastore.save_local_corrected_image(
                                 data_camera_corrected,
                                 tile=tile_idx,
                                 psf_idx=channel_idx,
                                 gain_correction=gain_corrected,
                                 hotpixel_correction=hot_pixel_corrected,
-                                shading_correction=False,
+                                shading_correction=illuminations is not None,
                                 bit=bit_idx,
                             )
                             datastore.save_local_wavelengths_um(
@@ -819,22 +861,40 @@ def convert_data(
                 channel_idx,
                 datastore_bit_ids,
             )
-            sample_pairs = _sample_readout_tile_bit_pairs(
-                channel_bit_ids,
-                len(fiducial_tiles),
-                max_flatfield_images,
-                rng,
-            )
-            readout_illumination = estimate_shading(
-                datastore.load_local_corrected_image(
-                    tile=fiducial_tiles[tile_idx], bit=bit_id
+            auxiliary_rounds = [
+                r for r, c in datastore.auxiliary_channels if c == channel_idx
+            ]
+            if channel_bit_ids:
+                sample_pairs = _sample_readout_tile_bit_pairs(
+                    channel_bit_ids, len(fiducial_tiles), max_flatfield_images, rng
                 )
-                for tile_idx, bit_id in tqdm(
-                    sample_pairs,
-                    desc=f"readout {channel_idx} flatfield data",
-                    leave=False,
+                readout_illumination = estimate_shading(
+                    datastore.load_local_corrected_image(
+                        tile=fiducial_tiles[tile_idx], bit=bit_id
+                    )
+                    for tile_idx, bit_id in tqdm(
+                        sample_pairs,
+                        desc=f"readout {channel_idx} flatfield data",
+                        leave=False,
+                    )
                 )
-            )
+            elif auxiliary_rounds:
+                sample_pairs = _sample_readout_tile_bit_pairs(
+                    [str(r) for r in auxiliary_rounds],
+                    len(fiducial_tiles),
+                    max_flatfield_images,
+                    rng,
+                )
+                readout_illumination = estimate_shading(
+                    datastore.load_local_auxiliary_image(
+                        fiducial_tiles[tile_idx], int(r), channel_idx
+                    )
+                    for tile_idx, r in sample_pairs
+                )
+            else:
+                if save_illuminations:
+                    illuminations[channel_idx, :] = 1
+                continue
 
             if save_illuminations:
                 illuminations[channel_idx, :] = readout_illumination
@@ -868,6 +928,30 @@ def convert_data(
                         bit=bit_id,
                     )
                     del data_camera_corrected
+            for round_idx in auxiliary_rounds:
+                for tile_idx in range(datastore.num_tiles):
+                    image = datastore.load_local_auxiliary_image(
+                        tile_idx, round_idx, channel_idx, return_future=False
+                    )
+                    corrected = (
+                        (image.astype(np.float32) / readout_illumination)
+                        .clip(0, 2**16 - 1)
+                        .astype(np.uint16)
+                    )
+                    datastore.save_local_auxiliary_image(
+                        corrected,
+                        tile_idx,
+                        round_idx,
+                        channel_idx,
+                        wavelengths_um=datastore.load_local_auxiliary_wavelengths_um(
+                            tile_idx, round_idx, channel_idx
+                        ),
+                        psf_idx=channel_idx,
+                        gain_correction=True,
+                        hotpixel_correction=False,
+                        shading_correction=True,
+                    )
+                    del image, corrected
             del readout_illumination
             gc.collect()
 

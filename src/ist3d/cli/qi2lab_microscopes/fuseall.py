@@ -22,6 +22,7 @@ from ist3d.DataRegistration import (
 from ist3d.qi2labDataStore import qi2labDataStore
 from ist3d.utils.dataio import resolve_datastore_path
 from ist3d.utils.decode_warping import load_bit_round_transform_zyx_um
+from ist3d.utils.multiview_registration import round_to_world_affine_zyx_um
 from ist3d.utils.spacing import round_pixel_size_um, round_spacing_um
 
 app = typer.Typer()
@@ -175,9 +176,6 @@ def _channel_global_transforms_zyx_um(
     numpy.ndarray
         One forward 4x4 affine per channel, ordered as fiducial then bits.
     """
-    tile_origin = np.eye(4, dtype=np.float32)
-    tile_origin[:3, 3] = np.asarray(tile_position_zyx_um, dtype=np.float32)
-    inverse_tile_origin = np.linalg.inv(tile_origin)
     global_stage = np.asarray(global_refinement_zyx_um, dtype=np.float32) @ np.asarray(
         stage_camera_zyx_um, dtype=np.float32
     )
@@ -189,9 +187,13 @@ def _channel_global_transforms_zyx_um(
             tile=tile_id,
             bit_id=bit_id,
         )
-        native_to_reference = np.linalg.inv(round_transform)
         channel_transforms.append(
-            global_stage @ tile_origin @ native_to_reference @ inverse_tile_origin
+            round_to_world_affine_zyx_um(
+                tile_position_zyx_um,
+                stage_camera_zyx_um,
+                global_refinement_zyx_um,
+                round_transform,
+            )
         )
 
     return np.asarray(channel_transforms, dtype=np.float32)

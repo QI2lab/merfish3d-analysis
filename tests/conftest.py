@@ -63,7 +63,15 @@ def pytest_collection_modifyitems(
 
 @pytest.fixture
 def image_datastore(tmp_path, request):
-    """A synthetic two-round, two-wavelength acquisition using public APIs."""
+    """A synthetic multi-round acquisition using public APIs.
+
+    Parameters
+    ----------
+    tmp_path : pathlib.Path
+        Temporary directory for the synthetic datastore.
+    request : pytest.FixtureRequest
+        Acquisition configuration selected by the parametrized test.
+    """
     import numpy as np
     import pandas as pd
 
@@ -73,7 +81,16 @@ def image_datastore(tmp_path, request):
     six_bits = getattr(request, "param", None) in {"six_bits", "six_bits_one_tile"}
     zero_slot = getattr(request, "param", None) == "zero_slot"
     six_tiles = getattr(request, "param", None) == "six_tiles"
-    one_tile = getattr(request, "param", None) in {"one_tile", "six_bits_one_tile"}
+    segmentation_sources = {
+        "segmentation": {"nucleus": (2, 1), "cell": (2, 2)},
+        "segmentation_fiducial": {"nucleus": (0, 0), "cell": (2, 2)},
+        "segmentation_shared": {"nucleus": (0, 0), "cell": (0, 0)},
+        "segmentation_readout": {"nucleus": (0, 1), "cell": (2, 2)},
+    }.get(getattr(request, "param", None))
+    one_tile = segmentation_sources is not None or getattr(request, "param", None) in {
+        "one_tile",
+        "six_bits_one_tile",
+    }
     shading_tiles = {"shading_16": 16, "shading_100": 100}.get(
         getattr(request, "param", None)
     )
@@ -83,10 +100,14 @@ def image_datastore(tmp_path, request):
     datastore.experiment_order = np.array(
         [[1, 1, 2], [2, 3, 4], [3, 5, 6]]
         if six_bits
+        else [[1, 1, 3], [2, 2, 4], [3, 0, 0]]
+        if segmentation_sources is not None
         else [[1, 1, 0], [2, 2, 3]]
         if zero_slot
         else [[1, 1, 3], [2, 2, 4]]
     )
+    if segmentation_sources is not None:
+        datastore.segmentation_sources = segmentation_sources
     datastore.tile_overlap = 0.1
     datastore.binning = 1
     datastore.e_per_ADU = 1.0

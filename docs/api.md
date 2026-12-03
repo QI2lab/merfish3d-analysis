@@ -217,6 +217,14 @@ expected to reproduce the historical chromatic fit.
 
 ## Cellpose segmentation
 
+Configure optional `datastore.segmentation_sources` before acquisition Scene
+initialization. The `qi2lab-datastore` command accepts `--nucleus-source ROUND CHANNEL`
+and `--cell-source ROUND CHANNEL` (zero-based). See
+[segmentation sources](datastore.md#segmentation-sources) for the datastore API.
+Dedicated stains follow readout RLGC settings and are not decoded or processed
+by U-FISH. `qi2lab-segment` uses the registered cell and nuclear maximum
+projections, retaining the original 2D segmentation and ROI coordinate grid.
+
 `qi2lab-segment` defaults to the `cpsam_v2` model and leaves diameter unset.
 Use `--min-cell-area-um2` to exclude small outlines from the global Cellpose
 boundaries. This is separate from `--min-size`, the minimum mask size in pixels.
