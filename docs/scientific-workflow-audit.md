@@ -293,6 +293,21 @@ Validation: Ruff and the parameter-documentation audit passed. The complete
 CPU suite passed (511 tests; 190 GPU cases deselected). A real 4T1 tissue FOV
 retained bitwise-identical round-one corrected pixels under the new selector;
 all three round-nine volumes, both stain roles, wavelengths, stage transforms,
-and the 16-bit codebook were verified after storage and reopening. A selected
-24-case GPU unit/integration suite is queued before tissue regeneration, after
-the active Zhuang comparison releases the GPU.
+and the 16-bit codebook were verified after storage and reopening.
+
+The original and SciPy duplicate-collapse implementations produced identical
+retained rows on both complete, unfiltered 4T1 tissue transcript tables.
+For 6,200,549 iterative calls, collapse time decreased from 61.0 to 16.0 s;
+for 6,431,493 CoSiD calls, from 67.4 to 12.6 s. The inputs and outputs were
+CPU tables, so no additional GPU dependency was introduced.
+
+The GPU-isolation review confirmed that worker startup, physical device
+assignment, local device-zero convention, tile scheduling, and memory budgets
+were unchanged by the audit. Four CPU tests of actual spawned-worker masks
+passed. The existing integration cases now cover one and two GPUs for both
+normalization/decoding strategies and preprocessing, including the auxiliary
+channels. CUDA isolation tests verify both frameworks see one device and
+check its PCI identity. The 35 selected GPU cases are queued before tissue
+regeneration; the seven two-GPU cases require hardware not installed locally.
+The existing physical-index convention is unchanged: workers use devices
+0 through N-1 rather than remapping an arbitrary parent CUDA mask.

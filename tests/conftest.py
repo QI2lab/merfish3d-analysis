@@ -179,3 +179,20 @@ def cuda():
     except cp.cuda.runtime.CUDARuntimeError:
         pytest.skip("requires CUDA")
     return cp
+
+
+@pytest.fixture(params=[1, 2], ids=["one-gpu", "two-gpus"])
+def gpu_count(cuda, request):
+    """Use one or two physical GPUs for integration tests.
+
+    Parameters
+    ----------
+    cuda : module
+        CuPy with an available CUDA device.
+    request : pytest.FixtureRequest
+        Requested number of devices.
+    """
+    count = request.param
+    if cuda.cuda.runtime.getDeviceCount() < count:
+        pytest.skip(f"requires {count} GPUs")
+    return count

@@ -183,14 +183,16 @@ def _populate_masked_acquisition(datastore, shape=(2, 32, 32)):
 
 @pytest.mark.integration
 @pytest.mark.gpu
-@pytest.mark.parametrize("image_datastore", ["six_bits_one_tile"], indirect=True)
-def test_cosine_fit_and_decode_masked_readout_acquisition(image_datastore):
+@pytest.mark.parametrize("image_datastore", ["six_bits"], indirect=True)
+def test_cosine_fit_and_decode_masked_readout_acquisition(image_datastore, gpu_count):
     """Fit and decode masked readouts including blank components.
 
     Parameters
     ----------
     image_datastore : qi2labDataStore
-        Single-tile six-bit acquisition initialized through the datastore API.
+        Two-tile six-bit acquisition initialized through the datastore API.
+    gpu_count : int
+        Number of physical GPUs fitting and decoding the tiles.
     """
     from ist3d.PixelDecoder import PixelDecoder
     from ist3d.qi2labDataStore import qi2labDataStore
@@ -199,10 +201,17 @@ def test_cosine_fit_and_decode_masked_readout_acquisition(image_datastore):
     gains, _ = _populate_masked_acquisition(datastore)
     run = "cosine"
     decoder = PixelDecoder(
-        datastore, merfish_bits=6, verbose=0, decode_run_key=run, decoder="cosid"
+        datastore,
+        merfish_bits=6,
+        num_gpus=gpu_count,
+        verbose=0,
+        decode_run_key=run,
+        decoder="cosid",
     )
     with decoder.gpu_worker_session():
-        decoder.optimize_normalization_by_decoding(n_random_tiles=1, n_iterations=3)
+        decoder.optimize_normalization_by_decoding(
+            tile_indices=list(range(datastore.num_tiles)), n_iterations=3
+        )
         cached = decoder._tile_cache[0].images
         assert isinstance(cached, cp.ndarray)
         decoder.decode_one_tile()
@@ -212,13 +221,18 @@ def test_cosine_fit_and_decode_masked_readout_acquisition(image_datastore):
             "A": 2,
             "Blank1": 1,
         }
+        decoder.decode_all_tiles(assign_to_cells=False)
+        assert set(decoder._worker_session._workers) == set(range(1, gpu_count))
     assert not decoder._tile_cache
+    for tile in range(datastore.num_tiles):
+        calls = datastore.load_local_decoded_spots(tile, decode_run_key=run)
+        assert calls.gene_id.value_counts().to_dict() == {"A": 2, "Blank1": 1}
     histogram, divisors, metadata = datastore.load_decode_normalization_vectors(
         run, "cosid", include_metadata=True
     )
     np.testing.assert_array_equal(histogram, gains + 2)
     assert np.all(divisors > 0)
-    assert metadata["iterations"][0]["sampled_pixels"] == 27
+    assert metadata["iterations"][0]["sampled_pixels"] == 27 * datastore.num_tiles
 
     reopened = qi2labDataStore(datastore.datastore_path, validate=False)
     decoder = PixelDecoder(

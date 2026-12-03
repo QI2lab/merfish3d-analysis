@@ -239,9 +239,11 @@ def test_auxiliary_rlgc_follows_readout_setting_without_ufish(
         CuPy with an available CUDA device.
     """
 
+    import os
+
     from scipy.ndimage import convolve
 
-    from ist3d.DataRegistration import _apply_bits_on_gpu
+    from ist3d.DataRegistration import _SPAWN_CONTEXT, _apply_bits_on_gpu
 
     datastore = image_datastore
     datastore.voxel_size_zyx_um = [0.315, 0.081, 0.081]
@@ -267,9 +269,15 @@ def test_auxiliary_rlgc_follows_readout_setting_without_ufish(
             verbose=0,
         )
         registration.tile_id = 0
-        _apply_bits_on_gpu(
-            registration, [], auxiliary_channels=datastore.auxiliary_channels
+        visible = os.environ.get("CUDA_VISIBLE_DEVICES")
+        worker = _SPAWN_CONTEXT.Process(
+            target=_apply_bits_on_gpu,
+            args=(registration, [], 0, datastore.auxiliary_channels),
         )
+        worker.start()
+        worker.join()
+        assert worker.exitcode == 0
+        assert os.environ.get("CUDA_VISIBLE_DEVICES") == visible
         for r, c in datastore.auxiliary_channels:
             result = datastore.load_local_deconvolved_image(
                 0, round=r, channel=c, return_future=False

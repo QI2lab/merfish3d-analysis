@@ -116,16 +116,19 @@ def test_fiducial_deconvolution_restores_generated_point_source(
 
 @pytest.mark.integration
 @pytest.mark.gpu
-@pytest.mark.parametrize("image_datastore", ["one_tile"], indirect=True)
+@pytest.mark.parametrize("image_datastore", ["segmentation"], indirect=True)
 def test_readout_processing_switches_from_deconvolved_to_corrected_images(
     image_datastore,
+    gpu_count,
 ):
     """Reuse deconvolution when the predictor model or input selection changes.
 
     Parameters
     ----------
     image_datastore : qi2labDataStore
-        Single-tile datastore populated below with simulated puncta.
+        Acquisition with barcode readouts and dedicated segmentation channels.
+    gpu_count : int
+        Number of physical GPUs processing the readouts.
     """
     import shutil
     from pathlib import Path
@@ -167,6 +170,11 @@ def test_readout_processing_switches_from_deconvolved_to_corrected_images(
         )
     for bit in range(datastore.num_bits):
         datastore.save_local_corrected_image(image + bit, tile=0, bit=bit, psf_idx=0)
+    for r, c in datastore.auxiliary_channels:
+        datastore.save_local_corrected_image(
+            image, tile=0, round=r, channel=c, psf_idx=c
+        )
+        datastore.save_local_wavelengths_um((0.53, 0.58), tile=0, round=r, channel=c)
 
     registration = DataRegistration(
         datastore,
@@ -174,11 +182,13 @@ def test_readout_processing_switches_from_deconvolved_to_corrected_images(
         decon_readout=True,
         perform_deformable_registration=False,
         overwrite_outputs=True,
-        num_gpus=1,
+        num_gpus=gpu_count,
         ufish_model="simfish",
         verbose=0,
     )
     registration.register_all_tiles()
+    for r, c in datastore.auxiliary_channels:
+        assert datastore.local_deconvolution_is_current(0, round=r, channel=c)
     old_deconvolved = datastore.load_local_deconvolved_readout_image(0, 0, False)
     assert old_deconvolved is not None
     assert not np.array_equal(old_deconvolved, image)
@@ -236,7 +246,7 @@ def test_readout_processing_switches_from_deconvolved_to_corrected_images(
         decon_fiducial=False,
         decon_readout=True,
         perform_deformable_registration=False,
-        num_gpus=1,
+        num_gpus=gpu_count,
         verbose=0,
     )
     registration.register_all_tiles()
@@ -281,6 +291,8 @@ def test_readout_processing_switches_from_deconvolved_to_corrected_images(
         [
             str(datastore.datastore_path),
             "--fiducial-decon-only",
+            "--num-gpus",
+            str(gpu_count),
             "--no-overwrite",
             "--verbose",
             "0",
@@ -317,6 +329,13 @@ def test_readout_processing_switches_from_deconvolved_to_corrected_images(
     np.testing.assert_array_equal(
         datastore.load_local_deconvolved_readout_image(0, 0, False), old_deconvolved
     )
+    for r, c in datastore.auxiliary_channels:
+        np.testing.assert_array_equal(
+            datastore.load_local_fusion_image(
+                0, round=r, channel=c, decon_readout=False
+            )[:],
+            image,
+        )
     products_before = dict(
         open_group(datastore.tile_scene_path).attrs["qi2lab"]["products"]
     )
@@ -326,7 +345,7 @@ def test_readout_processing_switches_from_deconvolved_to_corrected_images(
         decon_readout=False,
         perform_deformable_registration=True,
         overwrite_outputs=False,
-        num_gpus=1,
+        num_gpus=gpu_count,
         verbose=0,
     )
     registration.register_all_tiles()
@@ -477,21 +496,21 @@ def test_failed_local_registration_does_not_publish_results(image_datastore):
 
 @pytest.mark.integration
 @pytest.mark.gpu
-@pytest.mark.parametrize("image_datastore", ["one_tile"], indirect=True)
+@pytest.mark.parametrize("image_datastore", ["six_bits_one_tile"], indirect=True)
 def test_fiducial_worker_saves_physical_transform_that_restores_generated_image(
-    cuda,
     image_datastore,
+    gpu_count,
 ):
-    """Fiducial worker saves physical transform that restores generated image.
+    """Recover two known round-to-reference translations.
 
     Parameters
     ----------
-    cuda : module
-        CuPy with an available CUDA device.
     image_datastore : qi2labDataStore
-        Synthetic acquisition datastore.
+        Single-tile, three-round acquisition.
+    gpu_count : int
+        Number of physical GPUs registering the moving rounds.
     """
-    from scipy.ndimage import gaussian_filter
+    from scipy.ndimage import gaussian_filter, shift
 
     from ist3d.utils.multiview_registration import (
         warp_array_to_reference_gpu,
@@ -501,41 +520,43 @@ def test_fiducial_worker_saves_physical_transform_that_restores_generated_image(
     fixed[8, 18, 20] = 1
     fixed[16, 42, 35] = 2
     fixed[23, 30, 50] = 3
-    fixed = gaussian_filter(fixed, sigma=(1, 2, 2))
-    # Native round 2 is displaced +2 Z, +3 Y, -4 X pixels.
-    moving = np.zeros_like(fixed)
-    moving[2:, 3:, :-4] = fixed[:-2, :-3, 4:]
-    fixed = np.rint(fixed * 10000).astype(np.uint16)
-    moving = np.rint(moving * 10000).astype(np.uint16)
-    for r, image in enumerate((fixed, moving)):
+    fixed = np.rint(gaussian_filter(fixed, sigma=(1, 2, 2)) * 10000).astype(np.uint16)
+    translations = [(0, 0, 0), (2, 3, -4), (-2, -3, 4)]
+    images = [
+        shift(fixed, translation, order=0, mode="constant", prefilter=False)
+        for translation in translations
+    ]
+    for r, image in enumerate(images):
         image_datastore.save_local_stage_position_zyx_um([0, 0, 0], np.eye(4), 0, r)
         image_datastore.save_local_corrected_image(image, 0, round=r)
     registration = DataRegistration(
         image_datastore,
         decon_fiducial=False,
         perform_deformable_registration=False,
-        num_gpus=1,
+        num_gpus=gpu_count,
         verbose=0,
     )
     registration.register_all_tiles(process_readouts=False)
 
-    transform = registration.datastore.load_local_round_transform_zyx_um(
-        tile=0, round=1
-    )
-    np.testing.assert_allclose(transform[:3, :3], np.eye(3), rtol=0, atol=1e-7)
-    # Pull mapping into the displaced native image, in micrometers.
-    np.testing.assert_allclose(transform[:3, 3], [0.8, 0.6, -1.6], rtol=0, atol=0.05)
-    np.testing.assert_array_equal(transform[3], [0, 0, 0, 1])
-    restored = warp_array_to_reference_gpu(
-        moving,
-        transform_zyx_um=transform,
-        spacing_zyx_um=registration.datastore.voxel_size_zyx_um,
-        reference_shape=fixed.shape,
-    )
-    # Ignore boundary samples lost in the explicitly translated native image.
-    np.testing.assert_allclose(
-        restored[4:-4, 6:-6, 8:-8], fixed[4:-4, 6:-6, 8:-8], atol=1
-    )
+    spacing = np.asarray(image_datastore.voxel_size_zyx_um)
+    for r in range(1, len(images)):
+        transform = registration.datastore.load_local_round_transform_zyx_um(
+            tile=0, round=r
+        )
+        np.testing.assert_allclose(transform[:3, :3], np.eye(3), rtol=0, atol=1e-7)
+        np.testing.assert_allclose(
+            transform[:3, 3], translations[r] * spacing, rtol=0, atol=0.05
+        )
+        np.testing.assert_array_equal(transform[3], [0, 0, 0, 1])
+        restored = warp_array_to_reference_gpu(
+            images[r],
+            transform_zyx_um=transform,
+            spacing_zyx_um=spacing,
+            reference_shape=fixed.shape,
+        )
+        np.testing.assert_allclose(
+            restored[4:-4, 6:-6, 8:-8], fixed[4:-4, 6:-6, 8:-8], atol=1
+        )
 
 
 @pytest.mark.unit
