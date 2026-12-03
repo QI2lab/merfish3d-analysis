@@ -9,6 +9,13 @@ from ist3d.utils.ufish import resolve_ufish_weights_path
 
 @pytest.mark.unit
 def test_ufish_resolves_local_weights_and_leaves_alias_caching_to_upstream(tmp_path):
+    """U-FISH resolves local weights and leaves alias caching to upstream.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Temporary directory for test data.
+    """
     weights = tmp_path / "weights.onnx"
     weights.touch()
     assert resolve_ufish_weights_path(weights) == weights
@@ -21,6 +28,7 @@ def test_ufish_resolves_local_weights_and_leaves_alias_caching_to_upstream(tmp_p
 
 @pytest.mark.unit
 def test_spatial_matching_is_same_gene_one_to_one_and_closest_first():
+    """Spatial matching is same gene one to one and closest first."""
     detected = np.array([[0, 0, 0.2], [0, 0, 0.1], [0, 0, 0], [0, 0, 5]])
     truth = np.array([[0, 0, 0], [0, 0, 10]])
     metrics, tp, fp, fn = calculate_F1_with_radius(
@@ -37,6 +45,7 @@ def test_spatial_matching_is_same_gene_one_to_one_and_closest_first():
 
 @pytest.mark.unit
 def test_empty_spatial_matching_is_a_perfect_match():
+    """Empty spatial matching is a perfect match."""
     metrics, tp, fp, fn = calculate_F1_with_radius(
         np.empty((0, 3)), [], np.empty((0, 3)), [], 1
     )
@@ -48,6 +57,15 @@ def test_empty_spatial_matching_is_a_perfect_match():
 @pytest.mark.parametrize("radius, count", [(4.999, 0), (5.0, 1), (5.001, 1)])
 def test_matching_radius_is_euclidean_and_inclusive(radius, count):
     # A 3-4-5 triangle has a separation of exactly 5 microns.
+    """Matching radius is Euclidean and inclusive.
+
+    Parameters
+    ----------
+    radius : float
+        Physical matching radius in micrometers.
+    count : int
+        Expected number of matched transcripts.
+    """
     metrics, tp, fp, fn = calculate_F1_with_radius(
         [[0, 3, 4]], ["A"], [[0, 0, 0]], ["A"], radius
     )
@@ -66,6 +84,15 @@ def test_matching_radius_is_euclidean_and_inclusive(radius, count):
 def test_one_empty_spot_set_has_zero_precision_recall_and_f1(
     detected_count, truth_count
 ):
+    """One empty spot set has zero precision recall and F1.
+
+    Parameters
+    ----------
+    detected_count : int
+        Number of detected transcripts.
+    truth_count : int
+        Number of ground-truth transcripts.
+    """
     detected = np.arange(detected_count * 3).reshape(detected_count, 3)
     truth = np.arange(truth_count * 3).reshape(truth_count, 3)
     metrics, tp, fp, fn = calculate_F1_with_radius(

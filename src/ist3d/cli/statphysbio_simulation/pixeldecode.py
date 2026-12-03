@@ -11,10 +11,12 @@ import typer
 from ist3d.cli.qi2lab_microscopes.pixeldecode import (
     _nearest_nyquist_multiple,
 )
+from ist3d.cli.qi2lab_microscopes.pixeldecode import (
+    decode_pixels as decode_qi2lab_pixels,
+)
 from ist3d.PixelDecoder import (
     DEFAULT_DECODE_LOWPASS_SIGMA,
     DecoderMethod,
-    PixelDecoder,
 )
 from ist3d.qi2labDataStore import qi2labDataStore
 from ist3d.utils.cosine import (
@@ -170,81 +172,48 @@ def decode_pixels(
     decode_run_key : str or None
         Optional normalization and decoded-output run name.
     """
-    datastore_path = resolve_datastore_path(root_path)
-    datastore = qi2labDataStore(datastore_path, validate=False)
-    excluded_gene_ids = []
-    if decoder == "cosid":
-        if magnitude_threshold is not None:
-            raise typer.BadParameter(
-                "Use --cosid-magnitude-threshold for CoSiD.",
-                param_hint="--magnitude-threshold",
+    if decoder == "iterative":
+        if magnitude_threshold is None:
+            datastore = qi2labDataStore(
+                resolve_datastore_path(root_path), validate=False
             )
-        threshold = cosid_magnitude_threshold
-        cosine_config = CosineOptimizationConfig(
-            histogram_quantile=histogram_quantile,
-            magnitude_threshold=fit_magnitude_threshold,
-            distance_threshold=fit_distance_threshold,
-            min_area=fit_min_area,
-            max_area=fit_max_area,
-            max_pixels_per_plane=fit_max_pixels_per_plane,
-            penalty_entropy=penalty_entropy,
-            penalty_l2=penalty_l2,
-            random_seed=fit_seed,
-        )
-        fit_options = {}
-        iterations = (
-            10 if normalization_iterations is None else normalization_iterations
-        )
-    else:
-        threshold = magnitude_threshold
-        if threshold is None:
-            threshold = _default_simulation_magnitude_threshold(datastore)
-        cosine_config = None
-        fit_options = {
-            "minimum_pixels": minimum_pixels_per_RNA,
-            "lowpass_sigma": lowpass_sigma,
-            "magnitude_threshold": threshold,
-            "excluded_gene_ids": excluded_gene_ids,
-        }
-        iterations = 3 if normalization_iterations is None else normalization_iterations
-    pixel_decoder = PixelDecoder(
-        datastore=datastore,
-        decoder=decoder,
-        merfish_bits=datastore.num_bits if merfish_bits is None else merfish_bits,
+            magnitude_threshold = _default_simulation_magnitude_threshold(datastore)
+        if normalization_iterations is None:
+            normalization_iterations = 3
+    decode_qi2lab_pixels(
+        root_path=root_path,
         num_gpus=num_gpus,
+        minimum_pixels_per_RNA=minimum_pixels_per_RNA,
+        decoder=decoder,
+        magnitude_threshold=magnitude_threshold,
+        cosid_magnitude_threshold=cosid_magnitude_threshold,
+        lowpass_sigma=lowpass_sigma,
+        normalization_method=normalization_method,
+        normalization_features=normalization_features,
+        distance_threshold=distance_threshold,
+        ufish_threshold=ufish_threshold,
+        normalization_tiles=normalization_tiles,
+        normalization_iterations=normalization_iterations,
+        histogram_quantile=histogram_quantile,
+        fit_magnitude_threshold=fit_magnitude_threshold,
+        fit_distance_threshold=fit_distance_threshold,
+        fit_min_area=fit_min_area,
+        fit_max_area=fit_max_area,
+        fit_max_pixels_per_plane=fit_max_pixels_per_plane,
+        penalty_entropy=penalty_entropy,
+        penalty_l2=penalty_l2,
+        fit_seed=fit_seed,
+        estimate_chromatic_affines=estimate_chromatic_affines,
+        duplicate_radius_xy=duplicate_radius_xy,
+        duplicate_radius_z=duplicate_radius_z,
+        target_gross_misid_rate=target_gross_misid_rate,
+        merfish_bits=merfish_bits,
+        skip_optimization=skip_optimization,
+        reprocess_existing=reprocess_existing,
         decode_mode=decode_mode,
         decode_run_key=decode_run_key,
-        ufish_threshold=ufish_threshold,
-        estimate_chromatic_affines=estimate_chromatic_affines,
-        normalization_features=normalization_features,
-        cosine_config=cosine_config,
+        assign_to_cells=False,
     )
-    if reprocess_existing:
-        pixel_decoder.optimize_filtering(
-            assign_to_cells=False,
-            duplicate_radius_xy=duplicate_radius_xy,
-            duplicate_radius_z=duplicate_radius_z,
-            target_gross_misid_rate=target_gross_misid_rate,
-        )
-        return
-    with pixel_decoder.gpu_worker_session():
-        if not skip_optimization:
-            pixel_decoder.optimize_normalization_by_decoding(
-                n_random_tiles=normalization_tiles,
-                n_iterations=iterations,
-                **fit_options,
-            )
-        pixel_decoder.decode_all_tiles(
-            assign_to_cells=False,
-            lowpass_sigma=lowpass_sigma,
-            magnitude_threshold=threshold,
-            distance_threshold=distance_threshold,
-            minimum_pixels=minimum_pixels_per_RNA,
-            normalization_method=normalization_method,
-            duplicate_radius_xy=duplicate_radius_xy,
-            duplicate_radius_z=duplicate_radius_z,
-            target_gross_misid_rate=target_gross_misid_rate,
-        )
 
 
 def main() -> None:

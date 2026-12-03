@@ -554,9 +554,6 @@ def convert_data(
     datastore.noise_map = np.zeros(
         (3, correct_shape[1], correct_shape[2]), dtype=np.float32
     )
-    datastore._shading_maps = np.ones(
-        (3, correct_shape[1], correct_shape[2]), dtype=np.float32
-    )
     datastore_state = datastore.datastore_state.copy()
     datastore_state.update({"Corrected": True})
     datastore.datastore_state = datastore_state

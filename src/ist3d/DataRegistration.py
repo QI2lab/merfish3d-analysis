@@ -35,13 +35,16 @@ import traceback
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
 from ist3d.qi2labDataStore import qi2labDataStore
 from ist3d.utils.sofima_registration import SofimaRegistrationConfig
 from ist3d.utils.spacing import round_pixel_size_um, round_spacing_um
+
+if TYPE_CHECKING:
+    import pandas as pd
 
 _SPAWN_CONTEXT = mp.get_context("spawn")
 
@@ -611,7 +614,7 @@ def _load_deconvolve_fiducial_round(
     if (
         dr._decon_fiducial
         and not dr._overwrite_outputs
-        and dr._has_valid_deconvolved_fiducial_image(round_id=round_id)
+        and dr._datastore.local_deconvolution_is_current(dr._tile_id, round=round_id)
     ):
         decon = dr._datastore.load_local_deconvolved_fiducial_image(
             tile=dr._tile_id, round=round_id, return_future=False
@@ -1118,6 +1121,37 @@ def max_projection_from_fused_array(array: Any) -> np.ndarray:
     return projection
 
 
+def _sum_pixels_in_roi(
+    row: "pd.Series", image: np.ndarray, roi_dims: tuple[int, int, int]
+) -> np.number:
+    """Sum image intensities in the clipped ZYX ROI centered on a spot.
+
+    Parameters
+    ----------
+    row : pandas.Series
+        Feature predictor spot row containing ``z``, ``y``, and
+        ``x`` coordinates.
+    image : numpy.ndarray
+        ZYX image from which to sample intensities.
+    roi_dims : tuple[int, int, int]
+        ROI shape in ZYX pixels.
+    """
+    z, y, x = row["z"], row["y"], row["x"]
+    rz, ry, rx = roi_dims
+    zmin = max(0, z - rz // 2)
+    ymin = max(0, y - ry // 2)
+    xmin = max(0, x - rx // 2)
+    zmax = min(image.shape[0], z - rz // 2 + rz)
+    ymax = min(image.shape[1], y - ry // 2 + ry)
+    xmax = min(image.shape[2], x - rx // 2 + rx)
+    roi = image[
+        int(zmin) : int(zmax),
+        int(ymin) : int(ymax),
+        int(xmin) : int(xmax),
+    ]
+    return np.sum(roi)
+
+
 def _apply_bits_on_gpu(
     dr: "DataRegistration",
     bit_list: list,
@@ -1158,17 +1192,20 @@ def _apply_bits_on_gpu(
 
     from ist3d.utils.rlgc import chunked_rlgc, clear_rlgc_caches
 
-    spacing_zyx_um = dr._datastore.voxel_size_zyx_um
-    with dr._datastore.batch_updates():
-        for bit_id in bit_list:
-            r_idx = (
-                dr._datastore.load_local_round_linker(tile=dr._tile_id, bit=bit_id) - 1
+    datastore = dr._datastore
+    spacing_zyx_um = datastore.voxel_size_zyx_um
+    selections = [{"bit": bit} for bit in bit_list]
+    if dr._decon_readout:
+        selections.extend({"round": r, "channel": c} for r, c in auxiliary_channels)
+    with datastore.batch_updates():
+        for selection in selections:
+            bit_id = selection.get("bit")
+            decon_on_disk = datastore.local_deconvolution_is_current(
+                dr._tile_id, **selection
             )
-            decon_on_disk = dr._has_valid_deconvolved_readout_image(bit_id=bit_id)
-            feature_predictor_on_disk = dr._has_valid_feature_predictor_outputs(
-                bit_id=bit_id
+            feature_predictor_on_disk = (
+                bit_id is None or dr._has_valid_feature_predictor_outputs(bit_id=bit_id)
             )
-
             if (
                 (decon_on_disk or not dr._decon_readout)
                 and feature_predictor_on_disk
@@ -1176,14 +1213,16 @@ def _apply_bits_on_gpu(
             ):
                 continue
 
-            if (
-                (dr._decon_readout and not decon_on_disk)
-                or (not feature_predictor_on_disk)
-                or dr._overwrite_outputs
-            ):
-                # load data
-                corrected_image = dr._datastore.load_local_corrected_image(
-                    tile=dr._tile_id, bit=bit_id, return_future=False
+            corrected_image = datastore.load_local_corrected_image(
+                tile=dr._tile_id, return_future=False, **selection
+            )
+            if corrected_image is None:
+                raise FileNotFoundError(
+                    f"Corrected image missing: {dr._tile_id}, {selection}"
+                )
+            if bit_id is not None:
+                r_idx = (
+                    datastore.load_local_round_linker(tile=dr._tile_id, bit=bit_id) - 1
                 )
                 _registration_diag(
                     "bit_start "
@@ -1193,21 +1232,19 @@ def _apply_bits_on_gpu(
                     enabled=dr._registration_diagnostics,
                 )
 
-                # deconvolution
-                if dr._decon_readout and decon_on_disk and not dr._overwrite_outputs:
-                    predictor_input_image = (
-                        dr._datastore.load_local_deconvolved_readout_image(
-                            tile=dr._tile_id, bit=bit_id, return_future=False
-                        )
+            if dr._decon_readout and decon_on_disk and not dr._overwrite_outputs:
+                predictor_input_image = datastore.load_local_deconvolved_image(
+                    tile=dr._tile_id, return_future=False, **selection
+                )
+            elif dr._decon_readout:
+                start_time = timeit.default_timer()
+                metadata = datastore.load_image_metadata(
+                    datastore.local_image_path(
+                        dr._tile_id, "corrected_data", **selection
                     )
-                elif dr._decon_readout:
-                    start_time = timeit.default_timer()
-                    metadata = dr._datastore.load_image_metadata(
-                        dr._datastore.local_image_path(
-                            dr._tile_id, "corrected_data", bit=bit_id
-                        )
-                    )
-                    predictor_input_image = _run_chunked_rlgc_remembering_crop(
+                )
+                predictor_input_image = (
+                    _run_chunked_rlgc_remembering_crop(
                         dr=dr,
                         chunked_rlgc=chunked_rlgc,
                         image=corrected_image,
@@ -1215,9 +1252,10 @@ def _apply_bits_on_gpu(
                         gpu_id=local_gpu_id,
                         release_memory=True,
                     )
-                    predictor_input_image = predictor_input_image.clip(
-                        0, 2**16 - 1
-                    ).astype(np.uint16)
+                    .clip(0, 2**16 - 1)
+                    .astype(np.uint16)
+                )
+                if bit_id is not None:
                     _registration_diag(
                         "bit_decon "
                         f"tile={dr._tile_id} bit={bit_id} "
@@ -1226,155 +1264,92 @@ def _apply_bits_on_gpu(
                         f"elapsed_s={timeit.default_timer() - start_time:.2f}",
                         enabled=dr._registration_diagnostics,
                     )
-                    dr._datastore.save_local_deconvolved_readout_image(
-                        predictor_input_image,
-                        tile=dr._tile_id,
-                        bit=bit_id,
-                    )
-                else:
-                    predictor_input_image = corrected_image
-
-                ufish = UFish(device=f"cuda:{local_gpu_id}")
-                load_ufish_model(ufish, dr._ufish_model)
-                start_time = timeit.default_timer()
-                feature_predictor_loc, feature_predictor_data = ufish.predict(
-                    predictor_input_image, axes="zyx", blend_3d=False, batch_size=1
+                datastore.save_local_deconvolved_image(
+                    predictor_input_image, tile=dr._tile_id, **selection
                 )
-                _registration_diag(
-                    "bit_ufish "
-                    f"tile={dr._tile_id} bit={bit_id} "
-                    f"image_shape={tuple(int(v) for v in predictor_input_image.shape)} "
-                    f"spots={len(feature_predictor_loc)} "
-                    f"elapsed_s={timeit.default_timer() - start_time:.2f}",
-                    enabled=dr._registration_diagnostics,
-                )
-                feature_predictor_loc = feature_predictor_loc.rename(
-                    columns={"axis-0": "z", "axis-1": "y", "axis-2": "x"}
-                )
-                del ufish
-                torch.cuda.empty_cache()
-                gc.collect()
+            else:
+                predictor_input_image = corrected_image
 
-                _registration_diag(
-                    "bit_feature_predictor_done "
-                    f"tile={dr._tile_id} bit={bit_id} "
-                    f"round={dr._round_ids[r_idx]} "
-                    f"image_shape={tuple(int(v) for v in predictor_input_image.shape)} "
-                    f"feature_shape={tuple(int(v) for v in feature_predictor_data.shape)} "
-                    f"spots={len(feature_predictor_loc)}",
-                    enabled=dr._registration_diagnostics,
-                )
-
-                # feature_predictor ROI sums
-                roi_z, roi_y, roi_x = 7, 5, 5
-
-                def sum_pixels_in_roi(row, image, roi_dims):  # noqa
-                    """Sum image intensities in the clipped ZYX ROI centered on a spot.
-
-                    Parameters
-                    ----------
-                    row : pandas.Series
-                        Feature predictor spot row containing ``z``, ``y``, and
-                        ``x`` coordinates.
-                    image : numpy.ndarray
-                        ZYX image from which to sample intensities.
-                    roi_dims : tuple[int, int, int]
-                        ROI shape in ZYX pixels.
-                    """
-                    z, y, x = row["z"], row["y"], row["x"]
-                    rz, ry, rx = roi_dims
-                    zmin = max(0, z - rz // 2)
-                    ymin = max(0, y - ry // 2)
-                    xmin = max(0, x - rx // 2)
-                    zmax = min(image.shape[0], z - rz // 2 + rz)
-                    ymax = min(image.shape[1], y - ry // 2 + ry)
-                    xmax = min(image.shape[2], x - rx // 2 + rx)
-                    roi = image[
-                        int(zmin) : int(zmax),
-                        int(ymin) : int(ymax),
-                        int(xmin) : int(xmax),
-                    ]
-                    return np.sum(roi)
-
-                feature_predictor_loc["sum_prob_pixels"] = feature_predictor_loc.apply(
-                    sum_pixels_in_roi,
-                    axis=1,
-                    image=feature_predictor_data,
-                    roi_dims=(roi_z, roi_y, roi_x),
-                )
-                feature_predictor_loc["sum_decon_pixels"] = feature_predictor_loc.apply(
-                    sum_pixels_in_roi,
-                    axis=1,
-                    image=predictor_input_image,
-                    roi_dims=(roi_z, roi_y, roi_x),
-                )
-
-                feature_predictor_loc["tile_idx"] = dr._tile_ids.index(dr._tile_id)
-                feature_predictor_loc["bit_idx"] = dr._bit_ids.index(bit_id) + 1
-                feature_predictor_loc["tile_z_px"] = feature_predictor_loc["z"]
-                feature_predictor_loc["tile_y_px"] = feature_predictor_loc["y"]
-                feature_predictor_loc["tile_x_px"] = feature_predictor_loc["x"]
-
-                # save results
-                dr._datastore.save_local_feature_predictor_image(
-                    feature_predictor_data,
-                    tile=dr._tile_id,
-                    bit=bit_id,
-                    source_image="decon_data"
-                    if dr._decon_readout
-                    else "corrected_data",
-                )
-                dr._datastore.save_local_feature_predictor_spots(
-                    feature_predictor_loc, tile=dr._tile_id, bit=bit_id
-                )
+            if bit_id is None:
+                del corrected_image, predictor_input_image
                 if dr._verbose >= 1:
                     print(
                         time_stamp(),
-                        f"Finished readout tile id: {dr._tile_id}; bit id: {bit_id}.",
+                        f"Finished auxiliary tile={dr._tile_id}, {selection}.",
                     )
+                continue
 
-                del predictor_input_image, feature_predictor_data, feature_predictor_loc
-                gc.collect()
+            ufish = UFish(device=f"cuda:{local_gpu_id}")
+            load_ufish_model(ufish, dr._ufish_model)
+            start_time = timeit.default_timer()
+            feature_predictor_loc, feature_predictor_data = ufish.predict(
+                predictor_input_image, axes="zyx", blend_3d=False, batch_size=1
+            )
+            _registration_diag(
+                "bit_ufish "
+                f"tile={dr._tile_id} bit={bit_id} "
+                f"image_shape={tuple(int(v) for v in predictor_input_image.shape)} "
+                f"spots={len(feature_predictor_loc)} "
+                f"elapsed_s={timeit.default_timer() - start_time:.2f}",
+                enabled=dr._registration_diagnostics,
+            )
+            feature_predictor_loc = feature_predictor_loc.rename(
+                columns={"axis-0": "z", "axis-1": "y", "axis-2": "x"}
+            )
+            del ufish
+            torch.cuda.empty_cache()
+            gc.collect()
 
-        if dr._decon_readout:
-            for round_idx, channel in auxiliary_channels:
-                if (
-                    not dr._overwrite_outputs
-                    and dr._datastore.auxiliary_deconvolution_is_current(
-                        dr._tile_id, round_idx, channel
-                    )
-                ):
-                    continue
-                image = dr._datastore.load_local_auxiliary_image(
-                    dr._tile_id, round_idx, channel, return_future=False
+            _registration_diag(
+                "bit_feature_predictor_done "
+                f"tile={dr._tile_id} bit={bit_id} "
+                f"round={dr._round_ids[r_idx]} "
+                f"image_shape={tuple(int(v) for v in predictor_input_image.shape)} "
+                f"feature_shape={tuple(int(v) for v in feature_predictor_data.shape)} "
+                f"spots={len(feature_predictor_loc)}",
+                enabled=dr._registration_diagnostics,
+            )
+
+            # feature_predictor ROI sums
+            roi_z, roi_y, roi_x = 7, 5, 5
+
+            feature_predictor_loc["sum_prob_pixels"] = feature_predictor_loc.apply(
+                _sum_pixels_in_roi,
+                axis=1,
+                image=feature_predictor_data,
+                roi_dims=(roi_z, roi_y, roi_x),
+            )
+            feature_predictor_loc["sum_decon_pixels"] = feature_predictor_loc.apply(
+                _sum_pixels_in_roi,
+                axis=1,
+                image=predictor_input_image,
+                roi_dims=(roi_z, roi_y, roi_x),
+            )
+
+            feature_predictor_loc["tile_idx"] = dr._tile_ids.index(dr._tile_id)
+            feature_predictor_loc["bit_idx"] = dr._bit_ids.index(bit_id) + 1
+            feature_predictor_loc["tile_z_px"] = feature_predictor_loc["z"]
+            feature_predictor_loc["tile_y_px"] = feature_predictor_loc["y"]
+            feature_predictor_loc["tile_x_px"] = feature_predictor_loc["x"]
+
+            # save results
+            dr._datastore.save_local_feature_predictor_image(
+                feature_predictor_data,
+                tile=dr._tile_id,
+                bit=bit_id,
+                source_image="decon_data" if dr._decon_readout else "corrected_data",
+            )
+            dr._datastore.save_local_feature_predictor_spots(
+                feature_predictor_loc, tile=dr._tile_id, bit=bit_id
+            )
+            if dr._verbose >= 1:
+                print(
+                    time_stamp(),
+                    f"Finished readout tile id: {dr._tile_id}; bit id: {bit_id}.",
                 )
-                if image is None:
-                    raise FileNotFoundError("Corrected auxiliary channel is missing.")
-                metadata = dr._datastore.load_image_metadata(
-                    dr._datastore.local_auxiliary_image_path(
-                        dr._tile_id, round_idx, channel
-                    )
-                )
-                decon = _run_chunked_rlgc_remembering_crop(
-                    dr=dr,
-                    chunked_rlgc=chunked_rlgc,
-                    image=image,
-                    psf=_resolve_psf(dr._psfs, metadata["psf_idx"]),
-                    gpu_id=local_gpu_id,
-                    release_memory=True,
-                )
-                dr._datastore.save_local_deconvolved_auxiliary_image(
-                    decon.clip(0, 2**16 - 1).astype(np.uint16),
-                    dr._tile_id,
-                    round_idx,
-                    channel,
-                )
-                del image, decon
-                if dr._verbose >= 1:
-                    print(
-                        time_stamp(),
-                        f"Finished auxiliary tile={dr._tile_id}, round={round_idx}, channel={channel}.",
-                    )
+
+            del predictor_input_image, feature_predictor_data, feature_predictor_loc
+            gc.collect()
 
     try:
         clear_rlgc_caches(clear_memory_pool=False)
@@ -1601,76 +1576,6 @@ class DataRegistration:
         """
         self._overwrite_outputs = value
 
-    def _has_valid_deconvolved_fiducial_image(
-        self,
-        tile_id: str | None = None,
-        round_id: str | None = None,
-    ) -> bool:
-        """Check fiducial deconvolution shape and source metadata.
-
-        Use the current tile when ``tile_id`` is omitted.
-
-        Parameters
-        ----------
-        tile_id : str | None
-            Stored tile identifier; None selects the current tile.
-        round_id : str | None
-            Stored fiducial round identifier.
-        """
-        if round_id is None:
-            raise ValueError("round_id is required for fiducial images.")
-
-        tile_id = self._tile_id if tile_id is None else tile_id
-        corrected_shape = self._datastore.image_shape(
-            self._datastore.local_image_path(tile_id, "corrected_data", round=round_id)
-        )
-        decon_shape = self._datastore.image_shape(
-            self._datastore.local_image_path(tile_id, "decon_data", round=round_id)
-        )
-        return (
-            corrected_shape is not None
-            and decon_shape == corrected_shape
-            and self._datastore.local_deconvolution_source_is_current(
-                tile_id, round=round_id
-            )
-            is True
-        )
-
-    def _has_valid_deconvolved_readout_image(
-        self,
-        tile_id: str | None = None,
-        bit_id: str | None = None,
-    ) -> bool:
-        """Check readout deconvolution shape and source metadata.
-
-        Use the current tile when ``tile_id`` is omitted.
-
-        Parameters
-        ----------
-        tile_id : str | None
-            Tile identifier.
-        bit_id : str | None
-            Bit identifier.
-        """
-        tile_id = self._tile_id if tile_id is None else tile_id
-        if bit_id is None:
-            raise ValueError("bit_id is required for readout images.")
-
-        corrected_shape = self._datastore.image_shape(
-            self._datastore.local_image_path(tile_id, "corrected_data", bit=bit_id)
-        )
-        readout_shape = self._datastore.image_shape(
-            self._datastore.local_image_path(tile_id, "decon_data", bit=bit_id)
-        )
-        return (
-            corrected_shape is not None
-            and readout_shape == corrected_shape
-            and self._datastore.local_deconvolution_source_is_current(
-                tile_id, bit=bit_id
-            )
-            is True
-        )
-
     def _has_valid_feature_predictor_outputs(
         self,
         tile_id: str | None = None,
@@ -1738,9 +1643,8 @@ class DataRegistration:
         """
         if self._decon_fiducial:
             for round_id in self._round_ids:
-                if not self._has_valid_deconvolved_fiducial_image(
-                    tile_id=tile_id,
-                    round_id=round_id,
+                if not self._datastore.local_deconvolution_is_current(
+                    tile_id, round=round_id
                 ):
                     return False
 
@@ -1766,8 +1670,11 @@ class DataRegistration:
             return True
 
         for bit_id in self._bit_ids:
-            if self._decon_readout and not self._has_valid_deconvolved_readout_image(
-                tile_id=tile_id, bit_id=bit_id
+            if (
+                self._decon_readout
+                and not self._datastore.local_deconvolution_is_current(
+                    tile_id, bit=bit_id
+                )
             ):
                 return False
             if not self._has_valid_feature_predictor_outputs(
@@ -1776,14 +1683,14 @@ class DataRegistration:
                 return False
 
         for round_idx, channel in self._datastore.auxiliary_channels:
-            if not self._datastore.local_auxiliary_image_path(
-                tile_id, round_idx, channel
+            if not self._datastore.local_image_path(
+                tile_id, "corrected_data", round=round_idx, channel=channel
             ).exists():
                 return False
             if (
                 self._decon_readout
-                and not self._datastore.auxiliary_deconvolution_is_current(
-                    tile_id, round_idx, channel
+                and not self._datastore.local_deconvolution_is_current(
+                    tile_id, round=round_idx, channel=channel
                 )
             ):
                 return False
@@ -2116,7 +2023,7 @@ class DataRegistration:
             zip("zyx", round_spacing_um(datastore.voxel_size_zyx_um), strict=True)
         )
         fused = {"fiducial"}
-        for role, (round_idx, _) in datastore.segmentation_sources.items():
+        for role, (round_idx, channel) in datastore.segmentation_sources.items():
             product = datastore.segmentation_fusion_type(role)
             if product in fused:
                 continue
@@ -2134,9 +2041,10 @@ class DataRegistration:
                 affine = round_to_world_affine_zyx_um(
                     position, camera, global_affine, local_affine
                 )
-                array = datastore.load_local_segmentation_fusion_image(
+                array = datastore.load_local_fusion_image(
                     tile,
-                    role,
+                    round=round_idx,
+                    channel=channel,
                     decon_fiducial=self._decon_fiducial,
                     decon_readout=self._decon_readout,
                 )

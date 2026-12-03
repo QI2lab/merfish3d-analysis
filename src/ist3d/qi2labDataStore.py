@@ -306,6 +306,111 @@ class qi2labDataStore:
 
         update_scene(path, update)
 
+    @staticmethod
+    def _resolve_id(
+        identifier: int | str, ids: Sequence[str], kind: str, *, strict: bool = False
+    ) -> str | None:
+        """Resolve a zero-based index or stored identifier.
+
+        Parameters
+        ----------
+        identifier : int or str
+            Index or identifier to resolve.
+        ids : sequence of str
+            Identifiers in acquisition order.
+        kind : str
+            Entity name used in error messages.
+        strict : bool, default False
+            Raise ValueError on invalid input instead of returning None.
+        """
+        if isinstance(identifier, int) and 0 <= identifier < len(ids):
+            return ids[identifier]
+        if isinstance(identifier, str) and identifier in ids:
+            return identifier
+        message = f"Invalid {kind}: {identifier}"
+        if strict:
+            raise ValueError(message)
+        print(message)
+        return None
+
+    def _local_entity_root(
+        self,
+        tile: int | str,
+        round: int | str | None,
+        bit: int | str | None,
+        *,
+        channel: int | None = None,
+        strict: bool = False,
+    ) -> Path | None:
+        """Resolve a native acquisition image entity.
+
+        Parameters
+        ----------
+        tile : int or str
+            Zero-based tile index or identifier.
+        round : int or str or None
+            Round index or identifier; excludes bit.
+        bit : int or str or None
+            Bit index or identifier; excludes round.
+        channel : int or None, default None
+            Optical channel in the selected round. None or 0 selects its fiducial.
+        strict : bool, default False
+            Raise ValueError instead of returning None on invalid selection.
+        """
+        try:
+            if (round is None) == (bit is None) or (
+                channel is not None and round is None
+            ):
+                raise ValueError("Specify one round (optionally with channel) or bit.")
+            tile_id = self._resolve_id(tile, self._tile_ids, "tile", strict=True)
+            if bit is not None:
+                entity_id = self._resolve_id(bit, self._bit_ids, "bit", strict=True)
+                return self._readouts_root_path / tile_id / entity_id
+            round_id = self._resolve_id(round, self._round_ids, "round", strict=True)
+            if channel is None:
+                return self._fiducial_root_path / tile_id / round_id
+            if (
+                not isinstance(channel, (int, np.integer))
+                or not 0 <= channel < self.experiment_order.shape[1]
+            ):
+                raise ValueError(f"Invalid optical channel: {channel}")
+            if channel == 0:
+                return self._fiducial_root_path / tile_id / round_id
+            r = self._round_ids.index(round_id)
+            number = int(self.experiment_order.iloc[r, channel])
+            if number > 0:
+                return self._readouts_root_path / tile_id / self._bit_ids[number - 1]
+            if (r, channel) in self.auxiliary_channels:
+                return (
+                    self._tile_scene_path
+                    / "auxiliary"
+                    / tile_id
+                    / self._auxiliary_id(r, channel)
+                )
+            raise ValueError(f"No acquired image at round {r}, channel {channel}.")
+        except ValueError as error:
+            if strict:
+                raise
+            print(error)
+            return None
+
+    def _entity_image_path(self, entity_root: Path, image_name: str) -> Path:
+        """Resolve an image product or its unpublished logical path.
+
+        Parameters
+        ----------
+        entity_root : Path
+            Logical tile-and-channel entity path.
+        image_name : str
+            Native image product name.
+        """
+        state = read_scene(self._tile_scene_path).attrs.get("qi2lab", {})
+        key = f"{entity_root.parent.name}/{entity_root.name}/{image_name}"
+        product = state.get("products", {}).get(key)
+        if product is not None:
+            return self._tile_scene_path / product["path"]
+        return self._image_store_path(entity_root / image_name)
+
     def local_image_path(
         self,
         tile: int | str,
@@ -313,8 +418,9 @@ class qi2labDataStore:
         *,
         round: int | str | None = None,
         bit: int | str | None = None,
+        channel: int | None = None,
     ) -> Path:
-        """Return a native fiducial or readout OME-Zarr image path.
+        """Return a native acquisition OME-Zarr image path.
 
         Parameters
         ----------
@@ -327,33 +433,16 @@ class qi2labDataStore:
         bit : int or str or None
             Zero-based readout bit index or identifier; excludes round.
 
+        channel : int or None
+            Zero-based optical channel in the selected round; None selects fiducial.
+
         Returns
         -------
         Path
             Image path without loading pixels or creating directories.
         """
-        if (round is None) == (bit is None):
-            raise ValueError("Provide exactly one of round or bit.")
-        if isinstance(tile, int) and not 0 <= tile < len(self._tile_ids):
-            raise ValueError(f"Invalid tile: {tile}")
-        tile_id = self._tile_ids[tile] if isinstance(tile, int) else tile
-        if tile_id not in self._tile_ids:
-            raise ValueError(f"Invalid tile: {tile}")
-        ids = self._round_ids if round is not None else self._bit_ids
-        selection = round if round is not None else bit
-        if isinstance(selection, int) and not 0 <= selection < len(ids):
-            raise ValueError(f"Invalid round or bit: {selection}")
-        entity_id = ids[selection] if isinstance(selection, int) else selection
-        if entity_id not in ids:
-            raise ValueError(f"Invalid round or bit: {selection}")
-        state = read_scene(self._tile_scene_path).attrs.get("qi2lab", {})
-        product = state.get("products", {}).get(f"{tile_id}/{entity_id}/{image_name}")
-        if product is not None:
-            return self._tile_scene_path / product["path"]
-        root = (
-            self._fiducial_root_path if round is not None else self._readouts_root_path
-        )
-        return self._image_store_path(root / tile_id / entity_id / image_name)
+        root = self._local_entity_root(tile, round, bit, channel=channel, strict=True)
+        return self._entity_image_path(root, image_name)
 
     def load_local_fusion_image(
         self,
@@ -361,377 +450,66 @@ class qi2labDataStore:
         *,
         round: int | str | None = None,
         bit: int | str | None = None,
+        channel: int | None = None,
         chunks: Sequence[int] | None = None,
         decon_fiducial: bool = True,
+        decon_readout: bool | None = None,
     ) -> Any:
-        """Return the native Zarr handle required by MVS direct-Zarr fusion.
-
-        Fiducials use current deconvolved pixels when available. Readouts use their
-        feature predictor's input when recorded. Other datastore array access
-        uses TensorStore. ``chunks`` requests a compatible lazy chunk view
-        when mixing products with different storage layouts.
+        """Open native pixels lazily for direct-Zarr MVS fusion.
 
         Parameters
         ----------
         tile : int or str
-            Zero-based tile index or stored tile identifier.
+            Zero-based tile index or identifier.
         round : int or str or None
-            Fiducial round index or identifier; excludes bit.
+            Round index or identifier; excludes bit.
         bit : int or str or None
-            Readout bit index or identifier; excludes round.
-        chunks : Sequence[int] or None
-            Chunk shape for a lazy TensorStore-backed view, or None to use the
-            native layout when supported.
-        decon_fiducial : bool, default=True
-            Prefer current deconvolved fiducials. False selects corrected
-            fiducials. Readouts follow the recorded feature predictor input.
-
-        Returns
-        -------
-        zarr.Array
-            Lazy array accepted by multiview-stitcher.
-        """
-        if (round is None) == (bit is None):
-            raise ValueError("Provide exactly one of round or bit.")
-        if bit is not None:
-            image_names = (self.local_readout_image_name(tile, bit),)
-        elif decon_fiducial:
-            image_names = ("decon_data", "corrected_data")
-        else:
-            image_names = ("corrected_data",)
-        for image_name in image_names:
-            path = self.local_image_path(tile, image_name, round=round, bit=bit)
-            if path.exists():
-                if (
-                    round is not None
-                    and image_name == "decon_data"
-                    and self.local_deconvolution_source_is_current(tile, round=round)
-                    is False
-                ):
-                    continue
-                from ist3d.storage.mvs import mvs_array
-
-                group = open_group(path)
-                image = group.ome_metadata(strict=True)
-                return mvs_array(group[image.multiscales[0].datasets[0].path], chunks)
-        raise FileNotFoundError(
-            f"Missing fusion input for tile={tile} round={round} bit={bit}."
-        )
-
-    def _auxiliary_selection(
-        self, tile: int | str, round_idx: int, channel: int
-    ) -> tuple[str, str, str]:
-        """Resolve a configured nonbarcoded acquisition channel.
-
-        Parameters
-        ----------
-        tile : int or str
-            Zero-based tile index or stored identifier.
-        round_idx : int
-            Zero-based acquisition round index.
-        channel : int
-            Zero-based optical channel index.
-        """
-        if (round_idx, channel) not in self.auxiliary_channels:
-            raise ValueError("The round/channel is not a configured auxiliary source.")
-        if isinstance(tile, int):
-            if not 0 <= tile < self.num_tiles:
-                raise ValueError("Invalid tile index.")
-            tile = self.tile_ids[tile]
-        if tile not in self.tile_ids:
-            raise ValueError("Invalid tile identifier.")
-        return tile, self.round_ids[round_idx], self._auxiliary_id(round_idx, channel)
-
-    def local_auxiliary_image_path(
-        self,
-        tile: int | str,
-        round_idx: int,
-        channel: int,
-        *,
-        deconvolved: bool = False,
-    ) -> Path:
-        """Resolve a native auxiliary image product without opening its pixels.
-
-        Parameters
-        ----------
-        tile : int or str
-            Tile index or identifier.
-        round_idx : int
-            Zero-based acquisition round index.
-        channel : int
-            Zero-based optical channel index.
-        deconvolved : bool, default False
-            Select the deconvolved rather than corrected image.
-        """
-        tile_id, _, auxiliary_id = self._auxiliary_selection(tile, round_idx, channel)
-        name = "decon_data" if deconvolved else "corrected_data"
-        selection = f"{tile_id}/{auxiliary_id}/{name}"
-        state = read_scene(self._tile_scene_path).attrs["qi2lab"]
-        product = state["products"].get(selection)
-        if product is not None:
-            return self._tile_scene_path / product["path"]
-        return self._image_store_path(
-            self._tile_scene_path / "auxiliary" / tile_id / auxiliary_id / name
-        )
-
-    def save_local_auxiliary_image(
-        self,
-        image: ArrayLike,
-        tile: int | str,
-        round_idx: int,
-        channel: int,
-        wavelengths_um: Sequence[float],
-        psf_idx: int,
-        *,
-        gain_correction: bool = True,
-        hotpixel_correction: bool = False,
-        shading_correction: bool = False,
-        chunks: Sequence[int] | None = None,
-        shards: Sequence[int] | None = None,
-    ) -> None:
-        """Save a corrected nonbarcoded channel in its native ZYX frame.
-
-        Parameters
-        ----------
-        image : ArrayLike
-            Corrected three-dimensional ZYX intensities.
-        tile : int or str
-            Tile index or identifier.
-        round_idx : int
-            Zero-based acquisition round index.
-        channel : int
-            Zero-based optical channel index of a configured zero-bit slot.
-        wavelengths_um : sequence of float
-            Excitation and emission wavelengths in micrometers.
-        psf_idx : int
-            Optical-channel PSF index.
-        gain_correction : bool, default True
-            Whether camera gain and offset were corrected.
-        hotpixel_correction : bool, default False
-            Whether hot pixels were corrected.
-        shading_correction : bool, default False
-            Whether illumination was corrected.
-        chunks : sequence of int or None, default None
-            Native storage chunks.
-        shards : sequence of int or None, default None
-            Native storage shards; None disables sharding.
-        """
-        from ist3d.storage.ome import update_chromatic_metadata
-
-        tile_id, round_id, auxiliary_id = self._auxiliary_selection(
-            tile, round_idx, channel
-        )
-        pixels = np.asarray(image)
-        if pixels.ndim != 3:
-            raise ValueError("Auxiliary images must have ZYX axes.")
-        if (
-            len(wavelengths_um) != 2
-            or not np.all(np.isfinite(wavelengths_um))
-            or min(wavelengths_um) <= 0
-        ):
-            raise ValueError("Two positive finite wavelengths are required.")
-        reference = self.image_shape(
-            self.local_image_path(tile_id, "corrected_data", round=round_id)
-        )
-        if reference is not None and tuple(pixels.shape) != tuple(reference):
-            raise ValueError("Auxiliary and same-round fiducial image shapes differ.")
-        self._save_to_zarr_array(
-            pixels,
-            self.local_auxiliary_image_path(tile, round_idx, channel),
-            chunks=chunks,
-            shards=shards,
-            ome_scale=self.voxel_size_zyx_um,
-            extra_attributes={
-                "psf_idx": int(psf_idx),
-                "gain_correction": gain_correction,
-                "hotpixel_correction": hotpixel_correction,
-                "shading_correction": shading_correction,
-            },
-            scene_path=self._tile_scene_path,
-            scene_selection=f"{tile_id}/{auxiliary_id}/corrected_data",
-            scene_frame=f"{tile_id}/{round_id}/{auxiliary_id}/native",
-        )
-        update_chromatic_metadata(
-            self._tile_scene_path,
-            wavelength=(tile_id, auxiliary_id, tuple(map(float, wavelengths_um))),
-        )
-
-    def load_local_auxiliary_wavelengths_um(
-        self, tile: int | str, round_idx: int, channel: int
-    ) -> tuple[float, float]:
-        """Read excitation and emission wavelengths for an auxiliary channel.
-
-        Parameters
-        ----------
-        tile : int or str
-            Tile index or identifier.
-        round_idx : int
-            Zero-based acquisition round index.
-        channel : int
-            Zero-based optical channel index.
-        """
-        tile_id, _, auxiliary_id = self._auxiliary_selection(tile, round_idx, channel)
-        values = read_scene(self._tile_scene_path).attrs["qi2lab"][
-            "readout_wavelengths_um"
-        ][f"{tile_id}/{auxiliary_id}"]
-        return float(values[0]), float(values[1])
-
-    def auxiliary_deconvolution_is_current(
-        self, tile: int | str, round_idx: int, channel: int
-    ) -> bool:
-        """Check the deconvolution's source revision and native image shape.
-
-        Parameters
-        ----------
-        tile : int or str
-            Tile index or identifier.
-        round_idx : int
-            Zero-based acquisition round index.
-        channel : int
-            Zero-based optical channel index.
-        """
-        tile_id, _, auxiliary_id = self._auxiliary_selection(tile, round_idx, channel)
-        products = read_scene(self._tile_scene_path).attrs["qi2lab"]["products"]
-        source = products.get(f"{tile_id}/{auxiliary_id}/corrected_data")
-        product = products.get(f"{tile_id}/{auxiliary_id}/decon_data")
-        if source is None or product is None:
-            return False
-        source_path = self._tile_scene_path / source["path"]
-        path = self._tile_scene_path / product["path"]
-        return (
-            path.exists()
-            and self.load_image_metadata(path).get("source_revision")
-            == source["revision"]
-            and self.image_shape(path) == self.image_shape(source_path)
-        )
-
-    def save_local_deconvolved_auxiliary_image(
-        self, image: ArrayLike, tile: int | str, round_idx: int, channel: int
-    ) -> None:
-        """Save RLGC-corrected auxiliary pixels in the original native frame.
-
-        Parameters
-        ----------
-        image : ArrayLike
-            Deconvolved ZYX intensities on the corrected image grid.
-        tile : int or str
-            Tile index or identifier.
-        round_idx : int
-            Zero-based acquisition round index.
-        channel : int
-            Zero-based optical channel index.
-        """
-        tile_id, round_id, auxiliary_id = self._auxiliary_selection(
-            tile, round_idx, channel
-        )
-        products = read_scene(self._tile_scene_path).attrs["qi2lab"]["products"]
-        source = products.get(f"{tile_id}/{auxiliary_id}/corrected_data")
-        pixels = np.asarray(image)
-        if source is None or self.image_shape(
-            self._tile_scene_path / source["path"]
-        ) != tuple(pixels.shape):
-            raise ValueError(
-                "Deconvolution requires the matching corrected auxiliary grid."
-            )
-        self._save_to_zarr_array(
-            pixels,
-            self.local_auxiliary_image_path(tile, round_idx, channel, deconvolved=True),
-            ome_scale=self.voxel_size_zyx_um,
-            extra_attributes={"source_revision": source["revision"]},
-            scene_path=self._tile_scene_path,
-            scene_selection=f"{tile_id}/{auxiliary_id}/decon_data",
-            scene_frame=f"{tile_id}/{round_id}/{auxiliary_id}/native",
-        )
-
-    def load_local_auxiliary_image(
-        self,
-        tile: int | str,
-        round_idx: int,
-        channel: int,
-        *,
-        deconvolved: bool = False,
-        return_future: bool | None = True,
-    ) -> "np.ndarray | Future | TensorStore | None":
-        """Load a corrected or current deconvolved nonbarcoded ZYX image.
-
-        Parameters
-        ----------
-        tile : int or str
-            Tile index or identifier.
-        round_idx : int
-            Zero-based acquisition round index.
-        channel : int
-            Zero-based optical channel index.
-        deconvolved : bool, default False
-            Require a current deconvolved image rather than corrected pixels.
-        return_future : bool or None, default True
-            True returns a read future, False returns an array, None returns
-            a lazy TensorStore handle.
-        """
-        if deconvolved and not self.auxiliary_deconvolution_is_current(
-            tile, round_idx, channel
-        ):
-            return None
-        path = self.local_auxiliary_image_path(
-            tile, round_idx, channel, deconvolved=deconvolved
-        )
-        return (
-            self._load_from_zarr_array(path, return_future) if path.exists() else None
-        )
-
-    def load_local_segmentation_fusion_image(
-        self,
-        tile: int | str,
-        role: str,
-        *,
-        decon_fiducial: bool = True,
-        decon_readout: bool = True,
-    ) -> Any:
-        """Resolve a segmentation role to its native lazy MVS image.
-
-        Parameters
-        ----------
-        tile : int or str
-            Tile index or identifier.
-        role : {'nucleus', 'cell'}
-            Configured segmentation role.
+            Bit index or identifier; excludes round.
+        channel : int or None
+            Zero-based optical channel in the selected round; None selects fiducial.
+        chunks : sequence of int or None
+            Chunk shape for MVS's lazy TensorStore-backed view.
         decon_fiducial : bool, default True
-            Use current deconvolved fiducial pixels when available.
-        decon_readout : bool, default True
-            Select current deconvolved nonfiducial pixels rather than corrected pixels.
+            Prefer current deconvolved fiducials over corrected pixels.
+        decon_readout : bool or None, default None
+            True requires current deconvolution of nonfiducial channels, False
+            selects corrected pixels. None follows the readout U-FISH input,
+            or selects corrected pixels for a nonbarcoded channel.
         """
-        r, c = self.segmentation_sources[role]
-        if c == 0:
-            return self.load_local_fusion_image(
-                tile, round=r, decon_fiducial=decon_fiducial
-            )
-        bit = int(self.experiment_order.iloc[r, c])
-        if bit:
-            name = "decon_data" if decon_readout else "corrected_data"
-            if decon_readout and not self.local_deconvolution_source_is_current(
-                tile, bit=bit - 1
-            ):
-                raise FileNotFoundError(
-                    f"Current deconvolved readout missing: {tile}, {role}"
-                )
-            path = self.local_image_path(tile, name, bit=bit - 1)
-        else:
-            if decon_readout and not self.auxiliary_deconvolution_is_current(
-                tile, r, c
-            ):
-                raise FileNotFoundError(
-                    f"Current deconvolved auxiliary image missing: {tile}, {role}"
-                )
-            path = self.local_auxiliary_image_path(
-                tile, r, c, deconvolved=decon_readout
-            )
-        if not path.exists():
-            raise FileNotFoundError(path)
         from ist3d.storage.mvs import mvs_array
 
-        group = open_group(path)
-        image = group.ome_metadata(strict=True)
-        return mvs_array(group[image.multiscales[0].datasets[0].path])
+        root = self._local_entity_root(tile, round, bit, channel=channel, strict=True)
+        fiducial = root.parent.parent == self._fiducial_root_path
+        if fiducial:
+            names = (
+                ("decon_data", "corrected_data")
+                if decon_fiducial
+                else ("corrected_data",)
+            )
+        elif decon_readout is None and root.parent.parent == self._readouts_root_path:
+            names = (self.local_readout_image_name(tile, root.name),)
+        elif decon_readout:
+            if not self._deconvolution_is_current(root):
+                raise FileNotFoundError(
+                    f"Current deconvolution missing: {root.name}, {tile}."
+                )
+            names = ("decon_data",)
+        else:
+            names = ("corrected_data",)
+        for name in names:
+            path = self._entity_image_path(root, name)
+            if not path.exists():
+                continue
+            if (
+                fiducial
+                and name == "decon_data"
+                and self._deconvolution_source_is_current(root) is False
+            ):
+                continue
+            group = open_group(path)
+            image = group.ome_metadata(strict=True)
+            return mvs_array(group[image.multiscales[0].datasets[0].path], chunks)
+        raise FileNotFoundError(f"Missing fusion input for {root}.")
 
     def local_readout_image_name(self, tile: int | str, bit: int | str) -> str:
         """Select the readout image used by U-FISH.
@@ -795,6 +573,7 @@ class qi2labDataStore:
         *,
         round: int | str | None = None,
         bit: int | str | None = None,
+        channel: int | None = None,
     ) -> bool | None:
         """Compare deconvolution provenance with the corrected Scene revision.
 
@@ -807,25 +586,77 @@ class qi2labDataStore:
         bit : int or str or None
             Readout bit index or identifier; excludes round.
 
+        channel : int or None
+            Zero-based optical channel in the selected round.
+
         Returns
         -------
         bool or None
             Whether the source is current, or None when the image or its source
             revision is absent.
         """
-        path = self.local_image_path(tile, "decon_data", round=round, bit=bit)
+        entity_root = self._local_entity_root(
+            tile, round, bit, channel=channel, strict=True
+        )
+        return self._deconvolution_source_is_current(entity_root)
+
+    def _deconvolution_source_is_current(self, entity_root: Path) -> bool | None:
+        """Compare the deconvolution's source revision with its corrected image.
+
+        Parameters
+        ----------
+        entity_root : Path
+            Logical tile-and-channel entity path.
+        """
+        path = self._entity_image_path(entity_root, "decon_data")
         if not path.exists():
             return None
         revision = self.load_image_metadata(path).get("source_revision")
         if revision is None:
             return None
-        tile_id = self._tile_ids[tile] if isinstance(tile, int) else tile
-        ids = self._round_ids if round is not None else self._bit_ids
-        selection = round if round is not None else bit
-        entity_id = ids[selection] if isinstance(selection, int) else selection
         products = read_scene(self._tile_scene_path).attrs["qi2lab"]["products"]
-        source = products.get(f"{tile_id}/{entity_id}/corrected_data")
+        key = f"{entity_root.parent.name}/{entity_root.name}/corrected_data"
+        source = products.get(key)
         return source is not None and source["revision"] == revision
+
+    def local_deconvolution_is_current(
+        self,
+        tile: int | str,
+        *,
+        round: int | str | None = None,
+        bit: int | str | None = None,
+        channel: int | None = None,
+    ) -> bool:
+        """Check native deconvolution shape and corrected-image revision.
+
+        Parameters
+        ----------
+        tile : int or str
+            Tile index or identifier.
+        round : int or str or None
+            Round index or identifier; excludes bit.
+        bit : int or str or None
+            Bit index or identifier; excludes round.
+        channel : int or None
+            Zero-based optical channel in the selected round.
+        """
+        root = self._local_entity_root(tile, round, bit, channel=channel, strict=True)
+        return self._deconvolution_is_current(root)
+
+    def _deconvolution_is_current(self, root: Path) -> bool:
+        """Check a native deconvolved image against its corrected source.
+
+        Parameters
+        ----------
+        root : Path
+            Logical acquisition image entity path.
+        """
+        shape = self.image_shape(self._entity_image_path(root, "corrected_data"))
+        return (
+            shape is not None
+            and self.image_shape(self._entity_image_path(root, "decon_data")) == shape
+            and self._deconvolution_source_is_current(root) is True
+        )
 
     def local_feature_predictor_spots_path(self, tile: str, bit: str) -> Path:
         """Return the localization table path for a tile and readout identifier.
@@ -892,8 +723,9 @@ class qi2labDataStore:
         round: int | str | None = None,
         bit: int | str | None = None,
         image_names: Sequence[str] | None = None,
+        channel: int | None = None,
     ) -> dict[str, Any]:
-        """Load Scene and image metadata for one fiducial round or readout bit.
+        """Load Scene and image metadata for one acquisition channel.
 
         Parameters
         ----------
@@ -907,32 +739,20 @@ class qi2labDataStore:
             Image names to inspect, in metadata precedence order. By default,
             corrected-image attributes take precedence over derived images.
 
+        channel : int or None
+            Zero-based optical channel in the selected round.
+
         Returns
         -------
         dict[str, Any]
             Merged image metadata, with Scene entity values taking precedence.
         """
-        self.local_image_path(tile, "corrected_data", round=round, bit=bit)
-        tile_id = self._tile_ids[tile] if isinstance(tile, int) else tile
-        if round is not None:
-            entity_id = self._round_ids[round] if isinstance(round, int) else round
-            root = self._fiducial_root_path
-        else:
-            entity_id = self._bit_ids[bit] if isinstance(bit, int) else bit
-            root = self._readouts_root_path
-        return self._load_entity_attributes(
-            root / tile_id / entity_id, image_names=image_names
-        )
+        root = self._local_entity_root(tile, round, bit, channel=channel, strict=True)
+        return self._load_entity_attributes(root, image_names=image_names)
 
     @property
     def datastore_state(self) -> dict | None:
-        """Datastore state.
-
-        Returns
-        -------
-        datastore_state : dict or None
-            Datastore state.
-        """
+        """Processing completion flags."""
         return getattr(self, "_datastore_state", None)
 
     @datastore_state.setter
@@ -1130,13 +950,7 @@ class qi2labDataStore:
 
     @property
     def microscope_type(self) -> str | None:
-        """Microscope type.
-
-        Returns
-        -------
-        microscope_type : str or None
-            Microscope type.
-        """
+        """Acquisition type."""
         return getattr(self, "_microscope_type", None)
 
     @microscope_type.setter
@@ -1153,13 +967,7 @@ class qi2labDataStore:
 
     @property
     def camera_model(self) -> str | None:
-        """Camera model.
-
-        Returns
-        -------
-        camera_model : str or None
-            Camera model.
-        """
+        """Acquisition camera model."""
         return getattr(self, "_camera_model", None)
 
     @camera_model.setter
@@ -1176,13 +984,7 @@ class qi2labDataStore:
 
     @property
     def num_rounds(self) -> int | None:
-        """Number of rounds.
-
-        Returns
-        -------
-        num_rounds : int
-            Number of rounds.
-        """
+        """Number of acquired rounds, including nonbarcoded rounds."""
         return getattr(self, "_num_rounds", None)
 
     @num_rounds.setter
@@ -1201,14 +1003,8 @@ class qi2labDataStore:
         self._set_calibration_attribute("num_rounds", value)
 
     @property
-    def num_bits(self) -> int:
-        """Number of bits.
-
-        Returns
-        -------
-        num_bits : int
-            Number of bits.
-        """
+    def num_bits(self) -> int | None:
+        """Number of barcode readout bits."""
         return getattr(self, "_num_bits", None)
 
     @num_bits.setter
@@ -1231,13 +1027,7 @@ class qi2labDataStore:
 
     @property
     def num_tiles(self) -> int | None:
-        """Number of tiles.
-
-        Returns
-        -------
-        num_tiles : int
-            Number of tiles.
-        """
+        """Number of acquired tiles."""
         return getattr(self, "_num_tiles", None)
 
     @num_tiles.setter
@@ -1261,13 +1051,7 @@ class qi2labDataStore:
 
     @property
     def channels_in_data(self) -> Collection[str | int] | None:
-        """Acquisition channels in image order.
-
-        Returns
-        -------
-        channels_in_data : Collection[str | int]
-            Channel names or indices in acquisition order.
-        """
+        """Optical channels in acquisition order."""
         return getattr(self, "_channels_in_data", None)
 
     @channels_in_data.setter
@@ -1298,13 +1082,7 @@ class qi2labDataStore:
 
     @property
     def tile_overlap(self) -> float | None:
-        """XY tile overlap.
-
-        Returns
-        -------
-        tile_overlap : float
-            XY tile overlap.
-        """
+        """Nominal fractional tile overlap."""
         return getattr(self, "_tile_overlap", None)
 
     @tile_overlap.setter
@@ -1321,13 +1099,7 @@ class qi2labDataStore:
 
     @property
     def binning(self) -> int | None:
-        """Camera binning.
-
-        Returns
-        -------
-        binning : int
-            Camera binning.
-        """
+        """Camera binning factor."""
         return getattr(self, "_binning", None)
 
     @binning.setter
@@ -1344,13 +1116,7 @@ class qi2labDataStore:
 
     @property
     def e_per_ADU(self) -> float | None:
-        """Electrons per camera ADU.
-
-        Returns
-        -------
-        e_per_ADU : float
-            Electrons per camera ADU.
-        """
+        """Camera conversion gain in electrons per ADU."""
         return getattr(self, "_e_per_ADU", None)
 
     @e_per_ADU.setter
@@ -1367,13 +1133,7 @@ class qi2labDataStore:
 
     @property
     def na(self) -> float | None:
-        """Detection objective numerical aperture (NA).
-
-        Returns
-        -------
-        na : float
-            Detection objective numerical aperture (NA).
-        """
+        """Objective numerical aperture."""
         return getattr(self, "_na", None)
 
     @na.setter
@@ -1390,13 +1150,7 @@ class qi2labDataStore:
 
     @property
     def ri(self) -> float | None:
-        """Detection objective refractive index (RI).
-
-        Returns
-        -------
-        ri : float
-            Detection objective refractive index (RI).
-        """
+        """Immersion refractive index."""
         return getattr(self, "_ri", None)
 
     @ri.setter
@@ -1584,13 +1338,7 @@ class qi2labDataStore:
 
     @property
     def experiment_order(self) -> pd.DataFrame | None:
-        """Round and bit order.
-
-        Returns
-        -------
-        experiment_order : pd.DataFrame
-            Round and bit order.
-        """
+        """One-based round and bit order by optical channel."""
         return getattr(self, "_experiment_order", None)
 
     def _coerce_experiment_order_dataframe(
@@ -1746,13 +1494,7 @@ class qi2labDataStore:
 
     @property
     def codebook(self) -> pd.DataFrame | None:
-        """Codebook.
-
-        Returns
-        -------
-        codebook : pd.DataFrame
-            Codebook.
-        """
+        """Gene identifiers and binary MERFISH codewords."""
         data = getattr(self, "_codebook", None)
 
         if data is None:
@@ -1778,13 +1520,7 @@ class qi2labDataStore:
 
     @property
     def voxel_size_zyx_um(self) -> ArrayLike | None:
-        """Voxel size, zyx order (microns).
-
-        Returns
-        -------
-        voxel_size_zyx_um : ArrayLike
-            Voxel size, zyx order (microns).
-        """
+        """Native voxel spacing in Z, Y, X micrometers."""
         value = getattr(self, "_voxel_size_zyx_um", None)
         return None if value is None else self._normalize_voxel_size_zyx_um(value)
 
@@ -1823,13 +1559,7 @@ class qi2labDataStore:
 
     @property
     def global_normalization_vector(self) -> ArrayLike | None:
-        """Global normalization vector.
-
-        Returns
-        -------
-        global_normalization_vector : ArrayLike
-            Global normalization vector.
-        """
+        """Initial bit-wise normalization divisors."""
         value = self._load_from_json(self._decode_normalization_path(None)).get(
             "global_normalization_vector"
         )
@@ -1850,13 +1580,7 @@ class qi2labDataStore:
 
     @property
     def global_background_vector(self) -> ArrayLike | None:
-        """Global background vector.
-
-        Returns
-        -------
-        global_background_vector : ArrayLike
-            Global background vector.
-        """
+        """Initial bit-wise background intensities."""
         value = self._load_from_json(self._decode_normalization_path(None)).get(
             "global_background_vector"
         )
@@ -1877,13 +1601,7 @@ class qi2labDataStore:
 
     @property
     def iterative_normalization_vector(self) -> ArrayLike | None:
-        """Iterative normalization vector.
-
-        Returns
-        -------
-        iterative_normalization_vector : ArrayLike
-            Iterative normalization vector.
-        """
+        """Learned iterative bit-wise normalization divisors."""
         value = self._load_from_json(self._decode_normalization_path(None)).get(
             "iterative_normalization_vector"
         )
@@ -1905,13 +1623,7 @@ class qi2labDataStore:
 
     @property
     def iterative_background_vector(self) -> ArrayLike | None:
-        """Iterative background vector.
-
-        Returns
-        -------
-        iterative_background_vector : ArrayLike
-            Iterative background vector.
-        """
+        """Learned iterative bit-wise background intensities."""
         value = self._load_from_json(self._decode_normalization_path(None)).get(
             "iterative_background_vector"
         )
@@ -2225,35 +1937,17 @@ class qi2labDataStore:
 
     @property
     def tile_ids(self) -> Collection[str] | None:
-        """Tile IDs.
-
-        Returns
-        -------
-        tile_ids : Collection[str]
-            Tile IDs.
-        """
+        """Tile identifiers in acquisition order."""
         return getattr(self, "_tile_ids", None)
 
     @property
     def round_ids(self) -> Collection[str] | None:
-        """Round IDs.
-
-        Returns
-        -------
-        round_ids : Collection[str]
-            Round IDs.
-        """
+        """Round identifiers in acquisition order."""
         return getattr(self, "_round_ids", None)
 
     @property
     def bit_ids(self) -> Collection[str] | None:
-        """Bit IDs.
-
-        Returns
-        -------
-        bit_ids : Collection[str]
-            Bit IDs.
-        """
+        """Barcode bit identifiers in acquisition order."""
         return getattr(self, "_bit_ids", None)
 
     def _init_datastore(self) -> None:
@@ -2523,8 +2217,10 @@ class qi2labDataStore:
             kind = "fiducial"
         elif entity_root.parent.parent == self._readouts_root_path:
             kind = "readouts"
+        elif entity_root.parent.parent == self._tile_scene_path / "auxiliary":
+            kind = "auxiliary"
         else:
-            raise ValueError("Expected a tile fiducial or readout entity.")
+            raise ValueError("Expected a native acquisition image entity.")
         merged: dict[str, Any] = {}
 
         default_images = (
@@ -2534,14 +2230,7 @@ class qi2labDataStore:
         )
         candidate_names = image_names if image_names is not None else default_images
         for image_name in candidate_names:
-            if kind == "fiducial":
-                image_path = self.local_image_path(
-                    entity_root.parent.name, image_name, round=entity_root.name
-                )
-            else:
-                image_path = self.local_image_path(
-                    entity_root.parent.name, image_name, bit=entity_root.name
-                )
+            image_path = self._entity_image_path(entity_root, image_name)
             if not image_path.exists():
                 continue
             merged.update(self.load_image_metadata(image_path))
@@ -2550,7 +2239,7 @@ class qi2labDataStore:
         key = f"{kind}/{entity_root.parent.name}/{entity_root.name}"
         merged.update(deepcopy(state.get("entity_metadata", {}).get(key, {})))
 
-        if kind == "readouts":
+        if kind != "fiducial":
             wavelengths = state.get("readout_wavelengths_um", {}).get(
                 f"{entity_root.parent.name}/{entity_root.name}"
             )
@@ -2640,6 +2329,72 @@ class qi2labDataStore:
             )
         return stage
 
+    def _entity_frame(self, root: Path) -> str:
+        """Return the native Scene frame of an acquisition image.
+
+        Parameters
+        ----------
+        root : Path
+            Logical fiducial, readout, or auxiliary entity path.
+        """
+        kind, tile_id, entity_id = root.parts[-3:]
+        if kind == "fiducial":
+            return (
+                f"{tile_id}/reference"
+                if entity_id == self._round_ids[0]
+                else f"{tile_id}/{entity_id}/moving"
+            )
+        if kind == "readouts":
+            round_id = self._round_ids[
+                self.load_local_round_linker(tile_id, entity_id) - 1
+            ]
+        else:
+            r = next(
+                r
+                for r, c in self.auxiliary_channels
+                if self._auxiliary_id(r, c) == entity_id
+            )
+            round_id = self._round_ids[r]
+        return f"{tile_id}/{round_id}/{entity_id}/native"
+
+    def _save_core_image(
+        self,
+        image: ArrayLike,
+        root: Path,
+        name: str,
+        attributes: Mapping[str, Any],
+        *,
+        chunks: Sequence[int] | None = None,
+        shards: Sequence[int] | None = None,
+    ) -> None:
+        """Publish a native image with its existing acquisition coordinates.
+
+        Parameters
+        ----------
+        image : ArrayLike
+            Native ZYX image.
+        root : Path
+            Logical acquisition entity path.
+        name : str
+            Image product name.
+        attributes : mapping
+            Image-specific metadata.
+        chunks, shards : sequence of int or None
+            Inner chunk and outer shard shapes; None uses default chunks or no sharding.
+        """
+        self._validate_core_image_shape(root, name, image)
+        self._save_to_zarr_array(
+            image,
+            root / name,
+            chunks=chunks,
+            shards=shards,
+            ome_scale=self.voxel_size_zyx_um,
+            extra_attributes=attributes,
+            scene_path=self._tile_scene_path,
+            scene_selection=f"{root.parent.name}/{root.name}/{name}",
+            scene_frame=self._entity_frame(root),
+        )
+
     def _validate_core_image_shape(
         self,
         entity_root_path: Path | str,
@@ -2668,16 +2423,7 @@ class qi2labDataStore:
         for candidate_name in required_names:
             if candidate_name == image_name:
                 continue
-            if entity_root.parent.parent == self._fiducial_root_path:
-                candidate_path = self.local_image_path(
-                    entity_root.parent.name, candidate_name, round=entity_root.name
-                )
-            elif entity_root.parent.parent == self._readouts_root_path:
-                candidate_path = self.local_image_path(
-                    entity_root.parent.name, candidate_name, bit=entity_root.name
-                )
-            else:
-                candidate_path = entity_root / candidate_name
+            candidate_path = self._entity_image_path(entity_root, candidate_name)
             candidate_shape = self.image_shape(candidate_path)
             if candidate_shape is None:
                 continue
@@ -3184,7 +2930,9 @@ class qi2labDataStore:
             for tile_id, (round_idx, channel) in product(
                 self._tile_ids, self.auxiliary_channels
             ):
-                path = self.local_auxiliary_image_path(tile_id, round_idx, channel)
+                path = self.local_image_path(
+                    tile_id, "corrected_data", round=round_idx, channel=channel
+                )
                 self._check_for_zarr_array(path)
                 reference = self.local_image_path(
                     tile_id, "corrected_data", round=round_idx
@@ -3193,7 +2941,15 @@ class qi2labDataStore:
                     raise ValueError(
                         f"Auxiliary and fiducial image shapes differ for {tile_id}."
                     )
-                self.load_local_auxiliary_wavelengths_um(tile_id, round_idx, channel)
+                if (
+                    self.load_local_wavelengths_um(
+                        tile_id, round=round_idx, channel=channel
+                    )
+                    is None
+                ):
+                    raise KeyError(
+                        f"Auxiliary wavelengths missing for {tile_id}, round {round_idx}, channel {channel}."
+                    )
 
         # check and validate local transform and preprocessing data
         if self._datastore_state["LocalRegistered"] and validate:
@@ -3368,16 +3124,7 @@ class qi2labDataStore:
             print("Assign number of tiles before creating tiles.")
             return None
 
-        if isinstance(tile, int):
-            if tile < 0 or tile >= self._num_tiles:
-                print("Set tile index >=0 and <" + str(self._num_tiles))
-                return None
-        elif isinstance(tile, str):
-            if tile not in self._tile_ids:
-                print("set valid tile id.")
-                return None
-        else:
-            print("'tile' must be integer index or string identifier")
+        if self._resolve_id(tile, self._tile_ids, "tile") is None:
             return None
 
         if not getattr(self, "_scene_acquisition_initialized", False):
@@ -3450,36 +3197,12 @@ class qi2labDataStore:
         bit_linker : Sequence[int] or None
             Readout bits linked to fiducial round for one tile.
         """
-        if isinstance(tile, int):
-            if tile < 0 or tile >= self._num_tiles:
-                print("Set tile index >=0 and <" + str(self._num_tiles))
-                return None
-            else:
-                tile_id = self._tile_ids[tile]
-        elif isinstance(tile, str):
-            if tile not in self._tile_ids:
-                print("set valid tiled id.")
-                return None
-            else:
-                tile_id = tile
-        else:
-            print("'tile' must be integer index or string identifier")
+        tile_id = self._resolve_id(tile, self._tile_ids, "tile")
+        if tile_id is None:
             return None
 
-        if isinstance(round, int):
-            if round < 0 or round >= len(self._round_ids):
-                print("Set round index >=0 and <" + str(self._num_rounds))
-                return None
-            else:
-                round_id = self._round_ids[round]
-        elif isinstance(round, str):
-            if round not in self._round_ids:
-                print("Set valid round id.")
-                return None
-            else:
-                round_id = round
-        else:
-            print("'round' must be integer index or string identifier")
+        round_id = self._resolve_id(round, self._round_ids, "round")
+        if round_id is None:
             return None
 
         try:
@@ -3513,36 +3236,12 @@ class qi2labDataStore:
         round : int or str
             Round index or round id.
         """
-        if isinstance(tile, int):
-            if tile < 0 or tile >= self._num_tiles:
-                print("Set tile index >=0 and <" + str(self._num_tiles))
-                return None
-            else:
-                tile_id = self._tile_ids[tile]
-        elif isinstance(tile, str):
-            if tile not in self._tile_ids:
-                print("set valid tiled id.")
-                return None
-            else:
-                tile_id = tile
-        else:
-            print("'tile' must be integer index or string identifier")
+        tile_id = self._resolve_id(tile, self._tile_ids, "tile")
+        if tile_id is None:
             return None
 
-        if isinstance(round, int):
-            if round < 0 or round >= len(self._round_ids):
-                print("Set round index >=0 and <" + str(self._num_rounds))
-                return None
-            else:
-                round_id = self._round_ids[round]
-        elif isinstance(round, str):
-            if round not in self._round_ids:
-                print("Set valid round id.")
-                return None
-            else:
-                round_id = round
-        else:
-            print("'round' must be integer index or string identifier")
+        round_id = self._resolve_id(round, self._round_ids, "round")
+        if round_id is None:
             return None
 
         try:
@@ -3560,7 +3259,7 @@ class qi2labDataStore:
         self,
         tile: int | str,
         bit: int | str,
-    ) -> Sequence[int] | None:
+    ) -> int | None:
         """Load fiducial round linked to readout bit for one tile.
 
         Parameters
@@ -3572,39 +3271,15 @@ class qi2labDataStore:
 
         Returns
         -------
-        round_linker : Sequence[int] or None
-            Fiducial round linked to readout bit for one tile.
+        round_linker : int or None
+            One-based fiducial round number linked to this readout.
         """
-        if isinstance(tile, int):
-            if tile < 0 or tile >= self._num_tiles:
-                print("Set tile index >=0 and <" + str(self._num_tiles))
-                return None
-            else:
-                tile_id = self._tile_ids[tile]
-        elif isinstance(tile, str):
-            if tile not in self._tile_ids:
-                print("set valid tiled id.")
-                return None
-            else:
-                tile_id = tile
-        else:
-            print("'tile' must be integer index or string identifier")
+        tile_id = self._resolve_id(tile, self._tile_ids, "tile")
+        if tile_id is None:
             return None
 
-        if isinstance(bit, int):
-            if bit < 0 or bit >= len(self._bit_ids):
-                print("Set bit index >=0 and <" + str(len(self._bit_ids)))
-                return None
-            else:
-                bit_id = self._bit_ids[bit]
-        elif isinstance(bit, str):
-            if bit not in self._bit_ids:
-                print("Set valid bit id.")
-                return None
-            else:
-                bit_id = bit
-        else:
-            print("'bit' must be integer index or string identifier")
+        bit_id = self._resolve_id(bit, self._bit_ids, "bit")
+        if bit_id is None:
             return None
 
         try:
@@ -3638,36 +3313,12 @@ class qi2labDataStore:
         bit : int or str
             Bit index or bit id.
         """
-        if isinstance(tile, int):
-            if tile < 0 or tile >= self._num_tiles:
-                print("Set tile index >=0 and <" + str(self._num_tiles))
-                return None
-            else:
-                tile_id = self._tile_ids[tile]
-        elif isinstance(tile, str):
-            if tile not in self._tile_ids:
-                print("set valid tiled id.")
-                return None
-            else:
-                tile_id = tile
-        else:
-            print("'tile' must be integer index or string identifier")
+        tile_id = self._resolve_id(tile, self._tile_ids, "tile")
+        if tile_id is None:
             return None
 
-        if isinstance(bit, int):
-            if bit < 0 or bit >= len(self._bit_ids):
-                print("Set bit index >=0 and <" + str(len(self._bit_ids)))
-                return None
-            else:
-                bit_id = self._bit_ids[bit]
-        elif isinstance(bit, str):
-            if bit not in self._bit_ids:
-                print("Set valid bit id.")
-                return None
-            else:
-                bit_id = bit
-        else:
-            print("'bit' must be integer index or string identifier")
+        bit_id = self._resolve_id(bit, self._bit_ids, "bit")
+        if bit_id is None:
             return None
 
         try:
@@ -3794,36 +3445,12 @@ class qi2labDataStore:
         affine_zyx_um: ArrayLike or None
             Affine transformation between stage and camera
         """
-        if isinstance(tile, int):
-            if tile < 0 or tile >= self._num_tiles:
-                print("Set tile index >=0 and <" + str(self._num_tiles))
-                return None
-            else:
-                tile_id = self._tile_ids[tile]
-        elif isinstance(tile, str):
-            if tile not in self._tile_ids:
-                print("set valid tiled id.")
-                return None
-            else:
-                tile_id = tile
-        else:
-            print("'tile' must be integer index or string identifier")
+        tile_id = self._resolve_id(tile, self._tile_ids, "tile")
+        if tile_id is None:
             return None
 
-        if isinstance(round, int):
-            if round < 0 or round >= len(self._round_ids):
-                print("Set round index >=0 and <" + str(self._num_rounds))
-                return None
-            else:
-                round_id = self._round_ids[round]
-        elif isinstance(round, str):
-            if round not in self._round_ids:
-                print("Set valid round id.")
-                return None
-            else:
-                round_id = round
-        else:
-            print("'round' must be integer index or string identifier")
+        round_id = self._resolve_id(round, self._round_ids, "round")
+        if round_id is None:
             return None
 
         group = read_scene(self._tile_scene_path)
@@ -3867,36 +3494,12 @@ class qi2labDataStore:
         round : int or str
             Round index or round id.
         """
-        if isinstance(tile, int):
-            if tile < 0 or tile >= self._num_tiles:
-                print("Set tile index >=0 and <" + str(self._num_tiles))
-                return None
-            else:
-                tile_id = self._tile_ids[tile]
-        elif isinstance(tile, str):
-            if tile not in self._tile_ids:
-                print("set valid tiled id.")
-                return None
-            else:
-                tile_id = tile
-        else:
-            print("'tile' must be integer index or string identifier")
+        tile_id = self._resolve_id(tile, self._tile_ids, "tile")
+        if tile_id is None:
             return None
 
-        if isinstance(round, int):
-            if round < 0 or round >= len(self._round_ids):
-                print("Set round index >=0 and <" + str(self._num_rounds))
-                return None
-            else:
-                round_id = self._round_ids[round]
-        elif isinstance(round, str):
-            if round not in self._round_ids:
-                print("Set valid round id.")
-                return None
-            else:
-                round_id = round
-        else:
-            print("'round' must be integer index or string identifier")
+        round_id = self._resolve_id(round, self._round_ids, "round")
+        if round_id is None:
             return None
 
         from ist3d.storage.ome import publish_transforms
@@ -3950,8 +3553,10 @@ class qi2labDataStore:
         tile: int | str,
         round: int | str | None = None,
         bit: int | str | None = None,
+        *,
+        channel: int | None = None,
     ) -> tuple[float, float] | None:
-        """Load wavelengths for fiducial OR readout bit for one tile.
+        """Load wavelengths for one acquisition channel.
 
         Parameters
         ----------
@@ -3961,69 +3566,21 @@ class qi2labDataStore:
             Round index or round id.
         bit : int or str or None
             Bit index or bit id.
+        channel : int or None
+            Zero-based optical channel in the selected round.
 
         Returns
         -------
         wavelengths_um : tuple[float, float] or None
-            Wavelengths for fiducial OR readout bit for one tile.
+            Wavelengths for one acquisition channel.
         """
-        if (round is None and bit is None) or (round is not None and bit is not None):
-            print("Provide either 'round' or 'bit', but not both")
+        entity_root = self._local_entity_root(tile, round, bit, channel=channel)
+        if entity_root is None:
             return None
-
-        if isinstance(tile, int):
-            if tile < 0 or tile >= self._num_tiles:
-                print("Set tile index >=0 and <" + str(self._num_tiles))
-                return None
-            else:
-                tile_id = self._tile_ids[tile]
-        elif isinstance(tile, str):
-            if tile not in self._tile_ids:
-                print("set valid tiled id")
-                return None
-            else:
-                tile_id = tile
-        else:
-            print("'tile' must be integer index or string identifier")
-            return None
-
-        if bit is not None:
-            if isinstance(bit, int):
-                if bit < 0 or bit >= len(self._bit_ids):
-                    print("Set bit index >=0 and <" + str(len(self._bit_ids)))
-                    return None
-                else:
-                    local_id = self._bit_ids[bit]
-            elif isinstance(bit, str):
-                if bit not in self._bit_ids:
-                    print("Set valid bit id")
-                    return None
-                else:
-                    local_id = bit
-            else:
-                print("'bit' must be integer index or string identifier")
-                return None
-            entity_root = self._readouts_root_path / Path(tile_id) / Path(local_id)
-        else:
-            if isinstance(round, int):
-                if round < 0 or round >= len(self._round_ids):
-                    print("Set round index >=0 and <" + str(self._num_rounds))
-                    return None
-                else:
-                    local_id = self._round_ids[round]
-            elif isinstance(round, str):
-                if round not in self._round_ids:
-                    print("Set valid round id")
-                    return None
-                else:
-                    local_id = round
-            else:
-                print("'round' must be integer index or string identifier")
-                return None
-            entity_root = self._fiducial_root_path / Path(tile_id) / Path(local_id)
+        tile_id, local_id = entity_root.parts[-2:]
 
         try:
-            if bit is not None:
+            if entity_root.parent.parent != self._fiducial_root_path:
                 state = read_scene(self._tile_scene_path).attrs.get("qi2lab", {})
                 values = state.get("readout_wavelengths_um", {})[
                     f"{tile_id}/{local_id}"
@@ -4043,82 +3600,37 @@ class qi2labDataStore:
         tile: int | str,
         round: int | str | None = None,
         bit: int | str | None = None,
-    ) -> tuple[float, float] | None:
-        """Save wavelengths for fiducial OR readout bit for one tile.
+        *,
+        channel: int | None = None,
+    ) -> None:
+        """Save wavelengths for one acquisition channel.
 
         Parameters
         ----------
-        wavelengths_um : tuple[float, float]
-            Wavelengths for fiducial OR readout bit for one tile.
+        wavelengths_um : tuple of float
+            Excitation and emission wavelengths in micrometers.
         tile : int or str
             Tile index or tile id.
         round : int or str or None
             Round index or round id.
         bit : int or str or None
             Bit index or bit id.
-
-        Returns
-        -------
-        wavelengths_um : tuple[float, float] or None
-            Wavelengths for fiducial OR readout bit for one tile.
+        channel : int or None
+            Zero-based optical channel in the selected round.
         """
-        if (round is None and bit is None) or (round is not None and bit is not None):
-            print("Provide either 'round' or 'bit', but not both")
+        entity_root = self._local_entity_root(tile, round, bit, channel=channel)
+        if entity_root is None:
             return None
+        tile_id, local_id = entity_root.parts[-2:]
 
-        if isinstance(tile, int):
-            if tile < 0 or tile >= self._num_tiles:
-                print("Set tile index >=0 and <" + str(self._num_tiles))
-                return None
-            else:
-                tile_id = self._tile_ids[tile]
-        elif isinstance(tile, str):
-            if tile not in self._tile_ids:
-                print("set valid tiled id")
-                return None
-            else:
-                tile_id = tile
-        else:
-            print("'tile' must be integer index or string identifier")
-            return None
-
-        if bit is not None:
-            if isinstance(bit, int):
-                if bit < 0 or bit >= len(self._bit_ids):
-                    print("Set bit index >=0 and <" + str(len(self._bit_ids)))
-                    return None
-                else:
-                    local_id = self._bit_ids[bit]
-            elif isinstance(bit, str):
-                if bit not in self._bit_ids:
-                    print("Set valid bit id")
-                    return None
-                else:
-                    local_id = bit
-            else:
-                print("'bit' must be integer index or string identifier")
-                return None
-            entity_root = self._readouts_root_path / Path(tile_id) / Path(local_id)
-        else:
-            if isinstance(round, int):
-                if round < 0 or round >= len(self._round_ids):
-                    print("Set round index >=0 and <" + str(self._num_rounds))
-                    return None
-                else:
-                    local_id = self._round_ids[round]
-            elif isinstance(round, str):
-                if round not in self._round_ids:
-                    print("Set valid round id")
-                    return None
-                else:
-                    local_id = round
-            else:
-                print("'round' must be integer index or string identifier")
-                return None
-            entity_root = self._fiducial_root_path / Path(tile_id) / Path(local_id)
-
+        if entity_root.parent.parent == self._tile_scene_path / "auxiliary" and (
+            len(wavelengths_um) != 2
+            or not np.all(np.isfinite(wavelengths_um))
+            or min(wavelengths_um) <= 0
+        ):
+            raise ValueError("Two positive finite wavelengths are required.")
         try:
-            if bit is not None:
+            if entity_root.parent.parent != self._fiducial_root_path:
                 from ist3d.storage.ome import update_chromatic_metadata
 
                 update_chromatic_metadata(
@@ -4147,8 +3659,10 @@ class qi2labDataStore:
         round: int | str | None = None,
         bit: int | str | None = None,
         return_future: bool | None = True,
+        *,
+        channel: int | None = None,
     ) -> "np.ndarray | Future | TensorStore | None":
-        """Load gain and offset corrected image for fiducial OR readout bit for one tile.
+        """Load corrected native acquisition image.
 
         Parameters
         ----------
@@ -4162,70 +3676,18 @@ class qi2labDataStore:
             True returns a read future, False returns a NumPy array, and None
             returns a sliceable TensorStore handle opened through yaozarrs.
 
+        channel : int or None
+            Zero-based optical channel in the selected round.
+
         Returns
         -------
         corrected_image : numpy.ndarray or tensorstore.Future or tensorstore.TensorStore or None
-            Gain and offset corrected image for fiducial OR readout bit for one tile.
+            Corrected native ZYX image.
         """
-        if (round is None and bit is None) or (round is not None and bit is not None):
-            print("Provide either 'round' or 'bit', but not both")
+        entity_root = self._local_entity_root(tile, round, bit, channel=channel)
+        if entity_root is None:
             return None
-
-        if isinstance(tile, int):
-            if tile < 0 or tile >= self._num_tiles:
-                print("Set tile index >=0 and <" + str(self._num_tiles))
-                return None
-            else:
-                tile_id = self._tile_ids[tile]
-        elif isinstance(tile, str):
-            if tile not in self._tile_ids:
-                print("set valid tiled id")
-                return None
-            else:
-                tile_id = tile
-        else:
-            print("'tile' must be integer index or string identifier")
-            return None
-
-        if bit is not None:
-            if isinstance(bit, int):
-                if bit < 0 or bit >= len(self._bit_ids):
-                    print("Set bit index >=0 and <" + str(len(self._bit_ids)))
-                    return None
-                else:
-                    local_id = self._bit_ids[bit]
-            elif isinstance(bit, str):
-                if bit not in self._bit_ids:
-                    print("Set valid bit id")
-                    return None
-                else:
-                    local_id = bit
-            else:
-                print("'bit' must be integer index or string identifier")
-                return None
-        else:
-            if isinstance(round, int):
-                if round < 0 or round >= len(self._round_ids):
-                    print("Set round index >=0 and <" + str(self._num_rounds))
-                    return None
-                else:
-                    local_id = self._round_ids[round]
-            elif isinstance(round, str):
-                if round not in self._round_ids:
-                    print("Set valid round id")
-                    return None
-                else:
-                    local_id = round
-            else:
-                print("'round' must be integer index or string identifier")
-                return None
-
-        image_path = self.local_image_path(
-            tile_id,
-            "corrected_data",
-            bit=local_id if bit is not None else None,
-            round=local_id if round is not None else None,
-        )
+        image_path = self._entity_image_path(entity_root, "corrected_data")
         if not image_path.exists():
             print("Corrected image not found.")
             return None
@@ -4248,6 +3710,7 @@ class qi2labDataStore:
         round: int | str | None = None,
         bit: int | str | None = None,
         *,
+        channel: int | None = None,
         chunks: Sequence[int] | None = None,
         shards: Sequence[int] | None = None,
     ) -> None:
@@ -4271,80 +3734,35 @@ class qi2labDataStore:
             Round index or round id.
         bit : int or str or None
             Bit index or bit id.
+        channel : int or None
+            Zero-based optical channel in the selected round.
         chunks, shards : Sequence[int] or None
             Inner chunk and shard shapes passed to yaozarrs. None selects the
             default chunks and disables sharding, respectively.
 
         """
-        if (round is None and bit is None) or (round is not None and bit is not None):
-            print("Provide either 'round' or 'bit', but not both")
+        entity_root = self._local_entity_root(tile, round, bit, channel=channel)
+        if entity_root is None:
             return None
-
-        if isinstance(tile, int):
-            if tile < 0 or tile >= self._num_tiles:
-                print("Set tile index >=0 and <" + str(self._num_tiles))
-                return None
-            else:
-                tile_id = self._tile_ids[tile]
-        elif isinstance(tile, str):
-            if tile not in self._tile_ids:
-                print("set valid tiled id")
-                return None
-            else:
-                tile_id = tile
-        else:
-            print("'tile' must be integer index or string identifier")
-            return None
-
-        if bit is not None:
-            if isinstance(bit, int):
-                if bit < 0 or bit >= len(self._bit_ids):
-                    print("Set bit index >=0 and <" + str(len(self._bit_ids)))
-                    return None
-                else:
-                    local_id = self._bit_ids[bit]
-            elif isinstance(bit, str):
-                if bit not in self._bit_ids:
-                    print("Set valid bit id")
-                    return None
-                else:
-                    local_id = bit
-            else:
-                print("'bit' must be integer index or string identifier")
-                return None
-            entity_root = self._readouts_root_path / Path(tile_id) / Path(local_id)
-            round_id = self._round_ids[
-                self.load_local_round_linker(tile_id, local_id) - 1
-            ]
-            frame = f"{tile_id}/{round_id}/{local_id}/native"
-        else:
-            if isinstance(round, int):
-                if round < 0 or round >= len(self._round_ids):
-                    print("Set round index >=0 and <" + str(self._num_rounds))
-                    return None
-                else:
-                    local_id = self._round_ids[round]
-            elif isinstance(round, str):
-                if round not in self._round_ids:
-                    print("Set valid round id")
-                    return None
-                else:
-                    local_id = round
-            else:
-                print("'round' must be integer index or string identifier")
-                return None
-            entity_root = self._fiducial_root_path / Path(tile_id) / Path(local_id)
-            frame = (
-                f"{tile_id}/reference"
-                if local_id == self._round_ids[0]
-                else f"{tile_id}/{local_id}/moving"
+        auxiliary = entity_root.parent.parent == self._tile_scene_path / "auxiliary"
+        if auxiliary:
+            pixels = np.asarray(image)
+            reference = self.image_shape(
+                self.local_image_path(tile, "corrected_data", round=round)
             )
+            if pixels.ndim != 3:
+                raise ValueError("Auxiliary images must have ZYX axes.")
+            if reference is not None and tuple(pixels.shape) != reference:
+                raise ValueError(
+                    "Auxiliary and same-round fiducial image shapes differ."
+                )
 
         try:
-            self._validate_core_image_shape(
-                entity_root_path=entity_root, image_name="corrected_data", image=image
+            attributes = (
+                {}
+                if auxiliary
+                else self._load_entity_attributes(entity_root, image_names=())
             )
-            attributes = self._load_entity_attributes(entity_root, image_names=())
             attributes.update(
                 {
                     "gain_correction": bool(gain_correction),
@@ -4353,17 +3771,13 @@ class qi2labDataStore:
                     "psf_idx": int(psf_idx),
                 }
             )
-            selection = f"{tile_id}/{local_id}/corrected_data"
-            self._save_to_zarr_array(
+            self._save_core_image(
                 image,
-                entity_root / "corrected_data",
+                entity_root,
+                "corrected_data",
+                attributes,
                 chunks=chunks,
                 shards=shards,
-                ome_scale=self.voxel_size_zyx_um,
-                extra_attributes=attributes,
-                scene_path=self._tile_scene_path,
-                scene_selection=selection,
-                scene_frame=frame,
             )
         except (OSError, TimeoutError, ValueError) as e:
             print(e)
@@ -4393,32 +3807,12 @@ class qi2labDataStore:
             the requested moving round. Returns None when the transform is not
             present.
         """
-        if isinstance(tile, int):
-            if tile < 0 or tile >= self._num_tiles:
-                print("Set tile index >=0 and <" + str(self._num_tiles))
-                return None
-            tile_id = self._tile_ids[tile]
-        elif isinstance(tile, str):
-            if tile not in self._tile_ids:
-                print("set valid tiled id")
-                return None
-            tile_id = tile
-        else:
-            print("'tile' must be integer index or string identifier")
+        tile_id = self._resolve_id(tile, self._tile_ids, "tile")
+        if tile_id is None:
             return None
 
-        if isinstance(round, int):
-            if round < 0 or round >= len(self._round_ids):
-                print("Set round index >=0 and <" + str(self._num_rounds))
-                return None
-            round_id = self._round_ids[round]
-        elif isinstance(round, str):
-            if round not in self._round_ids:
-                print("Set valid round id")
-                return None
-            round_id = round
-        else:
-            print("'round' must be integer index or string identifier")
+        round_id = self._resolve_id(round, self._round_ids, "round")
+        if round_id is None:
             return None
         group = read_scene(self._tile_scene_path)
         name = f"{tile_id}/{round_id}/local"
@@ -4455,32 +3849,12 @@ class qi2labDataStore:
         round : int | str
             Fiducial round index or round identifier.
         """
-        if isinstance(tile, int):
-            if tile < 0 or tile >= self._num_tiles:
-                print("Set tile index >=0 and <" + str(self._num_tiles))
-                return None
-            tile_id = self._tile_ids[tile]
-        elif isinstance(tile, str):
-            if tile not in self._tile_ids:
-                print("set valid tiled id")
-                return None
-            tile_id = tile
-        else:
-            print("'tile' must be integer index or string identifier")
+        tile_id = self._resolve_id(tile, self._tile_ids, "tile")
+        if tile_id is None:
             return None
 
-        if isinstance(round, int):
-            if round < 0 or round >= len(self._round_ids):
-                print("Set round index >=0 and <" + str(self._num_rounds))
-                return None
-            round_id = self._round_ids[round]
-        elif isinstance(round, str):
-            if round not in self._round_ids:
-                print("Set valid round id")
-                return None
-            round_id = round
-        else:
-            print("'round' must be integer index or string identifier")
+        round_id = self._resolve_id(round, self._round_ids, "round")
+        if round_id is None:
             return None
         from ist3d.storage.ome import publish_transform
 
@@ -4542,32 +3916,12 @@ class qi2labDataStore:
             sample. For fields produced by SOFIMA this is the patch center
             coordinate, not the image corner.
         """
-        if isinstance(tile, int):
-            if tile < 0 or tile >= self._num_tiles:
-                print("Set tile index >=0 and <" + str(self._num_tiles))
-                return None
-            tile_id = self._tile_ids[tile]
-        elif isinstance(tile, str):
-            if tile not in self._tile_ids:
-                print("set valid tiled id")
-                return None
-            tile_id = tile
-        else:
-            print("'tile' must be integer index or string identifier")
+        tile_id = self._resolve_id(tile, self._tile_ids, "tile")
+        if tile_id is None:
             return None
 
-        if isinstance(round, int):
-            if round < 0 or round >= len(self._round_ids):
-                print("Set round index >=0 and <" + str(self._num_rounds))
-                return None
-            round_id = self._round_ids[round]
-        elif isinstance(round, str):
-            if round not in self._round_ids:
-                print("Set valid round id")
-                return None
-            round_id = round
-        else:
-            print("'round' must be integer index or string identifier")
+        round_id = self._resolve_id(round, self._round_ids, "round")
+        if round_id is None:
             return None
 
         from ist3d.storage.ome import load_sofima_field
@@ -4639,32 +3993,12 @@ class qi2labDataStore:
             Number of valid local vectors before missing-vector fill.
 
         """
-        if isinstance(tile, int):
-            if tile < 0 or tile >= self._num_tiles:
-                print("Set tile index >=0 and <" + str(self._num_tiles))
-                return None
-            tile_id = self._tile_ids[tile]
-        elif isinstance(tile, str):
-            if tile not in self._tile_ids:
-                print("set valid tiled id")
-                return None
-            tile_id = tile
-        else:
-            print("'tile' must be integer index or string identifier")
+        tile_id = self._resolve_id(tile, self._tile_ids, "tile")
+        if tile_id is None:
             return None
 
-        if isinstance(round, int):
-            if round < 0 or round >= len(self._round_ids):
-                print("Set round index >=0 and <" + str(self._num_rounds))
-                return None
-            round_id = self._round_ids[round]
-        elif isinstance(round, str):
-            if round not in self._round_ids:
-                print("Set valid round id")
-                return None
-            round_id = round
-        else:
-            print("'round' must be integer index or string identifier")
+        round_id = self._resolve_id(round, self._round_ids, "round")
+        if round_id is None:
             return None
 
         if isinstance(reference_round, int):
@@ -4740,71 +4074,122 @@ class qi2labDataStore:
             print("Error saving SOFIMA flow field.")
             raise
 
-    def load_local_deconvolved_fiducial_image(
+    def load_local_deconvolved_image(
         self,
         tile: int | str,
-        round: int | str,
+        *,
+        round: int | str | None = None,
+        bit: int | str | None = None,
+        channel: int | None = None,
         return_future: bool | None = True,
     ) -> "np.ndarray | Future | TensorStore | None":
-        """Load a native-frame deconvolved fiducial image.
-
-        Deconvolved fiducials are loaded from ``decon_data`` in their native,
-        unwarped tile frame. This image exists only when fiducial deconvolution
-        was run during preprocessing.
+        """Load a native-frame deconvolved acquisition image.
 
         Parameters
         ----------
         tile : int or str
-            Tile index or tile id.
-        round : int or str
-            Round index or round id.
+            Tile index or identifier.
+        round : int or str or None
+            Round index or identifier; excludes bit.
+        bit : int or str or None
+            Bit index or identifier; excludes round.
+        channel : int or None
+            Zero-based optical channel in the selected round.
         return_future : bool or None
-            True returns a read future, False returns a NumPy array, and None
-            returns a sliceable TensorStore handle opened through yaozarrs.
-
-        Returns
-        -------
-        numpy.ndarray or tensorstore.Future or tensorstore.TensorStore or None
-            Native-frame deconvolved fiducial image.
+            True returns a read future, False pixels, None a lazy TensorStore.
         """
-        if isinstance(tile, int):
-            if tile < 0 or tile >= self._num_tiles:
-                print("Set tile index >=0 and <" + str(self._num_tiles))
-                return None
-            tile_id = self._tile_ids[tile]
-        elif isinstance(tile, str):
-            if tile not in self._tile_ids:
-                print("set valid tiled id")
-                return None
-            tile_id = tile
-        else:
-            print("'tile' must be integer index or string identifier")
+        root = self._local_entity_root(tile, round, bit, channel=channel)
+        if root is None:
             return None
-
-        if isinstance(round, int):
-            if round < 0 or round >= len(self._round_ids):
-                print("Set round index >=0 and <" + str(self._num_rounds))
-                return None
-            round_id = self._round_ids[round]
-        elif isinstance(round, str):
-            if round not in self._round_ids:
-                print("Set valid round id")
-                return None
-            round_id = round
-        else:
-            print("'round' must be integer index or string identifier")
+        if (
+            root.parent.parent == self._tile_scene_path / "auxiliary"
+            and not self._deconvolution_is_current(root)
+        ):
             return None
-
-        image_path = self.local_image_path(tile_id, "decon_data", round=round_id)
-        if not image_path.exists():
+        path = self._entity_image_path(root, "decon_data")
+        if not path.exists():
             return None
-
         try:
-            return self._load_from_zarr_array(image_path, return_future)
-        except (OSError, ValueError) as e:
-            print(e)
-            print("Error loading local deconvolved fiducial image.")
+            return self._load_from_zarr_array(path, return_future)
+        except (OSError, ValueError) as error:
+            print(error)
+            print("Error loading deconvolved image.")
             return None
+
+    def save_local_deconvolved_image(
+        self,
+        image: ArrayLike,
+        tile: int | str,
+        *,
+        round: int | str | None = None,
+        bit: int | str | None = None,
+        channel: int | None = None,
+        chunks: Sequence[int] | None = None,
+        shards: Sequence[int] | None = None,
+    ) -> None:
+        """Save native-frame RLGC pixels linked to the corrected image.
+
+        Parameters
+        ----------
+        image : ArrayLike
+            Deconvolved ZYX image.
+        tile : int or str
+            Tile index or identifier.
+        round : int or str or None
+            Round index or identifier; excludes bit.
+        bit : int or str or None
+            Bit index or identifier; excludes round.
+        channel : int or None
+            Zero-based optical channel in the selected round.
+        chunks, shards : sequence of int or None
+            Inner chunk and outer shard shapes; None uses default chunks or no sharding.
+        """
+        root = self._local_entity_root(tile, round, bit, channel=channel)
+        if root is None:
+            return
+        products = read_scene(self._tile_scene_path).attrs["qi2lab"]["products"]
+        source = products.get(f"{root.parent.name}/{root.name}/corrected_data")
+        auxiliary = root.parent.parent == self._tile_scene_path / "auxiliary"
+        if auxiliary and (
+            source is None
+            or self.image_shape(self._tile_scene_path / source["path"])
+            != tuple(np.asarray(image).shape)
+        ):
+            raise ValueError(
+                "Deconvolution requires the matching corrected auxiliary grid."
+            )
+        attributes = (
+            {}
+            if auxiliary
+            else self._load_entity_attributes(root, image_names=("corrected_data",))
+        )
+        if source is not None:
+            attributes["source_revision"] = source["revision"]
+        try:
+            self._save_core_image(
+                image, root, "decon_data", attributes, chunks=chunks, shards=shards
+            )
+        except (OSError, TimeoutError, ValueError):
+            print("Error saving deconvolved image.")
+            raise
+
+    def load_local_deconvolved_fiducial_image(
+        self, tile: int | str, round: int | str, return_future: bool | None = True
+    ) -> "np.ndarray | Future | TensorStore | None":
+        """Load native deconvolved fiducial pixels.
+
+        Parameters
+        ----------
+        tile : int or str
+            Tile index or identifier.
+        round : int or str
+            Round index or identifier.
+        return_future : bool or None
+            True returns a read future, False pixels, None a lazy TensorStore.
+        """
+        return self.load_local_deconvolved_image(
+            tile, round=round, return_future=return_future
+        )
 
     def load_local_fiducial_image(
         self,
@@ -4855,154 +4240,40 @@ class qi2labDataStore:
         chunks: Sequence[int] | None = None,
         shards: Sequence[int] | None = None,
     ) -> None:
-        """
-        Save a native-frame deconvolved fiducial image.
-
-        Deconvolved fiducials are saved under ``decon_data`` in their native,
-        unwarped tile frame.
+        """Save native deconvolved fiducial pixels.
 
         Parameters
         ----------
         image : ArrayLike
-            Image to save.
+            Deconvolved ZYX image.
         tile : int or str
-            Tile index or tile id.
+            Tile index or identifier.
         round : int or str
-            Round index or round id.
-        chunks, shards : Sequence[int] or None
-            Inner chunk and shard shapes passed to yaozarrs. None selects the
-            default chunks and disables sharding, respectively.
-
+            Round index or identifier.
+        chunks, shards : sequence of int or None
+            Inner chunk and outer shard shapes; None uses default chunks or no sharding.
         """
-        if isinstance(tile, int):
-            if tile < 0 or tile >= self._num_tiles:
-                print("Set tile index >=0 and <" + str(self._num_tiles))
-                return None
-            tile_id = self._tile_ids[tile]
-        elif isinstance(tile, str):
-            if tile not in self._tile_ids:
-                print("set valid tiled id")
-                return None
-            tile_id = tile
-        else:
-            print("'tile' must be integer index or string identifier")
-            return None
-
-        if isinstance(round, int):
-            if round < 0 or round >= len(self._round_ids):
-                print("Set round index >=0 and <" + str(self._num_rounds))
-                return None
-            round_id = self._round_ids[round]
-        elif isinstance(round, str):
-            if round not in self._round_ids:
-                print("Set valid round id")
-                return None
-            round_id = round
-        else:
-            print("'round' must be integer index or string identifier")
-            return None
-
-        entity_root = self._fiducial_root_path / tile_id / round_id
-        decon_path = entity_root / Path("decon_data")
-        frame = (
-            f"{tile_id}/reference"
-            if round_id == self._round_ids[0]
-            else f"{tile_id}/{round_id}/moving"
+        self.save_local_deconvolved_image(
+            image, tile, round=round, chunks=chunks, shards=shards
         )
 
-        try:
-            self._validate_core_image_shape(
-                entity_root_path=entity_root,
-                image_name="decon_data",
-                image=image,
-            )
-            attributes = self._load_entity_attributes(
-                entity_root, image_names=("corrected_data",)
-            )
-            products = read_scene(self._tile_scene_path).attrs["qi2lab"]["products"]
-            source = products.get(f"{tile_id}/{round_id}/corrected_data")
-            if source is not None:
-                attributes["source_revision"] = source["revision"]
-            self._save_to_zarr_array(
-                image,
-                decon_path,
-                chunks=chunks,
-                shards=shards,
-                ome_scale=self.voxel_size_zyx_um,
-                extra_attributes=attributes,
-                scene_path=self._tile_scene_path,
-                scene_selection=f"{tile_id}/{round_id}/decon_data",
-                scene_frame=frame,
-            )
-        except (OSError, TimeoutError, ValueError):
-            print("Error saving local deconvolved fiducial image.")
-            raise
-
     def load_local_deconvolved_readout_image(
-        self,
-        tile: int | str,
-        bit: int | str,
-        return_future: bool | None = True,
+        self, tile: int | str, bit: int | str, return_future: bool | None = True
     ) -> "np.ndarray | Future | TensorStore | None":
-        """Load a native-frame deconvolved readout bit image.
-
-        Deconvolved readout bits are loaded from ``decon_data`` in their
-        native, unwarped tile frame. This image exists only when readout
-        deconvolution was run during preprocessing.
+        """Load native deconvolved readout pixels.
 
         Parameters
         ----------
         tile : int or str
-            Tile index or tile id.
+            Tile index or identifier.
         bit : int or str
-            Bit index or bit id.
+            Bit index or identifier.
         return_future : bool or None
-            True returns a read future, False returns a NumPy array, and None
-            returns a sliceable TensorStore handle opened through yaozarrs.
-
-        Returns
-        -------
-        numpy.ndarray or tensorstore.Future or tensorstore.TensorStore or None
-            Native-frame deconvolved readout image.
+            True returns a read future, False pixels, None a lazy TensorStore.
         """
-        if isinstance(tile, int):
-            if tile < 0 or tile >= self._num_tiles:
-                print("Set tile index >=0 and <" + str(self._num_tiles))
-                return None
-            tile_id = self._tile_ids[tile]
-        elif isinstance(tile, str):
-            if tile not in self._tile_ids:
-                print("set valid tiled id")
-                return None
-            tile_id = tile
-        else:
-            print("'tile' must be integer index or string identifier")
-            return None
-
-        if isinstance(bit, int):
-            if bit < 0 or bit >= len(self._bit_ids):
-                print("Set bit index >=0 and <" + str(len(self._bit_ids)))
-                return None
-            bit_id = self._bit_ids[bit]
-        elif isinstance(bit, str):
-            if bit not in self._bit_ids:
-                print("Set valid bit id")
-                return None
-            bit_id = bit
-        else:
-            print("'bit' must be integer index or string identifier")
-            return None
-
-        image_path = self.local_image_path(tile_id, "decon_data", bit=bit_id)
-        if not image_path.exists():
-            return None
-
-        try:
-            return self._load_from_zarr_array(image_path, return_future)
-        except (OSError, ValueError) as e:
-            print(e)
-            print("Error loading local deconvolved readout image.")
-            return None
+        return self.load_local_deconvolved_image(
+            tile, bit=bit, return_future=return_future
+        )
 
     def load_local_readout_image(
         self,
@@ -5047,84 +4318,22 @@ class qi2labDataStore:
         chunks: Sequence[int] | None = None,
         shards: Sequence[int] | None = None,
     ) -> None:
-        """
-        Save a native-frame deconvolved readout bit image.
-
-        Deconvolved readout bits are saved under ``decon_data`` in their
-        native, unwarped tile frame.
+        """Save native deconvolved readout pixels.
 
         Parameters
         ----------
         image : ArrayLike
-            Image to save.
+            Deconvolved ZYX image.
         tile : int or str
-            Tile index or tile id.
+            Tile index or identifier.
         bit : int or str
-            Bit index or bit id.
-        chunks, shards : Sequence[int] or None
-            Inner chunk and shard shapes passed to yaozarrs. None selects the
-            default chunks and disables sharding, respectively.
-
+            Bit index or identifier.
+        chunks, shards : sequence of int or None
+            Inner chunk and outer shard shapes; None uses default chunks or no sharding.
         """
-        if isinstance(tile, int):
-            if tile < 0 or tile >= self._num_tiles:
-                print("Set tile index >=0 and <" + str(self._num_tiles))
-                return None
-            tile_id = self._tile_ids[tile]
-        elif isinstance(tile, str):
-            if tile not in self._tile_ids:
-                print("set valid tiled id")
-                return None
-            tile_id = tile
-        else:
-            print("'tile' must be integer index or string identifier")
-            return None
-
-        if isinstance(bit, int):
-            if bit < 0 or bit >= len(self._bit_ids):
-                print("Set bit index >=0 and <" + str(len(self._bit_ids)))
-                return None
-            bit_id = self._bit_ids[bit]
-        elif isinstance(bit, str):
-            if bit not in self._bit_ids:
-                print("Set valid bit id")
-                return None
-            bit_id = bit
-        else:
-            print("'bit' must be integer index or string identifier")
-            return None
-
-        entity_root = self._readouts_root_path / Path(tile_id) / Path(bit_id)
-        readout_path = entity_root / Path("decon_data")
-        round_id = self._round_ids[self.load_local_round_linker(tile_id, bit_id) - 1]
-
-        try:
-            self._validate_core_image_shape(
-                entity_root_path=entity_root,
-                image_name="decon_data",
-                image=image,
-            )
-            attributes = self._load_entity_attributes(
-                entity_root, image_names=("corrected_data",)
-            )
-            products = read_scene(self._tile_scene_path).attrs["qi2lab"]["products"]
-            source = products.get(f"{tile_id}/{bit_id}/corrected_data")
-            if source is not None:
-                attributes["source_revision"] = source["revision"]
-            self._save_to_zarr_array(
-                image,
-                readout_path,
-                chunks=chunks,
-                shards=shards,
-                ome_scale=self.voxel_size_zyx_um,
-                extra_attributes=attributes,
-                scene_path=self._tile_scene_path,
-                scene_selection=f"{tile_id}/{bit_id}/decon_data",
-                scene_frame=f"{tile_id}/{round_id}/{bit_id}/native",
-            )
-        except (OSError, TimeoutError, ValueError):
-            print("Error saving local deconvolved readout image.")
-            raise
+        self.save_local_deconvolved_image(
+            image, tile, bit=bit, chunks=chunks, shards=shards
+        )
 
     def load_local_feature_predictor_image(
         self,
@@ -5149,36 +4358,12 @@ class qi2labDataStore:
         feature_predictor_image : numpy.ndarray or tensorstore.Future or tensorstore.TensorStore or None
             feature_predictor prediction image for one tile.
         """
-        if isinstance(tile, int):
-            if tile < 0 or tile >= self._num_tiles:
-                print("Set tile index >=0 and <" + str(self._num_tiles))
-                return None
-            else:
-                tile_id = self._tile_ids[tile]
-        elif isinstance(tile, str):
-            if tile not in self._tile_ids:
-                print("set valid tiled id")
-                return None
-            else:
-                tile_id = tile
-        else:
-            print("'tile' must be integer index or string identifier")
+        tile_id = self._resolve_id(tile, self._tile_ids, "tile")
+        if tile_id is None:
             return None
 
-        if isinstance(bit, int):
-            if bit < 0 or bit >= len(self._bit_ids):
-                print("Set bit index >=0 and <" + str(len(self._bit_ids)))
-                return None
-            else:
-                bit_id = self._bit_ids[bit]
-        elif isinstance(bit, str):
-            if bit not in self._bit_ids:
-                print("Set valid bit id")
-                return None
-            else:
-                bit_id = bit
-        else:
-            print("'bit' must be integer index or string identifier")
+        bit_id = self._resolve_id(bit, self._bit_ids, "bit")
+        if bit_id is None:
             return None
 
         image_path = self.local_image_path(
@@ -5226,51 +4411,16 @@ class qi2labDataStore:
             None leaves the input unspecified for manually supplied predictions.
 
         """
-        if isinstance(tile, int):
-            if tile < 0 or tile >= self._num_tiles:
-                print("Set tile index >=0 and <" + str(self._num_tiles))
-                return None
-            else:
-                tile_id = self._tile_ids[tile]
-        elif isinstance(tile, str):
-            if tile not in self._tile_ids:
-                print("set valid tiled id")
-                return None
-            else:
-                tile_id = tile
-        else:
-            print("'tile' must be integer index or string identifier")
+        tile_id = self._resolve_id(tile, self._tile_ids, "tile")
+        if tile_id is None:
             return None
 
-        if isinstance(bit, int):
-            if bit < 0 or bit >= len(self._bit_ids):
-                print("Set bit index >=0 and <" + str(len(self._bit_ids)))
-                return None
-            else:
-                local_id = self._bit_ids[bit]
-        elif isinstance(bit, str):
-            if bit not in self._bit_ids:
-                print("Set valid bit id")
-                return None
-            else:
-                local_id = bit
-        else:
-            print("'bit' must be integer index or string identifier")
+        local_id = self._resolve_id(bit, self._bit_ids, "bit")
+        if local_id is None:
             return None
         entity_root = self._readouts_root_path / Path(tile_id) / Path(local_id)
-        current_local_zarr_path = entity_root / Path(
-            f"{self.feature_predictor_folder_name}_data"
-        )
 
         try:
-            self._validate_core_image_shape(
-                entity_root_path=entity_root,
-                image_name=f"{self.feature_predictor_folder_name}_data",
-                image=feature_predictor_image,
-            )
-            round_id = self._round_ids[
-                self.load_local_round_linker(tile_id, local_id) - 1
-            ]
             attributes = self._load_entity_attributes(
                 entity_root, image_names=("corrected_data",)
             )
@@ -5287,16 +4437,13 @@ class qi2labDataStore:
                     )
                 attributes["source_image"] = source_image
                 attributes["source_revision"] = source["revision"]
-            self._save_to_zarr_array(
+            self._save_core_image(
                 feature_predictor_image,
-                current_local_zarr_path,
+                entity_root,
+                f"{self.feature_predictor_folder_name}_data",
+                attributes,
                 chunks=chunks,
                 shards=shards,
-                ome_scale=self.voxel_size_zyx_um,
-                extra_attributes=attributes,
-                scene_path=self._tile_scene_path,
-                scene_selection=f"{tile_id}/{local_id}/{self.feature_predictor_folder_name}_data",
-                scene_frame=f"{tile_id}/{round_id}/{local_id}/native",
             )
         except (OSError, ValueError) as e:
             print(e)
@@ -5327,36 +4474,12 @@ class qi2labDataStore:
         ValueError
             The predictor image or its input changed after the table was written.
         """
-        if isinstance(tile, int):
-            if tile < 0 or tile >= self._num_tiles:
-                print("Set tile index >=0 and <" + str(self._num_tiles))
-                return None
-            else:
-                tile_id = self._tile_ids[tile]
-        elif isinstance(tile, str):
-            if tile not in self._tile_ids:
-                print("set valid tiled id")
-                return None
-            else:
-                tile_id = tile
-        else:
-            print("'tile' must be integer index or string identifier")
+        tile_id = self._resolve_id(tile, self._tile_ids, "tile")
+        if tile_id is None:
             return None
 
-        if isinstance(bit, int):
-            if bit < 0 or bit >= len(self._bit_ids):
-                print("Set bit index >=0 and <" + str(len(self._bit_ids)))
-                return None
-            else:
-                bit_id = self._bit_ids[bit]
-        elif isinstance(bit, str):
-            if bit not in self._bit_ids:
-                print("Set valid bit id")
-                return None
-            else:
-                bit_id = bit
-        else:
-            print("'bit' must be integer index or string identifier")
+        bit_id = self._resolve_id(bit, self._bit_ids, "bit")
+        if bit_id is None:
             return None
 
         current_feature_predictor_localizations_path = (
@@ -5409,36 +4532,12 @@ class qi2labDataStore:
         bit : int or str
             Bit index or bit id.
         """
-        if isinstance(tile, int):
-            if tile < 0 or tile >= self._num_tiles:
-                print("Set tile index >=0 and <" + str(self._num_tiles))
-                return None
-            else:
-                tile_id = self._tile_ids[tile]
-        elif isinstance(tile, str):
-            if tile not in self._tile_ids:
-                print("set valid tiled id")
-                return None
-            else:
-                tile_id = tile
-        else:
-            print("'tile' must be integer index or string identifier")
+        tile_id = self._resolve_id(tile, self._tile_ids, "tile")
+        if tile_id is None:
             return None
 
-        if isinstance(bit, int):
-            if bit < 0 or bit >= len(self._bit_ids):
-                print("Set bit index >=0 and <" + str(len(self._bit_ids)))
-                return None
-            else:
-                bit_id = self._bit_ids[bit]
-        elif isinstance(bit, str):
-            if bit not in self._bit_ids:
-                print("Set valid bit id")
-                return None
-            else:
-                bit_id = bit
-        else:
-            print("'bit' must be integer index or string identifier")
+        bit_id = self._resolve_id(bit, self._bit_ids, "bit")
+        if bit_id is None:
             return None
 
         tile_localizations_path = (
@@ -5494,20 +4593,8 @@ class qi2labDataStore:
         spacing_zyx_um : ArrayLike or None
             Global spacing registration transform for one tile.
         """
-        if isinstance(tile, int):
-            if tile < 0 or tile >= self._num_tiles:
-                print("Set tile index >=0 and <" + str(self._num_tiles))
-                return None, None, None
-            else:
-                tile_id = self._tile_ids[tile]
-        elif isinstance(tile, str):
-            if tile not in self._tile_ids:
-                print("set valid tiled id")
-                return None, None, None
-            else:
-                tile_id = tile
-        else:
-            print("'tile' must be integer index or string identifier")
+        tile_id = self._resolve_id(tile, self._tile_ids, "tile")
+        if tile_id is None:
             return None
 
         group = read_scene(self._tile_scene_path)
@@ -5559,20 +4646,8 @@ class qi2labDataStore:
         tile : int or str
             Tile index or tile id.
         """
-        if isinstance(tile, int):
-            if tile < 0 or tile >= self._num_tiles:
-                print("Set tile index >=0 and <" + str(self._num_tiles))
-                return None
-            else:
-                tile_id = self._tile_ids[tile]
-        elif isinstance(tile, str):
-            if tile not in self._tile_ids:
-                print("set valid tiled id")
-                return None
-            else:
-                tile_id = tile
-        else:
-            print("'tile' must be integer index or string identifier")
+        tile_id = self._resolve_id(tile, self._tile_ids, "tile")
+        if tile_id is None:
             return None
 
         from ist3d.storage.ome import publish_transforms
@@ -6008,20 +5083,8 @@ class qi2labDataStore:
         tile_features : pandas.DataFrame or None
             Decoded spots and features for one tile.
         """
-        if isinstance(tile, int):
-            if tile < 0 or tile >= self._num_tiles:
-                print("Set tile index >=0 and <" + str(self._num_tiles))
-                return None
-            else:
-                tile_id = self._tile_ids[tile]
-        elif isinstance(tile, str):
-            if tile not in self._tile_ids:
-                print("set valid tiled id")
-                return None
-            else:
-                tile_id = tile
-        else:
-            print("'tile' must be integer index or string identifier")
+        tile_id = self._resolve_id(tile, self._tile_ids, "tile")
+        if tile_id is None:
             return None
 
         current_tile_features_path = self._decoded_run_root(decode_run_key) / Path(
@@ -6052,20 +5115,8 @@ class qi2labDataStore:
         decode_run_key : str or None, default None
             Optional decoded-output run key.
         """
-        if isinstance(tile, int):
-            if tile < 0 or tile >= self._num_tiles:
-                print("Set tile index >=0 and <" + str(self._num_tiles))
-                return None
-            else:
-                tile_id = self._tile_ids[tile]
-        elif isinstance(tile, str):
-            if tile not in self._tile_ids:
-                print("set valid tiled id")
-                return None
-            else:
-                tile_id = tile
-        else:
-            print("'tile' must be integer index or string identifier")
+        tile_id = self._resolve_id(tile, self._tile_ids, "tile")
+        if tile_id is None:
             return None
 
         decoded_root_path = self._decoded_run_root(decode_run_key)

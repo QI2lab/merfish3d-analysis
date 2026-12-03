@@ -11,6 +11,15 @@ from ist3d.cli.qi2lab_microscopes import fuseall
 def test_fuseall_writes_tiffs_in_fused_directory_after_fiducial_fusion(
     image_datastore, sharded
 ):
+    """Fuseall writes tiffs in fused directory after fiducial fusion.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    sharded : bool
+        Store native images in sharded Zarr arrays.
+    """
     from yaozarrs import open_group, v06
 
     from ist3d.DataRegistration import (
@@ -169,6 +178,13 @@ def test_fuseall_writes_tiffs_in_fused_directory_after_fiducial_fusion(
 def test_channel_global_transforms_follow_repository_conventions(
     image_datastore,
 ) -> None:
+    """Channel global transforms follow repository conventions.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    """
     datastore = image_datastore
     tile_position = np.asarray((2.0, 10.0, 20.0), dtype=np.float32)
     stage_camera = np.diag([1, -1, 1, 1]).astype(np.float32)
@@ -213,6 +229,13 @@ def test_channel_global_transforms_follow_repository_conventions(
 
 @pytest.mark.unit
 def test_fuseall_rejects_gpu_option_before_loading_data(image_datastore):
+    """Fuseall rejects GPU option before loading data.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    """
     result = CliRunner().invoke(
         fuseall.app, [str(image_datastore.datastore_path), "--gpu-id", "0"]
     )
@@ -233,6 +256,15 @@ def test_fuseall_rejects_gpu_option_before_loading_data(image_datastore):
 def test_fuseall_rejects_invalid_compression_before_loading_data(
     image_datastore, options: list[str]
 ) -> None:
+    """Fuseall rejects invalid compression before loading data.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    options : list[str]
+        Invalid command-line compression options.
+    """
     result = CliRunner().invoke(
         fuseall.app, [str(image_datastore.datastore_path), *options]
     )

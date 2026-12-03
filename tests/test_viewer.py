@@ -53,7 +53,13 @@ from ist3d.viewer.warping import (
 
 @pytest.mark.integration
 def test_local_viewer_displays_native_sharded_processing_products(image_datastore):
-    """The local viewer retains pixels and channel order across stored products."""
+    """The local viewer retains pixels and channel order across stored products.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    """
     datastore = image_datastore
     z, y, x = np.indices((4, 12, 16), dtype=np.float32)
     radius = (z - 2) ** 2 + ((y - 6) / 2) ** 2 + ((x - 8) / 2) ** 2
@@ -101,6 +107,13 @@ def test_local_viewer_displays_native_sharded_processing_products(image_datastor
 
 @pytest.mark.unit
 def test_global_viewer_uses_fused_scene_world_coordinates(image_datastore):
+    """Global viewer uses fused scene world coordinates.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    """
     datastore = image_datastore
     pixels = np.arange(4 * 5 * 6, dtype=np.uint16).reshape(4, 5, 6)
     datastore.save_global_fiducial_image(
@@ -126,6 +139,15 @@ def test_global_viewer_uses_fused_scene_world_coordinates(image_datastore):
 def test_ndv_transcript_and_boundary_align_with_anisotropic_fused_image(
     image_datastore, monkeypatch
 ):
+    """NDV transcript and boundary align with anisotropic fused image.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    monkeypatch : pytest.MonkeyPatch
+        Scoped replacement of dependencies or environment settings.
+    """
     from qtpy import QtWidgets
 
     from ist3d.viewer.view import DatastoreNdvView
@@ -222,6 +244,13 @@ def test_ndv_transcript_and_boundary_align_with_anisotropic_fused_image(
 
 @pytest.mark.unit
 def test_empty_cellpose_roi_zip_does_not_restore_legacy_outlines(image_datastore):
+    """Empty Cellpose ROI zip does not restore legacy outlines.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    """
     from roifile import roiwrite
 
     datastore = image_datastore
@@ -322,7 +351,13 @@ def test_transcript_color_hex_returns_distinct_hex_colors() -> None:
 def test_apply_lut_channel_labels_sets_image_and_cell_boundary_colors(
     monkeypatch,
 ) -> None:
-    """Viewer LUT labels apply only to image-backed NDV channels."""
+    """Viewer LUT labels apply only to image-backed NDV channels.
+
+    Parameters
+    ----------
+    monkeypatch : pytest.MonkeyPatch
+        Scoped replacement of dependencies or environment settings.
+    """
     from qtpy import QtWidgets
 
     from ist3d.viewer.view import DatastoreNdvView
@@ -366,7 +401,19 @@ def test_apply_lut_channel_labels_sets_image_and_cell_boundary_colors(
 def test_global_viewer_retains_projection_labels_on_fused_grid(
     image_datastore, monkeypatch, project_z, include_fused_image
 ):
-    """NDV retains the fused grid and labels in volume and projection views."""
+    """NDV retains the fused grid and labels in volume and projection views.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    monkeypatch : pytest.MonkeyPatch
+        Scoped replacement of dependencies or environment settings.
+    project_z : bool
+        Display the fused maximum-Z projection.
+    include_fused_image : bool
+        Include the fused fiducial volume in the display.
+    """
     import tensorstore as ts
     from qtpy import QtWidgets
     from scipy.ndimage import gaussian_filter, label
@@ -446,7 +493,13 @@ def test_global_viewer_retains_projection_labels_on_fused_grid(
 
 
 def _write_proseg_run(root: Path) -> None:
-    """Write a tiny datastore-like Proseg run."""
+    """Write a tiny datastore-like Proseg run.
+
+    Parameters
+    ----------
+    root : Path
+        Directory in which to write Proseg outputs.
+    """
     root.mkdir(parents=True)
     transcript_table = "transcript_id,qv,x,y,z,gene\n,inf,2.0,4.0,1.0,GeneA\n"
     with gzip.open(
@@ -477,7 +530,13 @@ def _write_proseg_run(root: Path) -> None:
 def test_qi2lab_datastore_lists_default_and_nested_proseg_runs(
     image_datastore,
 ) -> None:
-    """Datastore Proseg discovery finds default and nested 3D run folders."""
+    """Datastore Proseg discovery finds default and nested 3D run folders.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    """
     datastore = image_datastore
     proseg_root = datastore.datastore_path / "proseg" / "3D"
     _write_proseg_run(proseg_root)
@@ -492,7 +551,13 @@ def test_qi2lab_datastore_lists_default_and_nested_proseg_runs(
 
 @pytest.mark.unit
 def test_proseg_transcripts_index_global_and_local_coordinates(tmp_path: Path) -> None:
-    """Proseg transcript coordinates index in global and local coordinate frames."""
+    """Proseg transcript coordinates index in global and local coordinate frames.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Temporary directory for test data.
+    """
     run_root = tmp_path / "proseg" / "3D"
     _write_proseg_run(run_root)
     transcripts = pd.read_csv(run_root / "transcript_metadata_3D.csv.gz")
@@ -522,7 +587,13 @@ def test_proseg_transcripts_index_global_and_local_coordinates(tmp_path: Path) -
 
 @pytest.mark.unit
 def test_indexed_global_transcripts_reuse_transcript_index(tmp_path: Path) -> None:
-    """Transcript coordinate indices are independent of selected genes."""
+    """Transcript coordinate indices are independent of selected genes.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Temporary directory for test data.
+    """
     run_root = tmp_path / "proseg" / "3D"
     _write_proseg_run(run_root)
     transcripts = pd.read_csv(run_root / "transcript_metadata_3D.csv.gz")
@@ -774,7 +845,13 @@ def test_transcript_refresh_preserves_sparse_cell_boundaries() -> None:
 
 @pytest.mark.unit
 def test_local_baysor_boundaries_do_not_require_proseg_run(image_datastore) -> None:
-    """Local Baysor cell boundaries load even when no Proseg run is selected."""
+    """Local Baysor cell boundaries load even when no Proseg run is selected.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    """
     from shapely.geometry import Polygon
 
     boundaries = pd.DataFrame(
@@ -830,7 +907,13 @@ def test_local_baysor_boundaries_do_not_require_proseg_run(image_datastore) -> N
 
 @pytest.mark.unit
 def test_sparse_overlay_recreates_visuals_when_dimension_changes(monkeypatch) -> None:
-    """Sparse VisPy overlays do not reuse 2D line visuals for 3D data."""
+    """Sparse VisPy overlays do not reuse 2D line visuals for 3D data.
+
+    Parameters
+    ----------
+    monkeypatch : pytest.MonkeyPatch
+        Scoped replacement of dependencies or environment settings.
+    """
     from qtpy import QtWidgets
 
     from ist3d.viewer.view import DatastoreNdvView
@@ -905,7 +988,13 @@ def test_local_datastore_transcripts_index_from_global_coordinates() -> None:
 
 @pytest.mark.integration
 def test_controller_enables_view_mode_after_datastore_load(image_datastore) -> None:
-    """Datastore loading leaves the view-mode selector usable."""
+    """Datastore loading leaves the view-mode selector usable.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    """
     import os
 
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -1053,7 +1142,13 @@ def test_controller_transcript_controls_remain_enabled_after_showing_stack() -> 
 
 @pytest.mark.integration
 def test_controller_local_apply_updates_existing_viewer(image_datastore) -> None:
-    """Local selection changes enable Apply and reuse the NDV window."""
+    """Local selection changes enable Apply and reuse the NDV window.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    """
     import os
 
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")

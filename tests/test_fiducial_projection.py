@@ -14,6 +14,13 @@ from ist3d.DataRegistration import (
 def test_fiducial_view_preserves_generated_pixels_and_physical_coordinates(
     image_datastore,
 ):
+    """Fiducial view preserves generated pixels and physical coordinates.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    """
     from multiview_stitcher import spatial_image_utils as si_utils
 
     pixels = np.arange(24, dtype=np.uint16).reshape(2, 3, 4)
@@ -51,6 +58,15 @@ def test_write_zarr_max_projection_tiff_streams_spatial_tiles(
     image_datastore,
     tmp_path: Path,
 ) -> None:
+    """Write Zarr max projection TIFF streams spatial tiles.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    tmp_path : Path
+        Temporary directory for test data.
+    """
     expected = np.arange(19 * 21, dtype=np.uint16).reshape(19, 21) + 10
     data = np.zeros((1, 1, 5, 19, 21), dtype=np.uint16)
     yy, xx = np.indices(expected.shape)

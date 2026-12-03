@@ -5,17 +5,6 @@ import pytest
 from ist3d.PixelDecoder import PixelDecoder
 
 
-@pytest.fixture
-def cuda():
-    cp = pytest.importorskip("cupy")
-    try:
-        if cp.cuda.runtime.getDeviceCount() == 0:
-            pytest.skip("requires CUDA")
-    except cp.cuda.runtime.CUDARuntimeError:
-        pytest.skip("requires CUDA")
-    return cp
-
-
 @pytest.mark.unit
 @pytest.mark.gpu
 @pytest.mark.parametrize("minimum", [0.75, 1.0])
@@ -110,6 +99,25 @@ def test_overlap_duplicates_require_same_gene_distinct_tile_and_physical_radius(
     scores,
     expected,
 ):
+    """Overlap duplicates require same gene distinct tile and physical radius.
+
+    Parameters
+    ----------
+    decoder_method : str
+        Decoder selection: iterative or cosid.
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    second_gene : str
+        Gene identity of the second detection.
+    second_tile : int
+        Tile index of the second detection.
+    second_xyz : tuple[float, float, float]
+        Second detection's global XYZ position in micrometers.
+    scores : tuple[float, float]
+        Codeword distances of the two detections.
+    expected : list[int]
+        Expected indices of retained detections.
+    """
     decoder = PixelDecoder(
         image_datastore, merfish_bits=4, num_gpus=0, verbose=0, decoder=decoder_method
     )
@@ -137,6 +145,15 @@ def test_within_tile_duplicates_follow_physical_clusters_and_preserve_identity(
     decoder_method,
     image_datastore,
 ):
+    """Within tile duplicates follow physical clusters and preserve identity.
+
+    Parameters
+    ----------
+    decoder_method : str
+        Decoder selection: iterative or cosid.
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    """
     decoder = PixelDecoder(
         image_datastore, merfish_bits=4, num_gpus=0, verbose=0, decoder=decoder_method
     )
@@ -191,21 +208,18 @@ def test_within_tile_duplicates_follow_physical_clusters_and_preserve_identity(
 
 
 @pytest.mark.unit
-@pytest.mark.gpu
 @pytest.mark.parametrize("image_datastore", ["six_bits"], indirect=True)
 @pytest.mark.parametrize(
     ("radius_xy", "radius_z", "collapse"),
     [(None, None, True), (0.081, None, False), (None, 1.0, False)],
 )
 def test_default_duplicate_radius_allows_lateral_drift_between_planes(
-    cuda, image_datastore, radius_xy, radius_z, collapse
+    image_datastore, radius_xy, radius_z, collapse
 ):
     """Collapse shifted copies while preserving distinct transcript identities.
 
     Parameters
     ----------
-    cuda : module
-        CuPy module after verifying CUDA availability.
     image_datastore : qi2labDataStore
         Synthetic acquisition populated through the datastore API.
     radius_xy : float or None
@@ -343,6 +357,19 @@ def test_decode_and_refilter_collapse_shifted_adjacent_plane_copies(
 def test_decode_and_extract_generated_transcripts_with_physical_coordinates(
     cuda, image_datastore, is_3d, empty
 ):
+    """Decode and extract generated transcripts with physical coordinates.
+
+    Parameters
+    ----------
+    cuda : module
+        CuPy with an available CUDA device.
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    is_3d : bool
+        Extract 3D rather than plane-wise components.
+    empty : bool
+        Exclude all simulated transcripts from the image.
+    """
     image_datastore.codebook = pd.DataFrame(
         [["A", 1, 1, 1, 1, 0, 0], ["B", 1, 1, 0, 0, 1, 1]],
         columns=["gene_id", "bit1", "bit2", "bit3", "bit4", "bit5", "bit6"],
@@ -418,6 +445,17 @@ def test_decode_and_extract_generated_transcripts_with_physical_coordinates(
 def test_load_bit_data_masks_then_warps_then_crops_generated_readouts(
     cuda, image_datastore, stored_global
 ):
+    """Load bit data masks then warps then crops generated readouts.
+
+    Parameters
+    ----------
+    cuda : module
+        CuPy with an available CUDA device.
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    stored_global : bool
+        Save a distinct global transform before loading bits.
+    """
     decoder = PixelDecoder(
         image_datastore,
         merfish_bits=4,
@@ -679,6 +717,19 @@ def test_blank_fraction_handles_constant_features(cuda, image_datastore):
 def test_bits_decode_in_round_one_before_world_mapping(
     cuda, image_datastore, use_flow, use_chromatic
 ):
+    """Bits decode in round one before world mapping.
+
+    Parameters
+    ----------
+    cuda : module
+        CuPy with an available CUDA device.
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    use_flow : bool
+        Include a SOFIMA residual field in the readout warp.
+    use_chromatic : bool
+        Include a chromatic correction in the readout warp.
+    """
     from ist3d.qi2labDataStore import qi2labDataStore
 
     datastore = image_datastore
@@ -885,6 +936,8 @@ def test_blank_fraction_uses_collapsed_transcript_population(
     ----------
     image_datastore : qi2labDataStore
         Two-tile acquisition populated with local transcript tables.
+    decoder_method : str
+        Decoder selection: iterative or cosid.
     """
     datastore = image_datastore
     datastore.microscope_type = "2D"

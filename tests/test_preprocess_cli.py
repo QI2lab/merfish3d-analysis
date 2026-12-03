@@ -58,6 +58,13 @@ def test_global_fusion_only_creates_fusion_without_existing_transform(
 
 @pytest.mark.integration
 def test_global_fusion_only_reuses_stored_tile_transforms(image_datastore):
+    """Global fusion only reuses stored tile transforms.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    """
     datastore = image_datastore
     datastore.voxel_size_zyx_um = [1, 1, 1]
     expected = []

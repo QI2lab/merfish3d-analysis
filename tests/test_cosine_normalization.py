@@ -18,6 +18,7 @@ from ist3d.utils.cosine import (
 @pytest.mark.unit
 @pytest.mark.gpu
 def test_positive_histogram_ignores_masked_background():
+    """Positive histogram ignores masked background."""
     images = np.array(
         [
             [0] * 100 + [10] * 9 + [20],
@@ -65,6 +66,7 @@ def test_cosine_derivative_includes_relative_entropy_normalization():
 @pytest.mark.unit
 @pytest.mark.gpu
 def test_cosine_fit_recovers_relative_readout_gains():
+    """Cosine fit recovers relative readout gains."""
     codebook = (
         np.array(
             [

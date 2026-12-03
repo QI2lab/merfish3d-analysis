@@ -14,6 +14,13 @@ pytestmark = pytest.mark.skipif(os.name != "posix", reason="POSIX named semaphor
 
 @pytest.mark.unit
 def test_semaphore_cleanup_preserves_other_errors_and_tracking(monkeypatch):
+    """Semaphore cleanup preserves other errors and tracking.
+
+    Parameters
+    ----------
+    monkeypatch : pytest.MonkeyPatch
+        Scoped replacement of dependencies or environment settings.
+    """
     import multiprocessing.resource_tracker as tracker
     import multiprocessing.synchronize as synchronize
 
@@ -30,6 +37,7 @@ def test_loky_worker_cleanup_race_exits_without_stale_tracker_warnings():
     # A subprocess lets us check stderr after the resource trackers exit too.
     # Removing a name before finalization reproduces Python 3.12's stale-entry
     # bug while the underlying lock remains usable by its current owner.
+    """Loky worker cleanup race exits without stale tracker warnings."""
     script = """
 import gc
 import multiprocessing as mp

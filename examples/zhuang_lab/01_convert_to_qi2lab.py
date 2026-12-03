@@ -8,8 +8,6 @@ Download the "additional_files", "mouse1_sample1_raw", and
 Contributor: Shepherd.
 """
 
-import json
-import warnings
 from pathlib import Path
 
 import numpy as np
@@ -17,15 +15,11 @@ import pandas as pd
 import typer
 from natsort import natsorted
 from psfmodels import make_psf
-from tifffile import imread, imwrite
+from tifffile import imread
 from tqdm import tqdm
 
-from ist3d.cli.qi2lab_microscopes.create_datastore import (
-    _readout_bit_ids,
-    _sample_readout_tile_bit_pairs,
-)
 from ist3d.qi2labDataStore import qi2labDataStore
-from ist3d.utils.imageprocessing import estimate_shading, image_has_signal
+from ist3d.utils.imageprocessing import estimate_and_apply_illumination
 
 app = typer.Typer(pretty_exceptions_enable=False)
 
@@ -244,101 +238,12 @@ def convert_data(
                 else:
                     psf_idx = 2
 
-    # Match qi2lab sampling and BaSiC estimation in the stored image orientation.
-    illuminations = []
-    rng = np.random.default_rng(0)
-    for channel_idx in tqdm(range(3), desc="channel flatfields"):
-        if channel_idx == 0:
-            image_kind = "round"
-            image_ids = datastore.round_ids
-            fiducial_tiles = []
-            for tile in range(num_tiles):
-                image = datastore.load_local_corrected_image(
-                    tile=tile, round=image_ids[0], return_future=False
-                )
-                if image_has_signal(image):
-                    fiducial_tiles.append(tile)
-                del image
-            datastore.shading_flatfield_tile_ids_path().parent.mkdir(
-                parents=True, exist_ok=True
-            )
-            datastore.shading_flatfield_tile_ids_path().write_text(
-                json.dumps([datastore.tile_ids[tile] for tile in fiducial_tiles])
-            )
-            if not fiducial_tiles:
-                raise ValueError("No fiducial tiles contain signal above background.")
-            if len(fiducial_tiles) < min(num_tiles, max_flatfield_images):
-                warnings.warn(
-                    f"Only {len(fiducial_tiles)} fiducial tiles contain signal; "
-                    "using all available signal tiles.",
-                    stacklevel=2,
-                )
-            sampled_tiles = rng.choice(
-                fiducial_tiles,
-                size=min(len(fiducial_tiles), max_flatfield_images),
-                replace=False,
-            ).tolist()
-            sample_pairs = [(tile, image_ids[0]) for tile in sampled_tiles]
-        else:
-            image_kind = "bit"
-            image_ids = _readout_bit_ids(
-                experiment_order, channel_idx, list(datastore.bit_ids)
-            )
-            sample_pairs = _sample_readout_tile_bit_pairs(
-                image_ids, len(fiducial_tiles), max_flatfield_images, rng
-            )
-            sample_pairs = [
-                (fiducial_tiles[tile], image_id) for tile, image_id in sample_pairs
-            ]
-        illumination = estimate_shading(
-            datastore.load_local_corrected_image(tile=tile, **{image_kind: image_id})
-            for tile, image_id in sample_pairs
-        )
-        illuminations.append(illumination)
-
-        for image_id in tqdm(image_ids, desc=image_kind, leave=False):
-            for tile_idx in range(num_tiles):
-                image = datastore.load_local_corrected_image(
-                    tile=tile_idx,
-                    return_future=False,
-                    **{image_kind: image_id},
-                )
-                image = (
-                    (image.astype(np.float32) / illumination)
-                    .clip(0, 2**16 - 1)
-                    .astype(np.uint16)
-                )
-                datastore.save_local_corrected_image(
-                    image,
-                    tile=tile_idx,
-                    psf_idx=channel_idx,
-                    gain_correction=True,
-                    hotpixel_correction=False,
-                    shading_correction=True,
-                    **{image_kind: image_id},
-                )
-
-    imwrite(
-        root_path / "illuminations.ome.tif",
-        np.asarray(illuminations, dtype=np.float32),
-        bigtiff=True,
-        compression="zlib",
-        compressionargs={"level": 8},
-        predictor=True,
-        photometric="minisblack",
-        resolutionunit="CENTIMETER",
-        resolution=(1e4 / voxel_zyx_um[2], 1e4 / voxel_zyx_um[1]),
-        metadata={
-            "axes": "CYX",
-            "SignificantBits": 32,
-            "PhysicalSizeX": voxel_zyx_um[2],
-            "PhysicalSizeXUnit": "µm",
-            "PhysicalSizeY": voxel_zyx_um[1],
-            "PhysicalSizeYUnit": "µm",
-        },
+    estimate_and_apply_illumination(
+        datastore,
+        max_flatfield_images,
+        output_path=root_path / "illuminations.ome.tif",
     )
 
-    # Only mark corrected_data complete after illumination correction is saved.
     datastore_state = datastore.datastore_state.copy()
     datastore_state.update({"Corrected": True})
     datastore.datastore_state = datastore_state

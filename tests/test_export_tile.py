@@ -11,6 +11,7 @@ from ist3d.cli.qi2lab_microscopes import export_tile as exporter
 
 @pytest.fixture
 def spot_tables():
+    """Create local and retained transcript tables for exact annotation."""
     local = pd.DataFrame(
         {
             "tile_idx": [0, 0, 0],
@@ -33,6 +34,13 @@ def spot_tables():
 
 @pytest.mark.unit
 def test_annotation_preserves_rows_and_all_statistics(spot_tables):
+    """Annotation preserves rows and all statistics.
+
+    Parameters
+    ----------
+    spot_tables : tuple[pd.DataFrame, pd.DataFrame]
+        Local and globally retained transcript tables.
+    """
     local, global_spots = spot_tables
     result = exporter.annotate_local_spots(local, global_spots, 0)
     pd.testing.assert_frame_equal(result[local.columns], local)
@@ -47,6 +55,15 @@ def test_annotation_preserves_rows_and_all_statistics(spot_tables):
 @pytest.mark.unit
 @pytest.mark.parametrize("empty_local", [False, True])
 def test_empty_tables(spot_tables, empty_local):
+    """Annotate empty transcript tables without losing their columns.
+
+    Parameters
+    ----------
+    spot_tables : tuple[pd.DataFrame, pd.DataFrame]
+        Local and globally retained transcript tables.
+    empty_local : bool
+        Use an empty local transcript table.
+    """
     local, global_spots = spot_tables
     if empty_local:
         local = local.iloc[:0]
@@ -70,6 +87,15 @@ def test_empty_tables(spot_tables, empty_local):
     ],
 )
 def test_annotation_rejects_ambiguous_or_inconsistent_tables(spot_tables, problem):
+    """Annotation rejects ambiguous or inconsistent tables.
+
+    Parameters
+    ----------
+    spot_tables : tuple[pd.DataFrame, pd.DataFrame]
+        Local and globally retained transcript tables.
+    problem : str
+        Ambiguous or inconsistent spot-table variant.
+    """
     local, global_spots = spot_tables
     if problem == "duplicate_local":
         local = pd.concat([local, local.iloc[[0]]])
@@ -91,7 +117,17 @@ def test_annotation_rejects_ambiguous_or_inconsistent_tables(spot_tables, proble
 
 @pytest.fixture
 def export_setup(image_datastore, spot_tables, request):
-    """Populate the shared acquisition with corrected images and decoded spots."""
+    """Populate the shared acquisition with corrected images and decoded spots.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    spot_tables : tuple[pd.DataFrame, pd.DataFrame]
+        Local and globally retained transcript tables.
+    request : pytest.FixtureRequest
+        Optional missing-image or shape-mismatch case.
+    """
     datastore = image_datastore
     native = np.arange(8 * 12 * 16, dtype=np.uint16).reshape(8, 12, 16)
     for round_id in datastore.round_ids:
@@ -131,6 +167,15 @@ def export_setup(image_datastore, spot_tables, request):
 @pytest.mark.gpu
 @pytest.mark.parametrize("direct", [False, True])
 def test_cli_exports_images_and_csv(export_setup, direct):
+    """CLI exports images and CSV.
+
+    Parameters
+    ----------
+    export_setup : tuple[qi2labDataStore, ndarray]
+        Acquisition and its native ZYX images.
+    direct : bool
+        Pass the datastore instead of its experiment directory.
+    """
     datastore, native = export_setup
     store = datastore.datastore_path
     result = CliRunner().invoke(
@@ -164,6 +209,15 @@ def test_cli_exports_images_and_csv(export_setup, direct):
 
 @pytest.mark.integration
 def test_cli_invalid_tile_and_output_paths(export_setup, tmp_path):
+    """Reject invalid tile and output paths before exporting data.
+
+    Parameters
+    ----------
+    export_setup : tuple[qi2labDataStore, ndarray]
+        Acquisition and its native ZYX images.
+    tmp_path : Path
+        Temporary directory for test data.
+    """
     datastore, _ = export_setup
     store = datastore.datastore_path
     runner = CliRunner()
@@ -189,6 +243,15 @@ def test_cli_invalid_tile_and_output_paths(export_setup, tmp_path):
 def test_overwrite_and_failed_overwrite_preserve_previous_output(
     export_setup, spot_tables
 ):
+    """Overwrite and failed overwrite preserve previous output.
+
+    Parameters
+    ----------
+    export_setup : tuple[qi2labDataStore, ndarray]
+        Acquisition and its native ZYX images.
+    spot_tables : tuple[pd.DataFrame, pd.DataFrame]
+        Local and globally retained transcript tables.
+    """
     datastore, _ = export_setup
     store = datastore.datastore_path
     output = store.parent / "custom"
@@ -216,6 +279,17 @@ def test_overwrite_and_failed_overwrite_preserve_previous_output(
 def test_missing_inputs_fail_before_output_publication(
     image_datastore, spot_tables, missing
 ):
+    """Missing inputs fail before output publication.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    spot_tables : tuple[pd.DataFrame, pd.DataFrame]
+        Local and globally retained transcript tables.
+    missing : str
+        Required input to remove before export.
+    """
     datastore = image_datastore
     if missing != "image":
         datastore.save_local_corrected_image(
@@ -234,6 +308,13 @@ def test_missing_inputs_fail_before_output_publication(
 @pytest.mark.gpu
 @pytest.mark.parametrize("export_setup", ["missing_image"], indirect=True)
 def test_missing_later_image_does_not_publish_partial_files(export_setup):
+    """Missing later image does not publish partial files.
+
+    Parameters
+    ----------
+    export_setup : tuple[qi2labDataStore, ndarray]
+        Acquisition and its native ZYX images.
+    """
     datastore, _ = export_setup
     store = datastore.datastore_path
     with pytest.raises(FileNotFoundError, match="bit002"):
@@ -245,6 +326,13 @@ def test_missing_later_image_does_not_publish_partial_files(export_setup):
 @pytest.mark.gpu
 @pytest.mark.parametrize("export_setup", ["different_shape"], indirect=True)
 def test_bit_is_warped_to_reference_shape(export_setup):
+    """Bit is warped to reference shape.
+
+    Parameters
+    ----------
+    export_setup : tuple[qi2labDataStore, ndarray]
+        Acquisition and its native ZYX images.
+    """
     datastore, native = export_setup
     store = datastore.datastore_path
     exporter.export_tile(store, "tile0000", verbose=0)
@@ -259,6 +347,15 @@ def test_bit_is_warped_to_reference_shape(export_setup):
 @pytest.mark.gpu
 @pytest.mark.parametrize("with_flow", [False, True])
 def test_export_preserves_fractional_intensities_on_gpu(export_setup, with_flow):
+    """Export preserves fractional intensities on GPU.
+
+    Parameters
+    ----------
+    export_setup : tuple[qi2labDataStore, ndarray]
+        Acquisition and its native ZYX images.
+    with_flow : bool
+        Include a SOFIMA residual transform.
+    """
     datastore, native = export_setup
     transform = np.eye(4, dtype=np.float32)
     transform[2, 3] = 0.2  # Half an X pixel at 0.4 um per pixel.

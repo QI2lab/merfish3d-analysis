@@ -24,21 +24,26 @@ def test_auxiliary_images_share_round_coordinates_without_barcode_bits(
     image = np.arange(5 * 12 * 16, dtype=np.uint16).reshape(5, 12, 16)
     datastore.save_local_corrected_image(image, 0, round=2)
     with datastore.batch_updates():
-        datastore.save_local_auxiliary_image(
-            image, 0, 2, 1, (0.561, 0.590), 1, shading_correction=True
+        datastore.save_local_corrected_image(
+            image, 0, round=2, channel=1, psf_idx=1, shading_correction=True
         )
-        datastore.save_local_auxiliary_image(image + 1, 0, 2, 2, (0.647, 0.670), 2)
+        datastore.save_local_wavelengths_um((0.561, 0.59), 0, round=2, channel=1)
+        datastore.save_local_corrected_image(
+            image + 1, 0, round=2, channel=2, psf_idx=2
+        )
+        datastore.save_local_wavelengths_um((0.647, 0.67), 0, round=2, channel=2)
     reopened = qi2labDataStore(datastore.datastore_path)
     assert reopened.segmentation_sources == {"nucleus": (2, 1), "cell": (2, 2)}
     assert reopened.num_rounds == 3
     assert reopened.num_bits == 4
     assert reopened.load_local_bit_linker(0, 2) == [0, 0]
     np.testing.assert_array_equal(
-        reopened.load_local_auxiliary_image(0, 2, 1, return_future=False), image
+        reopened.load_local_corrected_image(0, round=2, channel=1, return_future=False),
+        image,
     )
-    assert reopened.load_local_auxiliary_wavelengths_um(0, 2, 1) == (0.561, 0.590)
+    assert reopened.load_local_wavelengths_um(0, round=2, channel=1) == (0.561, 0.590)
     metadata = reopened.load_image_metadata(
-        reopened.local_auxiliary_image_path(0, 2, 1)
+        reopened.local_image_path(0, "corrected_data", round=2, channel=1)
     )
     assert metadata["psf_idx"] == 1
     assert metadata["shading_correction"]
@@ -58,22 +63,26 @@ def test_auxiliary_images_share_round_coordinates_without_barcode_bits(
 
     with pytest.raises(ValueError, match="before initializing"):
         reopened.segmentation_sources = {"nucleus": (0, 0)}
-    with pytest.raises(ValueError, match="not a configured auxiliary"):
-        reopened.load_local_auxiliary_image(0, 0, 1)
+    assert reopened.local_image_path(
+        0, "corrected_data", round=0, channel=1
+    ) == reopened.local_image_path(0, "corrected_data", bit=0)
+    with pytest.raises(ValueError, match="Invalid optical channel"):
+        reopened.local_image_path(0, "corrected_data", round=0, channel=3)
     with pytest.raises(ValueError, match="shapes differ"):
-        reopened.save_local_auxiliary_image(image[:2], 0, 2, 1, (0.561, 0.590), 1)
+        reopened.save_local_corrected_image(image[:2], 0, round=2, channel=1, psf_idx=1)
 
-    reopened.save_local_deconvolved_auxiliary_image(image + 10, 0, 2, 1)
-    assert reopened.auxiliary_deconvolution_is_current(0, 2, 1)
+    reopened.save_local_deconvolved_image(image + 10, 0, round=2, channel=1)
+    assert reopened.local_deconvolution_is_current(0, round=2, channel=1)
     np.testing.assert_array_equal(
-        reopened.load_local_auxiliary_image(
-            0, 2, 1, deconvolved=True, return_future=False
+        reopened.load_local_deconvolved_image(
+            0, round=2, channel=1, return_future=False
         ),
         image + 10,
     )
-    reopened.save_local_auxiliary_image(image + 1, 0, 2, 1, (0.561, 0.590), 1)
-    assert not reopened.auxiliary_deconvolution_is_current(0, 2, 1)
-    assert reopened.load_local_auxiliary_image(0, 2, 1, deconvolved=True) is None
+    reopened.save_local_corrected_image(image + 1, 0, round=2, channel=1, psf_idx=1)
+    reopened.save_local_wavelengths_um((0.561, 0.59), 0, round=2, channel=1)
+    assert not reopened.local_deconvolution_is_current(0, round=2, channel=1)
+    assert reopened.load_local_deconvolved_image(0, round=2, channel=1) is None
 
 
 @pytest.mark.integration
@@ -84,6 +93,8 @@ def test_auxiliary_images_share_round_coordinates_without_barcode_bits(
         "segmentation_fiducial",
         "segmentation_shared",
         "segmentation_readout",
+        "segmentation_nucleus_only",
+        "segmentation_cell_first_round",
     ],
     indirect=True,
 )
@@ -127,8 +138,11 @@ def test_segmentation_volumes_and_cellpose_use_registered_world_grid(
         for bit in range(datastore.num_bits):
             datastore.save_local_corrected_image(image, 0, bit=bit)
         for r, c in datastore.auxiliary_channels:
-            datastore.save_local_auxiliary_image(
-                shifted, 0, r, c, (0.561, 0.590) if c == 1 else (0.647, 0.670), c
+            datastore.save_local_corrected_image(
+                shifted if r == 2 else image, 0, round=r, channel=c, psf_idx=c
+            )
+            datastore.save_local_wavelengths_um(
+                (0.561, 0.59) if c == 1 else (0.647, 0.67), 0, round=r, channel=c
             )
     datastore.datastore_state = {"Corrected": True}
     registration = DataRegistration(
@@ -212,6 +226,7 @@ def test_segmentation_volumes_and_cellpose_use_registered_world_grid(
 @pytest.mark.gpu
 @pytest.mark.parametrize("image_datastore", ["segmentation"], indirect=True)
 def test_auxiliary_rlgc_follows_readout_setting_without_ufish(
+    cuda,
     image_datastore: qi2labDataStore,
 ) -> None:
     """Deconvolve a synthetic optical point source using the recorded PSF.
@@ -220,13 +235,9 @@ def test_auxiliary_rlgc_follows_readout_setting_without_ufish(
     ----------
     image_datastore : qi2labDataStore
         Acquisition with dedicated nuclear and cell-stain channels.
+    cuda : module
+        CuPy with an available CUDA device.
     """
-    cp = pytest.importorskip("cupy")
-    try:
-        if cp.cuda.runtime.getDeviceCount() == 0:
-            pytest.skip("requires CUDA")
-    except cp.cuda.runtime.CUDARuntimeError:
-        pytest.skip("requires CUDA")
 
     from scipy.ndimage import convolve
 
@@ -245,7 +256,8 @@ def test_auxiliary_rlgc_follows_readout_setting_without_ufish(
     truth[center] = 10000
     native = np.rint(convolve(truth, psf, mode="constant")).astype(np.uint16)
     for r, c in datastore.auxiliary_channels:
-        datastore.save_local_auxiliary_image(native, 0, r, c, (0.561, 0.590), c)
+        datastore.save_local_corrected_image(native, 0, round=r, channel=c, psf_idx=c)
+        datastore.save_local_wavelengths_um((0.561, 0.59), 0, round=r, channel=c)
     for decon in (False, True):
         registration = DataRegistration(
             datastore,
@@ -259,8 +271,8 @@ def test_auxiliary_rlgc_follows_readout_setting_without_ufish(
             registration, [], auxiliary_channels=datastore.auxiliary_channels
         )
         for r, c in datastore.auxiliary_channels:
-            result = datastore.load_local_auxiliary_image(
-                0, r, c, deconvolved=True, return_future=False
+            result = datastore.load_local_deconvolved_image(
+                0, round=r, channel=c, return_future=False
             )
             if not decon:
                 assert result is None
@@ -352,13 +364,16 @@ def test_native_conversion_keeps_nonbarcoded_segmentation_channels(tmp_path) -> 
     assert datastore.num_bits == 1
     assert datastore.num_rounds == 2
     assert datastore.segmentation_sources == {"nucleus": (1, 1), "cell": (1, 2)}
+    assert datastore.load_local_corrected_image(0, round=0, channel=2) is None
     for r, c in datastore.auxiliary_channels:
         expected = (
             (acquired[r, c].astype(np.float32) - 100) * 0.5 / illuminations[c]
         ).astype(np.uint16)
-        actual = datastore.load_local_auxiliary_image(0, r, c, return_future=False)
+        actual = datastore.load_local_corrected_image(
+            0, round=r, channel=c, return_future=False
+        )
         np.testing.assert_array_equal(actual, expected)
-        path = datastore.local_auxiliary_image_path(0, r, c)
+        path = datastore.local_image_path(0, "corrected_data", round=r, channel=c)
         assert datastore.load_image_metadata(path)["shading_correction"]
 
     scene = open_group(datastore.tile_scene_path).validate(strict=True)

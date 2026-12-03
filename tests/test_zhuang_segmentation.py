@@ -19,6 +19,13 @@ EXAMPLE_PATH = (
 
 @pytest.mark.unit
 def test_zhuang_example_requires_the_fiducial_projection_scene(image_datastore):
+    """Zhuang example requires the fiducial projection scene.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    """
     example = runpy.run_path(str(EXAMPLE_PATH))
     with pytest.raises(FileNotFoundError, match="projection Scene not found"):
         example["run_cellpose"](image_datastore.datastore_path, {})
@@ -27,6 +34,13 @@ def test_zhuang_example_requires_the_fiducial_projection_scene(image_datastore):
 @pytest.mark.integration
 @pytest.mark.gpu
 def test_zhuang_example_segments_real_projection(image_datastore):
+    """Zhuang example segments real projection.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    """
     import torch
     from skimage import data
 

@@ -17,6 +17,13 @@ from ist3d.utils.dataio import (
 
 @pytest.mark.unit
 def test_acquisition_metadata_roundtrip_preserves_values_and_quoted_fields(tmp_path):
+    """Acquisition metadata roundtrip preserves values and quoted fields.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Temporary directory for test data.
+    """
     metadata = {
         "camera_model": "Hamamatsu, ORCA",
         "is_3D": True,
@@ -32,6 +39,15 @@ def test_acquisition_metadata_roundtrip_preserves_values_and_quoted_fields(tmp_p
 @pytest.mark.unit
 @pytest.mark.parametrize("matrix_type", [np.asarray, pd.DataFrame, csr_matrix])
 def test_sparse_export_accepts_documented_matrix_and_path_types(tmp_path, matrix_type):
+    """Sparse export accepts documented matrix and path types.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Temporary directory for test data.
+    matrix_type : Callable
+        Constructor for the sparse-export input matrix.
+    """
     output = tmp_path / "expression export"
     output.mkdir()
     existing = output / "notes.txt"

@@ -19,6 +19,15 @@ EXAMPLE_PATH = (
 def test_global_registration_cli_creates_projection(
     image_datastore, datastore_argument
 ):
+    """Global registration CLI creates projection.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    datastore_argument : bool
+        Pass the datastore rather than its parent directory.
+    """
     datastore = image_datastore
     datastore_path = datastore.datastore_path
     datastore.voxel_size_zyx_um = [1, 1, 1]
@@ -55,6 +64,15 @@ def test_global_registration_cli_creates_projection(
 @pytest.mark.unit
 @pytest.mark.parametrize("function", ["local_register_data", "global_register_data"])
 def test_registration_rejects_missing_datastore_before_creating_one(tmp_path, function):
+    """Registration rejects missing datastore before creating one.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Temporary directory for test data.
+    function : str
+        Registration example function to call.
+    """
     example = runpy.run_path(str(EXAMPLE_PATH))
     with pytest.raises(FileNotFoundError, match="No qi2lab datastore"):
         example[function](tmp_path)

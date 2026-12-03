@@ -7,21 +7,19 @@ import pytest
 from ist3d.PixelDecoder import PixelDecoder
 
 
-@pytest.fixture
-def cuda():
-    cp = pytest.importorskip("cupy")
-    try:
-        if cp.cuda.runtime.getDeviceCount() == 0:
-            pytest.skip("requires CUDA")
-    except cp.cuda.runtime.CUDARuntimeError:
-        pytest.skip("requires CUDA")
-    return cp
-
-
 @pytest.mark.unit
 @pytest.mark.gpu
 @pytest.mark.parametrize("image_datastore", ["six_bits"], indirect=True)
 def test_codebook_single_bit_errors_are_normalized_per_codeword(cuda, image_datastore):
+    """Codebook single bit errors are normalized per codeword.
+
+    Parameters
+    ----------
+    cuda : module
+        CuPy with an available CUDA device.
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    """
     image_datastore.codebook = pd.DataFrame(
         [["A", 1, 1, 1, 1, 0, 0], ["B", 1, 1, 0, 0, 1, 1], ["C", 0, 0, 1, 1, 1, 1]],
         columns=["gene_id", "bit1", "bit2", "bit3", "bit4", "bit5", "bit6"],
@@ -48,6 +46,19 @@ def test_codebook_single_bit_errors_are_normalized_per_codeword(cuda, image_data
 def test_decode_pixels_matches_known_codewords_magnitudes_and_rejections(
     cuda, image_datastore, normalization, filter_type
 ):
+    """Decode pixels matches known codewords magnitudes and rejections.
+
+    Parameters
+    ----------
+    cuda : module
+        CuPy with an available CUDA device.
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    normalization : str
+        Pixel normalization method.
+    filter_type : str or None
+        Optional low-pass filter selection.
+    """
     image_datastore.codebook = pd.DataFrame(
         [["A", 1, 1, 1, 1, 0, 0], ["B", 1, 1, 0, 0, 1, 1], ["C", 0, 0, 1, 1, 1, 1]],
         columns=["gene_id", "bit1", "bit2", "bit3", "bit4", "bit5", "bit6"],
@@ -197,6 +208,19 @@ def test_decode_and_refilter_collapse_shifted_adjacent_plane_copies(
 def test_decode_and_extract_generated_transcripts_with_physical_coordinates(
     cuda, image_datastore, is_3d, empty
 ):
+    """Decode and extract generated transcripts with physical coordinates.
+
+    Parameters
+    ----------
+    cuda : module
+        CuPy with an available CUDA device.
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    is_3d : bool
+        Extract 3D rather than plane-wise components.
+    empty : bool
+        Exclude all simulated transcripts from the image.
+    """
     image_datastore.codebook = pd.DataFrame(
         [["A", 1, 1, 1, 1, 0, 0], ["B", 1, 1, 0, 0, 1, 1]],
         columns=["gene_id", "bit1", "bit2", "bit3", "bit4", "bit5", "bit6"],
@@ -264,6 +288,17 @@ def test_decode_and_extract_generated_transcripts_with_physical_coordinates(
 def test_load_bit_data_weights_then_warps_then_crops_generated_readouts(
     cuda, image_datastore, stored_global
 ):
+    """Load bit data weights then warps then crops generated readouts.
+
+    Parameters
+    ----------
+    cuda : module
+        CuPy with an available CUDA device.
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    stored_global : bool
+        Save a distinct global transform before loading bits.
+    """
     decoder = PixelDecoder(
         image_datastore,
         merfish_bits=4,
@@ -371,6 +406,17 @@ def test_codebook_thresholds_follow_hw4_hd4_geometry(image_datastore):
 def test_iterative_normalization_saves_and_keeps_memory_consistent(
     cuda, image_datastore, empty
 ):
+    """Iterative normalization saves and keeps memory consistent.
+
+    Parameters
+    ----------
+    cuda : module
+        CuPy with an available CUDA device.
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    empty : bool
+        Supply no valid decoded training features.
+    """
     image_datastore.codebook = pd.DataFrame(
         {
             "gene_id": ["A", "B"],

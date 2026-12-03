@@ -4,7 +4,7 @@ import hashlib
 import itertools
 import multiprocessing as mp
 import os
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Literal
@@ -14,8 +14,11 @@ import numpy as np
 import pandas as pd
 import rtree
 from cupyx.scipy.spatial import KDTree
+from scipy.sparse import coo_matrix
+from scipy.sparse.csgraph import connected_components
 from scipy.spatial import cKDTree
 from shapely.geometry import Point, Polygon
+from tqdm import tqdm
 
 from ist3d.qi2labDataStore import qi2labDataStore
 from ist3d.utils.chromatic import (
@@ -42,6 +45,7 @@ from ist3d.utils.decode_warping import (
     load_optimizer_chromatic_affine,
     map_reference_points_to_round,
     map_round_points_to_reference,
+    warp_bit_image_to_reference,
 )
 from ist3d.utils.spacing import round_spacing_um
 
@@ -479,6 +483,80 @@ class PixelDecoder:
                 normalization_method,
                 distance_threshold,
             ),
+        )
+
+    def _decoding_bit_ids(self) -> Iterable[str]:
+        """Return decoding readouts with the requested progress display."""
+        bits = self._datastore.bit_ids[: self._n_merfish_bits]
+        if self._verbose > 1:
+            print("load raw data")
+        if self._verbose >= 1:
+            return tqdm(
+                bits, desc="bit" if self._verbose > 1 else "loading", leave=False
+            )
+        return bits
+
+    def _load_registered_bit(
+        self,
+        tile: int | str,
+        bit: str,
+        gpu_id: int,
+        *,
+        return_gpu: bool = False,
+        synchronous: bool = False,
+    ) -> tuple[np.ndarray | cp.ndarray, float]:
+        """Load one weighted readout and resample it to the first-round frame.
+
+        Parameters
+        ----------
+        tile : int or str
+            Tile index or identifier.
+        bit : str
+            Barcode readout identifier.
+        gpu_id : int
+            CUDA device used for interpolation.
+        return_gpu : bool, default False
+            Retain the registered image on the GPU.
+        synchronous : bool, default False
+            Read arrays sequentially for global iterative normalization.
+
+        Returns
+        -------
+        tuple of array and float
+            Registered float32 ZYX intensities and emission wavelength in micrometers.
+        """
+        readout = self._datastore.load_local_readout_image(
+            tile=tile, bit=bit, return_future=not synchronous
+        )
+        prediction = self._datastore.load_local_feature_predictor_image(
+            tile=tile, bit=bit, return_future=not synchronous
+        )
+        if not synchronous:
+            prediction = prediction.result()
+            readout = readout.result()
+        _, emission = self._datastore.load_local_wavelengths_um(tile=tile, bit=bit)
+        if self._decoder == "cosid":
+            with cp.cuda.Device(gpu_id):
+                image = cp.where(
+                    cp.asarray(prediction) > self._ufish_threshold,
+                    cp.asarray(readout),
+                    0,
+                ).astype(cp.float32)
+        else:
+            image = np.asarray(readout, dtype=np.float32) * np.asarray(
+                prediction, dtype=np.float32
+            )
+        return (
+            warp_bit_image_to_reference(
+                image,
+                datastore=self._datastore,
+                tile=tile,
+                bit_id=bit,
+                emission_wavelength_um=emission,
+                gpu_id=gpu_id,
+                return_gpu=return_gpu,
+            ),
+            float(emission),
         )
 
     def _load_tile_coordinates(self) -> None:
@@ -1237,37 +1315,17 @@ class PixelDecoder:
         radius_xy: float | None = None,
         radius_z: float | None = None,
     ) -> None:
-        """Collapse cross-plane near-duplicate detections within each tile.
+        """Collapse same-gene detections in different planes of one tile.
 
-        Two rows are considered neighbors if and only if:
-        1) They belong to the same tile (``tile_idx``),
-        2) Their XY separation is within ``radius_xy`` (microns),
-        3) They are in different Z planes and their absolute Z separation is
-           within ``radius_z`` (microns), and
-        4) Their identity matches (``gene_id`` is equal).
-
-        For each connected component (cluster) under this neighbor relation,
-        keep exactly one row : the one with the smallest ``distance_min``.
-        Ties are broken deterministically by original row index
-        (lower index wins).
+        The XY radius and axial window define graph edges. Retain the smallest
+        distance_min in each connected component, breaking ties by row index.
 
         Parameters
         ----------
         radius_xy : float or None, default None
-            Neighborhood radius in the XY plane, in microns. None uses three
-            X pixels to allow lateral centroid drift between adjacent planes.
+            XY search radius in micrometers; None uses three X pixels.
         radius_z : float or None, default None
-            Neighborhood half-extent along Z, in microns. None uses one Z step.
-
-        Modifies
-        --------
-        self._df_barcodes_loaded : pandas.DataFrame
-            Drops non-winning rows per cluster; resets index at the end.
-
-        Notes
-        -----
-        Expected columns : ``global_z``, ``global_y``, ``global_x``,
-        ``tile_idx``, ``gene_id``, ``distance_min``.
+            Axial search radius in micrometers; None uses one Z step.
         """
         df = self._df_barcodes_loaded
         if df.empty or len(df) < 2:
@@ -1277,120 +1335,39 @@ class PixelDecoder:
         radius_xy = 3 * spacing[-1] if radius_xy is None else float(radius_xy)
         radius_z = spacing[0] if radius_z is None else float(radius_z)
 
-        # Stable order & deterministic tie-breaks
         df = df.reset_index(drop=True)
-
         coords = df[["global_z", "global_y", "global_x"]].to_numpy(
             dtype=float, copy=False
         )
         tiles = df["tile_idx"].to_numpy()
-        genes = df[
-            "gene_id"
-        ].to_numpy()  # dtype can be int/str/object; equality works elementwise
+        genes = df["gene_id"].to_numpy()
         dmin = df["distance_min"].to_numpy(dtype=float, copy=False)
+        rows_to_drop = set()
 
-        rows_to_drop: set[int] = set()
-
-        # Union-Find (Disjoint Set)
-        def uf_find(parent: np.ndarray, x: int) -> int:
-            """
-            Find a component representative and compress its parent path.
-
-            Parameters
-            ----------
-            parent : np.ndarray
-                Disjoint-set parent indices, updated by path compression.
-            x : int
-                Element whose representative is requested.
-
-            Returns
-            -------
-            int
-                Representative element of the connected component.
-            """
-            while parent[x] != x:
-                parent[x] = parent[parent[x]]
-                x = parent[x]
-            return x
-
-        def uf_union(parent: np.ndarray, rank: np.ndarray, a: int, b: int) -> None:
-            """
-            Join two connected components using their tree ranks.
-
-            Parameters
-            ----------
-            parent : np.ndarray
-                Disjoint-set parent indices, updated by path compression.
-            rank : np.ndarray
-                Disjoint-set tree ranks, updated when components are joined.
-            a : int
-                First element to join.
-            b : int
-                Second element to join.
-            """
-            ra, rb = uf_find(parent, a), uf_find(parent, b)
-            if ra == rb:
-                return
-            if rank[ra] < rank[rb]:
-                parent[ra] = rb
-            elif rank[ra] > rank[rb]:
-                parent[rb] = ra
-            else:
-                parent[rb] = ra
-                rank[ra] += 1
-
-        # Process each tile independently
-        for t in np.unique(tiles):
-            local_idx = np.flatnonzero(tiles == t)
+        for tile in np.unique(tiles):
+            local_idx = np.flatnonzero(tiles == tile)
             if local_idx.size < 2:
                 continue
-
             sub = coords[local_idx]
-            z_local = sub[:, 0]
-            xy_local = sub[:, 1:3]  # (Y, X)
-            genes_local = genes[local_idx]
-
-            # 1) XY-near candidate pairs
-            tree = cKDTree(xy_local)
-            pairs_local = tree.query_pairs(r=radius_xy)
-            if not pairs_local:
+            pairs = cKDTree(sub[:, 1:]).query_pairs(radius_xy, output_type="ndarray")
+            if not pairs.size:
                 continue
-
-            # 2) Filter by cross-plane Z window *and same gene_id*
-            filtered_pairs = [
-                (i, j)
-                for (i, j) in pairs_local
-                if (0.0 < abs(z_local[i] - z_local[j]) <= radius_z)
-                and (genes_local[i] == genes_local[j])
-            ]
-            if not filtered_pairs:
+            i, j = pairs.T
+            dz = np.abs(sub[i, 0] - sub[j, 0])
+            same_gene = genes[local_idx[i]] == genes[local_idx[j]]
+            keep = (dz > 0) & (dz <= radius_z) & same_gene
+            if not keep.any():
                 continue
-
-            # 3) Union-Find over local nodes
-            n = local_idx.size
-            parent = np.arange(n)
-            rank = np.zeros(n, dtype=np.int8)
-            for i_loc, j_loc in filtered_pairs:
-                uf_union(parent, rank, i_loc, j_loc)
-
-            # 4) Gather components
-            comps: dict[int, list[int]] = {}
-            for i_loc in range(n):
-                r = uf_find(parent, i_loc)
-                comps.setdefault(r, []).append(i_loc)
-
-            # 5) Keep exactly one best per multi-member component
-            for members in comps.values():
-                if len(members) < 2:
-                    continue
-                glob_members = local_idx[np.asarray(members)]
-                # Lexicographic: primary key is distance_min, then row index.
-                best_global = glob_members[
-                    np.lexsort((glob_members, dmin[glob_members]))
-                ][0]
-                for g in glob_members:
-                    if g != best_global:
-                        rows_to_drop.add(g)
+            graph = coo_matrix(
+                (np.ones(int(keep.sum()), dtype=np.uint8), (i[keep], j[keep])),
+                shape=(local_idx.size, local_idx.size),
+            ).tocsr()
+            _, labels = connected_components(graph, directed=False, return_labels=True)
+            # The component label groups candidates; distance and original index
+            # select exactly the same winner as the original disjoint-set walk.
+            order = np.lexsort((local_idx, dmin[local_idx], labels))
+            first = np.r_[True, np.diff(labels[order]) != 0]
+            rows_to_drop.update(local_idx[order[~first]])
 
         if rows_to_drop:
             df = df.drop(index=list(rows_to_drop)).reset_index(drop=True)

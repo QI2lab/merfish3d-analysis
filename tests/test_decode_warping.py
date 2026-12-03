@@ -9,7 +9,13 @@ from ist3d.utils.decode_warping import warp_bit_image_to_reference
 def test_decode_samples_persisted_round_chromatic_and_deformable_transforms(
     image_datastore,
 ):
-    """A readout is sampled once using the stored reference-to-native chain."""
+    """A readout is sampled once using the stored reference-to-native chain.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    """
     from ist3d.qi2labDataStore import qi2labDataStore
 
     datastore = image_datastore
@@ -127,6 +133,7 @@ def test_decode_samples_persisted_round_chromatic_and_deformable_transforms(
 @pytest.mark.unit
 @pytest.mark.gpu
 def test_reference_point_mapping_uses_physical_round_and_flow_lattice():
+    """Reference point mapping uses physical round and flow lattice."""
     import cupy as cp
 
     from ist3d.utils.decode_warping import (

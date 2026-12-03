@@ -38,7 +38,6 @@ from ist3d.utils.cosine import CosineOptimizationConfig
 from ist3d.utils.dataio import time_stamp
 from ist3d.utils.decode_warping import (
     optimizer_calibration_is_applicable,
-    warp_bit_image_to_reference,
 )
 from ist3d.utils.imageprocessing import image_has_signal
 from ist3d.utils.rlgc import _gpu_memory_budget
@@ -820,29 +819,8 @@ class _IterativeDecoder(PixelDecoder):
                     iterable_tiles = random_tiles
 
                 for tile_id in iterable_tiles:
-                    readout_image = self._datastore.load_local_readout_image(
-                        tile=tile_id, bit=bit_id, return_future=False
-                    )
-                    feature_predictor_image = (
-                        self._datastore.load_local_feature_predictor_image(
-                            tile=tile_id, bit=bit_id, return_future=False
-                        )
-                    )
-                    _ex_wvl, em_wvl = self._datastore.load_local_wavelengths_um(
-                        tile=tile_id,
-                        bit=bit_id,
-                    )
-
-                    current_image = np.asarray(
-                        readout_image, dtype=np.float32
-                    ) * np.asarray(feature_predictor_image, dtype=np.float32)
-                    current_image = warp_bit_image_to_reference(
-                        current_image,
-                        datastore=self._datastore,
-                        tile=tile_id,
-                        bit_id=bit_id,
-                        emission_wavelength_um=em_wvl,
-                        gpu_id=gpu_id,
+                    current_image, _ = self._load_registered_bit(
+                        tile_id, bit_id, gpu_id, synchronous=True
                     )
                     current_image = cp.asarray(current_image, dtype=cp.float32)
                     current_image[current_image > hot_pixel_threshold] = cp.median(
@@ -1223,54 +1201,10 @@ class _IterativeDecoder(PixelDecoder):
         gpu_id : int, default=0
             CUDA device ID used for decode-time warping.
         """
-        if self._verbose > 1:
-            print("load raw data")
-            iterable_bits = tqdm(
-                self._datastore.bit_ids[0 : self._n_merfish_bits],
-                desc="bit",
-                leave=False,
-            )
-        elif self._verbose >= 1:
-            iterable_bits = tqdm(
-                self._datastore.bit_ids[0 : self._n_merfish_bits],
-                desc="loading",
-                leave=False,
-            )
-        else:
-            iterable_bits = self._datastore.bit_ids[0 : self._n_merfish_bits]
-
         images = []
-        for bit_id in iterable_bits:
-            readout_image = self._datastore.load_local_readout_image(
-                tile=self._tile_idx,
-                bit=bit_id,
-            )
-            feature_predictor_image = (
-                self._datastore.load_local_feature_predictor_image(
-                    tile=self._tile_idx,
-                    bit=bit_id,
-                )
-            )
-
-            feature_predictor_array = feature_predictor_image.result()
-            readout_array = readout_image.result()
-            _ex_wvl, em_wvl = self._datastore.load_local_wavelengths_um(
-                tile=self._tile_idx,
-                bit=bit_id,
-            )
-            prediction_weighted = np.asarray(
-                readout_array, dtype=np.float32
-            ) * np.asarray(feature_predictor_array, dtype=np.float32)
-            warped_data = warp_bit_image_to_reference(
-                prediction_weighted,
-                datastore=self._datastore,
-                tile=self._tile_idx,
-                bit_id=bit_id,
-                emission_wavelength_um=em_wvl,
-                gpu_id=gpu_id,
-            )
+        for bit_id in self._decoding_bit_ids():
+            warped_data, _ = self._load_registered_bit(self._tile_idx, bit_id, gpu_id)
             images.append(warped_data[self._z_slice, :, :])
-            del feature_predictor_array, readout_array
 
         self._image_data = np.stack(images, axis=0)
         self._load_tile_coordinates()

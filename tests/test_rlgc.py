@@ -7,14 +7,16 @@ from scipy.ndimage import convolve
 
 @pytest.mark.unit
 @pytest.mark.gpu
-def test_lateral_chunks_resume_to_shared_kl_budget(caplog):
-    cp = pytest.importorskip("cupy")
-    try:
-        if cp.cuda.runtime.getDeviceCount() == 0:
-            pytest.skip("requires CUDA")
-    except cp.cuda.runtime.CUDARuntimeError:
-        pytest.skip("requires CUDA")
+def test_lateral_chunks_resume_to_shared_kl_budget(cuda, caplog):
+    """Lateral chunks resume to shared KL budget.
 
+    Parameters
+    ----------
+    cuda : module
+        CuPy with an available CUDA device.
+    caplog : pytest.LogCaptureFixture
+        Captured messages from RLGC.
+    """
     from ist3d.utils.rlgc import chunked_rlgc
 
     truth = np.full((9, 47, 63), 3.5, dtype=np.float32)

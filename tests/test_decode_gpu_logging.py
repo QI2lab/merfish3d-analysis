@@ -12,6 +12,17 @@ import ist3d.PixelDecoder as pixel_decoder_module
 def test_spawn_workers_receive_distinct_gpu_assignments(
     monkeypatch, tmp_path, initial_visible
 ):
+    """Spawn workers receive distinct GPU assignments.
+
+    Parameters
+    ----------
+    monkeypatch : pytest.MonkeyPatch
+        Scoped replacement of dependencies or environment settings.
+    tmp_path : Path
+        Temporary directory for test data.
+    initial_visible : str or None
+        Initial CUDA_VISIBLE_DEVICES value.
+    """
     if initial_visible is None:
         monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
     else:

@@ -70,24 +70,26 @@ append the row [9, 0, 0] to the experiment order and set:
 datastore.segmentation_sources = {"nucleus": (8, 1), "cell": (8, 2)}
 ```
 
-Keep the codebook unchanged. Save the ninth-round fiducial using the normal
-fiducial API and each additional camera- and illumination-corrected ZYX stack
-using:
+Keep the codebook unchanged. Save native ZYX stacks and wavelengths through
+the same API as the fiducial and barcode images, using the zero-based optical
+channel selector:
 
 ```python
-datastore.save_local_auxiliary_image(
-    nucleus_zyx, tile=tile_idx, round_idx=8, channel=1,
-    wavelengths_um=(0.561, 0.590), psf_idx=1, shading_correction=True,
+datastore.save_local_corrected_image(
+    nucleus_zyx, tile=tile_idx, round=8, channel=1,
+    psf_idx=1, shading_correction=True,
 )
-datastore.save_local_auxiliary_image(
-    cell_zyx, tile=tile_idx, round_idx=8, channel=2,
-    wavelengths_um=(0.647, 0.670), psf_idx=2, shading_correction=True,
+datastore.save_local_wavelengths_um(
+    (0.561, 0.590), tile=tile_idx, round=8, channel=1
 )
 ```
 
+Use the corresponding channel 2 and wavelengths for the cell stain.
 A stain that is also the first-round fiducial instead uses
 `{"nucleus": (0, 0)}`. A positive bit slot reuses the corresponding readout.
-Unreferenced zero-bit slots represent absent images.
+Unreferenced zero-bit slots represent absent images. Supply just one role for
+single-channel segmentation, or omit both roles and skip Cellpose when
+segmentation is unavailable.
 
 Preprocessing registers all acquisition rounds and deconvolves dedicated stains
 according to the readout setting, without U-FISH. Global fusion places the

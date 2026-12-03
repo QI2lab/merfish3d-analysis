@@ -26,6 +26,19 @@ from ist3d.qi2labDataStore import qi2labDataStore
 def test_fiducial_fusion_tiff_and_rois_share_downsampled_grid(
     tmp_path, image_datastore, native_spacing, expected_spacing
 ):
+    """Fiducial fusion TIFF and ROIs share downsampled grid.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Temporary directory for test data.
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    native_spacing : list[float]
+        Native ZYX voxel spacing in micrometers.
+    expected_spacing : list[float]
+        Expected output ZYX spacing in micrometers.
+    """
     datastore = image_datastore
     datastore.voxel_size_zyx_um = native_spacing
     data = np.random.default_rng(8).integers(0, 65536, (7, 140, 168), dtype=np.uint16)
@@ -184,6 +197,15 @@ def test_fiducial_fusion_tiff_and_rois_share_downsampled_grid(
 def test_single_tile_fusion_reopens_with_reflected_pixels_and_stage_origin(
     tmp_path, pre_registered
 ):
+    """Single tile fusion reopens with reflected pixels and stage origin.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Temporary directory for test data.
+    pre_registered : bool
+        Save an existing global transform before fusion.
+    """
     from yaozarrs import open_group, v06
 
     datastore = qi2labDataStore(tmp_path / "qi2labdatastore")
@@ -610,6 +632,13 @@ def test_two_tile_registration_fuses_directly_to_zarr(
 
 @pytest.mark.unit
 def test_single_tile_fiducial_publication_preserves_world_grid(image_datastore):
+    """Single tile fiducial publication preserves world grid.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    """
     from yaozarrs import v06
 
     datastore = image_datastore

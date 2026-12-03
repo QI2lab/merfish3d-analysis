@@ -144,6 +144,13 @@ def test_named_run_workers_share_one_normalization_cache(
 @pytest.mark.unit
 @pytest.mark.gpu
 def test_decode_requires_iterative_normalization_for_new_run(image_datastore):
+    """Decode requires iterative normalization for new run.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    """
     datastore = image_datastore
     run = "not_optimized"
     datastore.save_decode_normalization_vectors(
@@ -174,6 +181,15 @@ def test_decode_requires_iterative_normalization_for_new_run(image_datastore):
 def test_cell_mask_rasterizes_global_segmentation_into_tile_pixels(
     image_datastore, reflected
 ) -> None:
+    """Cell mask rasterizes global segmentation into tile pixels.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    reflected : bool
+        Include a camera reflection in the tile transform.
+    """
     datastore = image_datastore
     camera = np.diag([1, -1 if reflected else 1, 1, 1])
     datastore.save_local_stage_position_zyx_um(np.zeros(3), camera, tile=0, round=0)
@@ -197,6 +213,7 @@ def test_cell_mask_rasterizes_global_segmentation_into_tile_pixels(
 
 @pytest.mark.unit
 def test_global_normalization_pixel_selection_excludes_noncell_voxels() -> None:
+    """Global normalization pixel selection excludes noncell voxels."""
     image = np.asarray(
         [
             [[1000.0, 1000.0], [1000.0, 2.0]],
@@ -216,6 +233,13 @@ def test_global_normalization_pixel_selection_excludes_noncell_voxels() -> None:
 def test_present_empty_segmentation_does_not_fall_back_to_all_pixels(
     image_datastore,
 ) -> None:
+    """Present empty segmentation does not fall back to all pixels.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    """
     roi_path = image_datastore.cellpose_global_rois_path()
     roi_path.parent.mkdir(parents=True, exist_ok=True)
     roiwrite(roi_path, [], mode="w")
@@ -260,6 +284,19 @@ def test_iterative_normalization_selects_requested_features(
     features: str,
     expected: list[str],
 ) -> None:
+    """Iterative normalization selects requested features.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Temporary directory for test data.
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    features : str
+        Training feature selection: all or cells.
+    expected : list[str]
+        Expected identifiers of retained training features.
+    """
     first_tile = pd.DataFrame(
         {
             "gene_id": ["inside", "outside"],
@@ -302,6 +339,13 @@ def test_iterative_normalization_selects_requested_features(
 @pytest.mark.unit
 @pytest.mark.gpu
 def test_all_features_bypasses_mask_loading_and_selects_all_voxels(image_datastore):
+    """All features bypasses mask loading and selects all voxels.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    """
     roi_path = image_datastore.cellpose_global_rois_path()
     roi_path.parent.mkdir(parents=True, exist_ok=True)
     roiwrite(
@@ -325,8 +369,14 @@ def test_all_features_bypasses_mask_loading_and_selects_all_voxels(image_datasto
 
 
 @pytest.mark.unit
-@pytest.mark.gpu
 def test_cells_without_segmentation_uses_all_features(image_datastore):
+    """Cells without segmentation uses all features.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    """
     decoder = PixelDecoder(image_datastore, merfish_bits=4, num_gpus=0, verbose=0)
     assert (
         decoder._normalization_cell_mask_for_tile(
@@ -340,6 +390,13 @@ def test_cells_without_segmentation_uses_all_features(image_datastore):
 
 @pytest.mark.unit
 def test_cli_rejects_unknown_normalization_features(tmp_path):
+    """CLI rejects unknown normalization features.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Temporary directory for test data.
+    """
     datastore_path = tmp_path / "datastore"
     result = CliRunner().invoke(
         pixeldecode.app, [str(datastore_path), "--normalization-features", "invalid"]
@@ -350,6 +407,13 @@ def test_cli_rejects_unknown_normalization_features(tmp_path):
 
 @pytest.fixture
 def normalization_cache(image_datastore):
+    """Create a decoder for normalization persistence tests.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    """
     return PixelDecoder(image_datastore, merfish_bits=4, num_gpus=0, verbose=0)
 
 
@@ -369,6 +433,19 @@ def normalization_cache(image_datastore):
 def test_normalization_cache_respects_feature_selection(
     normalization_cache, features, cached_features, matches
 ):
+    """Normalization cache respects feature selection.
+
+    Parameters
+    ----------
+    normalization_cache : PixelDecoder
+        Decoder used to load stored normalization vectors.
+    features : str
+        Training feature selection: all or cells.
+    cached_features : str or None
+        Feature selection associated with cached vectors.
+    matches : bool
+        Whether the cached normalization is valid for the selection.
+    """
     decoder = normalization_cache
     decoder._normalization_features = features
     metadata = (
@@ -430,6 +507,19 @@ def test_normalization_cache_respects_feature_selection(
 def test_invalid_cached_normalization_cannot_remain_loaded(
     normalization_cache, kind, norm, background
 ):
+    """Invalid cached normalization cannot remain loaded.
+
+    Parameters
+    ----------
+    normalization_cache : PixelDecoder
+        Decoder used to load stored normalization vectors.
+    kind : str
+        Global or iterative normalization vectors.
+    norm : array-like
+        Invalid bit-wise normalization divisor.
+    background : array-like
+        Bit-wise background vector paired with the invalid divisor.
+    """
     decoder = normalization_cache
     decoder._n_merfish_bits = 4
     decoder._datastore.save_decode_normalization_vectors(

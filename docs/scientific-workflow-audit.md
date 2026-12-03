@@ -258,3 +258,41 @@ and the four 4T1 cosine conditions at the full distance cutoff produced
 identical retained tables, histogram counts, thresholds, and filter
 diagnostics. No published simulation images were reprocessed or decoded
 for this filter verification.
+
+## Implementation and API reuse audit (2026-12-02)
+
+Reviewed the unified decoders and segmentation-source implementation against
+v0.7.5, the May 2025 revisions, and the current Ruff configuration.
+
+- Native round, bit, and optical-channel image selectors now share identifier
+  validation, paths, image I/O, and derived-image validity checks. Dedicated
+  morphology channels use the same API and readout deconvolution as barcode
+  channels, without U-FISH or additional codebook bits.
+- Native and Zhuang conversion share optical-channel illumination sampling,
+  BaSiC estimation, and application. The 4T1 converter reuses the sampling
+  and estimation routines while reading camera-corrected samples directly
+  from its TIFFs, avoiding an additional datastore write.
+- Both decoders share registered readout loading and the decoding entry-point
+  implementation. Iterative weighting, CoSiD masking, normalization,
+  magnitudes, distance cutoffs, and chromatic and registration conventions
+  remain unchanged.
+- Axial duplicate collapse uses SciPy connected components with the existing
+  graph edges, distance ranking, and index tie-breaking.
+- Retained the Scene-update coordinator and TensorStore-backed MVS adapter:
+  the installed yaozarrs API lacks a batched Scene update operation, and MVS
+  requires a lazy adapter for sharded native arrays. No upstream library or
+  dependency configuration was modified.
+
+The library lost 1,308 lines, including 1,072 nonblank, noncomment,
+nondocstring lines. The examples lost another 95 lines. Tests share the
+acquisition and CUDA fixtures, use actual datastore operations, and retain
+fault injection only where needed. Documentation covers every named function
+parameter and configuration dataclass field.
+
+Validation: Ruff and the parameter-documentation audit passed. The complete
+CPU suite passed (511 tests; 190 GPU cases deselected). A real 4T1 tissue FOV
+retained bitwise-identical round-one corrected pixels under the new selector;
+all three round-nine volumes, both stain roles, wavelengths, stage transforms,
+and the 16-bit codebook were verified after storage and reopening. A selected
+24-case GPU unit/integration suite is queued before tissue regeneration, after
+the active Zhuang comparison releases the GPU.

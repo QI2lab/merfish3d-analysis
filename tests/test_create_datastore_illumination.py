@@ -7,15 +7,16 @@ import pytest
 from ndstorage import NDTiffDataset
 
 from ist3d.cli.qi2lab_microscopes import create_datastore
-from ist3d.cli.qi2lab_microscopes.create_datastore import (
+from ist3d.qi2labDataStore import qi2labDataStore
+from ist3d.utils.imageprocessing import (
     _readout_bit_ids,
     _sample_readout_tile_bit_pairs,
 )
-from ist3d.qi2labDataStore import qi2labDataStore
 
 
 @pytest.mark.unit
 def test_readout_bit_ids_groups_bits_by_acquisition_channel() -> None:
+    """Group readout bits by acquisition channel."""
     experiment_order = np.asarray(
         [
             [1, 1, 2],
@@ -40,6 +41,7 @@ def test_readout_bit_ids_groups_bits_by_acquisition_channel() -> None:
 
 @pytest.mark.unit
 def test_readout_bit_ids_keeps_each_bit_once() -> None:
+    """Retain one entry per readout bit."""
     experiment_order = np.asarray([[1, 1], [2, 2], [3, 1]], dtype=np.int64)
 
     assert _readout_bit_ids(experiment_order, 1, ["bit001", "bit002"]) == [
@@ -50,6 +52,7 @@ def test_readout_bit_ids_keeps_each_bit_once() -> None:
 
 @pytest.mark.unit
 def test_sample_readout_tile_bit_pairs_uses_unique_tiles_across_bits() -> None:
+    """Sample distinct tiles across the bits of an optical channel."""
     pairs = _sample_readout_tile_bit_pairs(
         ["bit001", "bit003", "bit005"],
         num_tiles=4,
@@ -70,6 +73,15 @@ def test_sample_readout_tile_bit_pairs_uses_unique_tiles_across_bits() -> None:
 def test_sample_readout_tile_bit_pairs_caps_samples_at_the_number_of_tiles(
     num_tiles, limit
 ) -> None:
+    """Cap readout training samples at the tile count.
+
+    Parameters
+    ----------
+    num_tiles : int
+        Number of eligible FOVs.
+    limit : int
+        Maximum number of flatfield training images.
+    """
     pairs = _sample_readout_tile_bit_pairs(
         ["bit001", "bit003"],
         num_tiles=num_tiles,
@@ -86,6 +98,7 @@ def test_sample_readout_tile_bit_pairs_caps_samples_at_the_number_of_tiles(
 
 @pytest.mark.unit
 def test_sample_readout_tile_bit_pairs_requires_a_positive_limit() -> None:
+    """Require a positive flatfield sample count."""
     with pytest.raises(ValueError, match="max_images"):
         _sample_readout_tile_bit_pairs(
             ["bit001"],
@@ -100,6 +113,19 @@ def test_sample_readout_tile_bit_pairs_requires_a_positive_limit() -> None:
 def test_fiducial_sampling_is_capped_but_corrects_every_tile(
     tmp_path, monkeypatch, limit, empty_count
 ):
+    """Fiducial sampling is capped but corrects every tile.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Temporary directory for test data.
+    monkeypatch : pytest.MonkeyPatch
+        Scoped replacement of dependencies or environment settings.
+    limit : int
+        Maximum number of flatfield training images.
+    empty_count : int
+        Number of fiducial tiles containing only background.
+    """
     metadata = {
         "Camera-CameraName": "C13440-20CU",
         "Camera-CONVERSION FACTOR COEFF": 1.0,
@@ -146,10 +172,19 @@ def test_fiducial_sampling_is_capped_but_corrects_every_tile(
     samples = []
 
     def estimate(images):
+        """Record sampled intensities and return a known flatfield.
+
+        Parameters
+        ----------
+        images : Iterable[ts.Future]
+            Pending reads of selected ZYX flatfield training images.
+        """
         samples.append([int(image.result()[0, 0, 0]) - 100 for image in images])
         return np.full((32, 48), 0.5, dtype=np.float32)
 
-    monkeypatch.setattr(create_datastore, "estimate_shading", estimate)
+    from ist3d.utils import imageprocessing
+
+    monkeypatch.setattr(imageprocessing, "estimate_shading", estimate)
     available = 2 - empty_count
     if not available:
         context = pytest.raises(ValueError, match="No fiducial tiles")

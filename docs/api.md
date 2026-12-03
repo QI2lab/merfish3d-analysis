@@ -68,6 +68,7 @@ uv run qi2lab-preprocess /path/to/experiment --fiducial-registration-only --over
 Use the same preprocessed datastore for either decoder. The package has one
 `PixelDecoder` API and a `--decoder iterative|cosid` option in both
 `qi2lab-decode` and `sim-decode`. The default is `iterative`.
+Use `--no-assign-to-cells` with `qi2lab-decode` to skip cell assignment.
 
 ### ist3d-iterative
 

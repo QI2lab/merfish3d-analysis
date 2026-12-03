@@ -199,6 +199,7 @@ def decode_pixels(
     reprocess_existing: bool = False,
     decode_mode: Literal["auto", "2d", "3d"] = "auto",
     decode_run_key: str | None = None,
+    assign_to_cells: bool = True,
 ) -> None:
     """Decode and filter transcripts using the selected ist3d decoder.
 
@@ -268,6 +269,8 @@ def decode_pixels(
         Final connected-component extraction mode.
     decode_run_key : str or None
         Optional normalization and decoded-output run name.
+    assign_to_cells : bool, default True
+        Assign transcripts to existing segmentation outlines when available.
     """
     if optimization_exclusions_file is not None:
         if decoder != "iterative":
@@ -351,7 +354,7 @@ def decode_pixels(
         fit_options["excluded_gene_ids"] = list(resolved)
     if reprocess_existing:
         pixel_decoder.optimize_filtering(
-            assign_to_cells=True,
+            assign_to_cells=assign_to_cells,
             duplicate_radius_xy=duplicate_radius_xy,
             duplicate_radius_z=duplicate_radius_z,
             target_gross_misid_rate=target_gross_misid_rate,
@@ -365,7 +368,7 @@ def decode_pixels(
                 **fit_options,
             )
         pixel_decoder.decode_all_tiles(
-            assign_to_cells=True,
+            assign_to_cells=assign_to_cells,
             lowpass_sigma=lowpass_sigma,
             magnitude_threshold=threshold,
             distance_threshold=distance_threshold,

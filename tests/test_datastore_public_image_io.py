@@ -11,6 +11,13 @@ from yaozarrs import open_group
 
 @pytest.mark.unit
 def test_decoded_codewords_and_normalization_remain_isolated_by_run(image_datastore):
+    """Decoded codewords and normalization remain isolated by run.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    """
     import pandas as pd
 
     from ist3d.qi2labDataStore import qi2labDataStore
@@ -101,6 +108,15 @@ def test_cosine_normalization_publishes_consistent_snapshots(image_datastore):
 @pytest.mark.unit
 @pytest.mark.parametrize("run", [".", "..", "../outside"])
 def test_decoded_run_name_cannot_escape_its_product_folder(image_datastore, run):
+    """Decoded run name cannot escape its product folder.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    run : str
+        Invalid decoding-run name.
+    """
     import pandas as pd
 
     with pytest.raises(ValueError, match="single run name"):
@@ -114,6 +130,15 @@ def test_decoded_run_name_cannot_escape_its_product_folder(image_datastore, run)
 def test_validated_reopen_accepts_complete_named_decoding_run(
     image_datastore, string_dtype
 ):
+    """Validated reopen accepts complete named decoding run.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    string_dtype : str or None
+        Pandas dtype for gene identifiers.
+    """
     import pandas as pd
 
     from ist3d.qi2labDataStore import qi2labDataStore
@@ -138,7 +163,13 @@ def test_validated_reopen_accepts_complete_named_decoding_run(
 
 @pytest.mark.unit
 def test_calibration_images_written_before_tiles_reopen_with_channel_order(tmp_path):
-    """Camera maps and per-channel PSFs retain their values and NGFF axes."""
+    """Camera maps and per-channel PSFs retain their values and NGFF axes.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Temporary directory for test data.
+    """
     import pandas as pd
     from yaozarrs import v06
 
@@ -376,6 +407,15 @@ def test_native_images_are_published_in_the_acquisition_scene(
 def test_image_metadata_preserves_corrected_and_derived_provenance(
     image_datastore, kind
 ):
+    """Image metadata preserves corrected and derived provenance.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    kind : str
+        Fiducial round or barcode bit selector.
+    """
     from ist3d.qi2labDataStore import qi2labDataStore
 
     datastore = image_datastore
@@ -436,7 +476,15 @@ def test_image_metadata_preserves_corrected_and_derived_provenance(
 def test_stale_deconvolution_is_not_selected_after_corrected_image_changes(
     image_datastore, kind
 ):
-    from ist3d.DataRegistration import DataRegistration
+    """Stale deconvolution is not selected after corrected image changes.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    kind : str
+        Fiducial round or barcode bit selector.
+    """
     from ist3d.qi2labDataStore import qi2labDataStore
 
     datastore = image_datastore
@@ -461,7 +509,6 @@ def test_stale_deconvolution_is_not_selected_after_corrected_image_changes(
     datastore.save_local_corrected_image(replacement, tile=0, **selection)
     reopened = qi2labDataStore(datastore.datastore_path)
     assert reopened.local_deconvolution_source_is_current(0, **selection) is False
-    registration = DataRegistration(reopened, num_gpus=0, verbose=0)
     if kind == "round":
         np.testing.assert_array_equal(
             reopened.load_local_deconvolved_fiducial_image(0, 0, False), deconvolved
@@ -472,16 +519,12 @@ def test_stale_deconvolution_is_not_selected_after_corrected_image_changes(
         np.testing.assert_array_equal(
             reopened.load_local_fusion_image(0, round=0)[:], replacement
         )
-        assert not registration._has_valid_deconvolved_fiducial_image(
-            tile_id="tile0000", round_id="round001"
-        )
+        assert not reopened.local_deconvolution_is_current("tile0000", round="round001")
     else:
         np.testing.assert_array_equal(
             reopened.load_local_deconvolved_readout_image(0, 0, False), deconvolved
         )
-        assert not registration._has_valid_deconvolved_readout_image(
-            tile_id="tile0000", bit_id="bit001"
-        )
+        assert not reopened.local_deconvolution_is_current("tile0000", bit="bit001")
         with pytest.raises(ValueError, match="rerun readout preprocessing"):
             reopened.load_local_readout_image(0, 0, False)
         with pytest.raises(ValueError, match="rerun readout preprocessing"):
@@ -505,6 +548,13 @@ def test_stale_deconvolution_is_not_selected_after_corrected_image_changes(
 
 @pytest.mark.unit
 def test_stale_decon_without_predictor_falls_back_to_corrected(image_datastore):
+    """Stale decon without predictor falls back to corrected.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    """
     datastore = image_datastore
     corrected = np.ones((2, 3, 4), dtype=np.uint16)
     datastore.save_local_corrected_image(corrected, tile=0, bit=0)
@@ -524,8 +574,15 @@ def test_stale_decon_without_predictor_falls_back_to_corrected(image_datastore):
 def test_untracked_deconvolution_remains_readable_but_does_not_satisfy_resume(
     image_datastore, kind
 ):
-    from ist3d.DataRegistration import DataRegistration
+    """Untracked deconvolution remains readable but does not satisfy resume.
 
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    kind : str
+        Fiducial round or barcode bit selector.
+    """
     datastore = image_datastore
     pixels = np.ones((2, 3, 4), dtype=np.uint16)
     if kind == "round":
@@ -534,25 +591,29 @@ def test_untracked_deconvolution_remains_readable_but_does_not_satisfy_resume(
         datastore.save_local_deconvolved_readout_image(pixels, tile=0, bit=0)
     datastore.save_local_corrected_image(2 * pixels, tile=0, **{kind: 0})
     assert datastore.local_deconvolution_source_is_current(0, **{kind: 0}) is None
-    registration = DataRegistration(datastore, num_gpus=0, verbose=0)
     if kind == "round":
         np.testing.assert_array_equal(
             datastore.load_local_fiducial_image(0, 0, False), pixels
         )
-        assert not registration._has_valid_deconvolved_fiducial_image(
-            tile_id="tile0000", round_id="round001"
+        assert not datastore.local_deconvolution_is_current(
+            "tile0000", round="round001"
         )
     else:
         np.testing.assert_array_equal(
             datastore.load_local_readout_image(0, 0, False), pixels
         )
-        assert not registration._has_valid_deconvolved_readout_image(
-            tile_id="tile0000", bit_id="bit001"
-        )
+        assert not datastore.local_deconvolution_is_current("tile0000", bit="bit001")
 
 
 @pytest.mark.unit
 def test_round_linker_update_moves_the_readout_images_in_the_scene(image_datastore):
+    """Round linker update moves the readout images in the scene.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    """
     from ist3d.qi2labDataStore import qi2labDataStore
 
     datastore = image_datastore
@@ -584,6 +645,13 @@ def test_round_linker_update_moves_the_readout_images_in_the_scene(image_datasto
 
 @pytest.mark.unit
 def test_chromatic_calibration_tracks_each_tile_and_late_wavelengths(image_datastore):
+    """Chromatic calibration tracks each tile and late wavelengths.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    """
     from yaozarrs import v06
 
     from ist3d.qi2labDataStore import qi2labDataStore
@@ -680,6 +748,15 @@ def test_chromatic_calibration_tracks_each_tile_and_late_wavelengths(image_datas
     ],
 )
 def test_chromatic_scene_and_decoder_select_the_same_affine(image_datastore, case):
+    """Chromatic scene and decoder select the same affine.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    case : str
+        Chromatic calibration metadata variant.
+    """
     from yaozarrs import v06
 
     from ist3d.utils.decode_warping import load_optimizer_chromatic_affine
@@ -824,6 +901,25 @@ def test_public_image_write_and_read_modes(
     relative_path,
     shape,
 ):
+    """Round-trip pixels and image metadata in every supported read mode.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    writer : str
+        Datastore image-saving method.
+    reader : str
+        Corresponding datastore image-loading method.
+    selection : dict
+        Tile, round, bit, or product selector.
+    options : dict
+        Additional image-saving arguments.
+    relative_path : str
+        Expected image path relative to the datastore.
+    shape : tuple[int, ...]
+        Image shape in storage axis order.
+    """
     datastore = image_datastore
     dtype = (
         np.float32
@@ -916,6 +1012,17 @@ def test_public_image_write_and_read_modes(
 def test_preferred_image_reader_preserves_modes_with_corrected_fallback(
     image_datastore, fiducial, deconvolved
 ):
+    """Preferred image reader preserves modes with corrected fallback.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    fiducial : bool
+        Use a round fiducial instead of a readout bit.
+    deconvolved : bool
+        Save a deconvolved image for source selection.
+    """
     datastore = image_datastore
     selection = {"tile": 0, "round" if fiducial else "bit": 0}
     corrected = np.ones((2, 3, 4), dtype=np.uint16)
@@ -963,6 +1070,27 @@ def test_invalid_local_image_identifiers_return_none_without_io(
     shape,
     invalid,
 ):
+    """Invalid local image identifiers return None without I/O.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    writer : str
+        Datastore image-saving method.
+    reader : str
+        Corresponding datastore image-loading method.
+    selection : dict
+        Tile, round, bit, or product selector.
+    options : dict
+        Additional image-saving arguments.
+    relative_path : str
+        Image path supplied by the shared image test cases.
+    shape : tuple[int, ...]
+        Image shape in storage axis order.
+    invalid : int, float, str or None
+        Invalid datastore image selector.
+    """
     datastore = image_datastore
     before = (
         open_group(datastore.tile_scene_path).ome_metadata(strict=True).model_dump()
@@ -984,6 +1112,15 @@ def test_invalid_local_image_identifiers_return_none_without_io(
 @pytest.mark.unit
 @pytest.mark.parametrize("reference", [-1, 1, "round999", None, 0.5])
 def test_sofima_reference_round_is_validated_before_writing(image_datastore, reference):
+    """SOFIMA reference round is validated before writing.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    reference : int, float, str or None
+        Invalid SOFIMA reference-round selector.
+    """
     from yaozarrs import open_group
 
     scene_path = image_datastore.tile_scene_path
@@ -1027,6 +1164,25 @@ def test_public_reader_rejects_corrupt_image_metadata(
     relative_path,
     shape,
 ):
+    """Public reader rejects corrupt image metadata.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    writer : str
+        Datastore image-saving method.
+    reader : str
+        Corresponding datastore image-loading method.
+    selection : dict
+        Tile, round, bit, or product selector.
+    options : dict
+        Additional image-saving arguments.
+    relative_path : str
+        Expected image path relative to the datastore.
+    shape : tuple[int, ...]
+        Image shape in storage axis order.
+    """
     datastore = image_datastore
     getattr(datastore, writer)(np.zeros(shape, dtype=np.uint16), **selection, **options)
     if writer in NATIVE_WRITERS:
@@ -1052,6 +1208,25 @@ def test_public_readers_return_none_for_absent_images(
     relative_path,
     shape,
 ):
+    """Public readers return None for absent images.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    writer : str
+        Datastore image-saving method.
+    reader : str
+        Corresponding datastore image-loading method.
+    selection : dict
+        Tile, round, bit, or product selector.
+    options : dict
+        Additional image-saving arguments.
+    relative_path : str
+        Expected image path relative to the datastore.
+    shape : tuple[int, ...]
+        Image shape in storage axis order.
+    """
     assert getattr(image_datastore, reader)(**selection, return_future=False) is None
 
 
@@ -1060,6 +1235,15 @@ def test_public_readers_return_none_for_absent_images(
 def test_predictor_source_selects_readout_for_decoding_and_fusion(
     image_datastore, source
 ):
+    """Predictor source selects readout for decoding and fusion.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    source : str or None
+        Recorded predictor input image name.
+    """
     datastore = image_datastore
     corrected = np.full((3, 8, 10), 11, dtype=np.uint16)
     deconvolved = np.full_like(corrected, 23)
@@ -1090,6 +1274,15 @@ def test_predictor_source_selects_readout_for_decoding_and_fusion(
 @pytest.mark.unit
 @pytest.mark.parametrize("source", ["corrected_data", "decon_data"])
 def test_replacing_predictor_input_rejects_stale_prediction(image_datastore, source):
+    """Replacing predictor input rejects stale prediction.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    source : str or None
+        Recorded predictor input image name.
+    """
     datastore = image_datastore
     image = np.ones((3, 8, 10), dtype=np.uint16)
     datastore.save_local_corrected_image(image, tile=0, bit=0)
@@ -1118,6 +1311,13 @@ def test_replacing_predictor_input_rejects_stale_prediction(image_datastore, sou
 
 @pytest.mark.unit
 def test_global_and_iterative_normalization_are_preserved_per_run(image_datastore):
+    """Global and iterative normalization are preserved per run.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    """
     from ist3d.qi2labDataStore import qi2labDataStore
 
     for run_index, run in enumerate((None, "run1", "run2")):
@@ -1147,6 +1347,15 @@ def test_global_and_iterative_normalization_are_preserved_per_run(image_datastor
 def test_normalization_updates_are_visible_across_datastore_instances(
     image_datastore, kind
 ):
+    """Normalization updates are visible across datastore instances.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    kind : str
+        Global or iterative normalization vectors.
+    """
     from ist3d.qi2labDataStore import qi2labDataStore
 
     first = image_datastore
@@ -1182,6 +1391,13 @@ def test_normalization_updates_are_visible_across_datastore_instances(
 
 @pytest.mark.integration
 def test_concurrent_normalization_writers_preserve_both_updates(image_datastore):
+    """Concurrent normalization writers preserve both updates.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    """
     from concurrent.futures import ThreadPoolExecutor
 
     from ist3d.qi2labDataStore import qi2labDataStore
@@ -1231,6 +1447,19 @@ def test_concurrent_normalization_writers_preserve_both_updates(image_datastore)
 def test_decode_normalization_preserves_decode_mode_and_other_vectors(
     image_datastore, run, kind, metadata
 ):
+    """Decode normalization preserves decode mode and other vectors.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    run : str or None
+        Optional named decoding run.
+    kind : str
+        Global or iterative normalization vectors.
+    metadata : dict or None
+        Normalization metadata to save with the vectors.
+    """
     from ist3d.qi2labDataStore import qi2labDataStore
 
     other_kind = "iterative" if kind == "global" else "global"
@@ -1281,7 +1510,13 @@ def test_decode_normalization_preserves_decode_mode_and_other_vectors(
 
 @pytest.mark.unit
 def test_both_decoder_normalizations_can_share_a_datastore(image_datastore):
-    """Keep the two kinds of learned vectors without overwriting either."""
+    """Keep the two kinds of learned vectors without overwriting either.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    """
     from ist3d.qi2labDataStore import qi2labDataStore
 
     profiles = {
