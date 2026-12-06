@@ -308,6 +308,38 @@ def _select_phase_correlation_pull_shift_px(
     return candidates[selected_index][1].copy()
 
 
+def round_to_world_affine_zyx_um(
+    tile_position_zyx_um: Sequence[float],
+    stage_camera_zyx_um: np.ndarray,
+    global_refinement_zyx_um: np.ndarray,
+    round_transform_zyx_um: np.ndarray,
+) -> np.ndarray:
+    """Compose the rigid native-round transform on a stage-positioned grid.
+
+    Parameters
+    ----------
+    tile_position_zyx_um : sequence of float
+        First-round stage origin in physical ZYX micrometers.
+    stage_camera_zyx_um : numpy.ndarray
+        Forward camera-to-stage affine.
+    global_refinement_zyx_um : numpy.ndarray
+        Forward global registration refinement.
+    round_transform_zyx_um : numpy.ndarray
+        Native reference-to-moving pull affine in physical ZYX micrometers.
+    """
+    tile_origin = np.eye(4, dtype=np.float32)
+    tile_origin[:3, 3] = np.asarray(tile_position_zyx_um, dtype=np.float32)
+    global_stage = np.asarray(global_refinement_zyx_um, dtype=np.float32) @ np.asarray(
+        stage_camera_zyx_um, dtype=np.float32
+    )
+    return (
+        global_stage
+        @ tile_origin
+        @ np.linalg.inv(round_transform_zyx_um)
+        @ np.linalg.inv(tile_origin)
+    )
+
+
 def register_pair_to_fixed(
     fixed: np.ndarray,
     moving: np.ndarray,

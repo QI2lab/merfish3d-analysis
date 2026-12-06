@@ -3,7 +3,6 @@
 import gc
 import hashlib
 import os
-import warnings
 from collections.abc import Sequence
 from dataclasses import asdict
 from pathlib import Path
@@ -15,7 +14,7 @@ import numpy as np
 import pandas as pd
 from cucim.skimage.measure import label
 from cuvs.distance import pairwise_distance
-from tqdm.auto import tqdm, trange
+from tqdm.auto import trange
 
 from ist3d.PixelDecoder import (
     PixelDecoder,
@@ -23,26 +22,20 @@ from ist3d.PixelDecoder import (
     _start_gpu_worker_process,
 )
 from ist3d.qi2labDataStore import qi2labDataStore
-from ist3d.utils.chromatic import (
-    ChromaticAffineEstimationConfig as ChromaticAffineEstimationConfig,
-)
+from ist3d.utils.chromatic import ChromaticAffineEstimationConfig
 from ist3d.utils.cosine import (
     DEFAULT_DECODE_DISTANCE_THRESHOLD,
     DEFAULT_DECODE_MAGNITUDE_THRESHOLD,
+    CosineOptimizationConfig,
     fit_cosine_divisors,
     histogram_divisors,
     readout_histograms,
     validate_decode_thresholds,
 )
-from ist3d.utils.cosine import (
-    CosineOptimizationConfig as CosineOptimizationConfig,
-)
 from ist3d.utils.dataio import time_stamp
 from ist3d.utils.decode_warping import (
     optimizer_calibration_is_applicable,
-    warp_bit_image_to_reference,
 )
-from ist3d.utils.imageprocessing import image_has_signal
 from ist3d.utils.rlgc import _gpu_memory_budget, _is_gpu_memory_error
 
 FitStage = Literal["histograms", "chromatic", "training"]
@@ -311,53 +304,6 @@ class _CoSiDDecoder(PixelDecoder):
         self._histogram_divisors = prescaling
         self._cosine_divisors = divisors
         self._normalization_loaded = True
-
-    def _select_normalization_tiles(
-        self, count: int, tile_indices: Sequence[int] | None = None
-    ) -> list[int]:
-        """Select training tiles containing fiducial signal.
-
-        Parameters
-        ----------
-        count : int
-            Requested number of randomly selected signal-containing tiles.
-        tile_indices : Sequence[int] or None, default None
-            Explicit candidate tile indices. Inspect all unique candidates.
-        """
-        if count < 1:
-            raise ValueError("The normalization tile count must be at least one.")
-        all_tiles = list(range(len(self._datastore.tile_ids)))
-        rng = np.random.default_rng(self._cosine_config.random_seed)
-        candidates = (
-            list(dict.fromkeys(tile_indices))
-            if tile_indices is not None
-            else rng.permutation(all_tiles).tolist()
-        )
-        if any(tile < 0 or tile >= len(all_tiles) for tile in candidates):
-            raise ValueError("Normalization tile index is outside the datastore.")
-        target = (
-            len(candidates) if tile_indices is not None else min(count, len(candidates))
-        )
-        selected = []
-        for tile in candidates:
-            image = self._datastore.load_local_fiducial_image(
-                tile=tile, round=0, return_future=False
-            )[self._z_slice]
-            with cp.cuda.Device(0):
-                if image_has_signal(cp.asarray(image)):
-                    selected.append(tile)
-            if len(selected) == target:
-                break
-        if not selected:
-            raise ValueError(
-                "No normalization tiles contain fiducial signal above background."
-            )
-        if len(selected) < target:
-            warnings.warn(
-                f"Only {len(selected)} of {target} normalization tiles contain signal.",
-                stacklevel=2,
-            )
-        return selected
 
     def _release_tile_arrays(self, *, keep_image: bool = False) -> None:
         """Release intermediate arrays without clearing reusable CUDA resources.
@@ -757,71 +703,20 @@ class _CoSiDDecoder(PixelDecoder):
         return_gpu : bool
             Retain the full BZYX array on the device when memory permits.
         """
-        if self._verbose > 1:
-            print("load raw data")
-            iterable_bits = tqdm(
-                self._datastore.bit_ids[0 : self._n_merfish_bits],
-                desc="bit",
-                leave=False,
-            )
-        elif self._verbose >= 1:
-            iterable_bits = tqdm(
-                self._datastore.bit_ids[0 : self._n_merfish_bits],
-                desc="loading",
-                leave=False,
-            )
-        else:
-            iterable_bits = self._datastore.bit_ids[0 : self._n_merfish_bits]
-
         images = None
         wavelengths = []
-        for bit_index, bit_id in enumerate(iterable_bits):
-            readout_image = self._datastore.load_local_readout_image(
-                tile=self._tile_idx,
-                bit=bit_id,
+        for bit_index, bit_id in enumerate(self._decoding_bit_ids()):
+            warped_data, wavelength = self._load_registered_bit(
+                self._tile_idx, bit_id, gpu_id, return_gpu=return_gpu
             )
-            feature_predictor_image = (
-                self._datastore.load_local_feature_predictor_image(
-                    tile=self._tile_idx,
-                    bit=bit_id,
-                )
-            )
-
-            feature_predictor_array = feature_predictor_image.result()
-            readout_array = readout_image.result()
-            _ex_wvl, em_wvl = self._datastore.load_local_wavelengths_um(
-                tile=self._tile_idx,
-                bit=bit_id,
-            )
-            wavelengths.append(float(em_wvl))
-            with cp.cuda.Device(gpu_id):
-                masked_data = cp.where(
-                    cp.asarray(feature_predictor_array) > self._ufish_threshold,
-                    cp.asarray(readout_array),
-                    0,
-                ).astype(cp.float32)
-            warped_data = warp_bit_image_to_reference(
-                masked_data,
-                datastore=self._datastore,
-                tile=self._tile_idx,
-                bit_id=bit_id,
-                emission_wavelength_um=em_wvl,
-                gpu_id=gpu_id,
-                return_gpu=return_gpu,
-            )
+            wavelengths.append(wavelength)
             cropped = warped_data[self._z_slice, :, :]
             if images is None:
                 images = (cp if return_gpu else np).empty(
                     (self._n_merfish_bits, *cropped.shape), dtype=np.float32
                 )
             images[bit_index] = cropped
-            del (
-                feature_predictor_array,
-                readout_array,
-                masked_data,
-                warped_data,
-                cropped,
-            )
+            del warped_data, cropped
 
         self._image_data = images
         self._bit_wavelengths = np.asarray(wavelengths)

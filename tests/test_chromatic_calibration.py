@@ -13,6 +13,19 @@ from ist3d.utils.chromatic import load_bead_channel_stack
 def test_bead_stack_preserves_ome_pixels_channel_order_and_units(
     tmp_path, axes, unit, multiplier
 ):
+    """Preserve OME bead-stack pixels, channel order, and calibration units.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Temporary directory for test data.
+    axes : str
+        Axis order recorded in the OME-TIFF.
+    unit : str
+        OME physical-length unit.
+    multiplier : int
+        Conversion factor from micrometers to the recorded unit.
+    """
     stack = np.arange(3 * 5 * 8 * 9, dtype=np.uint16).reshape(3, 5, 8, 9)
     pixels = stack if axes == "CZYX" else stack.transpose(1, 0, 2, 3)
     path = tmp_path / "beads.ome.tiff"
@@ -48,6 +61,13 @@ def test_bead_stack_preserves_ome_pixels_channel_order_and_units(
 
 @pytest.mark.unit
 def test_bead_stack_accepts_explicit_calibration_for_plain_tiff(tmp_path):
+    """Accept explicit bead-stack calibration for plain TIFF.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Temporary directory for test data.
+    """
     stack = np.arange(2 * 5 * 8 * 9, dtype=np.uint16).reshape(2, 5, 8, 9)
     path = tmp_path / "beads.tiff"
     imwrite(

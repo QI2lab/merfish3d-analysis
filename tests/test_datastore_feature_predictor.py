@@ -5,6 +5,13 @@ import pytest
 
 @pytest.mark.unit
 def test_feature_predictor_spot_directory_creation_is_idempotent(image_datastore):
+    """Feature predictor spot directory creation is idempotent.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    """
     spot_df = pd.DataFrame({"z": [1], "y": [2], "x": [3]})
     for _ in range(2):
         image_datastore.save_local_feature_predictor_spots(
@@ -20,6 +27,13 @@ def test_feature_predictor_spot_directory_creation_is_idempotent(image_datastore
 
 @pytest.mark.unit
 def test_feature_predictor_spots_preserve_tile_and_bit_on_reopen(image_datastore):
+    """Feature predictor spots preserve tile and bit on reopen.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    """
     from ist3d.qi2labDataStore import qi2labDataStore
 
     expected = {}
@@ -45,6 +59,13 @@ def test_feature_predictor_spots_preserve_tile_and_bit_on_reopen(image_datastore
 
 @pytest.mark.integration
 def test_spot_table_must_match_current_predictor_image(image_datastore):
+    """Spot table must match current predictor image.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    """
     from ist3d.DataRegistration import DataRegistration
 
     datastore = image_datastore
@@ -77,6 +98,13 @@ def test_spot_table_must_match_current_predictor_image(image_datastore):
 def test_failed_spot_write_preserves_previous_table_and_requires_resume(
     image_datastore,
 ):
+    """Failed spot write preserves previous table and requires resume.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    """
     import os
     import subprocess
     import sys
@@ -141,6 +169,13 @@ else:
 
 @pytest.mark.integration
 def test_untracked_spot_table_remains_readable_but_is_not_complete(image_datastore):
+    """Untracked spot table remains readable but is not complete.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    """
     from ist3d.DataRegistration import DataRegistration
 
     datastore = image_datastore

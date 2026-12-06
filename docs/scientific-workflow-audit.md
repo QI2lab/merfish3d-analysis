@@ -260,6 +260,92 @@ identical retained tables, histogram counts, thresholds, and filter
 diagnostics. No published simulation images were reprocessed or decoded
 for this filter verification.
 
+## Implementation and API reuse audit (2026-12-02)
+
+Reviewed the unified decoders and segmentation-source implementation against
+v0.7.5, the May 2025 revisions, and the current Ruff configuration.
+
+- Native round, bit, and optical-channel image selectors now share identifier
+  validation, paths, image I/O, and derived-image validity checks. Dedicated
+  morphology channels use the same API and readout deconvolution as barcode
+  channels, without U-FISH or additional codebook bits.
+- Native and Zhuang conversion share optical-channel illumination sampling,
+  BaSiC estimation, and application. The 4T1 converter reuses the sampling
+  and estimation routines while reading camera-corrected samples directly
+  from its TIFFs, avoiding an additional datastore write.
+- Both decoders share registered readout loading and the decoding entry-point
+  implementation. Iterative weighting, CoSiD masking, normalization,
+  magnitudes, distance cutoffs, and chromatic and registration conventions
+  remain unchanged.
+- Axial duplicate collapse uses SciPy connected components with the existing
+  graph edges, distance ranking, and index tie-breaking.
+- Retained the Scene-update coordinator and TensorStore-backed MVS adapter:
+  the installed yaozarrs API lacks a batched Scene update operation, and MVS
+  requires a lazy adapter for sharded native arrays. No upstream library or
+  dependency configuration was modified.
+
+The library lost 1,308 lines, including 1,072 nonblank, noncomment,
+nondocstring lines. The examples lost another 95 lines. Tests share the
+acquisition and CUDA fixtures, use actual datastore operations, and retain
+fault injection only where needed. Documentation covers every named function
+parameter and configuration dataclass field.
+
+Validation: Ruff and the parameter-documentation audit passed. The complete
+CPU suite passed (511 tests; 190 GPU cases deselected). A real 4T1 tissue FOV
+retained bitwise-identical round-one corrected pixels under the new selector;
+all three round-nine volumes, both stain roles, wavelengths, stage transforms,
+and the 16-bit codebook were verified after storage and reopening.
+
+The original and SciPy duplicate-collapse implementations produced identical
+retained rows on both complete, unfiltered 4T1 tissue transcript tables.
+For 6,200,549 iterative calls, collapse time decreased from 61.0 to 16.0 s;
+for 6,431,493 CoSiD calls, from 67.4 to 12.6 s. The inputs and outputs were
+CPU tables, so no additional GPU dependency was introduced.
+
+The GPU-isolation review confirmed that worker startup, physical device
+assignment, local device-zero convention, tile scheduling, and memory budgets
+were unchanged by the audit. Four CPU tests of actual spawned-worker masks
+passed. The existing integration cases now cover one and two GPUs for both
+normalization/decoding strategies and preprocessing, including the auxiliary
+channels. CUDA isolation tests verify both frameworks see one device and
+check its PCI identity. The 35 selected GPU cases are queued before tissue
+regeneration; the seven two-GPU cases require hardware not installed locally.
+The existing physical-index convention is unchanged: workers use devices
+0 through N-1 rather than remapping an arbitrary parent CUDA mask.
+
+## Second API and implementation audit (2026-12-02)
+
+- Removed the unused simulation `hot_pixel_image_path` argument and the
+  inactive RLGC `safe_mode` argument. Subsequent options are keyword-only
+  to avoid silently reinterpreting positional arguments. Native hot-pixel
+  correction and RLGC stopping behavior are unchanged.
+- Shared acquisition shape correction, camera correction, optical-channel
+  image storage, normalization tile selection, and iterative normalization
+  vector validation. Retained each decoder's sampling, masks, and numerical
+  calculations, and the existing simulation PSF normalization.
+- Read acquisition associations directly from Scene metadata and reused the
+  validated Scene transform models. Removed duplicate acquisition metadata
+  from newly written image arrays and consolidated transform publication.
+- Unified the viewer's transcript indexing, boundary geometry, table cache,
+  and preferred Cellpose boundary loading.
+- Replaced the custom fused-image maximum reduction with TensorStore's
+  downsample operation. The TIFF export reuses the saved projection rather
+  than reading the fused volume again.
+
+The second pass removed 662 library lines, including 426 nonblank,
+noncomment, nondocstring lines. Ruff and the documentation audit passed
+(all 3,021 named parameters and dataclass fields documented). The 379
+targeted CPU unit and integration cases passed. An actual simulation
+conversion retained identical pixels in all 24 volumes, PSFs, stage
+transforms, channel associations, and spacing. The maximum projection of
+the saved 4T1 fused volume was bitwise identical.
+
+Seventeen GPU scheduling, device assignment, memory-budget, and processing
+functions were unchanged. The worker implementation, chromatic calibration,
+decoder mathematics, and dependency configuration were not changed.
+The remaining tests requiring CUDA, including the installed MVS memory
+cleanup path, are deferred until the ongoing Zhuang job releases the GPU.
+
 ## CoSiD memory cleanup (2026-12-05)
 
 The Zhuang final normalization was killed by systemd-oomd during its third

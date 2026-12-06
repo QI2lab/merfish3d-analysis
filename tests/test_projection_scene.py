@@ -8,7 +8,13 @@ from yaozarrs import open_group, v06
 
 @pytest.fixture
 def segmented_projection(image_datastore):
-    """Create a real projection, labels, and all Cellpose outline products."""
+    """Create a real projection, labels, and all Cellpose outline products.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    """
     from roifile import ImagejRoi, roiwrite
 
     datastore = image_datastore
@@ -38,6 +44,15 @@ def segmented_projection(image_datastore):
 def test_replacing_projection_archives_existing_labels_and_outlines(
     segmented_projection, state_recorded
 ):
+    """Replacing projection archives existing labels and outlines.
+
+    Parameters
+    ----------
+    segmented_projection : qi2labDataStore
+        Acquisition with a fused projection and saved labels.
+    state_recorded : bool
+        Record completion of cell segmentation.
+    """
     from ist3d.qi2labDataStore import qi2labDataStore
 
     datastore = segmented_projection
@@ -80,6 +95,13 @@ def test_replacing_projection_archives_existing_labels_and_outlines(
 def test_failed_projection_publication_restores_existing_segmentation(
     segmented_projection,
 ):
+    """Failed projection publication restores existing segmentation.
+
+    Parameters
+    ----------
+    segmented_projection : qi2labDataStore
+        Acquisition with a fused projection and saved labels.
+    """
     from ist3d.qi2labDataStore import qi2labDataStore
 
     datastore = segmented_projection
@@ -114,6 +136,15 @@ def test_failed_projection_publication_restores_existing_segmentation(
 def test_failed_state_write_preserves_segmented_projection(
     segmented_projection, fail_after_archival
 ):
+    """Preserve the segmented projection when state publication fails.
+
+    Parameters
+    ----------
+    segmented_projection : qi2labDataStore
+        Acquisition with a fused projection and saved labels.
+    fail_after_archival : bool
+        Inject a failure after archiving the old labels.
+    """
     import os
     import subprocess
     import sys
@@ -185,6 +216,13 @@ else:
 
 @pytest.mark.unit
 def test_segmentation_archive_collision_preserves_both_copies(segmented_projection):
+    """Segmentation archive collision preserves both copies.
+
+    Parameters
+    ----------
+    segmented_projection : qi2labDataStore
+        Acquisition with a fused projection and saved labels.
+    """
     from ist3d.qi2labDataStore import qi2labDataStore
 
     datastore = segmented_projection
@@ -215,6 +253,13 @@ def test_segmentation_archive_collision_preserves_both_copies(segmented_projecti
 def test_competing_projection_publishers_preserve_segmentation_archive(
     segmented_projection,
 ):
+    """Competing projection publishers preserve segmentation archive.
+
+    Parameters
+    ----------
+    segmented_projection : qi2labDataStore
+        Acquisition with a fused projection and saved labels.
+    """
     from concurrent.futures import ThreadPoolExecutor
 
     from ist3d.qi2labDataStore import qi2labDataStore
@@ -261,6 +306,13 @@ def test_competing_projection_publishers_preserve_segmentation_archive(
 
 @pytest.mark.unit
 def test_replacing_projection_archives_standalone_rois_only(image_datastore):
+    """Replacing projection archives standalone ROIs only.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    """
     from roifile import ImagejRoi, roiwrite
 
     datastore = image_datastore
@@ -287,6 +339,13 @@ def test_replacing_projection_archives_standalone_rois_only(image_datastore):
 
 @pytest.mark.unit
 def test_projection_scene_reopens_with_cellpose_labels(image_datastore):
+    """Projection scene reopens with Cellpose labels.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    """
     from ist3d.qi2labDataStore import qi2labDataStore
 
     datastore = image_datastore
@@ -384,6 +443,13 @@ def test_projection_scene_reopens_with_cellpose_labels(image_datastore):
 @pytest.mark.integration
 @pytest.mark.gpu
 def test_real_cellpose_segments_fused_projection_scene(image_datastore):
+    """Real Cellpose segments fused projection scene.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    """
     import torch
     from roifile import roiread
     from scipy.ndimage import gaussian_filter

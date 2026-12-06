@@ -1356,7 +1356,7 @@ def rlgc(
     image: np.ndarray,
     psf: np.ndarray,
     gpu_id: int = 0,
-    safe_mode: bool = True,
+    *,
     limit: float = GC_UPDATED_FRACTION_LIMIT,
     max_delta: float = GC_RELATIVE_CHANGE_LIMIT,
     pad_yx: bool = True,
@@ -1365,7 +1365,6 @@ def rlgc(
     release_memory: bool = True,
     logger: logging.Logger | None = None,
     log_prefix: str = "",
-    *,
     use_kl: bool = True,
     max_iterations: int | None = None,
     read_noise: float = 0.0,
@@ -1382,8 +1381,6 @@ def rlgc(
         Centered PSF on the image grid. A planar image uses its central plane.
     gpu_id : int, default=0
         CUDA device index.
-    safe_mode : bool, default=True
-        Compatibility argument. KL stopping requires both halves to worsen.
     limit : float, default=0.001
         Minimum accepted-update fraction when KL is disabled.
     max_delta : float, default=0.001
@@ -1445,7 +1442,6 @@ def chunked_rlgc(
     gpu_id: int = 0,
     crop_yx: int = 2048,
     *,
-    safe_mode: bool = True,
     limit: float = GC_UPDATED_FRACTION_LIMIT,
     max_delta: float = GC_RELATIVE_CHANGE_LIMIT,
     rng_seed: int | None = 42,
@@ -1477,8 +1473,6 @@ def chunked_rlgc(
     crop_yx : int, default=2048
         Maximum retained lateral chunk extent. A startup CUDA allocation failure
         reduces this extent by one quarter and retries.
-    safe_mode : bool, default=True
-        Compatibility argument. KL stopping requires both halves to worsen.
     limit : float, default=0.001
         Minimum accepted-update fraction when KL is disabled.
     max_delta : float, default=0.001

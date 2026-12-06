@@ -9,6 +9,17 @@ from ist3d.viewer.datastore import load_datastore_for_viewer
 @pytest.mark.integration
 @pytest.mark.parametrize("argument", ["experiment", "direct", "custom"])
 def test_viewer_opens_store_and_populates_options(image_datastore, tmp_path, argument):
+    """Viewer opens store and populates options.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    tmp_path : Path
+        Temporary directory for test data.
+    argument : str
+        Experiment directory or datastore path configuration.
+    """
     datastore = image_datastore
     image = np.arange(4 * 8 * 8, dtype=np.uint16).reshape(4, 8, 8)
     datastore.save_local_corrected_image(image, tile=0, round=0)
@@ -40,6 +51,13 @@ def test_viewer_opens_store_and_populates_options(image_datastore, tmp_path, arg
 
 @pytest.mark.unit
 def test_viewer_rejects_missing_store_without_creating_directories(tmp_path):
+    """Viewer rejects missing store without creating directories.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Temporary directory for test data.
+    """
     with pytest.raises(FileNotFoundError, match="datastore"):
         load_datastore_for_viewer(tmp_path / "missing")
     assert list(tmp_path.iterdir()) == []

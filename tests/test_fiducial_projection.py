@@ -6,14 +6,22 @@ from tifffile import TiffFile, imread
 
 from ist3d.DataRegistration import (
     _read_fiducial_sim,
-    _write_zarr_max_projection_tiff,
+    max_projection_from_fused_array,
 )
+from ist3d.utils.dataio import write_fiducial_projection_tiff
 
 
 @pytest.mark.unit
 def test_fiducial_view_preserves_generated_pixels_and_physical_coordinates(
     image_datastore,
 ):
+    """Fiducial view preserves generated pixels and physical coordinates.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    """
     from multiview_stitcher import spatial_image_utils as si_utils
 
     pixels = np.arange(24, dtype=np.uint16).reshape(2, 3, 4)
@@ -47,10 +55,19 @@ def test_fiducial_view_preserves_generated_pixels_and_physical_coordinates(
 
 
 @pytest.mark.unit
-def test_write_zarr_max_projection_tiff_streams_spatial_tiles(
+def test_fused_projection_and_tiff_preserve_pixels_and_spacing(
     image_datastore,
     tmp_path: Path,
 ) -> None:
+    """Write Zarr max projection TIFF streams spatial tiles.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    tmp_path : Path
+        Temporary directory for test data.
+    """
     expected = np.arange(19 * 21, dtype=np.uint16).reshape(19, 21) + 10
     data = np.zeros((1, 1, 5, 19, 21), dtype=np.uint16)
     yy, xx = np.indices(expected.shape)
@@ -61,11 +78,12 @@ def test_write_zarr_max_projection_tiff_streams_spatial_tiles(
     array, _ = image_datastore.load_global_fused_image(return_future=None)
     output_path = tmp_path / "projection.ome.tiff"
 
-    _write_zarr_max_projection_tiff(
-        array=array,
-        dims=array.domain.labels,
-        filename_path=output_path,
-        spacing_zyx_um=np.asarray((0.32, 0.098, 0.098), dtype=np.float32),
+    projection = max_projection_from_fused_array(array)
+    np.testing.assert_array_equal(projection, expected)
+    write_fiducial_projection_tiff(
+        projection,
+        output_path,
+        np.asarray((0.32, 0.098, 0.098), dtype=np.float32),
         tile_shape_yx=(16, 16),
     )
 

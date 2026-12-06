@@ -19,6 +19,17 @@ from ist3d.qi2labDataStore import qi2labDataStore
     ],
 )
 def test_stage_and_camera_roundtrip_through_scene(image_datastore, position, expected):
+    """Stage and camera roundtrip through scene.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    position : list
+        Stage position in micrometers, in YX or ZYX order.
+    expected : list[float]
+        Expected ZYX stage origin in micrometers.
+    """
     camera = np.eye(4, dtype=np.float32)
     camera[1, 1] = -1
     camera[2, 3] = 12.5
@@ -47,6 +58,15 @@ def test_stage_and_camera_roundtrip_through_scene(image_datastore, position, exp
 @pytest.mark.unit
 @pytest.mark.parametrize("position", [[], [1], [1, 2, 3, 4], [[1, 2, 3]]])
 def test_invalid_stage_position_does_not_publish(image_datastore, position):
+    """Invalid stage position does not publish.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    position : list
+        Invalid stage-position components.
+    """
     with pytest.raises(ValueError, match=r"two .* or three"):
         image_datastore.save_local_stage_position_zyx_um(
             position, np.eye(4), tile=0, round=0
@@ -56,6 +76,13 @@ def test_invalid_stage_position_does_not_publish(image_datastore, position):
 
 @pytest.mark.unit
 def test_concurrent_tile_stage_writes_preserve_both_transforms(image_datastore):
+    """Concurrent tile stage writes preserve both transforms.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    """
     camera = np.eye(4, dtype=np.float32)
     with ProcessPoolExecutor(max_workers=2, mp_context=get_context("spawn")) as pool:
         futures = [

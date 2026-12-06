@@ -14,9 +14,8 @@ SOFIMA patch center, not the image corner.
 import multiprocessing as mp
 import os
 import warnings
-from collections.abc import Iterator
 
-from ist3d.utils.dataio import time_stamp
+from ist3d.utils.dataio import time_stamp, write_fiducial_projection_tiff
 from ist3d.utils.ufish import load_ufish_model
 
 warnings.filterwarnings(
@@ -32,15 +31,19 @@ import gc
 import queue
 import timeit
 import traceback
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
 from ist3d.qi2labDataStore import qi2labDataStore
 from ist3d.utils.sofima_registration import SofimaRegistrationConfig
 from ist3d.utils.spacing import round_pixel_size_um, round_spacing_um
+
+if TYPE_CHECKING:
+    import pandas as pd
 
 _SPAWN_CONTEXT = mp.get_context("spawn")
 
@@ -217,6 +220,7 @@ def _fuse_views_to_scene(
     compression_level: int,
     extra_attributes: dict[str, Any] | None = None,
     verbose: bool = False,
+    output_stack_properties: dict[str, Any] | None = None,
 ) -> tuple[Path, dict[str, Any]]:
     """Fuse directly into a Scene because MVS cannot write v0.6 metadata.
 
@@ -226,8 +230,8 @@ def _fuse_views_to_scene(
         Datastore receiving the fused image and its NGFF v0.6 metadata.
     msims : list
         Multiscale tile images with stored ``global_registered`` transforms.
-    fusion_type : {'fiducial', 'all_channels'}
-        Select the downsampled fiducial or full-resolution fusion product.
+    fusion_type : {'fiducial', 'nucleus', 'cell', 'all_channels'}
+        Downsampled scalar volume or full-resolution multichannel product.
     output_spacing : dict[str, float]
         Output voxel spacing in micrometers, keyed by spatial axis name.
     output_chunksize : dict[str, int] or None
@@ -242,6 +246,9 @@ def _fuse_views_to_scene(
         Additional NGFF image attributes saved with the fused image.
     verbose : bool, default False
         Show progress while fusing blocks and writing pyramid levels.
+    output_stack_properties : dict or None, default None
+        Existing world grid (shape, origin and spacing keyed by spatial axes).
+        None calculates the union of the input views.
     """
     from multiview_stitcher import fusion, misc_utils, msi_utils, ngff_utils
     from multiview_stitcher import spatial_image_utils as si_utils
@@ -252,12 +259,15 @@ def _fuse_views_to_scene(
 
     global_transform_key = "global_registered"
     sims = [msi_utils.get_sim_from_msim(msim) for msim in msims]
-    if fusion_type == "fiducial":
+    if fusion_type != "all_channels":
         # MVS adds a time and a channel axis to each single-round fiducial view.
         # Publish the volume in ZYX so it shares the Scene's world axes.
         sims = [sim.squeeze(("t", "c"), drop=True) for sim in sims]
     grid = fusion.process_output_stack_properties(
-        sims, output_spacing=output_spacing, transform_key=global_transform_key
+        sims,
+        output_spacing=output_spacing,
+        transform_key=global_transform_key,
+        output_stack_properties=output_stack_properties,
     )
     spatial_dims = si_utils.get_spatial_dims_from_sim(sims[0])
     nonspatial_dims = si_utils.get_nonspatial_dims_from_sim(sims[0])
@@ -279,7 +289,7 @@ def _fuse_views_to_scene(
     affine = np.eye(4, dtype=np.float32)
     metadata_grid = grid
     scene_affine = None
-    if fusion_type == "fiducial":
+    if fusion_type != "all_channels":
         # Keep the pyramid offsets local and map the image origin to world in
         # the Scene. Napari uses the Scene affine for positioning.
         metadata_grid = {**grid, "origin": dict.fromkeys(spatial_dims, 0.0)}
@@ -603,7 +613,7 @@ def _load_deconvolve_fiducial_round(
     if (
         dr._decon_fiducial
         and not dr._overwrite_outputs
-        and dr._has_valid_deconvolved_fiducial_image(round_id=round_id)
+        and dr._datastore.local_deconvolution_is_current(dr._tile_id, round=round_id)
     ):
         decon = dr._datastore.load_local_deconvolved_fiducial_image(
             tile=dr._tile_id, round=round_id, return_future=False
@@ -947,145 +957,81 @@ def _read_fiducial_sim(
     )
 
 
-def _iter_zarr_max_projection_tiles(
-    array: Any,
-    *,
-    dims: tuple[str, ...],
-    tile_shape_yx: tuple[int, int] = (1024, 1024),
-) -> Iterator[np.ndarray]:
-    """
-    Yield padded tiles from a streaming Z maximum projection.
+def max_projection_from_fused_array(array: Any) -> np.ndarray:
+    """Return a YX max projection from a lazy, labeled fused volume.
 
     Parameters
     ----------
-    array : Any
-        Open TensorStore array containing Z, Y, and X dimensions. Any additional
-        dimensions must be singleton.
-    dims : tuple of str
-        Axis names from the image's NGFF model.
-    tile_shape_yx : tuple[int, int], default=(1024, 1024)
-        Output tile height and width.
-
-    Yields
-    ------
-    numpy.ndarray
-        One YX projection tile. Tiles at the image boundary are zero-padded to
-        ``tile_shape_yx``.
-
-    Raises
-    ------
-    ValueError
-        If required spatial axes are missing, a non-spatial axis is not
-        singleton, or the Z axis is empty.
+    array : tensorstore.TensorStore
+        Fused image with Z, Y, X axes and optional singleton nonspatial axes.
     """
-    if not {"z", "y", "x"}.issubset(dims):
-        raise ValueError(f"Expected z, y, and x axes in fused Zarr array; got {dims}.")
+    import tensorstore as ts
 
-    axis = {dim: dims.index(dim) for dim in dims}
-    for dim in dims:
-        if dim not in {"z", "y", "x"} and int(array.shape[axis[dim]]) != 1:
+    dims = tuple(array.domain.labels)
+    spatial = {"z", "y", "x"}
+    if not spatial.issubset(dims):
+        raise ValueError(f"Expected z, y, and x axes in fused Zarr array; got {dims}.")
+    for dim, size in zip(dims, array.shape, strict=True):
+        if dim not in spatial and size != 1:
             raise ValueError(
                 "Fused max projection requires singleton non-spatial axes; "
-                f"axis {dim!r} has size {array.shape[axis[dim]]}."
+                f"axis {dim!r} has size {size}."
             )
-
-    z_size = int(array.shape[axis["z"]])
-    y_size = int(array.shape[axis["y"]])
-    x_size = int(array.shape[axis["x"]])
-    z_chunk = max(1, int(array.chunk_layout.read_chunk.shape[axis["z"]]))
-    dtype = np.dtype(array.dtype.numpy_dtype)
-    tile_y, tile_x = (int(tile_shape_yx[0]), int(tile_shape_yx[1]))
-    spatial_order = [dim for dim in dims if dim in {"z", "y", "x"}]
-    transpose_order = tuple(spatial_order.index(dim) for dim in ("z", "y", "x"))
-
-    for y_start in range(0, y_size, tile_y):
-        y_stop = min(y_start + tile_y, y_size)
-        for x_start in range(0, x_size, tile_x):
-            x_stop = min(x_start + tile_x, x_size)
-            projection = None
-            for z_start in range(0, z_size, z_chunk):
-                z_stop = min(z_start + z_chunk, z_size)
-                selection: list[int | slice] = [0] * array.ndim
-                selection[axis["z"]] = slice(z_start, z_stop)
-                selection[axis["y"]] = slice(y_start, y_stop)
-                selection[axis["x"]] = slice(x_start, x_stop)
-                block = array[tuple(selection)].read().result()
-                block = np.transpose(block, transpose_order)
-                block_projection = np.max(block, axis=0)
-                if projection is None:
-                    projection = np.array(block_projection, copy=True)
-                else:
-                    np.maximum(projection, block_projection, out=projection)
-
-            if projection is None:
-                raise ValueError(
-                    "Cannot project a fused Zarr array with an empty z axis."
-                )
-            padded_tile = np.zeros((tile_y, tile_x), dtype=dtype)
-            padded_tile[: y_stop - y_start, : x_stop - x_start] = projection
-            yield padded_tile
+    selection = tuple(slice(None) if dim in spatial else 0 for dim in dims)
+    volume = array[selection].transpose(["z", "y", "x"])
+    if volume.shape[0] == 0:
+        raise ValueError("Cannot project a fused Zarr array with an empty z axis.")
+    view = ts.downsample(volume, (volume.shape[0], 1, 1), method="max")[0]
+    projection = np.empty(view.shape, dtype=view.dtype.numpy_dtype)
+    # Read one lateral tile at a time, rather than loading the fused volume.
+    for y in range(0, projection.shape[0], 1024):
+        for x in range(0, projection.shape[1], 1024):
+            region = (
+                slice(y, min(y + 1024, projection.shape[0])),
+                slice(x, min(x + 1024, projection.shape[1])),
+            )
+            projection[region] = view[region].read().result()
+    return projection
 
 
-def _write_zarr_max_projection_tiff(
-    *,
-    array: Any,
-    dims: tuple[str, ...],
-    filename_path: Path,
-    spacing_zyx_um: np.ndarray,
-    tile_shape_yx: tuple[int, int] = (1024, 1024),
-) -> None:
-    """Write a tiled OME-TIFF Z projection without materializing the mosaic.
+def _sum_pixels_in_roi(
+    row: "pd.Series", image: np.ndarray, roi_dims: tuple[int, int, int]
+) -> np.number:
+    """Sum image intensities in the clipped ZYX ROI centered on a spot.
 
     Parameters
     ----------
-    array : Any
-        Open fused TensorStore array.
-    dims : tuple of str
-        Axis names from the image's NGFF model.
-    filename_path : pathlib.Path
-        Destination OME-TIFF path.
-    spacing_zyx_um : numpy.ndarray
-        Physical voxel spacing in micrometers and Z, Y, X order.
-    tile_shape_yx : tuple[int, int], default=(1024, 1024)
-        TIFF tile height and width.
+    row : pandas.Series
+        Feature predictor spot row containing ``z``, ``y``, and
+        ``x`` coordinates.
+    image : numpy.ndarray
+        ZYX image from which to sample intensities.
+    roi_dims : tuple[int, int, int]
+        ROI shape in ZYX pixels.
     """
-    from tifffile import TiffWriter
-
-    axis = {dim: dims.index(dim) for dim in dims}
-    shape_yx = (int(array.shape[axis["y"]]), int(array.shape[axis["x"]]))
-    dtype = np.dtype(array.dtype.numpy_dtype)
-    with TiffWriter(filename_path, bigtiff=True) as tif:
-        tif.write(
-            data=_iter_zarr_max_projection_tiles(
-                array,
-                dims=dims,
-                tile_shape_yx=tile_shape_yx,
-            ),
-            shape=shape_yx,
-            dtype=dtype,
-            tile=tile_shape_yx,
-            resolution=(
-                1e4 / round_pixel_size_um(spacing_zyx_um[2]),
-                1e4 / round_pixel_size_um(spacing_zyx_um[1]),
-            ),
-            compression="zlib",
-            compressionargs={"level": 8},
-            predictor=True,
-            photometric="minisblack",
-            resolutionunit="CENTIMETER",
-            metadata={
-                "axes": "YX",
-                "SignificantBits": int(dtype.itemsize * 8),
-                "PhysicalSizeX": round_pixel_size_um(spacing_zyx_um[2]),
-                "PhysicalSizeXUnit": "µm",
-                "PhysicalSizeY": round_pixel_size_um(spacing_zyx_um[1]),
-                "PhysicalSizeYUnit": "µm",
-            },
-        )
+    z, y, x = row["z"], row["y"], row["x"]
+    rz, ry, rx = roi_dims
+    zmin = max(0, z - rz // 2)
+    ymin = max(0, y - ry // 2)
+    xmin = max(0, x - rx // 2)
+    zmax = min(image.shape[0], z - rz // 2 + rz)
+    ymax = min(image.shape[1], y - ry // 2 + ry)
+    xmax = min(image.shape[2], x - rx // 2 + rx)
+    roi = image[
+        int(zmin) : int(zmax),
+        int(ymin) : int(ymax),
+        int(xmin) : int(xmax),
+    ]
+    return np.sum(roi)
 
 
-def _apply_bits_on_gpu(dr, bit_list: list, gpu_id: int = 0) -> bool:  # noqa: ANN001
-    """Process readout bits and save native-frame U-FISH outputs on one GPU.
+def _apply_bits_on_gpu(
+    dr: "DataRegistration",
+    bit_list: list,
+    gpu_id: int = 0,
+    auxiliary_channels: Sequence[tuple[int, int]] = (),
+) -> bool:
+    """Process readout bits and optional nonbarcoded channels on one GPU.
 
     Bind the worker to physical ``gpu_id`` and optionally deconvolve readouts.
     Return True after all assigned bits have been processed.
@@ -1098,6 +1044,8 @@ def _apply_bits_on_gpu(dr, bit_list: list, gpu_id: int = 0) -> bool:  # noqa: AN
         Bit identifiers to process on this GPU.
     gpu_id : int
         Physical CUDA device index assigned to this worker.
+    auxiliary_channels : sequence of tuple of int, default ()
+        Nonbarcoded round/channel pairs assigned to this worker.
     """
     local_gpu_id = _restrict_worker_to_assigned_gpu(gpu_id)
 
@@ -1117,17 +1065,20 @@ def _apply_bits_on_gpu(dr, bit_list: list, gpu_id: int = 0) -> bool:  # noqa: AN
 
     from ist3d.utils.rlgc import chunked_rlgc, clear_rlgc_caches
 
-    spacing_zyx_um = dr._datastore.voxel_size_zyx_um
-    with dr._datastore.batch_updates():
-        for bit_id in bit_list:
-            r_idx = (
-                dr._datastore.load_local_round_linker(tile=dr._tile_id, bit=bit_id) - 1
+    datastore = dr._datastore
+    spacing_zyx_um = datastore.voxel_size_zyx_um
+    selections = [{"bit": bit} for bit in bit_list]
+    if dr._decon_readout:
+        selections.extend({"round": r, "channel": c} for r, c in auxiliary_channels)
+    with datastore.batch_updates():
+        for selection in selections:
+            bit_id = selection.get("bit")
+            decon_on_disk = datastore.local_deconvolution_is_current(
+                dr._tile_id, **selection
             )
-            decon_on_disk = dr._has_valid_deconvolved_readout_image(bit_id=bit_id)
-            feature_predictor_on_disk = dr._has_valid_feature_predictor_outputs(
-                bit_id=bit_id
+            feature_predictor_on_disk = (
+                bit_id is None or dr._has_valid_feature_predictor_outputs(bit_id=bit_id)
             )
-
             if (
                 (decon_on_disk or not dr._decon_readout)
                 and feature_predictor_on_disk
@@ -1135,14 +1086,16 @@ def _apply_bits_on_gpu(dr, bit_list: list, gpu_id: int = 0) -> bool:  # noqa: AN
             ):
                 continue
 
-            if (
-                (dr._decon_readout and not decon_on_disk)
-                or (not feature_predictor_on_disk)
-                or dr._overwrite_outputs
-            ):
-                # load data
-                corrected_image = dr._datastore.load_local_corrected_image(
-                    tile=dr._tile_id, bit=bit_id, return_future=False
+            corrected_image = datastore.load_local_corrected_image(
+                tile=dr._tile_id, return_future=False, **selection
+            )
+            if corrected_image is None:
+                raise FileNotFoundError(
+                    f"Corrected image missing: {dr._tile_id}, {selection}"
+                )
+            if bit_id is not None:
+                r_idx = (
+                    datastore.load_local_round_linker(tile=dr._tile_id, bit=bit_id) - 1
                 )
                 _registration_diag(
                     "bit_start "
@@ -1152,21 +1105,19 @@ def _apply_bits_on_gpu(dr, bit_list: list, gpu_id: int = 0) -> bool:  # noqa: AN
                     enabled=dr._registration_diagnostics,
                 )
 
-                # deconvolution
-                if dr._decon_readout and decon_on_disk and not dr._overwrite_outputs:
-                    predictor_input_image = (
-                        dr._datastore.load_local_deconvolved_readout_image(
-                            tile=dr._tile_id, bit=bit_id, return_future=False
-                        )
+            if dr._decon_readout and decon_on_disk and not dr._overwrite_outputs:
+                predictor_input_image = datastore.load_local_deconvolved_image(
+                    tile=dr._tile_id, return_future=False, **selection
+                )
+            elif dr._decon_readout:
+                start_time = timeit.default_timer()
+                metadata = datastore.load_image_metadata(
+                    datastore.local_image_path(
+                        dr._tile_id, "corrected_data", **selection
                     )
-                elif dr._decon_readout:
-                    start_time = timeit.default_timer()
-                    metadata = dr._datastore.load_image_metadata(
-                        dr._datastore.local_image_path(
-                            dr._tile_id, "corrected_data", bit=bit_id
-                        )
-                    )
-                    predictor_input_image = _run_chunked_rlgc_remembering_crop(
+                )
+                predictor_input_image = (
+                    _run_chunked_rlgc_remembering_crop(
                         dr=dr,
                         chunked_rlgc=chunked_rlgc,
                         image=corrected_image,
@@ -1174,9 +1125,10 @@ def _apply_bits_on_gpu(dr, bit_list: list, gpu_id: int = 0) -> bool:  # noqa: AN
                         gpu_id=local_gpu_id,
                         release_memory=True,
                     )
-                    predictor_input_image = predictor_input_image.clip(
-                        0, 2**16 - 1
-                    ).astype(np.uint16)
+                    .clip(0, 2**16 - 1)
+                    .astype(np.uint16)
+                )
+                if bit_id is not None:
                     _registration_diag(
                         "bit_decon "
                         f"tile={dr._tile_id} bit={bit_id} "
@@ -1185,115 +1137,92 @@ def _apply_bits_on_gpu(dr, bit_list: list, gpu_id: int = 0) -> bool:  # noqa: AN
                         f"elapsed_s={timeit.default_timer() - start_time:.2f}",
                         enabled=dr._registration_diagnostics,
                     )
-                    dr._datastore.save_local_deconvolved_readout_image(
-                        predictor_input_image,
-                        tile=dr._tile_id,
-                        bit=bit_id,
-                    )
-                else:
-                    predictor_input_image = corrected_image
-
-                ufish = UFish(device=f"cuda:{local_gpu_id}")
-                load_ufish_model(ufish, dr._ufish_model)
-                start_time = timeit.default_timer()
-                feature_predictor_loc, feature_predictor_data = ufish.predict(
-                    predictor_input_image, axes="zyx", blend_3d=False, batch_size=1
+                datastore.save_local_deconvolved_image(
+                    predictor_input_image, tile=dr._tile_id, **selection
                 )
-                _registration_diag(
-                    "bit_ufish "
-                    f"tile={dr._tile_id} bit={bit_id} "
-                    f"image_shape={tuple(int(v) for v in predictor_input_image.shape)} "
-                    f"spots={len(feature_predictor_loc)} "
-                    f"elapsed_s={timeit.default_timer() - start_time:.2f}",
-                    enabled=dr._registration_diagnostics,
-                )
-                feature_predictor_loc = feature_predictor_loc.rename(
-                    columns={"axis-0": "z", "axis-1": "y", "axis-2": "x"}
-                )
-                del ufish
-                torch.cuda.empty_cache()
-                gc.collect()
+            else:
+                predictor_input_image = corrected_image
 
-                _registration_diag(
-                    "bit_feature_predictor_done "
-                    f"tile={dr._tile_id} bit={bit_id} "
-                    f"round={dr._round_ids[r_idx]} "
-                    f"image_shape={tuple(int(v) for v in predictor_input_image.shape)} "
-                    f"feature_shape={tuple(int(v) for v in feature_predictor_data.shape)} "
-                    f"spots={len(feature_predictor_loc)}",
-                    enabled=dr._registration_diagnostics,
-                )
-
-                # feature_predictor ROI sums
-                roi_z, roi_y, roi_x = 7, 5, 5
-
-                def sum_pixels_in_roi(row, image, roi_dims):  # noqa
-                    """Sum image intensities in the clipped ZYX ROI centered on a spot.
-
-                    Parameters
-                    ----------
-                    row : pandas.Series
-                        Feature predictor spot row containing ``z``, ``y``, and
-                        ``x`` coordinates.
-                    image : numpy.ndarray
-                        ZYX image from which to sample intensities.
-                    roi_dims : tuple[int, int, int]
-                        ROI shape in ZYX pixels.
-                    """
-                    z, y, x = row["z"], row["y"], row["x"]
-                    rz, ry, rx = roi_dims
-                    zmin = max(0, z - rz // 2)
-                    ymin = max(0, y - ry // 2)
-                    xmin = max(0, x - rx // 2)
-                    zmax = min(image.shape[0], z - rz // 2 + rz)
-                    ymax = min(image.shape[1], y - ry // 2 + ry)
-                    xmax = min(image.shape[2], x - rx // 2 + rx)
-                    roi = image[
-                        int(zmin) : int(zmax),
-                        int(ymin) : int(ymax),
-                        int(xmin) : int(xmax),
-                    ]
-                    return np.sum(roi)
-
-                feature_predictor_loc["sum_prob_pixels"] = feature_predictor_loc.apply(
-                    sum_pixels_in_roi,
-                    axis=1,
-                    image=feature_predictor_data,
-                    roi_dims=(roi_z, roi_y, roi_x),
-                )
-                feature_predictor_loc["sum_decon_pixels"] = feature_predictor_loc.apply(
-                    sum_pixels_in_roi,
-                    axis=1,
-                    image=predictor_input_image,
-                    roi_dims=(roi_z, roi_y, roi_x),
-                )
-
-                feature_predictor_loc["tile_idx"] = dr._tile_ids.index(dr._tile_id)
-                feature_predictor_loc["bit_idx"] = dr._bit_ids.index(bit_id) + 1
-                feature_predictor_loc["tile_z_px"] = feature_predictor_loc["z"]
-                feature_predictor_loc["tile_y_px"] = feature_predictor_loc["y"]
-                feature_predictor_loc["tile_x_px"] = feature_predictor_loc["x"]
-
-                # save results
-                dr._datastore.save_local_feature_predictor_image(
-                    feature_predictor_data,
-                    tile=dr._tile_id,
-                    bit=bit_id,
-                    source_image="decon_data"
-                    if dr._decon_readout
-                    else "corrected_data",
-                )
-                dr._datastore.save_local_feature_predictor_spots(
-                    feature_predictor_loc, tile=dr._tile_id, bit=bit_id
-                )
+            if bit_id is None:
+                del corrected_image, predictor_input_image
                 if dr._verbose >= 1:
                     print(
                         time_stamp(),
-                        f"Finished readout tile id: {dr._tile_id}; bit id: {bit_id}.",
+                        f"Finished auxiliary tile={dr._tile_id}, {selection}.",
                     )
+                continue
 
-                del predictor_input_image, feature_predictor_data, feature_predictor_loc
-                gc.collect()
+            ufish = UFish(device=f"cuda:{local_gpu_id}")
+            load_ufish_model(ufish, dr._ufish_model)
+            start_time = timeit.default_timer()
+            feature_predictor_loc, feature_predictor_data = ufish.predict(
+                predictor_input_image, axes="zyx", blend_3d=False, batch_size=1
+            )
+            _registration_diag(
+                "bit_ufish "
+                f"tile={dr._tile_id} bit={bit_id} "
+                f"image_shape={tuple(int(v) for v in predictor_input_image.shape)} "
+                f"spots={len(feature_predictor_loc)} "
+                f"elapsed_s={timeit.default_timer() - start_time:.2f}",
+                enabled=dr._registration_diagnostics,
+            )
+            feature_predictor_loc = feature_predictor_loc.rename(
+                columns={"axis-0": "z", "axis-1": "y", "axis-2": "x"}
+            )
+            del ufish
+            torch.cuda.empty_cache()
+            gc.collect()
+
+            _registration_diag(
+                "bit_feature_predictor_done "
+                f"tile={dr._tile_id} bit={bit_id} "
+                f"round={dr._round_ids[r_idx]} "
+                f"image_shape={tuple(int(v) for v in predictor_input_image.shape)} "
+                f"feature_shape={tuple(int(v) for v in feature_predictor_data.shape)} "
+                f"spots={len(feature_predictor_loc)}",
+                enabled=dr._registration_diagnostics,
+            )
+
+            # feature_predictor ROI sums
+            roi_z, roi_y, roi_x = 7, 5, 5
+
+            feature_predictor_loc["sum_prob_pixels"] = feature_predictor_loc.apply(
+                _sum_pixels_in_roi,
+                axis=1,
+                image=feature_predictor_data,
+                roi_dims=(roi_z, roi_y, roi_x),
+            )
+            feature_predictor_loc["sum_decon_pixels"] = feature_predictor_loc.apply(
+                _sum_pixels_in_roi,
+                axis=1,
+                image=predictor_input_image,
+                roi_dims=(roi_z, roi_y, roi_x),
+            )
+
+            feature_predictor_loc["tile_idx"] = dr._tile_ids.index(dr._tile_id)
+            feature_predictor_loc["bit_idx"] = dr._bit_ids.index(bit_id) + 1
+            feature_predictor_loc["tile_z_px"] = feature_predictor_loc["z"]
+            feature_predictor_loc["tile_y_px"] = feature_predictor_loc["y"]
+            feature_predictor_loc["tile_x_px"] = feature_predictor_loc["x"]
+
+            # save results
+            dr._datastore.save_local_feature_predictor_image(
+                feature_predictor_data,
+                tile=dr._tile_id,
+                bit=bit_id,
+                source_image="decon_data" if dr._decon_readout else "corrected_data",
+            )
+            dr._datastore.save_local_feature_predictor_spots(
+                feature_predictor_loc, tile=dr._tile_id, bit=bit_id
+            )
+            if dr._verbose >= 1:
+                print(
+                    time_stamp(),
+                    f"Finished readout tile id: {dr._tile_id}; bit id: {bit_id}.",
+                )
+
+            del predictor_input_image, feature_predictor_data, feature_predictor_loc
+            gc.collect()
 
     try:
         clear_rlgc_caches(clear_memory_pool=False)
@@ -1376,8 +1305,8 @@ class DataRegistration:
             Deconvolve fiducial images before registration. If False, use the
             corrected fiducial images directly.
         decon_readout : bool, default False
-            Deconvolve readout images before U-FISH feature prediction; registration
-            is applied when the images are loaded for decoding.
+            Deconvolve readouts before U-FISH and dedicated segmentation channels
+            without U-FISH. Readouts are aligned when loaded for decoding.
         overwrite_outputs : bool, default False
             Overwrite existing local transforms and preprocessing outputs.
         perform_deformable_registration : bool, default True
@@ -1520,76 +1449,6 @@ class DataRegistration:
         """
         self._overwrite_outputs = value
 
-    def _has_valid_deconvolved_fiducial_image(
-        self,
-        tile_id: str | None = None,
-        round_id: str | None = None,
-    ) -> bool:
-        """Check fiducial deconvolution shape and source metadata.
-
-        Use the current tile when ``tile_id`` is omitted.
-
-        Parameters
-        ----------
-        tile_id : str | None
-            Stored tile identifier; None selects the current tile.
-        round_id : str | None
-            Stored fiducial round identifier.
-        """
-        if round_id is None:
-            raise ValueError("round_id is required for fiducial images.")
-
-        tile_id = self._tile_id if tile_id is None else tile_id
-        corrected_shape = self._datastore.image_shape(
-            self._datastore.local_image_path(tile_id, "corrected_data", round=round_id)
-        )
-        decon_shape = self._datastore.image_shape(
-            self._datastore.local_image_path(tile_id, "decon_data", round=round_id)
-        )
-        return (
-            corrected_shape is not None
-            and decon_shape == corrected_shape
-            and self._datastore.local_deconvolution_source_is_current(
-                tile_id, round=round_id
-            )
-            is True
-        )
-
-    def _has_valid_deconvolved_readout_image(
-        self,
-        tile_id: str | None = None,
-        bit_id: str | None = None,
-    ) -> bool:
-        """Check readout deconvolution shape and source metadata.
-
-        Use the current tile when ``tile_id`` is omitted.
-
-        Parameters
-        ----------
-        tile_id : str | None
-            Tile identifier.
-        bit_id : str | None
-            Bit identifier.
-        """
-        tile_id = self._tile_id if tile_id is None else tile_id
-        if bit_id is None:
-            raise ValueError("bit_id is required for readout images.")
-
-        corrected_shape = self._datastore.image_shape(
-            self._datastore.local_image_path(tile_id, "corrected_data", bit=bit_id)
-        )
-        readout_shape = self._datastore.image_shape(
-            self._datastore.local_image_path(tile_id, "decon_data", bit=bit_id)
-        )
-        return (
-            corrected_shape is not None
-            and readout_shape == corrected_shape
-            and self._datastore.local_deconvolution_source_is_current(
-                tile_id, bit=bit_id
-            )
-            is True
-        )
-
     def _has_valid_feature_predictor_outputs(
         self,
         tile_id: str | None = None,
@@ -1657,9 +1516,8 @@ class DataRegistration:
         """
         if self._decon_fiducial:
             for round_id in self._round_ids:
-                if not self._has_valid_deconvolved_fiducial_image(
-                    tile_id=tile_id,
-                    round_id=round_id,
+                if not self._datastore.local_deconvolution_is_current(
+                    tile_id, round=round_id
                 ):
                     return False
 
@@ -1685,12 +1543,28 @@ class DataRegistration:
             return True
 
         for bit_id in self._bit_ids:
-            if self._decon_readout and not self._has_valid_deconvolved_readout_image(
-                tile_id=tile_id, bit_id=bit_id
+            if (
+                self._decon_readout
+                and not self._datastore.local_deconvolution_is_current(
+                    tile_id, bit=bit_id
+                )
             ):
                 return False
             if not self._has_valid_feature_predictor_outputs(
                 tile_id=tile_id, bit_id=bit_id
+            ):
+                return False
+
+        for round_idx, channel in self._datastore.auxiliary_channels:
+            if not self._datastore.local_image_path(
+                tile_id, "corrected_data", round=round_idx, channel=channel
+            ).exists():
+                return False
+            if (
+                self._decon_readout
+                and not self._datastore.local_deconvolution_is_current(
+                    tile_id, round=round_idx, channel=channel
+                )
             ):
                 return False
 
@@ -1741,7 +1615,7 @@ class DataRegistration:
             )
 
         if self._global_registration:
-            self.global_register()
+            self.global_register(fuse_segmentation=process_readouts)
 
     def register_one_tile(self, tile_id: int | str) -> None:
         """Register one tile.
@@ -1874,6 +1748,7 @@ class DataRegistration:
         msims: list[Any],
         *,
         create_max_proj_tiff: bool = True,
+        fuse_segmentation: bool = True,
     ) -> None:
         """Write registered views on the downsampled fiducial segmentation grid.
 
@@ -1882,7 +1757,9 @@ class DataRegistration:
         msims : list
             Multiview-stitcher images carrying global_registered transforms.
         create_max_proj_tiff : bool, default True
-            Also write the maximum-Z OME-TIFF used by Cellpose.
+            Also write the fiducial maximum-Z OME-TIFF.
+        fuse_segmentation : bool, default True
+            Fuse configured segmentation sources on the same world grid.
         """
         from multiview_stitcher import misc_utils
 
@@ -1905,7 +1782,7 @@ class DataRegistration:
             misc_utils=misc_utils,
             fusion_workers=self._global_registration_config.fusion_workers,
         )["batch_options"]
-        _, metadata = _fuse_views_to_scene(
+        reference_path, metadata = _fuse_views_to_scene(
             self._datastore,
             msims,
             fusion_type="fiducial",
@@ -1932,48 +1809,36 @@ class DataRegistration:
         if fused_image is None:
             raise RuntimeError("The fused fiducial image was not published.")
         fused_array, _ = fused_image
-        dims = tuple(fused_array.domain.labels)
-        y_size, x_size = (int(fused_array.shape[dims.index(axis)]) for axis in "yx")
-        projection = np.empty((y_size, x_size), dtype=fused_array.dtype.numpy_dtype)
-        tile_size = 1024
-        tiles_x = (x_size + tile_size - 1) // tile_size
-        for index, tile in enumerate(
-            _iter_zarr_max_projection_tiles(fused_array, dims=dims)
-        ):
-            y, x = divmod(index, tiles_x)
-            y_start, x_start = y * tile_size, x * tile_size
-            y_end, x_end = (
-                min(y_start + tile_size, y_size),
-                min(x_start + tile_size, x_size),
-            )
-            projection[y_start:y_end, x_start:x_end] = tile[
-                : y_end - y_start, : x_end - x_start
-            ]
+        projection = max_projection_from_fused_array(fused_array)
         self._datastore.save_global_fiducial_projection(
             projection,
             affine_zyx_um=affine,
             origin_zyx_um=origin,
             spacing_zyx_um=spacing,
         )
-        del projection
 
         if create_max_proj_tiff:
             projection_start_time = timeit.default_timer()
             cellpose_path = self._datastore.fiducial_projection_tiff_path()
             cellpose_path.mkdir(parents=True, exist_ok=True)
             filename_path = cellpose_path / "fiducial_max_projection.ome.tiff"
-            _write_zarr_max_projection_tiff(
-                array=fused_array,
-                dims=dims,
-                filename_path=filename_path,
-                spacing_zyx_um=np.asarray(spacing, dtype=np.float32),
-            )
+            write_fiducial_projection_tiff(projection, filename_path, spacing)
             if self._verbose >= 1:
                 print(
                     time_stamp(),
                     "Finished fused max-projection TIFF "
                     f"elapsed_s={timeit.default_timer() - projection_start_time:.2f}",
                 )
+
+        del projection
+
+        if fuse_segmentation and self._datastore.segmentation_sources:
+            self._fuse_segmentation_sources(fused_array, metadata, options)
+            if any(
+                self._datastore.segmentation_fusion_type(role) != "fiducial"
+                for role in self._datastore.segmentation_sources
+            ):
+                self._datastore.publish_segmentation_grid(reference_path)
 
         del fused_array
 
@@ -1988,9 +1853,96 @@ class DataRegistration:
                 f"elapsed_s={timeit.default_timer() - fusion_start_time:.2f}",
             )
 
+    def _fuse_segmentation_sources(
+        self,
+        reference_array: Any,
+        reference_metadata: dict[str, Any],
+        batch_options: dict[str, Any],
+    ) -> None:
+        """Fuse distinct segmentation volumes on the registered fiducial grid.
+
+        Parameters
+        ----------
+        reference_array : tensorstore.TensorStore
+            Fused reference volume defining the output shape.
+        reference_metadata : dict
+            Reference world origin and physical voxel spacing.
+        batch_options : dict
+            Existing MVS fusion worker options.
+        """
+        from multiview_stitcher import msi_utils
+
+        from ist3d.utils.multiview_registration import round_to_world_affine_zyx_um
+
+        datastore = self._datastore
+        axes = tuple(reference_array.domain.labels)
+        grid = {
+            "shape": {
+                dim: int(reference_array.shape[axes.index(dim)]) for dim in "zyx"
+            },
+            "origin": dict(
+                zip("zyx", reference_metadata["origin_zyx_um"], strict=True)
+            ),
+            "spacing": dict(
+                zip("zyx", reference_metadata["spacing_zyx_um"], strict=True)
+            ),
+        }
+        scale = dict(
+            zip("zyx", round_spacing_um(datastore.voxel_size_zyx_um), strict=True)
+        )
+        fused = {"fiducial"}
+        for role, (round_idx, channel) in datastore.segmentation_sources.items():
+            product = datastore.segmentation_fusion_type(role)
+            if product in fused:
+                continue
+            views = []
+            for tile in datastore.tile_ids:
+                position, camera = datastore.load_local_stage_position_zyx_um(tile, 0)
+                global_affine, _, _ = datastore.load_global_coord_xforms_um(tile)
+                local_affine = (
+                    np.eye(4, dtype=np.float32)
+                    if round_idx == 0
+                    else datastore.load_local_round_transform_zyx_um(tile, round_idx)
+                )
+                if global_affine is None or local_affine is None:
+                    raise RuntimeError(f"Missing registration for {tile}, {role}.")
+                affine = round_to_world_affine_zyx_um(
+                    position, camera, global_affine, local_affine
+                )
+                array = datastore.load_local_fusion_image(
+                    tile,
+                    round=round_idx,
+                    channel=channel,
+                    decon_fiducial=self._decon_fiducial,
+                    decon_readout=self._decon_readout,
+                )
+                sim = _read_fiducial_sim(
+                    array=array,
+                    scale=scale,
+                    translation=dict(zip("zyx", np.round(position, 2), strict=True)),
+                    affine_zyx_px=affine,
+                    transform_key="global_registered",
+                )
+                views.append(msi_utils.get_msim_from_sim(sim, scale_factors=[]))
+            _fuse_views_to_scene(
+                datastore,
+                views,
+                fusion_type=product,
+                output_spacing=grid["spacing"],
+                output_chunksize=None,
+                output_stack_properties=grid,
+                batch_options=batch_options,
+                compression="blosc-zstd",
+                compression_level=1,
+                verbose=self._verbose >= 1,
+            )
+            fused.add(product)
+
     def global_register(
         self,
         create_max_proj_tiff: bool = True,
+        *,
+        fuse_segmentation: bool = True,
     ) -> None:
         """Globally register first-round fiducial tiles and write fused OME-Zarr.
 
@@ -2004,6 +1956,8 @@ class DataRegistration:
         create_max_proj_tiff : bool, default=True
             If True, write ``fiducial_projection_tiff/fiducial_max_projection.ome.tiff``
             from the downsampled fused fiducial OME-Zarr, retaining its spacing.
+        fuse_segmentation : bool, default True
+            Also fuse configured segmentation sources. False fuses fiducials only.
 
         Notes
         -----
@@ -2038,7 +1992,10 @@ class DataRegistration:
                     time_stamp(),
                     "Skipping global registration because datastore has one tile.",
                 )
-            self.fuse_global_registered(create_max_proj_tiff=create_max_proj_tiff)
+            self.fuse_global_registered(
+                create_max_proj_tiff=create_max_proj_tiff,
+                fuse_segmentation=fuse_segmentation,
+            )
             return
 
         if self._verbose >= 1:
@@ -2124,6 +2081,7 @@ class DataRegistration:
         self.fuse_global_fiducial_views(
             msims=msims,
             create_max_proj_tiff=create_max_proj_tiff,
+            fuse_segmentation=fuse_segmentation,
         )
 
         if self._verbose >= 1:
@@ -2132,6 +2090,8 @@ class DataRegistration:
     def fuse_global_registered(
         self,
         create_max_proj_tiff: bool = True,
+        *,
+        fuse_segmentation: bool = True,
     ) -> None:
         """Fuse fiducials, registering globally first when transforms are absent.
 
@@ -2145,6 +2105,8 @@ class DataRegistration:
         create_max_proj_tiff : bool, default=True
             If True, write ``fiducial_projection_tiff/fiducial_max_projection.ome.tiff``
             from the downsampled fused fiducial OME-Zarr, retaining its spacing.
+        fuse_segmentation : bool, default True
+            Also fuse configured segmentation sources. False fuses fiducials only.
         """
         if not self._global_transforms_available():
             if self._verbose >= 1:
@@ -2153,7 +2115,10 @@ class DataRegistration:
                     "Stored global transforms are incomplete; running global "
                     "registration before fusion.",
                 )
-            self.global_register(create_max_proj_tiff=create_max_proj_tiff)
+            self.global_register(
+                create_max_proj_tiff=create_max_proj_tiff,
+                fuse_segmentation=fuse_segmentation,
+            )
             return
 
         if self._verbose >= 1:
@@ -2168,6 +2133,7 @@ class DataRegistration:
         self.fuse_global_fiducial_views(
             msims=msims,
             create_max_proj_tiff=create_max_proj_tiff,
+            fuse_segmentation=fuse_segmentation,
         )
 
         if self._verbose >= 1:
@@ -2372,22 +2338,25 @@ class DataRegistration:
             )
 
         # 2) Grab all bit IDs and split into `num_gpus` chunks
-        all_bits = list(self._bit_ids)
-        chunk_size = (
-            len(all_bits) + self._num_gpus - 1
-        ) // self._num_gpus  # ceiling division
+        tasks = [("bit", bit) for bit in self._bit_ids]
+        if self._decon_readout:
+            tasks.extend(
+                ("auxiliary", slot) for slot in self._datastore.auxiliary_channels
+            )
+        chunk_size = (len(tasks) + self._num_gpus - 1) // self._num_gpus
 
         # 3) Launch one process per GPU (only as many as needed)
         processes = []
         for gpu_id in range(self._num_gpus):
             start = gpu_id * chunk_size
-            end = min(start + chunk_size, len(all_bits))
+            end = min(start + chunk_size, len(tasks))
             if start >= end:
-                break  # no more bits to assign
-
-            subset = all_bits[start:end]
+                break
+            subset = tasks[start:end]
+            bits = [value for kind, value in subset if kind == "bit"]
+            auxiliary = [value for kind, value in subset if kind == "auxiliary"]
             p = _SPAWN_CONTEXT.Process(
-                target=_apply_bits_on_gpu, args=(self, subset, gpu_id)
+                target=_apply_bits_on_gpu, args=(self, bits, gpu_id, auxiliary)
             )
             p.start()
             processes.append(p)

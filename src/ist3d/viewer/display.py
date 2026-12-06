@@ -16,11 +16,10 @@ from ist3d.viewer.models import (
     ViewerBuildResult,
 )
 from ist3d.viewer.overlays import (
+    cell_boundary_geometry,
     global_baysor_boundary_geometry,
-    global_cell_boundary_geometry_from_source,
     load_global_image_channels,
     local_baysor_boundary_geometry,
-    local_cell_boundary_geometry,
 )
 from ist3d.viewer.repository import ViewerDataRepository
 from ist3d.viewer.warping import load_local_warped_image_channels
@@ -246,7 +245,7 @@ class ViewerDisplayModel:
         lines: list[SparseLineLayer] = []
         datastore = self.repository.require_datastore()
         if request.include_cell_boundaries:
-            geometry = global_cell_boundary_geometry_from_source(
+            geometry = cell_boundary_geometry(
                 self.repository.cellpose_boundaries(),
                 shape_zyx,
                 origin_zyx_um,
@@ -257,7 +256,7 @@ class ViewerDisplayModel:
                 lines, geometry, spacing_zyx_um, "global Cellpose cell boundaries"
             )
         if request.include_proseg_boundaries and request.proseg_run_name is not None:
-            geometry = global_cell_boundary_geometry_from_source(
+            geometry = cell_boundary_geometry(
                 datastore.load_proseg_cell_polygons_3d(
                     run_name=request.proseg_run_name
                 ),
@@ -329,13 +328,13 @@ class ViewerDisplayModel:
         if tile_transform is not None:
             affine, origin, spacing = tile_transform
             if request.include_cell_boundaries:
-                geometry = local_cell_boundary_geometry(
+                geometry = cell_boundary_geometry(
                     self.repository.cellpose_boundaries(),
                     shape_zyx,
-                    affine,
                     origin,
                     spacing,
                     line_thickness=5,
+                    affine_zyx_um=affine,
                 )
                 self._append_line_layer(
                     lines, geometry, spacing_zyx_um, "Cellpose cell boundaries"
@@ -344,15 +343,15 @@ class ViewerDisplayModel:
                 request.include_proseg_boundaries
                 and request.proseg_run_name is not None
             ):
-                geometry = local_cell_boundary_geometry(
+                geometry = cell_boundary_geometry(
                     datastore.load_proseg_cell_polygons_3d(
                         run_name=request.proseg_run_name
                     ),
                     shape_zyx,
-                    affine,
                     origin,
                     spacing,
                     line_thickness=5,
+                    affine_zyx_um=affine,
                 )
                 self._append_line_layer(
                     lines,

@@ -68,6 +68,7 @@ uv run qi2lab-preprocess /path/to/experiment --fiducial-registration-only --over
 Use the same preprocessed datastore for either decoder. The package has one
 `PixelDecoder` API and a `--decoder iterative|cosid` option in both
 `qi2lab-decode` and `sim-decode`. The default is `iterative`.
+Use `--no-assign-to-cells` with `qi2lab-decode` to skip cell assignment.
 
 ### ist3d-iterative
 
@@ -218,6 +219,14 @@ afterward. A fresh iterative fit now uses the shared estimator and is not
 expected to reproduce the historical chromatic fit.
 
 ## Cellpose segmentation
+
+Configure optional `datastore.segmentation_sources` before acquisition Scene
+initialization. The `qi2lab-datastore` command accepts `--nucleus-source ROUND CHANNEL`
+and `--cell-source ROUND CHANNEL` (zero-based). See
+[segmentation sources](datastore.md#segmentation-sources) for the datastore API.
+Dedicated stains follow readout RLGC settings and are not decoded or processed
+by U-FISH. `qi2lab-segment` uses the registered cell and nuclear maximum
+projections, retaining the original 2D segmentation and ROI coordinate grid.
 
 `qi2lab-segment` defaults to the `cpsam_v2` model and leaves diameter unset.
 Use `--min-cell-area-um2` to exclude small outlines from the global Cellpose

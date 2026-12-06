@@ -128,19 +128,31 @@ STANDARD_EXPECTED_F1_SCORES = {
 
 
 def _total_seconds(record: dict[str, Any]) -> float:
-    """Return elapsed seconds from a performance record."""
+    """Return elapsed seconds from a performance record.
+
+    Parameters
+    ----------
+    record : dict[str, Any]
+        Simulation timing and score record.
+    """
     return float(record["total_seconds"])
 
 
 def _sha256_file(path: Path) -> str:
-    """Return the SHA-256 digest of a file without loading it into memory."""
+    """Return the SHA-256 digest of a file without loading it into memory.
+
+    Parameters
+    ----------
+    path : Path
+        Source file to hash.
+    """
     with path.open("rb") as file_handle:
         return hashlib.file_digest(file_handle, "sha256").hexdigest()
 
 
 def _simulation_dataset_case_id(item: tuple[str, str]) -> str:
     """
-    Return the pytest id for a simulation dataset fixture value.
+    Return the pytest ID for a simulation dataset fixture value.
 
     Parameters
     ----------
@@ -157,7 +169,7 @@ def _simulation_dataset_case_id(item: tuple[str, str]) -> str:
 
 def _ufish_model_id(model: tuple[str, str | None]) -> str:
     """
-    Return the pytest id for a U-FISH model fixture value.
+    Return the pytest ID for a U-FISH model fixture value.
 
     Parameters
     ----------
@@ -212,7 +224,13 @@ EXHAUSTIVE_SIMULATION_MATRIX = tuple(
 
 @pytest.fixture(scope="session")
 def simulation_dataset_root(pytestconfig: pytest.Config) -> Path:
-    """Resolve the simulation dataset root passed to pytest."""
+    """Resolve the simulation dataset root passed to pytest.
+
+    Parameters
+    ----------
+    pytestconfig : pytest.Config
+        Pytest configuration containing the dataset option.
+    """
     configured_root = pytestconfig.getoption("--simulation-data-root")
     if not configured_root:
         pytest.skip("Pass --simulation-data-root with the extracted Zenodo dataset.")
@@ -224,7 +242,13 @@ def simulation_dataset_root(pytestconfig: pytest.Config) -> Path:
 
 @pytest.fixture(scope="session")
 def simulation_dataset_dirs(simulation_dataset_root: Path) -> dict[str, Path]:
-    """Resolve variant paths; each selected case validates only its inputs."""
+    """Resolve variant paths; each selected case validates only its inputs.
+
+    Parameters
+    ----------
+    simulation_dataset_root : Path
+        Extracted published simulation dataset.
+    """
     return {
         variant: simulation_dataset_root / directory
         for variant, directory in SIMULATION_DATASET_DIRS.items()
@@ -305,7 +329,15 @@ def performance_records() -> list[dict[str, Any]]:
 
 
 def _link_or_copy(src: Path, dst: Path) -> None:
-    """Use symlinks for large files when possible, with copy fallback."""
+    """Use symlinks for large files when possible, with copy fallback.
+
+    Parameters
+    ----------
+    src : Path
+        Source simulation file.
+    dst : Path
+        Destination within the test workspace.
+    """
     try:
         dst.symlink_to(src.resolve())
     except OSError:
@@ -313,7 +345,15 @@ def _link_or_copy(src: Path, dst: Path) -> None:
 
 
 def _prepare_case_workspace(source_case_dir: Path, work_root: Path) -> Path:
-    """Create an isolated workspace with only files needed for this pipeline."""
+    """Create an isolated workspace with only files needed for this pipeline.
+
+    Parameters
+    ----------
+    source_case_dir : Path
+        Source simulation variant and axial-spacing directory.
+    work_root : Path
+        Root of the isolated simulation workspace.
+    """
     missing_files = [
         filename
         for filename in REQUIRED_SIMULATION_FILES
@@ -482,7 +522,21 @@ def _prepare_preprocessed_magnitude_case(
     *,
     run_calibration_decode: bool = True,
 ) -> dict[str, Any]:
-    """Prepare one simulation case once before decode-only magnitude sweeps."""
+    """Prepare one simulation case once before decode-only magnitude sweeps.
+
+    Parameters
+    ----------
+    simulation_dataset_dirs : dict[str, Path]
+        Root directories keyed by simulation variant.
+    simulation_api : dict[str, Callable]
+        Simulation conversion, preprocessing, decoding, and scoring functions.
+    case_spec : dict[str, Any]
+        Simulation, preprocessing, and decoder configuration.
+    tmp_path : Path
+        Temporary directory for test data.
+    run_calibration_decode : bool
+        Fit normalization before decode-only tests.
+    """
     decoder_method = case_spec["decoder_method"]
     dataset_variant = case_spec["dataset_variant"]
     axial_spacing_um = case_spec["axial_spacing_um"]
@@ -583,7 +637,37 @@ def _run_simulation_decode_and_f1(
     estimate_chromatic_affines: bool = False,
     decoder_method: str = "iterative",
 ) -> tuple[dict[str, float], dict[str, float], dict[str, float]]:
-    """Run simulation decode and f1."""
+    """Decode a simulation and calculate its F1 score.
+
+    Parameters
+    ----------
+    case_root : Path
+        Prepared simulation case directory.
+    simulation_api : dict[str, Callable]
+        Simulation conversion, preprocessing, decoding, and scoring functions.
+    search_radius : float
+        F1 matching radius in micrometers.
+    lowpass_sigma : tuple[float, float, float]
+        ZYX low-pass Gaussian widths in pixels.
+    magnitude_threshold : tuple[float, float] or float
+        Iterative magnitude interval or CoSiD minimum magnitude.
+    case_label : str
+        Case identifier in timing records.
+    minimum_pixels_per_rna : int or None
+        Minimum connected-component size in pixels or voxels.
+    skip_optimization : bool
+        Reuse saved normalization vectors.
+    duplicate_radius_xy : float or None
+        Lateral duplicate radius in micrometers; None uses the default.
+    duplicate_radius_z : float or None
+        Axial duplicate radius in micrometers; None uses the default.
+    normalization_iterations : int or None
+        Normalization iteration count; None uses the decoder default.
+    estimate_chromatic_affines : bool
+        Estimate chromatic transforms during normalization.
+    decoder_method : str
+        Decoder selection: iterative or cosid.
+    """
     acquisition_root = case_root / "sim_acquisition"
     timings_seconds: dict[str, float] = {}
 
@@ -804,7 +888,13 @@ def simulation_standard_chromatic_case(
 
 
 def _assert_standard_result_valid(result: dict[str, Any]) -> None:
-    """Validate stored outputs and independently calculate metrics from counts."""
+    """Validate stored outputs and independently calculate metrics from counts.
+
+    Parameters
+    ----------
+    result : dict[str, Any]
+        Simulation output paths, counts, and scores.
+    """
     datastore_path = result["case_root"] / "sim_acquisition" / "qi2labdatastore"
     assert datastore_path.exists()
     assert isinstance(result["f1_results"], dict)
@@ -834,7 +924,31 @@ def _run_standard_simulation_case(
     work_root: Path,
     decoder_method: str,
 ) -> dict[str, Any]:
-    """Run one standard simulation pipeline case."""
+    """Run one standard simulation pipeline case.
+
+    Parameters
+    ----------
+    simulation_dataset_dirs : dict[str, Path]
+        Root directories keyed by simulation variant.
+    simulation_api : dict[str, Callable]
+        Simulation conversion, preprocessing, decoding, and scoring functions.
+    performance_records : list[dict[str, Any]]
+        Accumulated simulation scores and stage timings.
+    dataset_case : tuple[str, str]
+        Simulation variant and source directory name.
+    axial_spacing_um : str
+        Axial spacing and source directory name in micrometers.
+    ufish_model_case : tuple[str, str | None]
+        Model label and optional U-FISH weight selection.
+    chromatic_case : tuple[str, bool, bool]
+        Case label, synthetic aberration, and correction flag.
+    registration_case : tuple[str, bool]
+        Registration label and SOFIMA flag.
+    work_root : Path
+        Root of the isolated simulation workspace.
+    decoder_method : str
+        Decoder selection: iterative or cosid.
+    """
     dataset_variant, _ = dataset_case
     ufish_model_name, ufish_model = ufish_model_case
     chromatic_mode, synthetic_chromatic_aberration, estimate_chromatic_affines = (
@@ -1351,7 +1465,29 @@ def test_simulation_standard_matrix(
     tmp_path: Path,
     decoder_method: str,
 ) -> None:
-    """Require ground-truth accuracy for both affine and SOFIMA processing."""
+    """Require ground-truth accuracy for both affine and SOFIMA processing.
+
+    Parameters
+    ----------
+    simulation_dataset_dirs : dict[str, Path]
+        Root directories keyed by simulation variant.
+    simulation_api : dict[str, Callable]
+        Simulation conversion, preprocessing, decoding, and scoring functions.
+    performance_records : list[dict[str, Any]]
+        Accumulated simulation scores and stage timings.
+    simulation_standard_dataset_case : tuple[str, str]
+        Simulation variant and source directory name.
+    simulation_standard_axial_spacing_um : str
+        Axial spacing and dataset directory name in micrometers.
+    simulation_standard_ufish_model : tuple[str, str | None]
+        Model label and optional U-FISH weight selection.
+    simulation_standard_chromatic_case : tuple[str, bool, bool]
+        Case label, synthetic aberration, and correction flag.
+    tmp_path : Path
+        Temporary directory for test data.
+    decoder_method : str
+        Decoder selection: iterative or cosid.
+    """
     affine_result = _run_standard_simulation_case(
         simulation_dataset_dirs,
         simulation_api,
@@ -1417,7 +1553,13 @@ def test_simulation_standard_matrix(
     ],
 )
 def simulation_exhaustive_case_spec(request: pytest.FixtureRequest) -> dict[str, Any]:
-    """Parametrize the exhaustive local simulation base cases."""
+    """Parametrize the exhaustive local simulation base cases.
+
+    Parameters
+    ----------
+    request : pytest.FixtureRequest
+        Selected exhaustive simulation settings.
+    """
     return request.param
 
 
@@ -1428,7 +1570,19 @@ def simulation_full_preprocessed_case(
     simulation_exhaustive_case_spec: dict[str, Any],
     tmp_path: Path,
 ) -> dict[str, Any]:
-    """Prepare one exhaustive simulation case before decoding."""
+    """Prepare one exhaustive simulation case before decoding.
+
+    Parameters
+    ----------
+    simulation_dataset_dirs : dict[str, Path]
+        Root directories keyed by simulation variant.
+    simulation_api : dict[str, Callable]
+        Simulation conversion, preprocessing, decoding, and scoring functions.
+    simulation_exhaustive_case_spec : dict[str, Any]
+        Exhaustive simulation case settings.
+    tmp_path : Path
+        Temporary directory for test data.
+    """
     return _prepare_preprocessed_magnitude_case(
         simulation_dataset_dirs,
         simulation_api,
@@ -1444,7 +1598,17 @@ def simulation_full_case_result(
     performance_records: list[dict[str, Any]],
     simulation_full_preprocessed_case: dict[str, Any],
 ) -> dict[str, Any]:
-    """Decode and score one exhaustive simulation case."""
+    """Decode and score one exhaustive simulation case.
+
+    Parameters
+    ----------
+    simulation_api : dict[str, Callable]
+        Simulation conversion, preprocessing, decoding, and scoring functions.
+    performance_records : list[dict[str, Any]]
+        Accumulated simulation scores and stage timings.
+    simulation_full_preprocessed_case : dict[str, Any]
+        Prepared acquisition with saved normalization and timings.
+    """
     case_root = simulation_full_preprocessed_case["case_root"]
     case_spec = simulation_full_preprocessed_case["case_spec"]
     case_label = simulation_full_preprocessed_case["case_label"]
@@ -1542,7 +1706,13 @@ def simulation_full_case_result(
 def test_simulation_exhaustive_matrix(
     simulation_full_case_result: dict[str, Any],
 ) -> None:
-    """Run the exhaustive simulation matrix with package-default settings."""
+    """Run the exhaustive simulation matrix with package-default settings.
+
+    Parameters
+    ----------
+    simulation_full_case_result : dict[str, Any]
+        Decoded exhaustive case with its scores and timings.
+    """
     _assert_standard_result_valid(simulation_full_case_result)
     performance_metrics = simulation_full_case_result["performance_metrics"]
 

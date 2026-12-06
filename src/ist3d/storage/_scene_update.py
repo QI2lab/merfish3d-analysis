@@ -7,7 +7,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from functools import lru_cache
+from functools import cached_property, lru_cache
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Any
@@ -58,6 +58,15 @@ class SceneState:
 
     metadata: v06.Scene
     attrs: dict[str, Any]
+
+    @cached_property
+    def transforms(self) -> dict[str, v06.CoordinateTransformation]:
+        """Index named coordinate transforms in this immutable Scene revision."""
+        return {
+            transform.name: transform
+            for transform in self.metadata.scene.coordinateTransformations
+            if transform.name is not None
+        }
 
 
 SceneUpdate = Callable[[v06.Scene, dict[str, Any]], tuple[v06.Scene, dict[str, Any]]]

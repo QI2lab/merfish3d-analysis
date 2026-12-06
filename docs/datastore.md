@@ -56,6 +56,49 @@ For a 16-bit codebook, where we acquire the bits in sequential order within roun
 |   7   |     13    |     14    |
 |   8   |     15    |     16    |
 
+## Segmentation sources
+
+Nuclear and cell stains may reuse existing fiducials or readouts, or be acquired
+as separate nonbarcoded channels. Define their source pairs after the experiment
+order and before initializing tiles. Both indices are zero-based; optical
+channel 0 is the fiducial.
+
+For an eight-round, 16-bit acquisition with both stains in an additional round,
+append the row [9, 0, 0] to the experiment order and set:
+
+```python
+datastore.segmentation_sources = {"nucleus": (8, 1), "cell": (8, 2)}
+```
+
+Keep the codebook unchanged. Save native ZYX stacks and wavelengths through
+the same API as the fiducial and barcode images, using the zero-based optical
+channel selector:
+
+```python
+datastore.save_local_corrected_image(
+    nucleus_zyx, tile=tile_idx, round=8, channel=1,
+    psf_idx=1, shading_correction=True,
+)
+datastore.save_local_wavelengths_um(
+    (0.561, 0.590), tile=tile_idx, round=8, channel=1
+)
+```
+
+Use the corresponding channel 2 and wavelengths for the cell stain.
+A stain that is also the first-round fiducial instead uses
+`{"nucleus": (0, 0)}`. A positive bit slot reuses the corresponding readout.
+Unreferenced zero-bit slots represent absent images. Supply just one role for
+single-channel segmentation, or omit both roles and skip Cellpose when
+segmentation is unavailable.
+
+Preprocessing registers all acquisition rounds and deconvolves dedicated stains
+according to the readout setting, without U-FISH. Global fusion places the
+configured segmentation volumes on the downsampled fiducial world grid.
+Access the full 3D volumes with
+`datastore.load_global_fused_image("nucleus", return_future=None)` and
+`datastore.load_global_fused_image("cell", return_future=None)`.
+Cellpose consumes only their YX maximum projections.
+
 ## General use
 
 Here, we use a hypothetical dataset that only has one round with two bits. We assume the data is already gain, offset, and hot pixel corrected.
@@ -211,8 +254,9 @@ revision, which the datastore API resolves.
     ├── tiles.ome.zarr/                  # acquisition Scene, images and transforms
     │   ├── image_tile0000_round001_corrected_data_<revision>.ome.zarr/
     │   ├── image_tile0000_bit001_decon_data_<revision>.ome.zarr/
+    │   ├── image_tile0000_channel009_001_corrected_data_<revision>.ome.zarr/
     │   └── coordinateTransformations/field_tile0000_round002_<revision>/
-    ├── fiducial_fusion.ome.zarr/        # downsampled 3D fiducial fusion Scene
+    ├── fiducial_fusion.ome.zarr/        # downsampled 3D fiducial and segmentation fusion Scene
     ├── fiducial_projection.ome.zarr/    # projection Scene and Cellpose labels
     ├── fused.ome.zarr/                  # optional full-resolution fusion Scene
     ├── camera/

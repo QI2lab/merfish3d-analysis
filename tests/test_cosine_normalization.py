@@ -18,6 +18,7 @@ from ist3d.utils.cosine import (
 @pytest.mark.unit
 @pytest.mark.gpu
 def test_positive_histogram_ignores_masked_background():
+    """Positive histogram ignores masked background."""
     images = np.array(
         [
             [0] * 100 + [10] * 9 + [20],
@@ -65,6 +66,7 @@ def test_cosine_derivative_includes_relative_entropy_normalization():
 @pytest.mark.unit
 @pytest.mark.gpu
 def test_cosine_fit_recovers_relative_readout_gains():
+    """Cosine fit recovers relative readout gains."""
     codebook = (
         np.array(
             [
@@ -181,14 +183,16 @@ def _populate_masked_acquisition(datastore, shape=(2, 32, 32)):
 
 @pytest.mark.integration
 @pytest.mark.gpu
-@pytest.mark.parametrize("image_datastore", ["six_bits_one_tile"], indirect=True)
-def test_cosine_fit_and_decode_masked_readout_acquisition(image_datastore):
+@pytest.mark.parametrize("image_datastore", ["six_bits"], indirect=True)
+def test_cosine_fit_and_decode_masked_readout_acquisition(image_datastore, gpu_count):
     """Fit and decode masked readouts including blank components.
 
     Parameters
     ----------
     image_datastore : qi2labDataStore
-        Single-tile six-bit acquisition initialized through the datastore API.
+        Two-tile six-bit acquisition initialized through the datastore API.
+    gpu_count : int
+        Number of physical GPUs fitting and decoding the tiles.
     """
     from ist3d.PixelDecoder import PixelDecoder
     from ist3d.qi2labDataStore import qi2labDataStore
@@ -197,7 +201,12 @@ def test_cosine_fit_and_decode_masked_readout_acquisition(image_datastore):
     gains, _ = _populate_masked_acquisition(datastore)
     run = "cosine"
     decoder = PixelDecoder(
-        datastore, merfish_bits=6, verbose=0, decode_run_key=run, decoder="cosid"
+        datastore,
+        merfish_bits=6,
+        num_gpus=gpu_count,
+        verbose=0,
+        decode_run_key=run,
+        decoder="cosid",
     )
     decoder.optimize_normalization_by_decoding(
         tile_indices=list(range(datastore.num_tiles)), n_iterations=3
@@ -211,12 +220,15 @@ def test_cosine_fit_and_decode_masked_readout_acquisition(image_datastore):
     }
     decoder.decode_all_tiles(assign_to_cells=False)
     assert not hasattr(decoder, "_image_data")
+    for tile in range(datastore.num_tiles):
+        calls = datastore.load_local_decoded_spots(tile, decode_run_key=run)
+        assert calls.gene_id.value_counts().to_dict() == {"A": 2, "Blank1": 1}
     histogram, divisors, metadata = datastore.load_decode_normalization_vectors(
         run, "cosid", include_metadata=True
     )
     np.testing.assert_array_equal(histogram, gains + 2)
     assert np.all(divisors > 0)
-    assert metadata["iterations"][0]["sampled_pixels"] == 27
+    assert metadata["iterations"][0]["sampled_pixels"] == 27 * datastore.num_tiles
 
     reopened = qi2labDataStore(datastore.datastore_path, validate=False)
     decoder = PixelDecoder(

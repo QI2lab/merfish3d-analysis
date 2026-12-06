@@ -140,8 +140,11 @@ flowchart TD
 
 Global registration uses multiview-stitcher with the stored stage positions as
 the starting geometry. Fiducial fusion preserves Z spacing and downsamples each
-lateral axis by `round(z_spacing / lateral_spacing, 1)`. The maximum-Z
-projection and Cellpose labels are stored in `fiducial_projection.ome.zarr`;
+lateral axis by `round(z_spacing / lateral_spacing, 1)`. Optional nuclear and
+cell stain sources are fused as 3D volumes on the same world grid, using the
+existing rigid round, stage, camera and global transforms. Cellpose receives
+their maximum-Z projections; without configured sources it uses the fiducial
+projection. The fiducial maximum-Z projection and Cellpose labels are stored in `fiducial_projection.ome.zarr`;
 the fused grid is used to transform Cellpose ROIs into global coordinates.
 Replacing the projection archives the previous segmentation; run Cellpose again
 after fusion. Rerun the global stage with:

@@ -53,6 +53,13 @@ def test_viewer_loads_real_scene_owned_fusion(image_datastore):
 
 @pytest.mark.unit
 def test_all_channels_setter_replaces_its_own_scene_image(image_datastore):
+    """All channels setter replaces its own scene image.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    """
     from yaozarrs import open_group, v06
 
     datastore = image_datastore
@@ -98,6 +105,15 @@ def test_all_channels_setter_replaces_its_own_scene_image(image_datastore):
 @pytest.mark.unit
 @pytest.mark.parametrize("same_grid", [False, True])
 def test_fused_channels_remain_lazy_and_respect_each_grid(image_datastore, same_grid):
+    """Fused channels remain lazy and respect each grid.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    same_grid : bool
+        Use the same world grid for both fused channels.
+    """
     datastore = image_datastore
     fiducial = np.ones((2, 3, 4), dtype=np.uint16)
     channels = np.full((1, 2, 2, 3, 4), 3, dtype=np.uint16)
@@ -123,6 +139,15 @@ def test_fused_channels_remain_lazy_and_respect_each_grid(image_datastore, same_
 def test_fused_viewer_displays_distinct_channel_pixels_and_physical_coordinates(
     tmp_path, monkeypatch
 ):
+    """Fused viewer displays distinct channel pixels and physical coordinates.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Temporary directory for test data.
+    monkeypatch : pytest.MonkeyPatch
+        Scoped replacement of dependencies or environment settings.
+    """
     import ndv
     from qtpy import QtWidgets
 
@@ -142,11 +167,21 @@ def test_fused_viewer_displays_distinct_channel_pixels_and_physical_coordinates(
     constructor = ndv.ArrayViewer
 
     def record(*args, **kwargs):
+        """Capture the real NDV viewer for inspection.
+
+        Parameters
+        ----------
+        *args : tuple
+            Positional arguments forwarded to ndv.ArrayViewer.
+        **kwargs : dict
+            Keyword arguments forwarded to ndv.ArrayViewer.
+        """
         viewer = constructor(*args, **kwargs)
         created.append(viewer)
         return viewer
 
     def inspect():
+        """Inspect fused-channel data without a blocking event loop."""
         app.processEvents()
         assert len(created) == 1
         wrapper = created[0].data_wrapper

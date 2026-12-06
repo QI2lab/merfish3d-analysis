@@ -296,6 +296,7 @@ def publish_acquisition_scene(
     bit_linkers_by_round: Mapping[str, Sequence[int]],
     experiment_order: Sequence[Sequence[int]],
     channels_in_data: Sequence[Any],
+    auxiliary_by_round: Mapping[str, Sequence[str]] | None = None,
 ) -> None:
     """Replace a newly initialized Scene with its pending acquisition graph.
 
@@ -313,8 +314,17 @@ def publish_acquisition_scene(
         Acquisition order, including empty channel slots.
     channels_in_data : Sequence[Any]
         Acquisition channel identifiers in order.
+    auxiliary_by_round : Mapping of str to sequence of str or None, default None
+        Nonbarcoded optical-channel identifiers with native round relationships.
     """
-    scene, statuses = build_acquisition_scene(tile_ids, bits_by_round)
+    auxiliary = auxiliary_by_round or {}
+    scene, statuses = build_acquisition_scene(
+        tile_ids,
+        {
+            round_id: [*bits, *auxiliary.get(round_id, ())]
+            for round_id, bits in bits_by_round.items()
+        },
+    )
 
     def update(
         current: v06.Scene, attributes: dict[str, Any]
