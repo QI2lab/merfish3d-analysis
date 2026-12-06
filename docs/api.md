@@ -125,7 +125,7 @@ magnitude cutoff.
 | Training magnitude | 1.0 |
 | Training distance | 0.5176 |
 | Training XY area | 5–12 pixels |
-| Training sample limit | 100,000 pixels per plane |
+| Training sample limit | 100,000 pixels per plane (Serval standard example) |
 | L2 penalty | 0.01 |
 | Entropy penalty | 2.0 |
 | Maximum fitting iterations | 10 |
@@ -135,9 +135,12 @@ magnitude cutoff.
 Training includes accepted blank codewords and does not depend on Cellpose
 segmentation. CuPy evaluates the objective and gradient, with both
 regularization terms weighted by the training-pixel count. A bounded projected
-BFGS solver learns positive divisors. GPU workers and the existing RLGC
-memory allocation retain registered tiles on device when possible, with the
-existing host-backed fallback.
+BFGS solver learns positive divisors. Each fit stage and final decoding spawn
+one worker per assigned physical GPU using the same CUDA isolation and tile
+partitioning as iterative decoding. A worker loads and releases one FOV at
+a time. The existing host-backed fallback applies when a single FOV cannot
+fit. The parent combines compact fit results and performs the joint fit on
+GPU 0.
 
 ```python
 from ist3d.PixelDecoder import CosineOptimizationConfig, PixelDecoder
@@ -149,9 +152,8 @@ decoder = PixelDecoder(
     decode_run_key="cosid",
     estimate_chromatic_affines=True,
 )
-with decoder.gpu_worker_session():
-    decoder.optimize_normalization_by_decoding(n_random_tiles=20, n_iterations=10)
-    decoder.decode_all_tiles(magnitude_threshold=0.75, distance_threshold=0.5176)
+decoder.optimize_normalization_by_decoding(n_random_tiles=20, n_iterations=10)
+decoder.decode_all_tiles(magnitude_threshold=0.75, distance_threshold=0.5176)
 ```
 
 Use `--cosid-magnitude-threshold` for the final CoSiD magnitude and

@@ -127,8 +127,9 @@ The important conversion settings are:
 
 The 1.5 µm axial spacing is about five times the approximately 0.315 µm axial
 Nyquist step for this optical configuration. Treating neighboring planes as a
-well-sampled 3D volume would therefore be misleading. **Use 2D processing for
-deconvolution, segmentation, normalization, decoding, and chromatic estimation.**
+well-sampled 3D volume would therefore be misleading. Use plane-wise
+component extraction and 2D segmentation, without RLGC. The shared chromatic
+estimator still fits an axial translation when multiple Z planes are present.
 Keep `microscope_type="2D"`
 and explicitly use `decode_mode="2d"` (`--decode-mode 2d` with the CLI).
 The 1.5 µm Z spacing must still be retained for physical coordinates. Global

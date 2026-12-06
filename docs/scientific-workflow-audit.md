@@ -1,8 +1,9 @@
 # Scientific workflow audit
 
-> This historical audit describes the workflow before the unified ist3d
-> decoders. The current shared chromatic estimator and both normalization
-> strategies are documented in [the API notes](api.md).
+The earlier sections describe historical workflows and audits. The
+[December 5 review against the original pipeline](#audit-against-the-original-pipeline-2026-12-05)
+supersedes the earlier GPU-allocation conclusions. Current decoding
+settings are documented in [the API notes](api.md).
 
 **2026-11-22.** Reviewed the working tree on `comparison/simulation-baseline`
 at `6ed083921738` against [v0.7.5](https://github.com/QI2lab/merfish3d-analysis/tree/a764dd15f1541c6cd1ff5ff82cda94949ff1d53b)
@@ -372,3 +373,146 @@ and 24 segmentation-branch tests passed; three multi-GPU cases were skipped
 on the single-GPU workstation. Full-scale validation is ongoing; the
 original service's entire memory peak cannot be attributed to the measured
 cleanup gap alone.
+
+## Audit against the original pipeline (2026-12-05)
+
+This review supersedes the GPU-allocation conclusions in the December 2
+audits and the incomplete December 5 memory fix. The earlier verification
+compared the worker helpers with the preceding refactor, rather than the
+implementation before the CoSiD changes. It did not establish that the
+original GPU assignment and image lifetime were preserved.
+
+The comparison-era review starts at the upstream branch point
+`14b021c`, the approved preprocessing/scoring baseline `20a8db8`, and the
+last isolated CoSiD implementation, `ca9527d`. Older scientific assumptions
+are traced to v0.7.5 and the May 2025 sources in the first part of this
+document. The current unified and segmentation branches have been reviewed
+separately from the unchanged legacy comparison working tree.
+
+### Confirmed deviations and corrections
+
+| Finding | Evidence and status |
+| --- | --- |
+| GPU assignment and lifetime | **Unauthorized change in `1b7394b`.** CoSiD moved physical GPU 0 into the parent process, kept other workers alive between stages, added a multi-FOV registered-image cache and retained worker state. The original decoder spawned an isolated worker per physical GPU, including GPU 0, with local index 0 and sequential FOV processing. The subsequent `6a06edc`/`8999652` fix still permitted caching small sets. Both active branches now use the original worker launch/join helpers, contiguous tile partitions, one FOV at a time and full cleanup after each FOV. Removed the persistent-worker module, session API and multi-FOV cache. No memory limit or alternate GPU assignment was added. |
+| Memory pressure | The failed Zhuang fit reached a 63.8 GiB service peak before systemd-oomd killed it. The nine-FOV diagnostic reproduced GPU exhaustion and host fallback. A raw masked Zhuang FOV is 2,464 MiB; twenty require 48.125 GiB before scratch arrays. The old invalidation path also retained 836 MiB of unused pinned buffers and about 3.5 GiB of unused device-pool allocations. It is not possible to attribute the entire service peak to these buffers: the failed process's anonymous/file-cache split is unavailable. The restored worker returns only compact histograms, training traces or chromatic pairs. The largest saved Zhuang training population is approximately 0.25 GiB of trace/assignment data, not 20 resident images. |
+| Accuracy and filter settings | The previously increased distance cutoff, incomplete axial scoring range, three-pixel normalization collapse radius, and fiducial deconvolution despite `--no-decon` were identified and corrected before the unified branch. The final cutoff is 0.5176, calibration collapse uses one XY pixel, final collapse uses three XY pixels, and the final blank-fraction filter follows both spatial collapse operations. The generic U-FISH model is restored as the default. These were explicitly approved corrections, not further changes made during the current memory fix. |
+| Zhuang normalization population | The initial comparison omitted native Cellpose segmentation and had too few eligible training FOVs. The corrected run used the documented Cellpose settings, produced 22,072 labels, and selected 20 training and 20 disjoint validation FOVs passing the appropriate signal checks. Iterative uses cell-restricted normalization; CoSiD uses its native accepted training components. The original completed preprocessing, segmentation, iterative calls and selected CoSiD fit have been retained. |
+| Integration fixture | An older named-run test only checked whether a transcript table existed. Its all-one feature prediction made 1,520 and 1,516 connected foreground pixels in the two test FOVs. The inherited 500-pixel component cap correctly rejected them. The fixture now has localized feature support, requires one known 50-voxel transcript with the correct centroid per tile, and uses the actual spawned decoder API. The decoder's numerical settings were not altered to make the test pass. The large illumination-test fixture also performed separate root metadata publications for every tile and wavelength; it now uses the existing batch_updates API for setup and image writes. |
+| Published simulation acceptance | The unified matrix still applies the old iterative reference minus 0.02 to CoSiD. Saved default-size CoSiD results fail that floor for cells at 1.5 µm (0.9546 vs 0.9766), uniform at 0.315 µm (0.9735 vs 0.9754), and uniform at 1.0 µm (0.9578 vs 0.9779). The published-data matrix was not revalidated after integrating CoSiD. It also retains the older assumption that SOFIMA cannot reduce F1. The acceptance limits have deliberately not been weakened; a complete current published-data integration run and review of the two decoders' expectations are required. |
+| Serval correction description | The two comparison fixes are the entropy **derivative** (including the denominator's cross-bit contributions) and objective **weighting** by the number of selected training pixels. They do not change the native training-pixel selection. The saved manuscript methods state the corrected mathematics. The installed package matches all 25 pinned Python source blobs at `6a41b1f1`; the corrections are in the separate comparison wrapper. Three mathematical/native-fit unit tests passed. |
+| Historical comparison settings | The comparison README directed users to the older simfish/SOFIMA/28-7-7 MERMAKE matrix. This is now explicitly historical. The current manuscript rows use generic U-FISH, no SOFIMA, RLGC on both channel types at 0.315/1.0 µm and off at 1.5 µm, minima 9/3/3, distance 0.5176 and the existing 5% FDR target. Verified all twelve saved rows; the estimated FDR is zero (no retained blanks). The shared manifest records the general 16/7 defaults rather than a particular area's overrides. The documentation now identifies the per-run minimum_size as authoritative, retaining the same datastore for alternate component sizes. The historical inputs and results were not overwritten. |
+
+### Scientific and implementation review
+
+| Area | Verified behavior |
+| --- | --- |
+| Original GPU isolation | `_start_gpu_worker_process` and `_join_gpu_workers` are unchanged from `20a8db8`. Both native decoders now call them for every assigned device. The preprocessing helpers `_restrict_worker_to_assigned_gpu`, `_release_worker_gpu_memory`, and `_generate_registrations` also retain their original implementation. The segmentation branch adds auxiliary channels to the same readout task partition without changing assignment. The inherited physical-index convention is GPUs 0 through N-1, not remapping a supplied parent mask. The comparison's checkpointed single-GPU sweeps explicitly call the public one-tile decoder to obtain per-FOV timings and component mean distances; they no longer retain other FOVs. This is separate from the library's multi-GPU all-tile API. |
+| Camera, illumination and conversion | The original NDTiff reader, channel handling, camera correction and stage conventions are retained. Shared illumination sampling uses the existing native signal test and per-optical-channel estimator. The 4T1 adapter uses the specified Prime 95B 25 mm, offset 100 ADU, gain 1/1.33 electrons/ADU; orientation is in the stage transform. The Zhuang released TIFFs are already aligned; the native and Serval adapters use identity inter-round transforms. Its exact 0.1085 µm XY sampling is retained in the camera affine. All 448 Zhuang FOVs passed the existing signal test, which does not prove each contains cells. |
+| Restoration and registration | The requested OPM RLGC port follows donor `683fc356` with full Z and lateral YX chunks, PSF-support halos, shared accepted-iteration budget, rollback and RNG continuation. Its computational functions and memory-budget helper are unchanged since `20a8db8`; the inactive `safe_mode` argument was removed. The rigid registration functions retain their original bodies. The GPU-return warp option retains the original host-return default; the SOFIMA physical composition is unchanged. All current experimental comparisons disable SOFIMA. |
+| Storage | The requested Scene batching changes publication of metadata, not pixel data or coordinate transforms. It reuses yaozarrs models and strict validation, serializes publication under the existing interprocess lock and replays disjoint worker updates. Image payloads remain in TensorStore; MVS's direct-to-Zarr fusion remains unsharded. No upstream yaozarrs or MVS source was changed, and no Dask import was introduced into the library. The segmentation-source mapping is independent of fiducial and codebook roles; the saved morphology images remain 3D and Cellpose uses their 2D projections. |
+| Iterative decoding | The global low/high percentile settings are 10/90, not 5/95, and the existing estimator takes medians of the selected tails. The iterative percentile/median updates, U-FISH multiplication, lowpass, clipping to [0, 1], unit-vector distance, magnitude gates and component measurements retain the original algorithm. The simulation preset magnitude ranges remain (0.9, 10), (0.7, 10), and (0.2, 10). The comparison uses three normalization rounds. |
+| CoSiD decoding | The approved independent implementation uses U-FISH > 0.05 without multiplication, positive-intensity histogram prescaling at the 90th percentile, and the fixed-pixel-distance CoSiD objective. Its fit magnitude is 1, its final magnitude 0.75, and fit component areas are 5–12 pixels. The 100,000-pixel/plane cap is from Serval's standard example, not the constructor default. Both regularizers are weighted by the training-pixel count: loss = −sum(cosine) + N (L2 × sum((c − 1)²) + entropy × sum(p log p)), p = c/sum(c). The approved GPU-only mathematical solver and line-search fix are retained. Final CoSiD components use magnitude-weighted centroids and no maximum-area gate, as in native Serval; iterative retains its existing centroid and maximum-area rule. The simulation runs used the fixed approved L2/entropy pair 0.01/2, not a new exhaustive simulation hyperparameter search. Serval compared the published synthetic and 4T1 profiles and selected the former by mean F1, with its defaults also reported. |
+| Codebooks and distance | The actual simulation, 4T1 culture, 4T1 tissue and Zhuang codebooks each have weight four and minimum pairwise Hamming distance four. Their decoded target/blank counts are respectively 140/10, 140/6, 140/6 and 252/10. The unit-vector cutoff is therefore consistent with these codebooks. Iterative fixes it at 0.5176; the CoSiD explicit training/final options retain that default. Candidate generation and subsequent mean-distance sweeps are distinct. |
+| Collapse and filtering | The CPU connected-components replacement retains the original same-gene edges, distance-minimum ranking, and index tie-break. Earlier full-tissue comparisons retained exactly the same rows for both 6.2M and 6.4M input tables. The blank-fraction calculation retains the existing estimated gross rate (blank calls/blank codes)/(all calls/all codes), not the raw blank percentage or actual simulation error. Its inherited fallback selects the lowest achievable estimated rate if 5% is unreachable; it is a target, not a universal guarantee. |
+| Scoring | The full axial voxel support and one-to-one same-gene greedy matcher are retained. The validated radii are 1.0, 1.0 and 1.5 µm. The scorer is unchanged from `20a8db8`. All twelve saved manuscript rows and the current cells validation have TP + FN equal to every ground-truth row and TP + FP equal to every retained call. The mathematical limitation of closest-first rather than maximum-cardinality matching is inherited, as noted above. |
+| Public API and dependencies | The unified `PixelDecoder` choice, package/namespace rename, optional morphology source map and simplified CLI were requested. The direct dependency changes are limited to the approved scikit-learn/classifier removal; entry-point import paths follow the namespace rename. No additional solver, CUDA, storage or scientific dependency was added. Ruff and a parameter-documentation check passed for both active branches. |
+
+### Outstanding scientific review
+
+Choosing the shared U-FISH-centroid 3D RANSAC estimator was explicitly
+approved, but the replacement also removed some safeguards in the earlier
+weighted-centroid affine estimator. The former code used the 25th-percentile
+distance and weight screens for sufficiently large candidate sets,
+cumulative Z translation limited to 3.5 sampling steps, lateral scale
+0.85–1.05 and shear limited to 0.08. The shared estimator instead uses native
+U-FISH peaks and masked-intensity centroids transformed into the reference
+frame, a fixed radial XY scale and ZYX translations, and consensus inliers
+within max(0.35 µm, half the Z spacing). It estimates Z whenever a stack has
+more than one plane, even for 2D component extraction. The RANSAC sample
+counts, seed and minimum pair count were retained. The saved Zhuang
+selection's alternate-dye scale (1.000385) and axial shift (−0.04193 µm) are
+within the old bounds, but this is not a general validation. The removal
+of the old confidence and cumulative-transform limits deserves explicit
+review; restoring them would change the selected scientific algorithm and
+has not been done silently.
+
+Outer convergence is also not identical to native Serval. Its divisor setter
+marks convergence on exact equality and its Dask pipeline checks that flag
+(the serial pipeline executes its fixed iteration count). Ist3d uses unchanged
+selected training pixels/assignments, inner solver stationarity, and no
+chromatic change. This criterion predates the restored worker implementation.
+All 20 completed Zhuang parameter candidates reached the ten-iteration limit;
+none satisfied the early-exit criterion.
+
+The earlier audit also identifies assumptions already present in the
+pre-comparison upstream branch: three-decimal spacing rounding, empirical
+signal screening, PSF and Gaussian support choices, magnitude presets,
+the 500-pixel iterative component cap, minimum-distance rather than
+mean-distance component quality, and the global 0.75 µm overlap radius.
+These are not new defaults introduced by the current restoration. They have
+not been changed as part of an execution or style correction. One separate
+resume-behavior change in `f0174fb` allows reuse of an on-disk fiducial
+deconvolution when the corrected source revision and shape match. As with
+the inherited readout reuse, this is not a check of all solver or model
+parameters. Use explicit overwrite when changing those settings; changing
+the default U-FISH model alone is not a request to recompute a completed
+tile. No per-array model provenance has been added.
+
+### Verification and retained results
+
+- Complete non-GPU integration/unit suite on the segmentation branch:
+  506 passed, 199 deselected. After the test-only batching adjustment,
+  all 151 selected Scene/datastore unit and integration cases passed.
+- Targeted native CUDA fit, decoding, memory, chromatic, normalization
+  population and RLGC tests: 77 passed, seven skipped for second-GPU
+  hardware, seven non-GPU cases deselected. The unified branch's initial
+  nine restored-worker cases and both corrected named-normalization
+  integration cases also passed.
+- Two extended GPU test invocations completed 13 and 14 further cases,
+  respectively (two additional hardware skips). These cover native
+  preprocessing, registration, morphology channels, warping, unsharded
+  and sharded-input fusion, Cellpose segmentation, RLGC and the NDTiff
+  CLI. The 100-image illumination setup was interrupted before the
+  test-only batching correction, and the second invocation was stopped
+  during the Zhuang BaSiC autotune. These are partial suites, not a
+  complete GPU test pass. Eleven comparison-selection and spot-sweep
+  unit tests passed.
+- The actual MVS fusion cases passed; the installed MVS emitted a
+  chunk-alignment warning during its internal Dask-to-Zarr write in the
+  small generated cases. No Dask configuration was added to ist3d, and
+  the warning alone does not establish image corruption.
+- A read-only native spawned histogram pass on the actual Zhuang FOVs
+  189 and 420 (22 readouts, 7 × 2,048 × 2,048 voxels each) confirmed one
+  physical device visible to the worker and local CUDA index 0. After loading
+  either FOV, the used pool was 2,464 MiB and the total pool 2,716 MiB.
+  Before each subsequent FOV and after each cleanup, both values were zero,
+  as was the pinned-pool free-block count. Post-cleanup process RSS was
+  1,906 and 1,971 MiB respectively. The parent retained only the two sets of
+  histograms; the worker exited, and stored chromatic transforms were
+  unchanged. This validates full-size image residency for the histogram
+  stage, not the complete 20-FOV chromatic fit.
+- On the original published **cells, 1.5 µm, no RLGC, no SOFIMA, three-pixel
+  minimum** datastore, a fresh native fit and decode for both methods
+  exactly reproduced both saved normalization vectors. The transcript
+  identities, areas, positions and distance/magnitude measurements matched
+  within 1e-6 relative tolerance. CoSiD retained 565/599 truth calls
+  (precision 1, recall 0.943239, F1 0.970790); iterative retained 596/599
+  (precision 1, recall 0.994992, F1 0.997490). Raw counts were 645 and 727,
+  respectively. No image data were copied or replaced. The comparison's
+  revised grid training selected the same 1,506 pixels and exact first
+  cosine divisor vector as the spawned native fit. The timing
+  instrumentation also recorded the actual histogram and five fit passes.
+- Previous CoSiD elapsed times describe the forbidden worker architecture.
+  They cannot be reported as timings for the restored branch. The same
+  simulation fit took approximately 38 seconds with the diagnostic's
+  isolated workers, rather than the old one-second in-process fit. This is
+  a diagnostic, not a new timing benchmark. All current manuscript timing
+  comparisons need the appropriate fresh measurement.
+- This is a source audit plus the specified integration checks, not a new
+  full simulation matrix or complete redetection of every experimental
+  dataset. The Zhuang final fit and dependent tissue workflow remain
+  stopped pending review. The complete input datastores, prior results and
+  selected Zhuang normalization model have not been discarded. There is no
+completed final CoSiD fit checkpoint; the active datastore chromatic
+calibration is currently empty, following the incomplete fit's reset.
+The validated selection retains its own calibration.

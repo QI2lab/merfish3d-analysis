@@ -2,9 +2,11 @@
 
 import gc
 import hashlib
-from collections.abc import Iterator, Sequence
-from contextlib import contextmanager
-from dataclasses import asdict, dataclass
+import os
+from collections.abc import Sequence
+from dataclasses import asdict
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Literal
 
 import cupy as cp
@@ -14,7 +16,13 @@ from cucim.skimage.measure import label
 from cuvs.distance import pairwise_distance
 from tqdm.auto import trange
 
-from ist3d.PixelDecoder import PixelDecoder
+from ist3d.PixelDecoder import (
+    PixelDecoder,
+    _join_gpu_workers,
+    _start_gpu_worker_process,
+)
+from ist3d.qi2labDataStore import qi2labDataStore
+from ist3d.utils.chromatic import ChromaticAffineEstimationConfig
 from ist3d.utils.cosine import (
     DEFAULT_DECODE_DISTANCE_THRESHOLD,
     DEFAULT_DECODE_MAGNITUDE_THRESHOLD,
@@ -28,46 +36,174 @@ from ist3d.utils.dataio import time_stamp
 from ist3d.utils.decode_warping import (
     optimizer_calibration_is_applicable,
 )
-from ist3d.utils.decoder_workers import (
-    DecodeStage,
-    DecodeWorkerSession,
-    Stage,
-)
 from ist3d.utils.rlgc import _gpu_memory_budget, _is_gpu_memory_error
 
+FitStage = Literal["histograms", "chromatic", "training"]
 
-@dataclass
-class _TileImages:
-    """Registered, masked intensities and their physical coordinate metadata.
+
+def _cosine_fit_worker(
+    datastore_path: Path,
+    tile_indices: Sequence[int],
+    gpu_id: int,
+    merfish_bits: int,
+    verbose: int,
+    z_range: Sequence[int] | None,
+    ufish_threshold: float,
+    config: CosineOptimizationConfig,
+    chromatic_config: ChromaticAffineEstimationConfig,
+    prescaling: np.ndarray | None,
+    divisors: np.ndarray | None,
+    stage: FitStage,
+    iteration: int,
+    output_dir: Path,
+) -> None:
+    """Collect one normalization stage on an isolated CUDA device.
 
     Parameters
     ----------
-    images : numpy.ndarray or cupy.ndarray
-        Masked intensities in BZYX order.
-    wavelengths : numpy.ndarray
-        Emission wavelengths in readout order, in micrometers.
-    pixel_size : float
-        XY pixel size in micrometers.
-    axial_step : float
-        Axial spacing in micrometers.
-    affine : numpy.ndarray
-        Global registration affine in physical ZYX coordinates.
-    origin : numpy.ndarray
-        Stage origin in ZYX micrometers.
-    spacing : numpy.ndarray
-        Voxel spacing in ZYX micrometers.
-    camera_affine : numpy.ndarray
-        Camera-to-stage affine in physical ZYX coordinates.
+    datastore_path : Path
+        Datastore containing registered readouts.
+    tile_indices : Sequence[int]
+        Zero-based assigned tile indices.
+    gpu_id : int
+        Local CUDA device index.
+    merfish_bits : int
+        Number of barcode readouts.
+    verbose : int
+        Progress verbosity.
+    z_range : Sequence[int] or None
+        Half-open source Z-index range.
+    ufish_threshold : float
+        Strict U-FISH intensity mask threshold.
+    config : CosineOptimizationConfig
+        Training selection and normalization settings.
+    chromatic_config : ChromaticAffineEstimationConfig
+        U-FISH centroid and RANSAC settings.
+    prescaling : numpy.ndarray or None
+        Fixed histogram divisors.
+    divisors : numpy.ndarray or None
+        Current cosine divisors.
+    stage : {'histograms', 'chromatic', 'training'}
+        Native training operation.
+    iteration : int
+        Zero-based normalization iteration.
+    output_dir : Path
+        Temporary per-tile fit results.
     """
+    cp.cuda.Device(gpu_id).use()
+    decoder = PixelDecoder(
+        datastore=qi2labDataStore(datastore_path, validate=False),
+        decoder="cosid",
+        merfish_bits=merfish_bits,
+        num_gpus=1,
+        verbose=max(verbose - 1, 0),
+        z_range=z_range,
+        ufish_threshold=ufish_threshold,
+        cosine_config=config,
+        chromatic_affine_config=chromatic_config,
+    )
+    decoder._histogram_divisors = prescaling
+    decoder._cosine_divisors = divisors
+    with _gpu_memory_budget(gpu_id):
+        for index, tile_idx in enumerate(tile_indices, start=1):
+            decoder._tile_idx = tile_idx
+            decoder._load_bit_data(gpu_id=gpu_id)
+            value = decoder._host_stage_result(
+                stage, decoder._collect_fit_tile(stage, iteration, gpu_id)
+            )
+            output = output_dir / f"tile_{tile_idx:03d}.npz"
+            if stage == "histograms":
+                np.savez(output, *value)
+            elif stage == "training":
+                traces, assignments, signature = value
+                np.savez(
+                    output, traces=traces, assignments=assignments, signature=signature
+                )
+                del traces, assignments
+            else:
+                np.savez(output, **{str(key): pairs for key, pairs in value.items()})
+            del value
+            decoder._cleanup()
+            if verbose:
+                print(
+                    time_stamp(),
+                    f"GPU {os.environ.get('CUDA_VISIBLE_DEVICES', gpu_id)}: "
+                    f"{stage} {index}/{len(tile_indices)} tiles.",
+                )
 
-    images: np.ndarray | cp.ndarray
-    wavelengths: np.ndarray
-    pixel_size: float
-    axial_step: float
-    affine: np.ndarray
-    origin: np.ndarray
-    spacing: np.ndarray
-    camera_affine: np.ndarray
+
+def _cosine_decode_worker(
+    datastore_path: Path,
+    tile_indices: Sequence[int],
+    gpu_id: int,
+    merfish_bits: int,
+    verbose: int,
+    decode_mode: Literal["auto", "2d", "3d"],
+    magnitude_threshold: float,
+    distance_threshold: float,
+    minimum_pixels: int,
+    ufish_threshold: float,
+    decode_run_key: str | None,
+    z_range: Sequence[int] | None,
+) -> None:
+    """Decode and save assigned tiles on one isolated GPU.
+
+    Parameters
+    ----------
+    datastore_path : Path
+        Datastore with registered readouts and learned normalization.
+    tile_indices : Sequence[int]
+        Zero-based assigned tiles.
+    gpu_id : int
+        Local CUDA device index.
+    merfish_bits : int
+        Number of barcode readouts.
+    verbose : int
+        Progress verbosity.
+    decode_mode : {'auto', '2d', '3d'}
+        Connected-component extraction mode.
+    magnitude_threshold : float
+        Minimum scaled pixel L2 magnitude.
+    distance_threshold : float
+        Maximum unit-vector distance.
+    minimum_pixels : int
+        Minimum connected-component size.
+    ufish_threshold : float
+        Strict U-FISH intensity mask threshold.
+    decode_run_key : str or None
+        Named normalization and decoded-output run.
+    z_range : Sequence[int] or None
+        Half-open source Z-index range.
+    """
+    cp.cuda.Device(gpu_id).use()
+    decoder = PixelDecoder(
+        datastore=qi2labDataStore(datastore_path, validate=False),
+        decoder="cosid",
+        merfish_bits=merfish_bits,
+        num_gpus=1,
+        verbose=max(verbose - 1, 0),
+        decode_mode=decode_mode,
+        decode_run_key=decode_run_key,
+        ufish_threshold=ufish_threshold,
+        z_range=z_range,
+    )
+    decoder._load_cosine_normalization_vectors()
+    for index, tile_idx in enumerate(tile_indices, start=1):
+        decoder.decode_one_tile(
+            tile_idx=tile_idx,
+            gpu_id=gpu_id,
+            magnitude_threshold=magnitude_threshold,
+            distance_threshold=distance_threshold,
+            minimum_pixels=minimum_pixels,
+        )
+        decoder.save_decoded_barcodes()
+        decoder._cleanup()
+        if verbose:
+            print(
+                time_stamp(),
+                f"GPU {os.environ.get('CUDA_VISIBLE_DEVICES', gpu_id)}: "
+                f"{index}/{len(tile_indices)} tiles decoded.",
+            )
 
 
 class _CoSiDDecoder(PixelDecoder):
@@ -93,9 +229,6 @@ class _CoSiDDecoder(PixelDecoder):
         if excluded_gene_ids or normalization_features is not None:
             raise ValueError("CoSiD uses its native training selection.")
         self._normalization_loaded = False
-        self._worker_session: DecodeWorkerSession | None = None
-        self._tile_cache: dict[int, _TileImages] = {}
-        self._warp_generation = -1
         self._active_gpu_id = 0
         self._cosine_config = cosine_config or CosineOptimizationConfig()
         self._load_codebook()
@@ -172,75 +305,6 @@ class _CoSiDDecoder(PixelDecoder):
         self._cosine_divisors = divisors
         self._normalization_loaded = True
 
-    @contextmanager
-    def gpu_worker_session(self) -> Iterator["PixelDecoder"]:
-        """Reuse GPU workers and registered tiles across fitting and decoding.
-
-        The existing single-GPU path uses the caller's CUDA context. Additional
-        GPUs use the established spawned-worker allocation. Standalone fit or
-        decode calls manage their own session automatically.
-
-        Yields
-        ------
-        PixelDecoder
-            Decoder with an active GPU worker session.
-        """
-        if self._worker_session is not None:
-            yield self
-            return
-        if self._num_gpus < 1:
-            raise ValueError("Decoding requires at least one GPU.")
-        self._cleanup()
-        self._active_gpu_id = 0
-        with _gpu_memory_budget(0):
-            session = DecodeWorkerSession(self)
-            self._worker_session = session
-            try:
-                yield self
-            except BaseException:
-                session.close(abort=True)
-                raise
-            else:
-                session.close()
-            finally:
-                self._worker_session = None
-
-    def _cache_tile(self) -> None:
-        """Retain a tile's images and coordinate metadata for the next pass."""
-        if isinstance(self._image_data, np.ndarray):
-            # The fallback retains at most one host-backed tile, as in the
-            # original host-buffer decoding path.
-            for tile, cached in list(self._tile_cache.items()):
-                if isinstance(cached.images, np.ndarray):
-                    del self._tile_cache[tile]
-        self._tile_cache[self._tile_idx] = _TileImages(
-            self._image_data,
-            self._bit_wavelengths,
-            self._pixel_size,
-            self._axial_step,
-            self._affine,
-            self._origin,
-            self._spacing,
-            self._camera_to_stage_affine,
-        )
-
-    def _restore_cached_tile(self, tile: _TileImages) -> None:
-        """Restore already registered intensities and physical coordinates.
-
-        Parameters
-        ----------
-        tile : _TileImages
-            Cached data in the current warp generation.
-        """
-        self._image_data = tile.images
-        self._bit_wavelengths = tile.wavelengths
-        self._pixel_size = tile.pixel_size
-        self._axial_step = tile.axial_step
-        self._affine = tile.affine
-        self._origin = tile.origin
-        self._spacing = tile.spacing
-        self._camera_to_stage_affine = tile.camera_affine
-
     def _release_tile_arrays(self, *, keep_image: bool = False) -> None:
         """Release intermediate arrays without clearing reusable CUDA resources.
 
@@ -261,63 +325,68 @@ class _CoSiDDecoder(PixelDecoder):
         if not keep_image and hasattr(self, "_image_data"):
             del self._image_data
 
-    def _invalidate_tile_cache(self) -> None:
-        """Discard registered images when their physical transform changes."""
-        self._release_tile_arrays()
-        self._tile_cache.clear()
-
-    def _use_host_tile(self, cache: bool) -> None:
-        """Release cached GPU arrays and retain the current tile in host memory.
-
-        Parameters
-        ----------
-        cache : bool
-            Retain the host-backed tile for another normalization pass.
-        """
+    def _use_host_tile(self) -> None:
+        """Move the current FOV to the existing host-buffer fallback."""
         self._release_tile_arrays(keep_image=True)
         self._image_data = cp.asnumpy(self._image_data)
-        self._tile_cache.clear()
         cp.get_default_memory_pool().free_all_blocks()
         cp.get_default_pinned_memory_pool().free_all_blocks()
-        if cache:
-            self._cache_tile()
 
-    def _worker_tile_result(self, request: DecodeStage) -> object:
-        """Perform one native operation on the loaded tile.
+    def _fit_tile_result(self, stage: FitStage, iteration: int, gpu_id: int) -> object:
+        """Collect native training data from the currently loaded tile.
 
         Parameters
         ----------
-        request : DecodeStage
-            Current fit or decode operation and thresholds.
+        stage : {'histograms', 'chromatic', 'training'}
+            Native training operation.
+        iteration : int
+            Zero-based normalization iteration.
+        gpu_id : int
+            Local CUDA device index.
         """
-        if request.stage == "histograms":
+        if stage == "histograms":
             return readout_histograms(self._image_data)
-        if request.stage == "chromatic":
-            # The native fit worker uses the acquisition's auto extraction
-            # mode independently of the requested final extraction mode.
+        if stage == "chromatic":
             final_3d = self._is_3D
             self._is_3D = self._datastore.microscope_type != "2D"
             try:
-                return self._collect_chromatic_pairs()
+                return self._collect_chromatic_pairs(gpu_id)
             finally:
                 self._is_3D = final_3d
-        if request.stage == "training":
-            return self._collect_cosine_training_pixels(
-                request.iteration, return_signature=True
-            )
-        self._barcodes_filtered = False
-        self._decode_pixels(request.magnitude_threshold, request.distance_threshold)
-        self._extract_barcodes(request.minimum_pixels)
-        self.save_decoded_barcodes()
-        return None
+        return self._collect_cosine_training_pixels(
+            iteration, gpu_id, return_signature=True
+        )
+
+    def _collect_fit_tile(
+        self, stage: FitStage, iteration: int, gpu_id: int = 0
+    ) -> object:
+        """Collect training data with one-tile host fallback.
+
+        Parameters
+        ----------
+        stage : {'histograms', 'chromatic', 'training'}
+            Native training operation.
+        iteration : int
+            Zero-based normalization iteration.
+        gpu_id : int, default 0
+            Local CUDA device index.
+        """
+        self._release_tile_arrays(keep_image=True)
+        try:
+            return self._fit_tile_result(stage, iteration, gpu_id)
+        except Exception as exc:
+            if not _is_gpu_memory_error(exc):
+                raise
+        self._use_host_tile()
+        return self._fit_tile_result(stage, iteration, gpu_id)
 
     @staticmethod
-    def _host_stage_result(stage: Stage, value: object) -> object:
+    def _host_stage_result(stage: FitStage, value: object) -> object:
         """Transfer a fit result to the existing host-buffer path.
 
         Parameters
         ----------
-        stage : Stage
+        stage : {'histograms', 'chromatic', 'training'}
             Fit operation that produced the result.
         value : object
             Histograms, training traces and assignments, or paired centers.
@@ -331,99 +400,68 @@ class _CoSiDDecoder(PixelDecoder):
             return {key: cp.asnumpy(pairs) for key, pairs in value.items()}
         return value
 
-    def _execute_worker_stage(self, request: DecodeStage) -> dict:
-        """Run a stage on the allocated GPU, retaining reusable tile data.
+    def _run_fit_workers(
+        self,
+        tiles: Sequence[int],
+        stage: FitStage,
+        iteration: int = 0,
+    ) -> dict:
+        """Collect compact fit results using the standard per-GPU worker allocation.
 
         Parameters
         ----------
-        request : DecodeStage
-            Operation, assigned tiles and current normalization vectors.
+        tiles : Sequence[int]
+            Zero-based training tiles in reduction order.
+        stage : {'histograms', 'chromatic', 'training'}
+            Native training operation.
+        iteration : int, default 0
+            Zero-based normalization iteration.
         """
-        with cp.cuda.Device(0):
-            if self._warp_generation != request.generation:
-                self._cleanup()
-                self._warp_generation = request.generation
-            self._histogram_divisors = request.prescaling
-            self._cosine_divisors = request.divisors
+        self._cleanup()
+        processes = []
+        chunk_size = (len(tiles) + self._num_gpus - 1) // self._num_gpus
+        with TemporaryDirectory(prefix="ist3d-cosid-") as temp:
+            directory = Path(temp)
+            for gpu in range(self._num_gpus):
+                indices = tiles[gpu * chunk_size : (gpu + 1) * chunk_size]
+                if not indices:
+                    continue
+                processes.append(
+                    _start_gpu_worker_process(
+                        target=_cosine_fit_worker,
+                        args=(
+                            self._datastore_path,
+                            indices,
+                            0,
+                            self._n_merfish_bits,
+                            self._verbose,
+                            self._z_range if self._z_crop else None,
+                            self._ufish_threshold,
+                            self._cosine_config,
+                            self._chromatic_affine_config,
+                            getattr(self, "_histogram_divisors", None),
+                            getattr(self, "_cosine_divisors", None),
+                            stage,
+                            iteration,
+                            directory,
+                        ),
+                        physical_gpu_id=gpu,
+                    )
+                )
+            _join_gpu_workers(processes, f"Cosine {stage}")
             results = {}
-            fit_stage = request.stage != "decode"
-            cache = fit_stage
-            host_results = request.output_dir is not None
-            limit = cp.get_default_memory_pool().get_limit()
-            for index, tile in enumerate(request.tiles, start=1):
-                self._tile_idx = tile
-                self._barcodes_filtered = False
-                loaded = False
-                try:
-                    self._load_bit_data(cache=cache)
-                    loaded = True
-                    if (
-                        cache
-                        and limit
-                        and isinstance(self._image_data, cp.ndarray)
-                        and self._image_data.nbytes * len(request.tiles) > limit
-                    ):
-                        # The assigned registered volumes cannot all fit on this
-                        # GPU. Stream them rather than repeatedly evicting the cache.
-                        self._tile_cache.clear()
-                        cache = False
-                    value = self._worker_tile_result(request)
-                    retry = False
-                except Exception as exc:
-                    if not _is_gpu_memory_error(exc):
-                        raise
-                    retry = True
-                if retry:
-                    # Previous fit results must not occupy the memory needed
-                    # by the original host-buffer processing path.
-                    if not host_results:
-                        results = {
-                            key: self._host_stage_result(request.stage, batch)
-                            for key, batch in results.items()
-                        }
-                        host_results = True
-                    if loaded:
-                        self._use_host_tile(cache)
-                    else:
-                        self._cleanup()
-                        self._read_bit_data(gpu_id=0, return_gpu=False)
-                        if cache:
-                            self._cache_tile()
-                    value = self._worker_tile_result(request)
-                if fit_stage:
-                    if host_results:
-                        value = self._host_stage_result(request.stage, value)
-                    if request.output_dir is None:
-                        results[tile] = value
-                    else:
-                        path = request.output_dir / f"tile_{tile:03d}.npz"
-                        if request.stage == "histograms":
-                            np.savez(path, *value)
-                        elif request.stage == "training":
-                            traces, assignments, signature = value
-                            np.savez(
-                                path,
-                                traces=traces,
-                                assignments=assignments,
-                                signature=signature,
-                            )
-                            del traces, assignments
-                        else:
-                            np.savez(
-                                path,
-                                **{str(key): pairs for key, pairs in value.items()},
-                            )
-                else:
-                    self._tile_cache.pop(tile, None)
-                    if self._verbose:
-                        print(
-                            time_stamp(),
-                            f"GPU 0: {index}/{len(request.tiles)} tiles decoded.",
+            for tile in tiles:
+                with np.load(directory / f"tile_{tile:03d}.npz") as data:
+                    if stage == "histograms":
+                        results[tile] = [data[key] for key in data.files]
+                    elif stage == "training":
+                        results[tile] = (
+                            data["traces"],
+                            data["assignments"],
+                            str(data["signature"]),
                         )
-                self._release_tile_arrays()
-                del value
-            if not cache:
-                self._cleanup()
+                    else:
+                        results[tile] = {float(key): data[key] for key in data.files}
             return results
 
     def _fit_histogram_divisors(self, batches: dict) -> np.ndarray:
@@ -484,9 +522,7 @@ class _CoSiDDecoder(PixelDecoder):
             raise ValueError(
                 "Cosine normalization requires at least one GPU and iteration."
             )
-        with self.gpu_worker_session():
-            session = self._worker_session
-            assert session is not None
+        with _gpu_memory_budget(0):
             tiles = self._select_normalization_tiles(n_random_tiles, tile_indices)
             config = self._cosine_config
             estimate_chromatic = (
@@ -502,9 +538,8 @@ class _CoSiDDecoder(PixelDecoder):
                 if estimate_chromatic and not optimizer_calibration_is_applicable(
                     previous_calibration
                 ):
-                    if self._update_chromatic_affines({}):
-                        session.invalidate_warps()
-                batches = session.run(tiles, "histograms")
+                    self._update_chromatic_affines({})
+                batches = self._run_fit_workers(tiles, "histograms")
                 try:
                     self._histogram_divisors = self._fit_histogram_divisors(batches)
                     retry = False
@@ -513,10 +548,6 @@ class _CoSiDDecoder(PixelDecoder):
                         raise
                     retry = True
                 if retry:
-                    batches = {
-                        tile: self._host_stage_result("histograms", batch)
-                        for tile, batch in batches.items()
-                    }
                     self._cleanup()
                     self._histogram_divisors = self._fit_histogram_divisors(batches)
                 del batches
@@ -532,7 +563,9 @@ class _CoSiDDecoder(PixelDecoder):
                     chromatic_changed = False
                     if estimate_chromatic:
                         offsets = {}
-                        batches = session.run(tiles, "chromatic", iteration=iteration)
+                        batches = self._run_fit_workers(
+                            tiles, "chromatic", iteration=iteration
+                        )
                         for tile in tiles:
                             for wavelength, pairs in batches[tile].items():
                                 offsets.setdefault(wavelength, []).append(pairs)
@@ -545,18 +578,15 @@ class _CoSiDDecoder(PixelDecoder):
                                 raise
                             retry = True
                         if retry:
-                            offsets = {
-                                wavelength: [cp.asnumpy(batch) for batch in values]
-                                for wavelength, values in offsets.items()
-                            }
                             self._cleanup()
                             chromatic_changed = self._update_chromatic_affines(offsets)
                         del offsets
                         if chromatic_changed:
-                            session.invalidate_warps()
                             previous_signature = None
 
-                    batches = session.run(tiles, "training", iteration=iteration)
+                    batches = self._run_fit_workers(
+                        tiles, "training", iteration=iteration
+                    )
                     traces = [batches[tile][0] for tile in tiles]
                     assignments = [batches[tile][1] for tile in tiles]
                     signature = tuple(batches[tile][2] for tile in tiles)
@@ -583,8 +613,6 @@ class _CoSiDDecoder(PixelDecoder):
                         if retry:
                             # Use the existing streamed optimizer fallback after
                             # releasing resident tile and training allocations.
-                            traces = [cp.asnumpy(value) for value in traces]
-                            assignments = [cp.asnumpy(value) for value in assignments]
                             self._cleanup()
                             self._cosine_divisors = cp.asnumpy(
                                 fit_cosine_divisors(
@@ -640,32 +668,23 @@ class _CoSiDDecoder(PixelDecoder):
                     self._datastore.save_chromatic_affine_transforms_zyx_um(
                         previous_calibration
                     )
-                    session.invalidate_warps()
                 raise
+            finally:
+                self._cleanup()
             self._normalization_loaded = True
 
-    def _load_bit_data(self, *, gpu_id: int = 0, cache: bool = False) -> None:
-        """Load or reuse masked readouts within the current warp generation.
+    def _load_bit_data(self, *, gpu_id: int = 0) -> None:
+        """Load one registered FOV, releasing the preceding FOV first.
 
         Parameters
         ----------
         gpu_id : int, default 0
-            CUDA device used to load and warp the readouts.
-        cache : bool, default False
-            Retain registered data for subsequent fit passes.
+            Local CUDA device used for loading and interpolation.
         """
-        if gpu_id != self._active_gpu_id:
-            self._cleanup()
+        self._cleanup()
         self._active_gpu_id = gpu_id
-        self._release_tile_arrays()
-        if self._tile_idx in self._tile_cache:
-            self._restore_cached_tile(self._tile_cache[self._tile_idx])
-            return
         with cp.cuda.Device(gpu_id):
-            resident_options = (
-                (True, True, False) if self._tile_cache else (True, False)
-            )
-            for return_gpu in resident_options:
+            for return_gpu in (True, False):
                 try:
                     self._read_bit_data(gpu_id=gpu_id, return_gpu=return_gpu)
                     break
@@ -673,8 +692,6 @@ class _CoSiDDecoder(PixelDecoder):
                     if not return_gpu or not _is_gpu_memory_error(exc):
                         raise
                 self._cleanup()
-            if cache:
-                self._cache_tile()
 
     def _read_bit_data(self, *, gpu_id: int, return_gpu: bool) -> None:
         """Load and warp native masked readouts in the round-one frame.
@@ -1128,13 +1145,47 @@ class _CoSiDDecoder(PixelDecoder):
         )
 
     def _cleanup(self) -> None:
-        """Release the session's images and existing CuPy memory pools."""
-        self._invalidate_tile_cache()
+        """Release the current FOV and CuPy memory pools."""
+        self._release_tile_arrays()
         gc.collect()
         with cp.cuda.Device(self._active_gpu_id):
             cp.cuda.Device(self._active_gpu_id).synchronize()
             cp.get_default_memory_pool().free_all_blocks()
             cp.get_default_pinned_memory_pool().free_all_blocks()
+
+    def _decode_loaded_tile(
+        self,
+        magnitude_threshold: float,
+        distance_threshold: float,
+        minimum_pixels: int,
+        gpu_id: int = 0,
+    ) -> None:
+        """Decode the loaded FOV without retaining another FOV.
+
+        Parameters
+        ----------
+        magnitude_threshold : float
+            Minimum scaled pixel L2 magnitude.
+        distance_threshold : float
+            Maximum unit-vector distance.
+        minimum_pixels : int
+            Minimum connected-component size.
+        gpu_id : int, default 0
+            Local CUDA device index.
+        """
+        self._release_tile_arrays(keep_image=True)
+        self._barcodes_filtered = False
+        try:
+            self._decode_pixels(magnitude_threshold, distance_threshold, gpu_id)
+            self._extract_barcodes(minimum_pixels, gpu_id)
+        except Exception as exc:
+            if not _is_gpu_memory_error(exc):
+                raise
+        else:
+            return
+        self._use_host_tile()
+        self._decode_pixels(magnitude_threshold, distance_threshold, gpu_id)
+        self._extract_barcodes(minimum_pixels, gpu_id)
 
     def _decode_one_tile(
         self,
@@ -1181,23 +1232,11 @@ class _CoSiDDecoder(PixelDecoder):
         minimum_pixels = (
             self._default_minimum_pixels() if minimum_pixels is None else minimum_pixels
         )
-        if self._worker_session is not None:
-            self._worker_session.ensure_current_warps()
-        with cp.cuda.Device(gpu_id):
-            with _gpu_memory_budget(gpu_id):
-                self._load_bit_data(gpu_id=gpu_id)
-                try:
-                    self._decode_pixels(magnitude_threshold, distance_threshold, gpu_id)
-                    self._extract_barcodes(minimum_pixels, gpu_id)
-                    retry = False
-                except Exception as exc:
-                    if not _is_gpu_memory_error(exc):
-                        raise
-                    retry = True
-                if retry:
-                    self._use_host_tile(cache=False)
-                    self._decode_pixels(magnitude_threshold, distance_threshold, gpu_id)
-                    self._extract_barcodes(minimum_pixels, gpu_id)
+        with cp.cuda.Device(gpu_id), _gpu_memory_budget(gpu_id):
+            self._load_bit_data(gpu_id=gpu_id)
+            self._decode_loaded_tile(
+                magnitude_threshold, distance_threshold, minimum_pixels, gpu_id
+            )
         if display_results:
             self._display_results()
         if return_results:
@@ -1249,15 +1288,34 @@ class _CoSiDDecoder(PixelDecoder):
         )
         self._load_cosine_normalization_vectors()
         tiles = list(range(len(self._datastore.tile_ids)))
-        with self.gpu_worker_session():
-            assert self._worker_session is not None
-            self._worker_session.run(
-                tiles,
-                "decode",
-                magnitude_threshold=magnitude_threshold,
-                distance_threshold=distance_threshold,
-                minimum_pixels=minimum_pixels,
+        self._cleanup()
+        processes = []
+        chunk_size = (len(tiles) + self._num_gpus - 1) // self._num_gpus
+        for gpu in range(self._num_gpus):
+            indices = tiles[gpu * chunk_size : (gpu + 1) * chunk_size]
+            if not indices:
+                continue
+            processes.append(
+                _start_gpu_worker_process(
+                    target=_cosine_decode_worker,
+                    args=(
+                        self._datastore_path,
+                        indices,
+                        0,
+                        self._n_merfish_bits,
+                        self._verbose,
+                        self._decode_mode,
+                        magnitude_threshold,
+                        distance_threshold,
+                        minimum_pixels,
+                        self._ufish_threshold,
+                        self._decode_run_key,
+                        self._z_range if self._z_crop else None,
+                    ),
+                    physical_gpu_id=gpu,
+                )
             )
+        _join_gpu_workers(processes, "Tile decoding")
         self.optimize_filtering(
             assign_to_cells=assign_to_cells,
             duplicate_radius_xy=duplicate_radius_xy,

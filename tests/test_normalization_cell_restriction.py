@@ -34,6 +34,8 @@ def test_named_run_workers_share_one_normalization_cache(
     datastore = image_datastore
     rng = np.random.default_rng(52)
     shape = (4, 24, 24)
+    prediction = np.zeros(shape, dtype=np.float32)
+    prediction[1:3, 9:14, 8:13] = 1
     for tile in range(2):
         stage = [0, 0, tile * 4]
         datastore.save_local_stage_position_zyx_um(stage, np.eye(4), tile=tile, round=0)
@@ -48,9 +50,7 @@ def test_named_run_workers_share_one_normalization_cache(
             image = rng.poisson(30, shape).astype(np.uint16)
             image[1:3, 9:14, 8:13] += 200 + 5 * bit
             datastore.save_local_corrected_image(image, tile=tile, bit=bit)
-            datastore.save_local_feature_predictor_image(
-                np.ones(shape, dtype=np.float32), tile=tile, bit=bit
-            )
+            datastore.save_local_feature_predictor_image(prediction, tile=tile, bit=bit)
 
     run = f"parallel_{normalization_method}"
     if normalization_method == "global":
@@ -129,7 +129,10 @@ def test_named_run_workers_share_one_normalization_cache(
     assert cache.stat().st_mtime_ns == timestamp
     for tile in range(2):
         calls = datastore.load_local_decoded_spots(tile, decode_run_key=run)
-        assert calls is not None and not calls.empty
+        assert calls is not None and len(calls) == 1
+        assert calls.iloc[0]["gene_id"] == "gene"
+        assert calls.iloc[0]["area"] == 50
+        np.testing.assert_allclose(calls[["z", "y", "x"]], [[1.5, 11, 10]])
 
 
 @pytest.mark.unit
