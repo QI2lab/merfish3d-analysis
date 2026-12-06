@@ -177,8 +177,8 @@ def fit_rna_chromatic_affine(
     -------
     tuple[cupy.ndarray or None, dict]
         Constrained affine mapping source coordinates to target coordinates
-        and fit diagnostics. The affine is None when the point set is not
-        sufficient for the lateral affine model.
+        and fit diagnostics. The affine is None when the fitted transform
+        or its final inlier support is invalid.
     """
     source = cp.asarray(source_zyx_um, dtype=cp.float64)
     target = cp.asarray(target_zyx_um, dtype=cp.float64)
@@ -376,22 +376,31 @@ def fit_rna_chromatic_affine(
             break
         keep = next_keep
 
+    # Validate the returned transform, not the correspondence set used to fit it.
+    affine = affine.astype(cp.float32)
     residuals = cp.linalg.norm((source_homogeneous @ affine.T)[:, :3] - target, axis=1)
+    keep = residuals <= float(residual_threshold_um)
     kept_residuals = residuals[keep]
+    diagnostics["used_pairs"] = int(kept_residuals.size)
+    if not cp.isfinite(affine).all() or affine[1, 1] <= 0:
+        diagnostics["status"] = "invalid_affine"
+        return None, diagnostics
     if kept_residuals.size < min_pairs:
         diagnostics["status"] = "too_few_inliers"
-        diagnostics["used_pairs"] = int(kept_residuals.size)
+        return None, diagnostics
+    source_yx = source[keep, 1:3]
+    if cp.linalg.matrix_rank(source_yx - cp.mean(source_yx, axis=0)) < 2:
+        diagnostics["status"] = "insufficient_lateral_spatial_rank"
         return None, diagnostics
 
     diagnostics.update(
         {
-            "used_pairs": int(kept_residuals.size),
             "median_residual_um": float(cp.median(kept_residuals)),
             "p95_residual_um": float(cp.percentile(kept_residuals, 95)),
             "status": "ok",
         }
     )
-    return affine.astype(cp.float32), diagnostics
+    return affine, diagnostics
 
 
 def load_bead_channel_stack(

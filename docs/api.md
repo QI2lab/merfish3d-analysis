@@ -170,7 +170,10 @@ Decoded nonblank on bits are matched to native U-FISH peaks and refined using
 masked intensities. RANSAC estimates ZYX translation and a shared radial XY
 scale relative to the shortest emission wavelength; residuals are composed
 with the current physical correction. A single-plane acquisition has no
-axial information. The Python API exposes `ChromaticAffineEstimationConfig`;
+axial information. The returned affine must be finite with positive lateral
+scale, and its final inliers must meet the configured count and lateral-rank
+requirement. Invalid fits or compositions retain the previous correction.
+The Python API exposes `ChromaticAffineEstimationConfig`;
 the CLI exposes `--estimate-chromatic-affines` to enable fitting.
 
 Both methods support `--decode-mode auto|2d|3d`. Auto follows the microscope

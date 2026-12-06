@@ -46,6 +46,7 @@ from ist3d.utils.decode_warping import (
     load_optimizer_chromatic_affine,
     map_reference_points_to_round,
     map_round_points_to_reference,
+    validate_chromatic_affine,
     warp_bit_image_to_reference,
 )
 from ist3d.utils.imageprocessing import image_has_signal
@@ -908,10 +909,16 @@ class PixelDecoder:
                         estimate_z=estimate_z,
                     )
                     if residual is not None:
-                        matrix = cp.asnumpy(
-                            (residual @ cp.asarray(previous)).astype(cp.float32)
+                        candidate = validate_chromatic_affine(
+                            cp.asnumpy(
+                                (residual @ cp.asarray(previous)).astype(cp.float32)
+                            )
                         )
-                        estimated = True
+                        if candidate is None:
+                            diagnostics["status"] = "invalid_cumulative_affine"
+                        else:
+                            matrix = candidate
+                            estimated = True
             diagnostics = {
                 key: value
                 for key, value in diagnostics.items()

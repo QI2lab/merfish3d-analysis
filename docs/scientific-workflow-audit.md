@@ -417,7 +417,7 @@ separately from the unchanged legacy comparison working tree.
 | Scoring | The full axial voxel support and one-to-one same-gene greedy matcher are retained. The validated radii are 1.0, 1.0 and 1.5 µm. The scorer is unchanged from `20a8db8`. All twelve saved manuscript rows and the current cells validation have TP + FN equal to every ground-truth row and TP + FP equal to every retained call. The mathematical limitation of closest-first rather than maximum-cardinality matching is inherited, as noted above. |
 | Public API and dependencies | The unified `PixelDecoder` choice, package/namespace rename, optional morphology source map and simplified CLI were requested. The direct dependency changes are limited to the approved scikit-learn/classifier removal; entry-point import paths follow the namespace rename. No additional solver, CUDA, storage or scientific dependency was added. Ruff and a parameter-documentation check passed for both active branches. |
 
-### Outstanding scientific review
+### Scientific review decisions
 
 Choosing the shared U-FISH-centroid 3D RANSAC estimator was explicitly
 approved, but the replacement also removed some safeguards in the earlier
@@ -431,10 +431,20 @@ within max(0.35 µm, half the Z spacing). It estimates Z whenever a stack has
 more than one plane, even for 2D component extraction. The RANSAC sample
 counts, seed and minimum pair count were retained. The saved Zhuang
 selection's alternate-dye scale (1.000385) and axial shift (−0.04193 µm) are
-within the old bounds, but this is not a general validation. The removal
-of the old confidence and cumulative-transform limits deserves explicit
-review; restoring them would change the selected scientific algorithm and
-has not been done silently.
+within the old bounds, as were all six saved 4T1 and Zhuang estimates.
+The user approved leaving the empirical confidence and cumulative-transform
+limits removed.
+
+A direct fit of incompatible correspondences exposed an invalid acceptance:
+the previous code reported 25 inliers and a zero lateral scale although only
+one pair met the residual threshold. The final acceptance now recomputes
+inliers from the returned float32 affine, requires finite coefficients,
+positive scale, the existing minimum pair count and lateral spatial rank,
+and validates the cumulative transform with the existing datastore affine
+validator. An invalid fit retains the previous correction. No fitting
+threshold, hypothesis selection, or cumulative displacement limit changed.
+All 23 targeted chromatic, warping and datastore unit/integration cases
+passed, including both decoder workflows and a valid lateral scale of 1.06.
 
 Outer convergence is also not identical to native Serval. Its divisor setter
 marks convergence on exact equality and its Dask pipeline checks that flag
@@ -442,7 +452,8 @@ marks convergence on exact equality and its Dask pipeline checks that flag
 selected training pixels/assignments, inner solver stationarity, and no
 chromatic change. This criterion predates the restored worker implementation.
 All 20 completed Zhuang parameter candidates reached the ten-iteration limit;
-none satisfied the early-exit criterion.
+none satisfied the early-exit criterion. The existing convergence rule is
+retained.
 
 The earlier audit also identifies assumptions already present in the
 pre-comparison upstream branch: three-decimal spacing rounding, empirical
@@ -456,7 +467,8 @@ deconvolution when the corrected source revision and shape match. As with
 the inherited readout reuse, this is not a check of all solver or model
 parameters. Use explicit overwrite when changing those settings; changing
 the default U-FISH model alone is not a request to recompute a completed
-tile. No per-array model provenance has been added.
+tile. This reuse behavior is explicitly approved and unchanged. No per-array
+model provenance has been added.
 
 ### Verification and retained results
 

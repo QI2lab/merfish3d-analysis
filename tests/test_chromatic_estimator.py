@@ -35,12 +35,19 @@ def test_weighted_centroid_recovers_subpixel_center():
 
 @pytest.mark.unit
 @pytest.mark.gpu
-def test_ransac_recovers_radial_scale_and_axial_translation():
-    """Fit a known physical correction despite mismatched correspondences."""
+@pytest.mark.parametrize("scale", [0.99, 1.06])
+def test_ransac_recovers_radial_scale_and_axial_translation(scale):
+    """Fit a known physical correction despite mismatched correspondences.
+
+    Parameters
+    ----------
+    scale : float
+        Known positive lateral magnification.
+    """
     rng = np.random.default_rng(8)
     source = rng.uniform([0, 0, 0], [15, 40, 40], (80, 3))
     forward = np.eye(4)
-    forward[1, 1] = forward[2, 2] = 0.99
+    forward[1, 1] = forward[2, 2] = scale
     forward[:3, 3] = [-0.3, 0.2, 0.15]
     target = source @ forward[:3, :3].T + forward[:3, 3]
     target[:15] += rng.uniform(2, 4, (15, 3))
@@ -48,6 +55,63 @@ def test_ransac_recovers_radial_scale_and_axial_translation():
     fitted, diagnostics = fit_rna_chromatic_affine(source, target, config=config)
     np.testing.assert_allclose(cp.asnumpy(fitted), forward, atol=1e-7)
     assert diagnostics["used_pairs"] == 65
+
+
+@pytest.mark.unit
+@pytest.mark.gpu
+@pytest.mark.parametrize(
+    ("case", "inlier_count", "status"),
+    [
+        ("axial_mismatch", 0, "too_few_inliers"),
+        ("reflection", 1, "invalid_affine"),
+        ("negative_scale", 25, "invalid_affine"),
+    ],
+)
+def test_ransac_rejects_invalid_fits(case, inlier_count, status):
+    """Reject unsupported or nonpositive radial-scale fits.
+
+    Parameters
+    ----------
+    case : str
+        Incompatible correspondence geometry.
+    inlier_count : int
+        Number of points satisfying the final residual threshold.
+    status : str
+        Expected fit rejection reason.
+    """
+    y, x = np.meshgrid(np.arange(-2, 3) * 10.0, np.arange(-2, 3) * 10.0)
+    source = np.column_stack((np.zeros(y.size), y.ravel(), x.ravel()))
+    target = source.copy()
+    if case == "axial_mismatch":
+        target[:, 0] = np.where(np.arange(len(source)) % 2 == 0, 5.0, -5.0)
+    elif case == "reflection":
+        target[:, 2] *= -1
+    else:
+        target[:, 1:3] *= -1
+
+    fitted, diagnostics = fit_rna_chromatic_affine(
+        source, target, config=ChromaticAffineEstimationConfig()
+    )
+    assert fitted is None
+    assert diagnostics["used_pairs"] == inlier_count
+    assert diagnostics["status"] == status
+
+
+@pytest.mark.unit
+@pytest.mark.gpu
+def test_ransac_requires_lateral_support_in_final_inliers():
+    """Reject a fit whose inliers no longer span the lateral field."""
+    source = np.column_stack(
+        (np.zeros(26), np.r_[np.zeros(25), 1.0], np.r_[np.arange(25) * 0.5, 0.0])
+    )
+    target = source.copy()
+    target[-1, 0] += 5.0
+    fitted, diagnostics = fit_rna_chromatic_affine(
+        source, target, config=ChromaticAffineEstimationConfig()
+    )
+    assert fitted is None
+    assert diagnostics["used_pairs"] == 25
+    assert diagnostics["status"] == "insufficient_lateral_spatial_rank"
 
 
 @pytest.mark.unit
@@ -191,3 +255,24 @@ def test_ufish_ransac_chromatic_fit_from_decoded_volume(
         "A": 2,
         "B": 2,
     }
+
+    # Reject an invalid residual or a composition that cannot be published.
+    for scale, status in (
+        (-1.0, "invalid_affine"),
+        (1e-8, "invalid_cumulative_affine"),
+    ):
+        incompatible = points.copy()
+        incompatible[:, 1:3] *= scale
+        pairs = cp.asarray(
+            np.column_stack((points, incompatible, np.ones(len(points))))
+        )
+        assert not decoder._update_chromatic_affines({0.67: [pairs]})
+        np.testing.assert_array_equal(
+            datastore.load_chromatic_affine_transform_zyx_um(wavelength_um=0.67),
+            correction,
+        )
+        channel = datastore.load_chromatic_affine_transforms_zyx_um()["channels"][
+            "wavelength_0.670000"
+        ]
+        assert channel["status"] == "retained"
+        assert channel["diagnostics"]["status"] == status
