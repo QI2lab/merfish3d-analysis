@@ -314,6 +314,42 @@ def test_cosine_stationarity_uses_inner_solver_tolerances():
 
 @pytest.mark.integration
 @pytest.mark.gpu
+@pytest.mark.parametrize("image_datastore", ["six_bits"], indirect=True)
+def test_gpu_session_streams_training_set_larger_than_device_budget(image_datastore):
+    """Fit histograms without retaining a training set larger than the GPU budget.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Real two-tile six-bit acquisition.
+    """
+    from ist3d.PixelDecoder import PixelDecoder
+
+    gains, expected = _populate_masked_acquisition(image_datastore, (8, 256, 256))
+    decoder = PixelDecoder(image_datastore, merfish_bits=6, verbose=0, decoder="cosid")
+    pool = cp.get_default_memory_pool()
+    original_limit = pool.get_limit()
+    pool.free_all_blocks()
+    limit = (expected.nbytes * 7) // 4
+    assert expected.nbytes < limit < expected.nbytes * image_datastore.num_tiles
+    pool.set_limit(size=limit)
+    try:
+        with decoder.gpu_worker_session():
+            tiles = list(range(image_datastore.num_tiles))
+            batches = decoder._worker_session.run(tiles, "histograms")
+            assert list(batches) == tiles
+            assert not decoder._tile_cache
+            np.testing.assert_array_equal(
+                decoder._fit_histogram_divisors(batches), gains + 2
+            )
+        assert pool.get_limit() == limit
+    finally:
+        pool.set_limit(size=original_limit)
+        pool.free_all_blocks()
+
+
+@pytest.mark.integration
+@pytest.mark.gpu
 @pytest.mark.parametrize(
     "image_datastore", ["six_bits_one_tile", "six_bits"], indirect=True
 )
@@ -347,6 +383,11 @@ def test_gpu_session_falls_back_to_host_under_existing_memory_budget(image_datas
             ]
             assert len(host_tiles) == 1
             np.testing.assert_array_equal(host_tiles[0], expected)
+            del host_tiles
+            decoder._worker_session.invalidate_warps()
+            assert not decoder._tile_cache
+            assert cp.get_default_pinned_memory_pool().n_free_blocks() == 0
+            assert pool.n_free_blocks() == 0
         assert pool.get_limit() == limit
     finally:
         pool.set_limit(size=original_limit)

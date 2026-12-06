@@ -245,10 +245,7 @@ class _CoSiDDecoder(PixelDecoder):
             return
         if self._num_gpus < 1:
             raise ValueError("Decoding requires at least one GPU.")
-        if self._active_gpu_id != 0:
-            self._cleanup()
-        else:
-            self._invalidate_tile_cache()
+        self._cleanup()
         self._active_gpu_id = 0
         with _gpu_memory_budget(0):
             session = DecodeWorkerSession(self)
@@ -336,6 +333,7 @@ class _CoSiDDecoder(PixelDecoder):
         self._image_data = cp.asnumpy(self._image_data)
         self._tile_cache.clear()
         cp.get_default_memory_pool().free_all_blocks()
+        cp.get_default_pinned_memory_pool().free_all_blocks()
         if cache:
             self._cache_tile()
 
@@ -398,13 +396,15 @@ class _CoSiDDecoder(PixelDecoder):
         """
         with cp.cuda.Device(0):
             if self._warp_generation != request.generation:
-                self._invalidate_tile_cache()
+                self._cleanup()
                 self._warp_generation = request.generation
             self._histogram_divisors = request.prescaling
             self._cosine_divisors = request.divisors
             results = {}
-            cache = request.stage != "decode"
+            fit_stage = request.stage != "decode"
+            cache = fit_stage
             host_results = request.output_dir is not None
+            limit = cp.get_default_memory_pool().get_limit()
             for index, tile in enumerate(request.tiles, start=1):
                 self._tile_idx = tile
                 self._barcodes_filtered = False
@@ -412,6 +412,16 @@ class _CoSiDDecoder(PixelDecoder):
                 try:
                     self._load_bit_data(cache=cache)
                     loaded = True
+                    if (
+                        cache
+                        and limit
+                        and isinstance(self._image_data, cp.ndarray)
+                        and self._image_data.nbytes * len(request.tiles) > limit
+                    ):
+                        # The assigned registered volumes cannot all fit on this
+                        # GPU. Stream them rather than repeatedly evicting the cache.
+                        self._tile_cache.clear()
+                        cache = False
                     value = self._worker_tile_result(request)
                     retry = False
                 except Exception as exc:
@@ -430,13 +440,12 @@ class _CoSiDDecoder(PixelDecoder):
                     if loaded:
                         self._use_host_tile(cache)
                     else:
-                        self._invalidate_tile_cache()
-                        cp.get_default_memory_pool().free_all_blocks()
+                        self._cleanup()
                         self._read_bit_data(gpu_id=0, return_gpu=False)
                         if cache:
                             self._cache_tile()
                     value = self._worker_tile_result(request)
-                if cache:
+                if fit_stage:
                     if host_results:
                         value = self._host_stage_result(request.stage, value)
                     if request.output_dir is None:
@@ -468,6 +477,8 @@ class _CoSiDDecoder(PixelDecoder):
                         )
                 self._release_tile_arrays()
                 del value
+            if not cache:
+                self._cleanup()
             return results
 
     def _fit_histogram_divisors(self, batches: dict) -> np.ndarray:
@@ -561,8 +572,7 @@ class _CoSiDDecoder(PixelDecoder):
                         tile: self._host_stage_result("histograms", batch)
                         for tile, batch in batches.items()
                     }
-                    self._invalidate_tile_cache()
-                    cp.get_default_memory_pool().free_all_blocks()
+                    self._cleanup()
                     self._histogram_divisors = self._fit_histogram_divisors(batches)
                 del batches
                 self._cosine_divisors = np.ones(self._n_merfish_bits, dtype=np.float64)
@@ -594,8 +604,7 @@ class _CoSiDDecoder(PixelDecoder):
                                 wavelength: [cp.asnumpy(batch) for batch in values]
                                 for wavelength, values in offsets.items()
                             }
-                            self._invalidate_tile_cache()
-                            cp.get_default_memory_pool().free_all_blocks()
+                            self._cleanup()
                             chromatic_changed = self._update_chromatic_affines(offsets)
                         del offsets
                         if chromatic_changed:
@@ -631,8 +640,7 @@ class _CoSiDDecoder(PixelDecoder):
                             # releasing resident tile and training allocations.
                             traces = [cp.asnumpy(value) for value in traces]
                             assignments = [cp.asnumpy(value) for value in assignments]
-                            self._invalidate_tile_cache()
-                            cp.get_default_memory_pool().free_all_blocks()
+                            self._cleanup()
                             self._cosine_divisors = cp.asnumpy(
                                 fit_cosine_divisors(
                                     self._cosine_divisors,
@@ -719,8 +727,7 @@ class _CoSiDDecoder(PixelDecoder):
                 except Exception as exc:
                     if not return_gpu or not _is_gpu_memory_error(exc):
                         raise
-                self._invalidate_tile_cache()
-                cp.get_default_memory_pool().free_all_blocks()
+                self._cleanup()
             if cache:
                 self._cache_tile()
 

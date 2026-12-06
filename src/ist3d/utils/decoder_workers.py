@@ -195,7 +195,7 @@ class DecodeWorkerSession:
         """Discard cached images following a physical transform change."""
         self._generation += 1
         self._chromatic_state = self._load_chromatic_state()
-        self._decoder._invalidate_tile_cache()
+        self._decoder._cleanup()
 
     def ensure_current_warps(self) -> None:
         """Invalidate cached images if the datastore calibration was updated."""
