@@ -199,18 +199,18 @@ def test_cosine_fit_and_decode_masked_readout_acquisition(image_datastore):
     decoder = PixelDecoder(
         datastore, merfish_bits=6, verbose=0, decode_run_key=run, decoder="cosid"
     )
-    with decoder.gpu_worker_session():
-        decoder.optimize_normalization_by_decoding(n_random_tiles=1, n_iterations=3)
-        cached = decoder._tile_cache[0].images
-        assert isinstance(cached, cp.ndarray)
-        decoder.decode_one_tile()
-        assert decoder._image_data is cached
-        assert isinstance(decoder._scaled_pixel_images, cp.ndarray)
-        assert decoder.decoded_barcodes.gene_id.value_counts().to_dict() == {
-            "A": 2,
-            "Blank1": 1,
-        }
-    assert not decoder._tile_cache
+    decoder.optimize_normalization_by_decoding(
+        tile_indices=list(range(datastore.num_tiles)), n_iterations=3
+    )
+    assert not hasattr(decoder, "_image_data")
+    decoder.decode_one_tile()
+    assert isinstance(decoder._image_data, cp.ndarray)
+    assert decoder.decoded_barcodes.gene_id.value_counts().to_dict() == {
+        "A": 2,
+        "Blank1": 1,
+    }
+    decoder.decode_all_tiles(assign_to_cells=False)
+    assert not hasattr(decoder, "_image_data")
     histogram, divisors, metadata = datastore.load_decode_normalization_vectors(
         run, "cosid", include_metadata=True
     )
@@ -315,37 +315,37 @@ def test_cosine_stationarity_uses_inner_solver_tolerances():
 @pytest.mark.integration
 @pytest.mark.gpu
 @pytest.mark.parametrize("image_datastore", ["six_bits"], indirect=True)
-def test_gpu_session_streams_training_set_larger_than_device_budget(image_datastore):
-    """Fit histograms without retaining a training set larger than the GPU budget.
+def test_cosine_releases_each_fov_before_loading_the_next(image_datastore):
+    """Load only one native registered FOV at a time on the GPU.
 
     Parameters
     ----------
     image_datastore : qi2labDataStore
         Real two-tile six-bit acquisition.
     """
+    from weakref import ref
+
     from ist3d.PixelDecoder import PixelDecoder
 
-    gains, expected = _populate_masked_acquisition(image_datastore, (8, 256, 256))
+    gains, expected = _populate_masked_acquisition(image_datastore, (8, 128, 128))
     decoder = PixelDecoder(image_datastore, merfish_bits=6, verbose=0, decoder="cosid")
-    pool = cp.get_default_memory_pool()
-    original_limit = pool.get_limit()
-    pool.free_all_blocks()
-    limit = (expected.nbytes * 7) // 4
-    assert expected.nbytes < limit < expected.nbytes * image_datastore.num_tiles
-    pool.set_limit(size=limit)
-    try:
-        with decoder.gpu_worker_session():
-            tiles = list(range(image_datastore.num_tiles))
-            batches = decoder._worker_session.run(tiles, "histograms")
-            assert list(batches) == tiles
-            assert not decoder._tile_cache
-            np.testing.assert_array_equal(
-                decoder._fit_histogram_divisors(batches), gains + 2
-            )
-        assert pool.get_limit() == limit
-    finally:
-        pool.set_limit(size=original_limit)
-        pool.free_all_blocks()
+    decoder._tile_idx = 0
+    decoder._load_bit_data()
+    assert isinstance(decoder._image_data, cp.ndarray)
+    previous = ref(decoder._image_data)
+    decoder._tile_idx = 1
+    decoder._load_bit_data()
+    assert previous() is None
+    np.testing.assert_array_equal(cp.asnumpy(decoder._image_data), expected)
+    decoder._cleanup()
+    assert not hasattr(decoder, "_image_data")
+    assert cp.get_default_pinned_memory_pool().n_free_blocks() == 0
+
+    tiles = list(range(image_datastore.num_tiles))
+    batches = decoder._run_fit_workers(tiles, "histograms")
+    assert list(batches) == tiles
+    assert not hasattr(decoder, "_image_data")
+    np.testing.assert_array_equal(decoder._fit_histogram_divisors(batches), gains + 2)
 
 
 @pytest.mark.integration
@@ -353,8 +353,10 @@ def test_gpu_session_streams_training_set_larger_than_device_budget(image_datast
 @pytest.mark.parametrize(
     "image_datastore", ["six_bits_one_tile", "six_bits"], indirect=True
 )
-def test_gpu_session_falls_back_to_host_under_existing_memory_budget(image_datastore):
-    """Retain correct masked intensities when full-volume VRAM is insufficient.
+def test_cosine_falls_back_to_one_host_fov_under_existing_memory_budget(
+    image_datastore,
+):
+    """Decode the correct masked intensities when one FOV exceeds available VRAM.
 
     Parameters
     ----------
@@ -366,122 +368,30 @@ def test_gpu_session_falls_back_to_host_under_existing_memory_budget(image_datas
     datastore = image_datastore
     gains, expected = _populate_masked_acquisition(datastore, (8, 128, 128))
     decoder = PixelDecoder(datastore, merfish_bits=6, verbose=0, decoder="cosid")
+    decoder.optimize_normalization_by_decoding(
+        tile_indices=list(range(datastore.num_tiles)), n_iterations=3
+    )
     pool = cp.get_default_memory_pool()
     original_limit = pool.get_limit()
     pool.free_all_blocks()
     limit = expected.nbytes - expected[0, 0].nbytes
     pool.set_limit(size=limit)
     try:
-        with decoder.gpu_worker_session():
-            decoder.optimize_normalization_by_decoding(
-                tile_indices=list(range(datastore.num_tiles)), n_iterations=3
-            )
-            host_tiles = [
-                tile.images
-                for tile in decoder._tile_cache.values()
-                if isinstance(tile.images, np.ndarray)
-            ]
-            assert len(host_tiles) == 1
-            np.testing.assert_array_equal(host_tiles[0], expected)
-            del host_tiles
-            decoder._worker_session.invalidate_warps()
-            assert not decoder._tile_cache
+        for tile in range(datastore.num_tiles):
+            decoder.decode_one_tile(tile_idx=tile)
+            assert isinstance(decoder._image_data, np.ndarray)
+            np.testing.assert_array_equal(decoder._image_data, expected)
+            assert decoder.decoded_barcodes.gene_id.value_counts().to_dict() == {
+                "A": 2,
+                "Blank1": 1,
+            }
+            decoder._cleanup()
+            assert not hasattr(decoder, "_image_data")
             assert cp.get_default_pinned_memory_pool().n_free_blocks() == 0
             assert pool.n_free_blocks() == 0
         assert pool.get_limit() == limit
     finally:
         pool.set_limit(size=original_limit)
         pool.free_all_blocks()
-    histogram, _ = image_datastore.load_decode_normalization_vectors(None, "cosid")
+    histogram, _ = datastore.load_decode_normalization_vectors(None, "cosid")
     np.testing.assert_array_equal(histogram, gains + 2)
-    decoder.decode_all_tiles(assign_to_cells=False)
-    for tile in range(datastore.num_tiles):
-        calls = datastore.load_local_decoded_spots(tile)
-        assert calls.gene_id.value_counts().to_dict() == {"A": 2, "Blank1": 1}
-
-
-@pytest.mark.integration
-@pytest.mark.gpu
-@pytest.mark.parametrize("image_datastore", ["six_bits_one_tile"], indirect=True)
-def test_persistent_spawned_worker_fits_multiple_stages(image_datastore, tmp_path):
-    """Exercise the real remote-worker protocol on the available CUDA device.
-
-    Parameters
-    ----------
-    image_datastore : qi2labDataStore
-        Real six-bit acquisition.
-    tmp_path : pathlib.Path
-        Temporary exchange directory.
-    """
-    from ist3d.PixelDecoder import (
-        _SPAWN_CONTEXT,
-        _join_gpu_workers,
-        _start_gpu_worker_process,
-    )
-    from ist3d.utils.decoder_workers import DecodeStage, _worker_loop
-
-    gains, _ = _populate_masked_acquisition(image_datastore)
-    parent, child = _SPAWN_CONTEXT.Pipe()
-    process = _start_gpu_worker_process(
-        target=_worker_loop,
-        args=(
-            child,
-            image_datastore.datastore_path,
-            {
-                "merfish_bits": 6,
-                "num_gpus": 1,
-                "verbose": 0,
-                "decode_run_key": "remote",
-            },
-        ),
-        physical_gpu_id=0,
-    )
-    child.close()
-    try:
-        parent.send(DecodeStage("histograms", (0,), 0, None, None, output_dir=tmp_path))
-        assert parent.recv() is None
-        with np.load(tmp_path / "tile_000.npz") as data:
-            histogram = cp.asnumpy(
-                histogram_divisors([data[key] for key in data.files])
-            )
-        np.testing.assert_array_equal(histogram, gains + 2)
-        for iteration in range(2):
-            parent.send(
-                DecodeStage(
-                    "training",
-                    (0,),
-                    0,
-                    histogram,
-                    np.ones(6),
-                    iteration=iteration,
-                    output_dir=tmp_path,
-                )
-            )
-            assert parent.recv() is None
-            with np.load(tmp_path / "tile_000.npz") as data:
-                assert len(data["assignments"]) == 27
-                if iteration == 0:
-                    signature = str(data["signature"])
-                else:
-                    assert str(data["signature"]) == signature
-        parent.send(
-            DecodeStage(
-                "decode",
-                (0,),
-                0,
-                histogram,
-                np.ones(6),
-                minimum_pixels=7,
-                output_dir=tmp_path,
-            )
-        )
-        assert parent.recv() is None
-        parent.send(None)
-        _join_gpu_workers([process], "Test decode session")
-    finally:
-        if process.is_alive():
-            process.terminate()
-            process.join()
-        parent.close()
-    calls = image_datastore.load_local_decoded_spots(0, decode_run_key="remote")
-    assert calls.gene_id.value_counts().to_dict() == {"A": 2, "Blank1": 1}

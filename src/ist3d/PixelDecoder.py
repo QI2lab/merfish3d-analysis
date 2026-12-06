@@ -4,8 +4,7 @@ import hashlib
 import itertools
 import multiprocessing as mp
 import os
-from collections.abc import Iterator, Sequence
-from contextlib import contextmanager
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, Literal
 
@@ -264,11 +263,6 @@ class PixelDecoder:
     def decoder(self) -> DecoderMethod:
         """Selected decoding strategy."""
         return self._decoder
-
-    @contextmanager
-    def gpu_worker_session(self) -> Iterator["PixelDecoder"]:
-        """Keep a decoding session open; ist3d-iterative uses one-shot workers."""
-        yield self
 
     def _decode_options(
         self,

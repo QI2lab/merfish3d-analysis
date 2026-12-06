@@ -26,16 +26,17 @@ def test_estimate_shading_recovers_known_illumination(image_datastore, height, w
     illumination = (1 - 0.2 * y**2 - 0.15 * x**2).astype(np.float32)
     illumination /= illumination.max()
 
-    for tile, intensity in enumerate(
-        np.linspace(1000, 2500, image_datastore.num_tiles)
-    ):
-        image_datastore.save_local_corrected_image(
-            np.stack([0.5 * intensity * illumination, intensity * illumination]).astype(
-                np.uint16
-            ),
-            tile=tile,
-            round=0,
-        )
+    with image_datastore.batch_updates():
+        for tile, intensity in enumerate(
+            np.linspace(1000, 2500, image_datastore.num_tiles)
+        ):
+            image_datastore.save_local_corrected_image(
+                np.stack(
+                    [0.5 * intensity * illumination, intensity * illumination]
+                ).astype(np.uint16),
+                tile=tile,
+                round=0,
+            )
     shading = estimate_shading(
         image_datastore.load_local_corrected_image(tile=tile, round=0)
         for tile in range(image_datastore.num_tiles)

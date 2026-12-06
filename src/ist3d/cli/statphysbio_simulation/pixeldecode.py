@@ -227,24 +227,23 @@ def decode_pixels(
             target_gross_misid_rate=target_gross_misid_rate,
         )
         return
-    with pixel_decoder.gpu_worker_session():
-        if not skip_optimization:
-            pixel_decoder.optimize_normalization_by_decoding(
-                n_random_tiles=normalization_tiles,
-                n_iterations=iterations,
-                **fit_options,
-            )
-        pixel_decoder.decode_all_tiles(
-            assign_to_cells=False,
-            lowpass_sigma=lowpass_sigma,
-            magnitude_threshold=threshold,
-            distance_threshold=distance_threshold,
-            minimum_pixels=minimum_pixels_per_RNA,
-            normalization_method=normalization_method,
-            duplicate_radius_xy=duplicate_radius_xy,
-            duplicate_radius_z=duplicate_radius_z,
-            target_gross_misid_rate=target_gross_misid_rate,
+    if not skip_optimization:
+        pixel_decoder.optimize_normalization_by_decoding(
+            n_random_tiles=normalization_tiles,
+            n_iterations=iterations,
+            **fit_options,
         )
+    pixel_decoder.decode_all_tiles(
+        assign_to_cells=False,
+        lowpass_sigma=lowpass_sigma,
+        magnitude_threshold=threshold,
+        distance_threshold=distance_threshold,
+        minimum_pixels=minimum_pixels_per_RNA,
+        normalization_method=normalization_method,
+        duplicate_radius_xy=duplicate_radius_xy,
+        duplicate_radius_z=duplicate_radius_z,
+        target_gross_misid_rate=target_gross_misid_rate,
+    )
 
 
 def main() -> None:
