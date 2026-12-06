@@ -344,3 +344,31 @@ functions were unchanged. The worker implementation, chromatic calibration,
 decoder mathematics, and dependency configuration were not changed.
 The remaining tests requiring CUDA, including the installed MVS memory
 cleanup path, are deferred until the ongoing Zhuang job releases the GPU.
+
+## CoSiD memory cleanup (2026-12-05)
+
+The Zhuang final normalization was killed by systemd-oomd during its third
+iteration (63.8 GiB service peak, host memory pressure; no CUDA allocation
+error or imposed RAM limit). The original anonymous/file-cache split was
+not retained after termination.
+
+A native nine-FOV chromatic pass reproduced GPU cache exhaustion and host
+fallback. Process RSS peaked at 8.4 GiB, retained 5.6 GiB at the stage end,
+and decreased to 2.4 GiB after the existing full cleanup. On one real FOV,
+GPU and host-fallback chromatic correspondences were bitwise identical.
+Ordinary warp invalidation left 836 MiB of unused pinned host buffers and
+3.5 GiB of unused device allocations, released by full cleanup.
+
+Warp invalidation and allocation retries now reuse full cleanup. The fit
+streams assigned images if their registered volumes cannot fit within the
+existing physical-device budget, rather than filling and repeatedly
+evicting the cache. Twenty Zhuang volumes require 48.1 GiB before scratch
+arrays. Small fitting sets retain their cache. Device isolation, allocation
+budgets, normalization, thresholds, and chromatic calculations are unchanged.
+
+Real GPU integration tests covered streaming, host fallback, pool release,
+normalization, and chromatic correction. Nine targeted unified-branch tests
+and 24 segmentation-branch tests passed; three multi-GPU cases were skipped
+on the single-GPU workstation. Full-scale validation is ongoing; the
+original service's entire memory peak cannot be attributed to the measured
+cleanup gap alone.
