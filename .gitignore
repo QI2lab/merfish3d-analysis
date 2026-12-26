@@ -112,21 +112,8 @@ ENV/
 jobs/
 BioProtean PL024 files/
 examples/simulated_images
-src/wf_merfish/test_postprocess.py
-src/wf_merfish/test_roundalignment.py
-src/wf_merfish/test_stitching.py
-src/wf_merfish/test_adaptive_filter.py
 hot_pixel_image.tif
-src/wf_merfish/utils/__pycache__/_dataio.cpython-310.pyc
-src/wf_merfish/postprocess/__pycache__/postprocess.cpython-310.pyc
 *.csv
-src/wf_merfish/test_decoding.py
-src/wf_merfish/test_registration.py
-src/wf_merfish/test_adaptive_filter.py
-src/wf_merfish/test_sitk_transform.py
-src/wf_merfish/postprocess/__pycache__/postprocess.cpython-310.pyc
-src/wf_merfish/utils/__pycache__/_dataio.cpython-310.pyc
-src/wf_merfish/postprocess/__pycache__/postprocess.cpython-310.pyc
 run_postprocessing.py
 test_pixeldecode.py
 test_round_alignment.py
@@ -138,7 +125,11 @@ src/ist3d/utils/rlgc_diag.py
 tests/pyinstrumtent_preprocess/
 tests/data/
 tests/simulation_performance.json
-tests/merfish3d_analysis-simulation.zip
-.codex/
+simulation-data/
+tests/*-simulation.zip
+
+# Local development files
 uv.lock
+AGENTS.md
 AUDIT_PROGRESS.md
+docs/*-audit.md

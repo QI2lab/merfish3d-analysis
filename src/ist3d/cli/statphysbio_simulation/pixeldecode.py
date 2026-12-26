@@ -114,7 +114,7 @@ def decode_pixels(
     normalization_method : {'iterative', 'global', 'none'}, default 'iterative'
         ist3d-iterative normalization source.
     normalization_features : {'all', 'cells'} or None, default None
-        ist3d-iterative training population; None selects cells.
+        Iterative fit population. None uses cells when available, otherwise all features.
     distance_threshold : float, default 0.5176
         CoSiD final distance cutoff; ist3d-iterative retains the fixed HW4/HD4 cutoff.
     ufish_threshold : float, default 0.05

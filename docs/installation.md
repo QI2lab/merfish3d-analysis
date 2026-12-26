@@ -1,21 +1,24 @@
-# Install
+# Install ist3d
 
 This project uses a single `uv` environment. Clone the repository in your
-location of choice and enter the directory using
-```
-git clone https://github.com/QI2lab/merfish3d-analysis ist3d
-cd ist3d
-``` 
+location of choice and enter the directory.
 
-Create and sync the environment with CUDA 12.9 GPU dependencies:
+```bash
+git clone https://github.com/qi2lab/ist3d
+cd ist3d
 ```
+
+Install the CUDA 12.9 dependencies into the project environment.
+
+```bash
 uv sync
 ```
 
-For development tools, include the `dev` group:
-```
+For development tools, include the `dev` group.
+
+```bash
 uv sync --group dev
-``` 
+```
 
 All package entry points can then be run through `uv run`, for example
 `uv run qi2lab-preprocess /path/to/experiment`.

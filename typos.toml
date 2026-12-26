@@ -8,3 +8,8 @@ ND = "ND"
 subtile = "subtile"
 subtiles = "subtiles"
 Presse = "Presse"
+
+[default.extend-identifiers]
+ist3d = "ist3d"
+IST3D_PERFORMANCE_REPORT = "IST3D_PERFORMANCE_REPORT"
+FOVs = "FOVs"

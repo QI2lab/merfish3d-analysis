@@ -53,9 +53,8 @@ class qi2labDataStore:
         "cell": "fused/cell",
         "all_channels": "fused/full_dataset",
     }
-    # Retain the v0.6 parquet schema key for existing datastores.
     _FEATURE_PREDICTOR_REVISION_KEY: ClassVar[bytes] = (
-        b"merfish3d.feature_predictor_revision"
+        b"ist3d.feature_predictor_revision"
     )
 
     def __init__(self, datastore_path: str | Path, validate: bool = True) -> None:
@@ -705,7 +704,11 @@ class qi2labDataStore:
             metadata = pq.read_metadata(path).metadata or {}
         except (OSError, pa.ArrowException):
             return False
-        revision = metadata.get(self._FEATURE_PREDICTOR_REVISION_KEY)
+        # Keep revision checks for v0.6 spot tables written before the rename.
+        revision = metadata.get(
+            self._FEATURE_PREDICTOR_REVISION_KEY,
+            metadata.get(b"merfish3d.feature_predictor_revision"),
+        )
         if revision is None:
             return None
         products = read_scene(self._tile_scene_path).attrs["qi2lab"]["products"]

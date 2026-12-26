@@ -23,7 +23,7 @@ NVIDIA RTX 3090 24 GB GPU, and spinning-disk storage.
 Clone the repository and create its `uv` environment:
 
 ```bash
-git clone https://github.com/QI2lab/merfish3d-analysis ist3d
+git clone https://github.com/qi2lab/ist3d
 cd ist3d
 uv sync --group dev
 ```
@@ -102,7 +102,7 @@ arrays use YX indexing. The conversion accounts for this by exchanging the
 last two image axes:
 
 ```python
-flipped_image = np.swapaxes(raw_image, axes=(-2, -1))
+image_zyx = np.swapaxes(raw_image[38], 1, 2)
 ```
 
 ## Understand the acquisition parameters
@@ -125,21 +125,11 @@ The important conversion settings are:
 | Tile overlap | `0.2` | Initialize global tile placement |
 | Microscope type | `2D` | Select plane-wise processing defaults |
 
-The 1.5 µm axial spacing is about five times the approximately 0.315 µm axial
-Nyquist step for this optical configuration. Treating neighboring planes as a
-well-sampled 3D volume would therefore be misleading. Use plane-wise
-component extraction and 2D segmentation, without RLGC. The shared chromatic
-estimator still fits an axial translation when multiple Z planes are present.
-Keep `microscope_type="2D"`
-and explicitly use `decode_mode="2d"` (`--decode-mode 2d` with the CLI).
-The 1.5 µm Z spacing must still be retained for physical coordinates. Global
-tile registration uses the full Z stack to estimate axial offsets, with no
-binning in Z, as described below.
-
-The conversion also constructs channel-specific PSFs from the emission
-wavelengths, NA, refractive index, and lateral pixel size. The BIL files do not
-provide a flatfield, so the example uses unity shading maps rather than
-claiming an estimated illumination correction.
+The example retains the 1.5 µm axial spacing for global registration and
+chromatic estimation. It sets `microscope_type="2D"` and `decode_mode="2d"`
+to extract components in individual XY planes. The converter generates one
+in-focus PSF per optical channel. The example registration script disables
+RLGC and SOFIMA for these prealigned images.
 
 ## Convert to a qi2lab datastore
 
@@ -154,10 +144,11 @@ uv run python examples/zhuang_lab/01_convert_to_qi2lab.py \
 By default, this writes `/path/to/zhuang-data/qi2labdatastore`. Conversion
 performs camera offset and gain correction, swaps the image axes established
 above, creates the 19-round experiment order, generates channel PSFs, and
-writes wavelengths and stage positions. On the reference workstation this
-step took about 12 hours.
+writes wavelengths and stage positions. It estimates and applies flatfields
+using up to 100 tiles per channel with first-round fiducial signal. The
+estimated profiles are saved in `illuminations.ome.tif` in the input directory.
 
-## Register and deconvolve
+## Register tiles and predict spots
 
 Run the source-specific registration workflow:
 
@@ -179,13 +170,8 @@ uv run python examples/zhuang_lab/02_register_and_deconvolve.py \
   /path/to/zhuang-data --global-only
 ```
 
-The BIL images are already aligned within a field of view, so this example
-bypasses the normal microscope-specific entry point. It keeps deconvolution
-disabled for both fiducial and readout channels, generates U-FISH
-feature-predictor images, and then globally registers and fuses the fiducial
-tiles. Deformable optical flow is also disabled for this already warped input.
-Processing all 441 arrays
-of shape `[40, 7, 2048, 2408]` took about eight days on the reference system.
+The local stage generates U-FISH predictions from corrected readouts.
+The global stage registers and fuses the first-round fiducials across 448 tiles.
 
 ## Tune and run Cellpose
 
@@ -218,7 +204,11 @@ uv run python examples/zhuang_lab/04_pixel_decode.py \
   /path/to/zhuang-data --decoder cosid
 ```
 
-The important decoding settings are:
+This command selects [ist3d-cosid](../api.md#ist3d-cosid). Use
+`--decoder iterative` for the default [ist3d-iterative](../api.md#ist3d-iterative)
+workflow. Both use the 22 readout bits and the same chromatic estimator.
+
+The CoSiD command above uses the following settings.
 
 | Parameter | Current behavior |
 | --- | --- |

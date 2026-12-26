@@ -1,6 +1,8 @@
 # Welcome to ist3d Documentation
 
-GPU accelerated post-processing for 2D or 3D iterative barcoded FISH data. This package currently **Nvidia only** and **Linux only** due to [RAPIDS.AI](https://rapids.ai/) package availability.
+`ist3d` processes 2D and 3D barcoded RNA-FISH data on Linux with NVIDIA GPUs.
+Use the [workflow](workflow.md) to create a datastore and register the acquisition.
+The [decoder guide](api.md#pixel-decoding) covers the Python and command-line options.
 
 _WARNING: alpha software._ We are sharing this early in case it is useful to other groups. Please expect breaking changes.
 
@@ -14,7 +16,8 @@ To efficiently perform 3D MERFISH processing, we created this `ist3d` package. T
 
 ## Features
 
-- Decode both 2D and 3D iterative barcoded experiments that use a codebook. Our focus on 3D MERFISH, but this library can be extended to any iterative imaging and barcoded RNA imaging approach.
+- Select [ist3d-iterative](api.md#ist3d-iterative) for median-based normalization or [ist3d-cosid](api.md#ist3d-cosid) for regularized cosine normalization.
+- Extract connected components in individual XY planes or in a ZYX volume.
 - [Datastore](datastore.md) optimized for large-scale imaging data.
     - Read and write OME-NGFF v0.6 Scenes through yaozarrs and TensorStore.
 - Processing capabilities for widefield, standard light-sheet, and skewed light-sheet data.
@@ -25,7 +28,7 @@ To efficiently perform 3D MERFISH processing, we created this `ist3d` package. T
 - GPU-accelerated image processing and decoding.
     - Nearly all image processing functions utilize GPU acceleration through [CuPy](https://cupy.dev/), [CuCIM](https://docs.rapids.ai/api/cucim/stable/), [CuVS](https://docs.rapids.ai/api/cuvs/nightly/), and custom CUDA kernels.
     - Larger-than-GPU-memory block computations are handled using [Ryomen](https://ryomen.readthedocs.io/en/latest/), a lightweight solution that avoids many issues with other distribution computing solutions.
-- Iterative estimation of background and normalization vectors across codebook bits to remove subjective normalization by user that often leads to non-optimal decoding solutions.
+- Use the same optional chromatic estimator, duplicate collapse and blank-fraction filter for both decoders.
 - Integrated functionality to leverage machine learning tools such as [Cellpose](https://cellpose.readthedocs.io/en/latest/), [Proseg](https://github.com/dcjones/proseg), and [U-FISH](https://github.com/UFISH-Team/U-FISH).
 - Read-only [datastore viewer](viewer.md) with a Qt controller, NDV image
   display, and VisPy sparse overlays for transcripts and cell boundaries.

@@ -227,7 +227,7 @@ class PixelDecoder:
         excluded_gene_ids : Sequence[str] or None, default None
             ist3d-iterative codeword exclusions during normalization.
         normalization_features : {'all', 'cells'} or None, default None
-            ist3d-iterative training population; None selects cells.
+            Iterative fit population. None uses cells when available, otherwise all features.
         cosine_config : CosineOptimizationConfig or None, default None
             CoSiD normalization settings.
         ufish_threshold : float, default 0.05

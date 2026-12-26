@@ -222,7 +222,7 @@ def decode_pixels(
     normalization_method : {'iterative', 'global', 'none'}, default 'iterative'
         ist3d-iterative normalization source.
     normalization_features : {'all', 'cells'} or None, default None
-        ist3d-iterative training population; None selects cells.
+        Iterative fit population. None uses cells when available, otherwise all features.
     optimization_exclusions_file : pathlib.Path or None, default None
         ist3d-iterative gene IDs excluded during normalization, one per line.
     distance_threshold : float, default 0.5176

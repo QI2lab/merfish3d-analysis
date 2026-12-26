@@ -1,156 +1,88 @@
-# Full Experiment Analysis Workflow
+# ist3d workflow
+
+The acquisition, registration and segmentation steps are shared by both
+decoders. Choose a decoder when fitting the normalization and calling transcripts.
 
 ## Initialize datastore
 
 ```mermaid
-%%{init: { "theme": "default", "themeVariables": { "htmlLabels": true, "curve": "linear", "layout": "elk" } } }%%
-flowchart TD
- subgraph s1["Define datastore"]
-        n1["Number of tiles"]
-        n2["Microscope metadata"]
-        n3["Experiment metadata"]
-        n4["qi2labdatastore"]
-  end
-    n1 --> n4
-    n2 --> n4
-    n3 --> n4
-
-    n1@{ shape: notch-rect}
-    n2@{ shape: notch-rect}
-    n3@{ shape: notch-rect}
-    n4@{ shape: lin-cyl}
+flowchart LR
+    optics["Microscope and camera calibrations"] --> store[("qi2labDataStore")]
+    order["Codebook and experiment order"] --> store
+    tiles["Tiles, rounds and optical channels"] --> store
+    stains["Optional segmentation sources"] -.-> store
+    store --> scene["Initialize tiles.ome.zarr"]
 ```
+
+The codebook maps genes to bits. The experiment order maps rounds and optical
+channels to those bits. Optional [segmentation sources](datastore.md#segmentation-sources)
+can reuse acquired images or refer to dedicated stains.
 
 ## Populate datastore
 
 ```mermaid
-%%{init: { "theme": "default", "themeVariables": { "htmlLabels": true, "curve": "linear", "layout": "elk" } } }%%
 flowchart TD
- subgraph s1["Place raw data into datastore"]
-        n5["Raw data"]
-        n12["Camera correction"]
-        n6["Geometric transformation
-        (local to global)"]
-        n7["Experiment order"]
-        n8["Fidicual data"]
-        n9["MERFISH data"]
-        n10["Global tile positions"]
-        n11["qi2labdatastore"]
- end
-    n5 --> n12
-    n12 --> n6
-    n6 --> n7
-    n7 --> n8
-    n7 --> n9
-    n8 --> n11
-    n9 --> n11
-    n10 --> n11
-
-    n5@{ shape: procs}
-    n6@{ shape: notch-rect}
-    n7@{ shape: notch-rect}
-    n8@{ shape: procs}
-    n9@{ shape: procs}
-    n10@{ shape: procs}
-    n11@{ shape: lin-cyl}
-    n12@{ shape: notch-rect}
+    raw["Raw image stacks"] --> camera["Camera correction"]
+    camera --> flat["Apply illumination profiles when enabled"]
+    flat --> native["Corrected fiducial, readout and stain images"]
+    native --> scene[("tiles.ome.zarr")]
+    position["Stage positions and camera orientation"] --> maps["Tile-to-world transforms"]
+    maps --> scene
 ```
-##  Deconvolve, locally register, and spot predict all tiles
+
+`qi2lab-datastore` stores each stack on its native grid. Stage positions,
+axis orientation and voxel spacing determine its initial placement in the world.
+
+## Local registration and feature prediction
 
 ```mermaid
-%%{init: { "theme": "default", "themeVariables": { "htmlLabels": true, "curve": "linear", "layout": "elk" } } }%%
 flowchart TD
- subgraph s2["MERFISH preprocessing"]
-        n17["Optional deconvolution"]
-        n18["Feature predictor prediction"]
-        n19["Save native readout arrays"]
-  end
- subgraph s3["Fiducial preprocessing"]
-        n14["Optional deconvolution"]
-        n15["Affine registration"]
-        n16["SOFIMA residual flow field"]
-  end
- subgraph s1["Local preprocessing"]
-        s2
-        s3
-        n1["Local tile registrations back to round 1"]
-  end
-  n13["qi2labdatastore"]
-   
-    s3 --> n1
-    n1 --> s2
-    s1 <--> n13
-    n14 --> n15
-    n15 --> n16
-    n17 --> n18
-    n18 --> n19
-    n1@{ shape: notch-rect}
-    n13@{ shape: lin-cyl}
-    n14@{ shape: procs}
-    n15@{ shape: procs}
-    n16@{ shape: procs}
-    n17@{ shape: procs}
-    n18@{ shape: procs}
-    n19@{ shape: procs}
+    fid["Corrected fiducials"] --> fd["Optional fiducial RLGC"]
+    fd --> affine["Align each round to round 1"]
+    affine --> flow["Optional SOFIMA refinement"]
+    flow --> transforms["Save affine and accepted residual transforms"]
+    bits["Corrected readouts"] --> rd["Optional readout RLGC"]
+    rd --> uf["U-FISH prediction on native readouts"]
+    uf --> save["Save predictions and spot coordinates"]
 ```
 
-The qi2lab preprocessing CLI deconvolves fiducial and readout images by default.
-Use `--fiducial-decon-only` to deconvolve fiducials and process corrected readouts.
-Use `--no-decon` to disable both fiducial and readout deconvolution.
-Fiducial rounds are registered to round 1 using affine
-registration and, when enabled, SOFIMA residual flow. The residual is saved only
-when it improves alignment. Readout preprocessing saves corrected images,
-optional deconvolved images, and feature predictions.
+`qi2lab-preprocess` deconvolves fiducials and readouts by default.
+Use `--fiducial-decon-only` for fiducial RLGC alone or `--no-decon` to skip
+both. Dedicated segmentation stains follow the readout deconvolution setting
+and skip U-FISH. A single-plane PSF selects [independent XY deconvolution](api.md#rlgc-deconvolution-and-psfs).
 
-Decoding applies chromatic, affine, and SOFIMA transforms on each tile's round-1
-grid. Transcript coordinates are then mapped to world coordinates using the
-stage position, camera calibration, voxel spacing, and global registration.
+Each tile uses its own first round as the local reference. SOFIMA residual
+fields are saved when they improve alignment. Decoding resamples readouts
+onto this reference grid using the stored transforms.
 
 ## Global registration and fusion of first fiducial round
 
 ```mermaid
-%%{init: { "theme": "default", "themeVariables": { "htmlLabels": true, "curve": "linear", "layout": "elk" } } }%%
 flowchart TD
- subgraph s1["Global registration"]
-    n3["Fiducial data"]
-    n4["Multiview-Stitcher"]
- end
- n1["qi2labdatastore"]
- n2["Direct-to-Zarr fused fiducial image"]
- n5["Cellpose"]
- n6["2D cell segmentations"]
- n7["Optimized global tile positions"]
- n8["User optimized parameters"]
-   
-    s1 <--> n7
-    n7 <--> n1
-    s1 --> n2
-    n3 <--> n4
-    n2 --> n5
-    n5 --> n6
-    n6 --> n1
-    n8 --> n5
-    n1@{ shape: lin-cyl}
-    n2@{ shape: procs}
-    n3@{ shape: procs}
-    n6@{ shape: procs}
-    n7@{ shape: notch-rect}
-    n8@{ shape: notch-rect}
+    fid["First-round fiducials"] --> stitch["Global registration with multiview-stitcher"]
+    stage["Initial tile placements"] --> stitch
+    stitch --> world["Refined tile-to-world transforms"]
+    world --> fusion["Fuse registered volumes on the world grid"]
+    sources["Optional nuclear or cell stains"] -.-> fusion
+    fusion --> fused[("fiducial_fusion.ome.zarr")]
+    fused --> mip["Maximum projection along Z"]
+    mip --> projection[("fiducial_projection.ome.zarr")]
+    mip -.-> cp["Optional 2D Cellpose segmentation"]
+    cp --> labels["Labels and global cell outlines"]
 ```
 
-Global registration uses multiview-stitcher with the stored stage positions as
-the starting geometry. Fiducial fusion preserves Z spacing and downsamples each
-lateral axis by `round(z_spacing / lateral_spacing, 1)`. Optional nuclear and
-cell stain sources are fused as 3D volumes on the same world grid, using the
-existing rigid round, stage, camera and global transforms. Cellpose receives
-their maximum-Z projections; without configured sources it uses the fiducial
-projection. The fiducial maximum-Z projection and Cellpose labels are stored in `fiducial_projection.ome.zarr`;
-the fused grid is used to transform Cellpose ROIs into global coordinates.
-Replacing the projection archives the previous segmentation; run Cellpose again
-after fusion. Rerun the global stage with:
+Fiducial fusion preserves Z spacing and downsamples each lateral axis by
+`round(z_spacing / lateral_spacing, 1)`. Nuclear and cell stain volumes use
+the same world grid. Cellpose uses the configured stain projections or the
+fiducial projection when no sources are set. It stores labels in the projection
+Scene and saves cell outlines in pixel and world coordinates.
+
+Replacing the projection archives the previous segmentation. Rerun
+`qi2lab-segment` if cell outlines are needed. To repeat global registration
+and fusion using existing local transforms, run
 
 ```bash
-uv run qi2lab-preprocess /path/to/experiment --global-registration-only
+uv run qi2lab-preprocess /path/to/experiment --global-registration-only --overwrite
 ```
 
 ## Fuse all channels
@@ -179,52 +111,65 @@ fused image revision and starts from the beginning.
 
 ## Pixel decoding
 
+Select `--decoder iterative` (default) or `--decoder cosid` in
+`qi2lab-decode` or `sim-decode`. See [decoder settings](api.md#pixel-decoding)
+for the corresponding `PixelDecoder` parameters.
+
 ```mermaid
 flowchart TD
-    A["Preprocessed qi2lab datastore"] --> B{"Decoder choice"}
-    B --> I["ist3d-iterative: weighted readouts and median normalization"]
-    B --> C["ist3d-cosid: masked readouts and cosine normalization"]
-    I --> D["Pixel decoding and component extraction"]
-    C --> D
-    D --> E["Axial collapse in 2D and tile overlap collapse"]
-    E --> F["Blank-fraction filtering"]
-    F --> G["Cell assignment and shared output"]
+    native["Readouts and U-FISH predictions"] --> choice{"Decoder"}
+    choice -->|ist3d-iterative| weight["Weight intensity by U-FISH"]
+    choice -->|ist3d-cosid| mask["Keep intensity where U-FISH exceeds the threshold"]
+    weight --> warp1["Warp to round 1 and optionally smooth"]
+    mask --> warp2["Warp to round 1"]
+    warp1 --> iter["Refine per-bit background and foreground from decoded spots"]
+    warp2 --> cosine["Prescale positive intensities and fit cosine divisors"]
+    iter --> scaled["Scale and clip each bit to the unit interval"]
+    cosine --> divided["Divide by both sets of fitted factors"]
+    scaled --> calls["Assign pixels by magnitude and codeword distance"]
+    divided --> calls
+    calls --> components["Extract XY or ZYX connected components"]
 ```
 
-Select `--decoder iterative` or `--decoder cosid` in the decoding CLI.
-Both methods optionally estimate chromatic correction from decoded on bits
-matched to native U-FISH peaks. Masked-intensity centroids and 3D RANSAC
-estimate a cumulative radial XY scale and ZYX translation in physical
-coordinates. Neither changes the preprocessed images.
+Both decoders can refine chromatic correction during fitting with
+`--estimate-chromatic-affines`. The shared estimator matches decoded on bits
+to native U-FISH peaks, refines centroids in masked intensities and uses
+3D RANSAC to fit a radial XY scale and ZYX translation. The cumulative
+transform applies during readout resampling. The native images are unchanged.
+
+## Transcript filtering and cell assignment
+
+```mermaid
+flowchart TD
+    spots["Local components"] --> mode{"Extraction mode"}
+    mode -->|2D| axial["Collapse same-gene axial duplicates"]
+    axial --> overlap["Resolve duplicates in overlapping tiles"]
+    mode -->|3D| overlap
+    overlap --> filter["Apply the blank-fraction filter"]
+    filter --> assign["Optionally assign transcripts to cells"]
+    outlines["Cellpose outlines"] -.-> assign
+    assign --> output[("Filtered transcript table")]
+```
+
+World coordinates include the tile position, camera calibration, voxel spacing
+and global registration. The default blank-fraction filter targets a gross
+misidentification rate of 5%. Use `--no-assign-to-cells` with `qi2lab-decode`
+to skip cell assignment.
 
 ## Viewer inspection
 
-Use `viewer` to inspect local and global images with transcript and cell boundary
-overlays. Local warped views can display affine and SOFIMA registration.
+Open `uv run viewer /path/to/experiment` to inspect registered images,
+transcripts and cell boundaries. The [viewer](viewer.md) can display local
+affine and SOFIMA warps.
 
 ## 3D segmentation based on decoded RNA
 
 ```mermaid
-%%{init: { "theme": "default", "themeVariables": { "htmlLabels": true, "curve": "linear", "layout": "elk" } } }%%
 flowchart TD
- subgraph s1["3D segmentation"]
-    n3["Decoded, cell-assigned RNA"]
-    n4["Proseg"]
-    n6["User optimized parameters"]
- end
- n1["qi2labdatastore"]
- n2["3D segmentations"]
- n5["Updated RNA assignments"]
-
-    s1 <--> n1
-    n3 --> n4
-    n6 --> n4
-    s1 --> n2
-    n2 --> n5
-    n5 --> n1
-    n1@{ shape: lin-cyl}
-    n2@{ shape: procs}
-    n3@{ shape: procs}
-    n5@{ shape: procs}
-    n6@{ shape: notch-rect}
+    calls["Cell-assigned transcripts"] --> proseg["Optional Proseg refinement"]
+    proseg --> cells["3D cell boundaries"]
+    proseg --> assigned["Updated RNA assignments"]
 ```
+
+Proseg uses the filtered transcript table and initial cell assignments.
+The viewer can display its results alongside the original Cellpose outlines.

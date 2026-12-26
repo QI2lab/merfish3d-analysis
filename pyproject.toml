@@ -6,7 +6,7 @@ build-backend = "hatchling.build"
 # https://peps.python.org/pep-0621/
 [project]
 name = "ist3d"
-description = "GPU-accelerated MERFISH processing"
+description = "GPU-accelerated 2D and 3D MERFISH processing with iterative and CoSiD decoding"
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
 license = { file = "LICENSE" }
@@ -151,12 +151,11 @@ docs = [
     "mkdocs-gen-files",
     "mkdocs-literate-nav",
     "mkdocs-minify-plugin",
-    "mkdocs-mermaid2-plugin",
 ]
 
 [project.urls]
-Source = "https://github.com/qi2lab/merfish3d-analysis"
-Tracker = "https://github.com/qi2lab/merfish3d-analysis/issues"
+Source = "https://github.com/qi2lab/ist3d"
+Tracker = "https://github.com/qi2lab/ist3d/issues"
 
 [project.scripts]
 sim-convert = "ist3d.cli.statphysbio_simulation.convert_simulation_to_experiment:main"
@@ -164,7 +163,7 @@ sim-datastore = "ist3d.cli.statphysbio_simulation.convert_to_datastore:main"
 sim-preprocess = "ist3d.cli.statphysbio_simulation.register_and_deconvolve:main"
 sim-decode = "ist3d.cli.statphysbio_simulation.pixeldecode:main"
 sim-f1score = "ist3d.cli.statphysbio_simulation.calculate_F1:main"
-sim-buildfigure = "ist3d.cli.statphysbio_simulation.calculate_F1:main"
+sim-buildfigure = "ist3d.cli.statphysbio_simulation.build_figure:main"
 qi2lab-datastore = "ist3d.cli.qi2lab_microscopes.create_datastore:main"
 qi2lab-fuseall = "ist3d.cli.qi2lab_microscopes.fuseall:main"
 qi2lab-preprocess = "ist3d.cli.qi2lab_microscopes.preprocess:main"

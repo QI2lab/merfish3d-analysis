@@ -76,12 +76,14 @@ channel selector:
 
 ```python
 datastore.save_local_corrected_image(
-    nucleus_zyx, tile=tile_idx, round=8, channel=1,
-    psf_idx=1, shading_correction=True,
+    nucleus_zyx,
+    tile=tile_idx,
+    round=8,
+    channel=1,
+    psf_idx=1,
+    shading_correction=True,
 )
-datastore.save_local_wavelengths_um(
-    (0.561, 0.590), tile=tile_idx, round=8, channel=1
-)
+datastore.save_local_wavelengths_um((0.561, 0.590), tile=tile_idx, round=8, channel=1)
 ```
 
 Use the corresponding channel 2 and wavelengths for the cell stain.

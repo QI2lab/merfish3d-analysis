@@ -45,7 +45,10 @@ from ist3d.utils.rlgc import chunked_rlgc_2d
 deconvolved = chunked_rlgc_2d(images=images_czyx, psfs=channel_psfs)
 ```
 
-The wrapper processes channels and XY planes serially and reuses the GPU caches.
+For a multi-plane image, `DataRegistration` selects independent XY
+reconstructions when the stored PSF is YX or a single Z plane. A volumetric
+PSF selects 3D deconvolution. The explicit `chunked_rlgc_2d` wrapper
+processes channels and XY planes serially and reuses the GPU caches.
 The center Z slice of a volumetric PSF is normalized for the XY convolution.
 The native shared split-KL iteration budget applies to lateral chunks within
 each plane.
@@ -58,11 +61,13 @@ generates a 3D PSF for each channel, including experiments decoded in 2D.
 
 ## Preprocessing
 
-The preprocessing CLI deconvolves fiducial and readout images and enables
+`qi2lab-preprocess` deconvolves fiducial and readout images and enables
 SOFIMA registration by default. Use `--fiducial-decon-only` to deconvolve
 fiducials and process corrected readouts. Use `--no-decon` to disable
 deconvolution on both channels. When using `DataRegistration` directly,
 `decon_readout=False` is the default.
+`sim-preprocess` disables SOFIMA and deconvolves both channels only at axial
+steps of 1 µm or less.
 
 To rerun global registration and fusion without repeating local preprocessing:
 
@@ -82,6 +87,24 @@ uv run qi2lab-preprocess /path/to/experiment --fiducial-registration-only --over
 Use the same preprocessed datastore for either decoder. The package has one
 `PixelDecoder` API and a `--decoder iterative|cosid` option in both
 `qi2lab-decode` and `sim-decode`. The default is `iterative`.
+Run the two commands below on a preprocessed acquisition to compare the decoders.
+A distinct `--decode-run-key` keeps each fit and its transcript tables separate.
+The acquisition's chromatic transforms are shared.
+
+```bash
+uv run qi2lab-decode /path/to/experiment --decoder iterative --decode-run-key iterative
+uv run qi2lab-decode /path/to/experiment --decoder cosid --decode-run-key cosid
+```
+
+| CLI default | `qi2lab-decode` | `sim-decode` |
+| --- | ---: | ---: |
+| Training tiles (`--normalization-tiles`) | 20 | 1 |
+| Iterative rounds (`--normalization-iterations`) | 5 | 3 |
+| CoSiD iteration limit (`--normalization-iterations`) | 10 | 10 |
+
+The examples below use a preprocessed `qi2labDataStore` instance named
+`datastore`. The Python constructor defaults to 16 bits. Pass `merfish_bits`
+to select the barcode readouts when the acquisition includes other channels.
 Use `--no-assign-to-cells` with `qi2lab-decode` to skip cell assignment.
 
 ### ist3d-iterative
@@ -98,9 +121,9 @@ clipped to [0, 1]. The decoder matches L2-normalized traces
 to unit-normalized codewords by Euclidean distance, subject to magnitude
 and distance cutoffs. The HW4/HD4 distance cutoff is 0.5176.
 
-Normalization can use all features or those inside segmented cells, and
-codeword exclusions apply only during optimization. The general CLI uses
-five normalization rounds; the simulation CLI uses three.
+By default the iterative fit uses features inside Cellpose outlines when
+available and all features otherwise. Set `--normalization-features all` to
+use the entire field. Codeword exclusions apply only during fitting.
 
 ```python
 from ist3d.PixelDecoder import PixelDecoder
@@ -116,10 +139,12 @@ decoder.optimize_normalization_by_decoding(n_random_tiles=5, n_iterations=3)
 decoder.decode_all_tiles()
 ```
 
-The iterative decoder's magnitude interval uses `--magnitude-threshold LOWER UPPER`.
-The existing `--normalization-method`, `--normalization-features`,
-`--optimization-exclusions-file`, and Gaussian `--lowpass-sigma` settings
-apply to `ist3d-iterative`, not CoSiD.
+Set the iterative magnitude interval with `--magnitude-threshold LOWER UPPER`.
+The acquisition CLI defaults to 1.5–10 in 3D and the simulation CLI to 0.9–10.
+In 2D both CLIs use 0.7–10 at 1 µm and 0.2–10 at 1.5 µm axial spacing.
+Only the iterative decoder accepts `--normalization-method` and Gaussian
+`--lowpass-sigma` overrides. The `qi2lab-decode` command also accepts
+`--optimization-exclusions-file` for iterative fitting.
 
 ### ist3d-cosid
 
@@ -133,18 +158,19 @@ cosine divisor, then compare unit pixel vectors with the unit codebook. Both
 the unit-vector distance and minimum magnitude must pass; there is no maximum
 magnitude cutoff.
 
-| Setting | Default |
-| --- | ---: |
-| Histogram quantile | 0.9 |
-| Training magnitude | 1.0 |
-| Training distance | 0.5176 |
-| Training XY area | 5–12 pixels |
-| Training sample limit | 100,000 pixels per plane (Serval standard example) |
-| L2 penalty | 0.01 |
-| Entropy penalty | 2.0 |
-| Maximum fitting iterations | 10 |
-| Final magnitude | 0.75 |
-| Final distance | 0.5176 |
+| CoSiD option | Default | Applies to |
+| --- | ---: | --- |
+| `--ufish-threshold` | 0.05 | Readout mask and shared chromatic localization |
+| `--histogram-quantile` | 0.90 | Positive-intensity prescaling |
+| `--fit-magnitude-threshold` | 1.0 | Minimum training pixel magnitude |
+| `--fit-distance-threshold` | 0.5176 | Maximum training pixel distance |
+| `--fit-min-area`, `--fit-max-area` | 5, 12 | Training component area in XY pixels |
+| `--fit-max-pixels-per-plane` | 100,000 | Training pixel sample limit per plane |
+| `--fit-seed` | 0 | Training sample selection |
+| `--penalty-l2` | 0.01 | Squared deviation of divisors from one |
+| `--penalty-entropy` | 2.0 | Negative entropy of relative divisors |
+| `--cosid-magnitude-threshold` | 0.75 | Minimum final pixel magnitude |
+| `--distance-threshold` | 0.5176 | Maximum final pixel distance |
 
 Training includes accepted blank codewords and does not depend on Cellpose
 segmentation. CuPy evaluates the objective and gradient, with both
@@ -170,10 +196,9 @@ decoder.optimize_normalization_by_decoding(n_random_tiles=20, n_iterations=10)
 decoder.decode_all_tiles(magnitude_threshold=0.75, distance_threshold=0.5176)
 ```
 
-Use `--cosid-magnitude-threshold` for the final CoSiD magnitude and
-`--distance-threshold` for its distance cutoff. The `--fit-*`,
-`--histogram-quantile`, `--penalty-l2`, and `--penalty-entropy` options set
-the CoSiD normalization configuration. Fitting exits early only when
+Set the fitting options in [`CosineOptimizationConfig`](reference/classes/PixelDecoder.md#cosine-optimization).
+Training always uses plane-wise XY components. The final component size
+is set separately with `--minimum-pixels-per-RNA`. Fitting exits early only when
 consecutive assignments and training pixels agree, the chromatic transform
 is unchanged, and the solver's existing convergence criteria are met.
 
@@ -226,14 +251,9 @@ training tiles `[45, 11, 18, 10, 23]`.
 | L2 / entropy | Not applicable | 0.01 / 0.1 |
 | Final distance | 0.5176 | 0.5176 |
 
-The earlier iterative-decoder result predates the shared U-FISH-centroid chromatic
-estimator. To replay that result exactly, retain its saved global and
-iterative normalization profiles and its saved chromatic calibration;
-similarly retain the tuned CoSiD profile and calibration. Reapply the
-corresponding calibration through the datastore API, decode with the
-appropriate saved profile, and restore the acquisition's prior calibration
-afterward. A fresh iterative fit now uses the shared estimator and is not
-expected to reproduce the historical chromatic fit.
+For the original 4T1 results, reuse the saved normalization profiles and
+their corresponding chromatic calibrations. The original iterative run used
+a different chromatic estimator. A fresh fit uses the shared estimator.
 
 ## Cellpose segmentation
 

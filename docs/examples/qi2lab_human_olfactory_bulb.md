@@ -16,7 +16,7 @@ MERFISH dataset downloaded. The dataset is approximately 0.7 TB, and you will
 need roughly another 0.5 TB for the `qi2labDataStore` used for registration,
 segmentation, pixel decoding, filtering, and cell assignment.
 
-- [ist3d](https://www.github.com/qi2lab/merfish3d-analysis)
+- [ist3d](https://github.com/qi2lab/ist3d)
 - [Raw 3D Human olfactory bulb MERFISH data](https://www.dropbox.com/scl/fo/gwtgsfoa5t65b0wszzamn/ANIjNG6s6RZRHaplw6xCJeQ?rlkey=wzsoq3f0gou4az64yv794r8pi&st=nj1q2fhh&dl=0)
 - [proseg](https://github.com/dcjones/proseg)
 
@@ -61,9 +61,8 @@ uv run qi2lab-datastore /path/to/data
 ```
 
 This default invocation performs camera conversion and hot-pixel correction,
-then estimates and applies illumination flatfields. The fiducial flatfield is
-estimated from every tile in round 1. Each readout-channel flatfield uses up to
-100 unique tile images by default; change that limit with
+then estimates and applies illumination flatfields. Each channel uses up to
+100 distinct tiles with first-round fiducial signal. Set the limit with
 `--max-flatfield-images`. The estimated maps are saved as
 `/path/to/data/illuminations.ome.tif` by default.
 
@@ -118,6 +117,10 @@ uv run qi2lab-decode /path/to/data \
   --decoder iterative \
   --estimate-chromatic-affines
 ```
+
+Use `--decoder cosid` to fit cosine divisors on the same preprocessed data.
+When comparing both methods, use distinct [decode run keys](../api.md#pixel-decoding)
+to retain their results.
 
 For either decoder, `--estimate-chromatic-affines` matches decoded RNA on bits to native U-FISH peaks and fits the shared centroid-based 3D RANSAC correction. The resulting calibration is stored in the datastore and
 used by the final decoding pass. Normalization and final tile decoding both use
