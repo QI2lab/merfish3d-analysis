@@ -217,3 +217,83 @@ def test_zhuang_no_signal_stops_before_flatfield_fitting(zhuang_conversion, tmp_
     datastore = qi2labDataStore(output, validate=False)
     assert json.loads(datastore.shading_flatfield_tile_ids_path().read_text()) == []
     assert datastore.datastore_state["Corrected"] is False
+
+
+@pytest.mark.integration
+@pytest.mark.gpu
+def test_aligned_zhuang_readouts(cuda, tmp_path):
+    """Read the 22-bit release in codebook order with the acquired YX orientation.
+
+    Parameters
+    ----------
+    cuda : module
+        CuPy with an available CUDA device for illumination estimation.
+    tmp_path : Path
+        Temporary BIL acquisition and datastore directory.
+    """
+    pytest.importorskip("basicpy")
+    convert = runpy.run_path(
+        str(
+            Path(__file__).resolve().parents[1]
+            / "examples/zhuang_lab/01_convert_to_qi2lab.py"
+        )
+    )["convert_data"]
+    metadata = tmp_path / "additional_files"
+    (metadata / "fov_positions").mkdir(parents=True)
+    positions = np.array([[200, 400], [400, 400], [400, 600], [200, 600]])
+    np.savetxt(metadata / "fov_positions/mouse1_sample1.txt", positions, delimiter=",")
+    (metadata / "microscope.json").write_text('{"microns_per_pixel": 0.1085}')
+    names = [f"RS{i}" for i in range(22)]
+    pd.DataFrame(
+        [[1, "1-Mar", *([1] * 4 + [0] * 18)]], columns=["id", "name", *names]
+    ).to_csv(metadata / "codebook.csv", index=False)
+    # Two dye orders and a gap before the polyT channel.
+    colors = [750, 650, *([650, 750] * 10), 488]
+    starts = [7, 0, *range(14, 154, 7), 266]
+    pd.DataFrame(
+        {
+            "readoutName": [*names, "polyT"],
+            "color (nm)": colors,
+            "frames": [f"[{i}:{i + 6}]" for i in starts],
+        }
+    ).to_csv(metadata / "data_organization_raw.csv", index=False)
+    images = tmp_path / "mouse1_sample1_raw"
+    images.mkdir()
+    y, x = np.mgrid[-1:1:64j, -1:1:96j]
+    for tile in range(len(positions)):
+        spot = np.exp(-((y - 0.12 * tile) ** 2 + x**2) / 0.005)
+        data = (800 + 3 * np.arange(280)[:, None, None]) * (
+            1 - 0.15 * x**2
+        ) + 1200 * spot
+        imwrite(
+            images / f"aligned_images{tile}.tif",
+            data.astype(np.uint16),
+            photometric="minisblack",
+        )
+    path = tmp_path / "qi2labdatastore"
+    convert(tmp_path, output_path=path)
+    ds = qi2labDataStore(path)
+    assert (ds.num_bits, ds.num_rounds) == (22, 11)
+    assert ds.load_codebook_parsed()[0][0] == "March1"
+    origin, camera = ds.load_local_stage_position_zyx_um(0, 0)
+    np.testing.assert_allclose(camera[:3, :3] @ origin, [0, 400, 200], atol=0.01)
+    np.testing.assert_allclose(camera[1, 1] * ds.voxel_size_zyx_um[1], 0.1085)
+    pages = imread(images / "aligned_images0.tif")
+    for bit, color, start in [
+        (0, 2, 7),
+        (1, 1, 0),
+        (2, 1, 14),
+        (21, 2, 147),
+        (None, 0, 266),
+    ]:
+        key = {"bit": bit} if bit is not None else {"round": 10}
+        native = ((pages[start : start + 7].astype(np.float32) - 100) * 0.46).astype(
+            np.uint16
+        )
+        expected = (
+            (native.astype(np.float32) / ds.channel_shading_maps[color])
+            .clip(0, 65535)
+            .astype(np.uint16)
+        )
+        actual = ds.load_local_corrected_image(0, return_future=False, **key)
+        np.testing.assert_array_equal(actual, expected)

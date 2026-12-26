@@ -1,7 +1,7 @@
 """Register Zhuang MOP data and generate U-FISH predictions.
 
-The BIL data are already locally registered and warped. This example keeps
-deconvolution and deformable registration disabled. Global registration uses
+The BIL data are already locally registered and warped. Optionally deconvolve
+readouts plane by plane before U-FISH. SOFIMA stays off. Global registration uses
 the shared DataRegistration workflow and writes downsampled fiducial fusion
 for segmentation.
 
@@ -18,13 +18,15 @@ from ist3d.utils.dataio import resolve_datastore_path
 app = typer.Typer(pretty_exceptions_enable=False)
 
 
-def local_register_data(root_path: Path) -> None:
+def local_register_data(root_path: Path, decon_readouts: bool = False) -> None:
     """Register each tile across rounds in local coordinates.
 
     Parameters
     ----------
     root_path : Path
         path to experiment or qi2labdatastore directory
+    decon_readouts : bool, default False
+        Run independent XY RLGC on each readout plane before U-FISH.
     """
     from ist3d.DataRegistration import DataRegistration
 
@@ -36,9 +38,10 @@ def local_register_data(root_path: Path) -> None:
     registration_factory = DataRegistration(
         datastore=datastore,
         decon_fiducial=False,
-        decon_readout=False,
+        decon_readout=decon_readouts,
         perform_deformable_registration=False,
-        overwrite_outputs=True,
+        overwrite_outputs=False,
+        ufish_model="generic",
         crop_yx_decon=2048,
     )
 
@@ -87,7 +90,12 @@ def global_register_data(
 
 
 @app.command()
-def main(root_path: Path, local_only: bool = False, global_only: bool = False) -> None:
+def main(
+    root_path: Path,
+    local_only: bool = False,
+    global_only: bool = False,
+    decon_readouts: bool = False,
+) -> None:
     """Run local and global Zhuang registration, or only the selected stage.
 
     Parameters
@@ -98,6 +106,8 @@ def main(root_path: Path, local_only: bool = False, global_only: bool = False) -
         Run only registration between rounds within each tile.
     global_only : bool, default=False
         Run only registration between first-round tiles.
+    decon_readouts : bool, default False
+        Apply XY RLGC to the readouts before U-FISH.
     """
     if local_only and global_only:
         raise typer.BadParameter(
@@ -105,7 +115,7 @@ def main(root_path: Path, local_only: bool = False, global_only: bool = False) -
         )
     root_path = root_path.expanduser().resolve()
     if not global_only:
-        local_register_data(root_path)
+        local_register_data(root_path, decon_readouts)
     if not local_only:
         global_register_data(root_path, create_max_proj_tiff=True)
 

@@ -14,6 +14,15 @@ You can try out the package in the cloud on simulated data using a [Google Colab
 
 ## Sample data
 
+Compare both ist3d decoders with Serval-CoSiD using the
+[environment setup](examples/comparison/README.md) and the examples for
+[4T1 cell culture](examples/4t1_cell_culture/README.md),
+[4T1 tumor tissue](examples/4t1_tissue/README.md),
+[Zhuang motor cortex](examples/zhuang_lab/README.md) and
+[ground-truth simulations](examples/simulation/README.md).
+The experimental examples include the sequencing references, optional
+regularization search, Laminar maps and spatial comparisons.
+
 The GPU integration test workflow uses the StatPhysBio MERFISH simulations archived
 on Zenodo. Download the
 [simulation test data](https://zenodo.org/records/17274305/files/merfish3d_analysis-simulation.zip?download=1)
