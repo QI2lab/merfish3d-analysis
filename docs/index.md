@@ -42,6 +42,9 @@ Serval-CoSiD and Laminar. Follow the dataset-specific instructions for
 [Zhuang motor cortex](examples/zhuang_lab/README.md) and the
 [simulation comparison](examples/simulation/README.md).
 
+The [FISHsim example](examples/fishsim/README.md) generates the ten Serval paper
+scenarios and scores both ist3d decoders against their emitter tables.
+
 Multiple examples are provided with the library, including [qi2lab data](examples/qi2lab_human_olfactory_bulb.md), [Zhuang laboratory data](examples/zhuang_lab_mouse_brain.md), and [synthetic data](examples/statphysbio_synthetic.md).
 
 ## Current API behavior

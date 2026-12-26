@@ -23,6 +23,9 @@ Compare both ist3d decoders with Serval-CoSiD using the
 The experimental examples include the sequencing references, optional
 regularization search, Laminar maps and spatial comparisons.
 
+The [FISHsim example](examples/fishsim/README.md) generates the ten Serval paper
+scenarios and scores both ist3d decoders against their emitter tables.
+
 The GPU integration test workflow uses the StatPhysBio MERFISH simulations archived
 on Zenodo. Download the
 [simulation test data](https://zenodo.org/records/17274305/files/merfish3d_analysis-simulation.zip?download=1)
