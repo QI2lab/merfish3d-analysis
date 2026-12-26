@@ -45,9 +45,9 @@ def test_processing_import_preserves_application_multiprocessing_context(module)
 
 @pytest.mark.integration
 @pytest.mark.gpu
-@pytest.mark.parametrize("psf_idx", [0, 1, 2])
+@pytest.mark.parametrize("psf_idx, psf_depth", [(0, 5), (1, 5), (2, 5), (1, 1)])
 def test_fiducial_deconvolution_restores_generated_point_source(
-    cuda, image_datastore, psf_idx
+    cuda, image_datastore, psf_idx, psf_depth
 ):
     """Fiducial deconvolution restores generated point source.
 
@@ -59,6 +59,8 @@ def test_fiducial_deconvolution_restores_generated_point_source(
         Synthetic acquisition datastore.
     psf_idx : int
         Zero-based PSF index recorded with the image.
+    psf_depth : {1, 5}
+        Number of axial PSF samples.
     """
     from scipy.ndimage import convolve
 
@@ -67,18 +69,21 @@ def test_fiducial_deconvolution_restores_generated_point_source(
 
     # A normalized anisotropic PSF conserves photons when imaging a point
     # source. The unused identity PSF must not replace its recorded calibration.
-    z, y, x = np.indices((5, 5, 5)) - 2
-    psf = np.exp(-0.5 * ((z / 0.8) ** 2 + y**2 + (x / 1.2) ** 2))
+    z, y, x = np.indices((psf_depth, 5, 5))
+    z = z - psf_depth // 2
+    psf = np.exp(-0.5 * ((z / 0.8) ** 2 + (y - 2) ** 2 + ((x - 2) / 1.2) ** 2))
     psf = (psf / psf.sum()).astype(np.float32)
     identity_psf = np.zeros_like(psf)
-    identity_psf[2, 2, 2] = 1
+    identity_psf[psf_depth // 2, 2, 2] = 1
     truth = np.zeros((9, 21, 25), dtype=np.float32)
     center = (4, 10, 12)
     truth[center] = 10000
+    if psf_depth == 1:
+        truth[5, 6, 8] = 3000
     native = np.rint(convolve(truth, psf, mode="constant")).astype(np.uint16)
 
     datastore = image_datastore
-    datastore.voxel_size_zyx_um = [0.315, 0.081, 0.081]
+    datastore.voxel_size_zyx_um = [1.5 if psf_depth == 1 else 0.315, 0.081, 0.081]
     psfs = np.stack([identity_psf] * 3)
     psfs[psf_idx] = psf
     datastore.channel_psfs = psfs
@@ -90,6 +95,12 @@ def test_fiducial_deconvolution_restores_generated_point_source(
         registration, "round001", 0, chunked_rlgc
     )
 
+    if psf_depth == 1:
+        expected = np.stack([chunked_rlgc(plane, psf) for plane in native])
+        np.testing.assert_array_equal(
+            recovered, expected.clip(0, 65535).astype(np.uint16)
+        )
+        assert not recovered[3].any() and not recovered[6].any()
     assert np.unravel_index(np.argmax(recovered), recovered.shape) == center
     assert recovered[center] > 1.5 * native[center]
     assert recovered.sum() == pytest.approx(truth.sum(), rel=0.05)

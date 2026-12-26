@@ -36,6 +36,20 @@ need more updates resume from a host checkpoint with their original random
 state. Set `use_kl=False` to use the voxel fraction and relative change
 thresholds, or set `max_iterations` to cap the iteration count.
 
+For independent XY reconstruction of a multichannel Z stack, use the
+in-focus PSF for each optical channel.
+
+```python
+from ist3d.utils.rlgc import chunked_rlgc_2d
+
+deconvolved = chunked_rlgc_2d(images=images_czyx, psfs=channel_psfs)
+```
+
+The wrapper processes channels and XY planes serially and reuses the GPU caches.
+The center Z slice of a volumetric PSF is normalized for the XY convolution.
+The native shared split-KL iteration budget applies to lateral chunks within
+each plane.
+
 Supply camera-calibrated counts and a centered PSF on the same voxel grid. The
 solver normalizes the PSF by default. Optional `read_noise` is RMS in the same
 units as the image. Optional `detector_response` is a positive YX sensitivity

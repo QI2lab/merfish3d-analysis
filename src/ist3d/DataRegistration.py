@@ -527,8 +527,8 @@ def _run_chunked_rlgc_remembering_crop(
 ) -> np.ndarray:
     """Deconvolve and cache a smaller lateral crop after GPU memory fallback.
 
-    The successful crop is reused for subsequent images in this worker.
-    ``release_memory`` asks RLGC to release CuPy memory pools before returning.
+    A single-plane PSF selects independent XY reconstructions. For a
+    volumetric PSF, reuse the successful crop for later images in the worker.
 
     Parameters
     ----------
@@ -539,11 +539,11 @@ def _run_chunked_rlgc_remembering_crop(
     image : np.ndarray
         Native image to deconvolve in ZYX order.
     psf : np.ndarray
-        Channel point-spread function in ZYX order.
+        Channel point-spread function in YX or ZYX order.
     gpu_id : int
         CUDA device index.
     release_memory : bool, default=False
-        If True, ask RLGC to release its CuPy memory pools before returning.
+        If True, release the CuPy memory pools before returning.
     """
     image_arr = np.asarray(image)
     if image_arr.ndim == 2:
@@ -578,6 +578,21 @@ def _run_chunked_rlgc_remembering_crop(
         _release_worker_gpu_memory(cp)
     except Exception:
         pass
+
+    if (
+        image_arr.ndim == 3
+        and image_arr.shape[0] > 1
+        and (psf.ndim == 2 or (psf.ndim == 3 and psf.shape[0] == 1))
+    ):
+        from ist3d.utils.rlgc import chunked_rlgc_2d
+
+        return chunked_rlgc_2d(
+            image_arr[None],
+            (psf,),
+            gpu_id=gpu_id,
+            crop_yx=dr._crop_yx_decon,
+            release_memory=release_memory,
+        )[0]
 
     return chunked_rlgc(
         image=image,

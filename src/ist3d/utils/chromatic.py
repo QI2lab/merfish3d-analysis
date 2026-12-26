@@ -619,6 +619,8 @@ def deconvolve_channels(
     """
     Deconvolve every channel using RLGC.
 
+    Single-plane kernels use independent XY deconvolution.
+
     Parameters
     ----------
     stack_czyx : numpy.ndarray
@@ -635,17 +637,21 @@ def deconvolve_channels(
     numpy.ndarray
         Deconvolved channel stack in C, Z, Y, X order.
     """
-    from ist3d.utils.rlgc import chunked_rlgc
+    from ist3d.utils.rlgc import chunked_rlgc, chunked_rlgc_2d
 
     if len(psfs) not in (1, stack_czyx.shape[0]):
         raise ValueError("Provide either one shared PSF or one PSF per channel.")
+    kernels = [np.asarray(psf, dtype=np.float32) for psf in psfs]
+    if len(kernels) == 1:
+        kernels *= stack_czyx.shape[0]
+    if all(k.ndim == 2 or (k.ndim == 3 and k.shape[0] == 1) for k in kernels):
+        return chunked_rlgc_2d(stack_czyx, kernels, gpu_id=gpu_id, crop_yx=crop_yx)
     outputs = []
-    for channel_index, image in enumerate(stack_czyx):
-        psf = psfs[0] if len(psfs) == 1 else psfs[channel_index]
+    for image, kernel in zip(stack_czyx, kernels, strict=True):
         outputs.append(
             chunked_rlgc(
                 np.asarray(image, dtype=np.float32),
-                np.asarray(psf, dtype=np.float32),
+                kernel,
                 gpu_id=gpu_id,
                 crop_yx=crop_yx,
                 release_memory=True,

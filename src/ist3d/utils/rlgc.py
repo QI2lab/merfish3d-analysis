@@ -14,7 +14,7 @@ first-local KL rollback iteration, with their Z axis and optical halos intact.
 import gc
 import logging
 import math
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from itertools import product
@@ -1529,3 +1529,64 @@ def chunked_rlgc(
         on_successful_crop_yx=on_successful_crop_yx,
     )
     return result[0] if np.ndim(image) == 2 else result
+
+
+def chunked_rlgc_2d(
+    images: np.ndarray,
+    psfs: Sequence[np.ndarray],
+    gpu_id: int = 0,
+    crop_yx: int = 2048,
+    *,
+    rng_seed: int | None = 42,
+    max_iterations: int | None = None,
+    release_memory: bool = True,
+) -> np.ndarray:
+    """Deconvolve each XY plane serially with its channel's in-focus PSF.
+
+    Chunks within each plane share its split-KL iteration budget.
+
+    Parameters
+    ----------
+    images : numpy.ndarray
+        Camera-calibrated detector counts in CZYX order.
+    psfs : sequence of numpy.ndarray
+        One YX or ZYX kernel per channel. Use the center Z plane of a ZYX kernel.
+    gpu_id : int, default=0
+        CUDA device index.
+    crop_yx : int, default=2048
+        Retained lateral extent per chunk, in pixels.
+    rng_seed : int or None, default=42
+        Base seed for each independent plane, offset by its lateral chunk index.
+    max_iterations : int or None, default=None
+        Optional safety cap on accepted updates per plane.
+    release_memory : bool, default=True
+        Release CuPy memory pools and FFT plans after all planes finish.
+
+    Returns
+    -------
+    numpy.ndarray
+        Float32 reconstruction in CZYX order.
+    """
+    images = np.asarray(images)
+    if images.ndim != 4 or not images.size:
+        raise ValueError("images must be a nonempty CZYX array")
+    if len(psfs) != images.shape[0]:
+        raise ValueError("Supply one PSF per optical channel")
+    output = np.empty(images.shape, dtype=np.float32)
+    with cp.cuda.Device(gpu_id):
+        try:
+            for channel, psf in enumerate(psfs):
+                for z, plane in enumerate(images[channel]):
+                    output[channel, z] = chunked_rlgc(
+                        plane,
+                        psf,
+                        gpu_id=gpu_id,
+                        crop_yx=crop_yx,
+                        rng_seed=rng_seed,
+                        max_iterations=max_iterations,
+                        release_memory=False,
+                    )
+        finally:
+            if release_memory:
+                clear_rlgc_caches(clear_memory_pool=True)
+    return output
