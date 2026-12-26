@@ -9,7 +9,7 @@ from importlib import import_module
 from pkgutil import iter_modules
 from types import ModuleType
 
-__version__ = "0.14.0"
+__version__ = "0.15.0"
 __author__ = "Douglas Shepherd"
 __email__ = "douglas.shepherd@asu.edu"
 
