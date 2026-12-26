@@ -112,13 +112,13 @@ def image_has_signal(
     ValueError
         The image is not YX or ZYX, or its projection has nonfinite values.
     """
-    import cupy as cp
-
-    xp = cp.get_array_module(image, mask)
-    if xp is cp:
+    if any(hasattr(array, "__cuda_array_interface__") for array in (image, mask)):
+        import cupy as xp
         from cupyx.scipy.ndimage import label, median_filter
     else:
         from scipy.ndimage import label, median_filter
+
+        xp = np
 
     image = xp.asarray(image)
     if image.ndim not in (2, 3):

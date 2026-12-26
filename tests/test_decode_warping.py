@@ -1,7 +1,20 @@
 import numpy as np
 import pytest
 
-from ist3d.utils.decode_warping import warp_bit_image_to_reference
+from ist3d.utils.decode_warping import (
+    warp_bit_image_to_reference,
+    warp_image_to_reference_frame,
+)
+
+
+@pytest.mark.unit
+def test_identity_warp_preserves_native_pixels_on_cpu():
+    """An aligned reference stack needs only conversion to float32."""
+    image = np.arange(60, dtype=np.uint16).reshape(3, 4, 5)
+    result = warp_image_to_reference_frame(
+        image, transform_zyx_um=np.eye(4), spacing_zyx_um=(1.5, 0.2, 0.2)
+    )
+    np.testing.assert_array_equal(result, image.astype(np.float32), strict=True)
 
 
 @pytest.mark.integration

@@ -1,12 +1,12 @@
 """Chromatic aberration calibration from multi-channel bead images."""
 
+from __future__ import annotations
+
 import json
-from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-import cupy as cp
 import numpy as np
 import pandas as pd
 from ome_types import from_xml
@@ -15,6 +15,11 @@ from tifffile import TiffFile, imread
 
 from ist3d.utils.spacing import round_spacing_um
 from ist3d.utils.ufish import load_ufish_model
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+    import cupy as cp
 
 
 @dataclass(frozen=True)
@@ -116,6 +121,8 @@ def ufish_weighted_centroids(
     cupy.ndarray
         Summed masked intensity weights at each center.
     """
+    import cupy as cp
+
     image = cp.asarray(image)
     radius = cp.asarray(radius_zyx, dtype=cp.int64)
     shape = cp.asarray(image.shape)
@@ -180,6 +187,8 @@ def fit_rna_chromatic_affine(
         and fit diagnostics. The affine is None when the fitted transform
         or its final inlier support is invalid.
     """
+    import cupy as cp
+
     source = cp.asarray(source_zyx_um, dtype=cp.float64)
     target = cp.asarray(target_zyx_um, dtype=cp.float64)
     diagnostics: dict[str, float | int | str | list[float]] = {

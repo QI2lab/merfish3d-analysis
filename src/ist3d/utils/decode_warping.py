@@ -6,11 +6,15 @@ place. The actual interpolation remains in
 share the same GPU warp convention.
 """
 
-from collections.abc import Mapping, Sequence
-from typing import Any
+from __future__ import annotations
 
-import cupy as cp
+from collections.abc import Mapping, Sequence
+from typing import TYPE_CHECKING, Any
+
 import numpy as np
+
+if TYPE_CHECKING:
+    import cupy as cp
 
 _OPTIMIZER_ESTIMATORS = {
     "decoded_rna_ufish_centroid_z_translation_yx_radial_scale_ransac",
@@ -296,6 +300,8 @@ def map_reference_points_to_round(
     decode-time image warping. Chromatic fitting uses these point coordinates
     so cumulative corrections are estimated in the native wavelength frame.
     """
+    import cupy as cp
+
     points = cp.asarray(points_zyx_um, dtype=cp.float64).copy()
     if loaded_flow_field is not None:
         from cupyx.scipy.ndimage import map_coordinates
@@ -356,6 +362,8 @@ def map_round_points_to_reference(
     cupy.ndarray
         Reference-frame ZYX points in microns. Nonconverged points are NaN.
     """
+    import cupy as cp
+
     affine_inverse = cp.linalg.inv(cp.asarray(round_transform_zyx_um, dtype=cp.float64))
     points = cp.asarray(points_zyx_um, dtype=cp.float64)
     target = points @ affine_inverse[:3, :3].T + affine_inverse[:3, 3]
@@ -445,6 +453,11 @@ def warp_image_to_reference_frame(
             np.eye(4, dtype=np.float32),
         )
     ):
+        if not return_gpu and isinstance(image, np.ndarray):
+            return np.asarray(image, dtype=np.float32)
+
+        import cupy as cp
+
         if return_gpu:
             with cp.cuda.Device(gpu_id):
                 return cp.asarray(image, dtype=cp.float32)
