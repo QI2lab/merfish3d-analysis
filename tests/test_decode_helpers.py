@@ -3,23 +3,32 @@
 import numpy as np
 import pytest
 
-from merfish3danalysis.utils.metrics import calculate_F1_with_radius
-from merfish3danalysis.utils.ufish import resolve_ufish_weights_path
+from ist3d.utils.metrics import calculate_F1_with_radius
+from ist3d.utils.ufish import resolve_ufish_weights_path
 
 
 @pytest.mark.unit
 def test_ufish_resolves_local_weights_and_leaves_alias_caching_to_upstream(tmp_path):
+    """U-FISH resolves local weights and leaves alias caching to upstream.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Temporary directory for test data.
+    """
     weights = tmp_path / "weights.onnx"
     weights.touch()
     assert resolve_ufish_weights_path(weights) == weights
     assert resolve_ufish_weights_path("simfish") == (
         "finetune_models/v1.0.1-simfish_model.onnx"
     )
-    assert resolve_ufish_weights_path(None) == resolve_ufish_weights_path("simfish")
+    assert resolve_ufish_weights_path(None) == "v1.0-alldata-ufish_c32.onnx"
+    assert resolve_ufish_weights_path(None) == resolve_ufish_weights_path("generic")
 
 
 @pytest.mark.unit
 def test_spatial_matching_is_same_gene_one_to_one_and_closest_first():
+    """Spatial matching is same gene one to one and closest first."""
     detected = np.array([[0, 0, 0.2], [0, 0, 0.1], [0, 0, 0], [0, 0, 5]])
     truth = np.array([[0, 0, 0], [0, 0, 10]])
     metrics, tp, fp, fn = calculate_F1_with_radius(
@@ -36,6 +45,7 @@ def test_spatial_matching_is_same_gene_one_to_one_and_closest_first():
 
 @pytest.mark.unit
 def test_empty_spatial_matching_is_a_perfect_match():
+    """Empty spatial matching is a perfect match."""
     metrics, tp, fp, fn = calculate_F1_with_radius(
         np.empty((0, 3)), [], np.empty((0, 3)), [], 1
     )
@@ -47,6 +57,15 @@ def test_empty_spatial_matching_is_a_perfect_match():
 @pytest.mark.parametrize("radius, count", [(4.999, 0), (5.0, 1), (5.001, 1)])
 def test_matching_radius_is_euclidean_and_inclusive(radius, count):
     # A 3-4-5 triangle has a separation of exactly 5 microns.
+    """Matching radius is Euclidean and inclusive.
+
+    Parameters
+    ----------
+    radius : float
+        Physical matching radius in micrometers.
+    count : int
+        Expected number of matched transcripts.
+    """
     metrics, tp, fp, fn = calculate_F1_with_radius(
         [[0, 3, 4]], ["A"], [[0, 0, 0]], ["A"], radius
     )
@@ -65,6 +84,15 @@ def test_matching_radius_is_euclidean_and_inclusive(radius, count):
 def test_one_empty_spot_set_has_zero_precision_recall_and_f1(
     detected_count, truth_count
 ):
+    """One empty spot set has zero precision recall and F1.
+
+    Parameters
+    ----------
+    detected_count : int
+        Number of detected transcripts.
+    truth_count : int
+        Number of ground-truth transcripts.
+    """
     detected = np.arange(detected_count * 3).reshape(detected_count, 3)
     truth = np.arange(truth_count * 3).reshape(truth_count, 3)
     metrics, tp, fp, fn = calculate_F1_with_radius(
@@ -88,15 +116,25 @@ def test_one_empty_spot_set_has_zero_precision_recall_and_f1(
 def test_simulation_f1_uses_voxel_centers_axis_order_and_physical_radius(
     image_datastore, tmp_path, world_mapping
 ):
+    """Score full axial voxel support in local and world coordinates.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition populated through the datastore API.
+    tmp_path : pathlib.Path
+        Experiment directory containing the ground-truth CSV files.
+    world_mapping : bool
+        Apply stage translation, camera reflection, and global rotation.
+    """
     import importlib
 
     import pandas as pd
 
-    command = importlib.import_module(
-        "merfish3danalysis.cli.statphysbio_simulation.calculate_F1"
-    )
-    # The 3x8x10 image spans Z centers 1, 3, 5 um. Centered ground-truth
-    # X,Y columns correspond to image Y,X, with offsets 1.75 and 1.125 um.
+    command = importlib.import_module("ist3d.cli.statphysbio_simulation.calculate_F1")
+    # The 3x8x10 image has Z centers 1, 3, 5 um and voxel support [0, 6] um.
+    # Centered ground-truth X,Y columns correspond to image Y,X, with offsets
+    # 1.75 and 1.125 um.
     datastore = image_datastore
     datastore.voxel_size_zyx_um = [2.0, 0.5, 0.25]
     datastore.codebook = pd.DataFrame(
@@ -139,10 +177,10 @@ def test_simulation_f1_uses_voxel_centers_axis_order_and_physical_radius(
     datastore.save_global_coord_xforms_um(affine, origin, [2, 0.5, 0.25], tile=0)
     truth = pd.DataFrame(
         {
-            "Z": [1.0, 3.0, 5.0, 0.5, 5.5],
-            "X": [-0.25, 0.25, 1.25, -0.25, 1.25],
-            "Y": [-0.125, 0.375, 0.875, -0.125, 0.875],
-            "Gene_label": [1, 2, 1, 1, 1],
+            "Z": [1.0, 3.0, 5.0, 0.5, 5.5, -0.5, 6.5],
+            "X": [-0.25, 0.25, 1.25, -0.25, 1.25, -0.25, 1.25],
+            "Y": [-0.125, 0.375, 0.875, -0.125, 0.875, -0.125, 0.875],
+            "Gene_label": [1, 2, 1, 1, 1, 1, 1],
         }
     )
     truth.to_csv(tmp_path / "GT_spots.csv", index=False)
@@ -153,14 +191,28 @@ def test_simulation_f1_uses_voxel_centers_axis_order_and_physical_radius(
     )
     result = command.calculate_F1(tmp_path, search_radius=0.01)
     pd.testing.assert_frame_equal(datastore.load_global_filtered_decoded_spots(), spots)
-    # Two exact same-gene matches, two unmatched detections, one missed truth;
-    # the two truth points outside the acquired Z support are excluded.
+    # Include missed truth inside the first and last voxels. Only the two
+    # truth points outside the full [0, 6] um support are excluded.
     assert result["True Positives"] == 2
     assert result["False Positives"] == 2
-    assert result["False Negatives"] == 1
+    assert result["False Negatives"] == 3
     assert result["Precision"] == pytest.approx(1 / 2)
-    assert result["Recall"] == pytest.approx(2 / 3)
-    assert result["F1 Score"] == pytest.approx(4 / 7)
+    assert result["Recall"] == pytest.approx(2 / 5)
+    assert result["F1 Score"] == pytest.approx(4 / 9)
+
+    # Edge truth can also match the first and last plane centers. Unmatched
+    # wrong-gene and spatially distant calls remain false positives.
+    edge_truth_path = tmp_path / "edge_ground_truth.csv"
+    truth.iloc[[3, 4]].to_csv(edge_truth_path, index=False)
+    edge_result = command.calculate_F1(
+        tmp_path, search_radius=0.51, gt_path=edge_truth_path
+    )
+    assert edge_result["True Positives"] == 2
+    assert edge_result["False Positives"] == 2
+    assert edge_result["False Negatives"] == 0
+    assert edge_result["Precision"] == pytest.approx(1 / 2)
+    assert edge_result["Recall"] == 1
+    assert edge_result["F1 Score"] == pytest.approx(2 / 3)
 
     # Explicit ground truth must override the default CSV without changing
     # coordinate conventions.

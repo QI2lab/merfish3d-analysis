@@ -1,3 +1,3 @@
 # Data I/O Module
 
-::: merfish3danalysis.utils.dataio
+::: ist3d.utils.dataio

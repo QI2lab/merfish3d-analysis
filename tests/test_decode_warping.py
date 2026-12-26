@@ -1,7 +1,20 @@
 import numpy as np
 import pytest
 
-from merfish3danalysis.utils.decode_warping import warp_bit_image_to_reference
+from ist3d.utils.decode_warping import (
+    warp_bit_image_to_reference,
+    warp_image_to_reference_frame,
+)
+
+
+@pytest.mark.unit
+def test_identity_warp_preserves_native_pixels_on_cpu():
+    """An aligned reference stack needs only conversion to float32."""
+    image = np.arange(60, dtype=np.uint16).reshape(3, 4, 5)
+    result = warp_image_to_reference_frame(
+        image, transform_zyx_um=np.eye(4), spacing_zyx_um=(1.5, 0.2, 0.2)
+    )
+    np.testing.assert_array_equal(result, image.astype(np.float32), strict=True)
 
 
 @pytest.mark.integration
@@ -9,8 +22,14 @@ from merfish3danalysis.utils.decode_warping import warp_bit_image_to_reference
 def test_decode_samples_persisted_round_chromatic_and_deformable_transforms(
     image_datastore,
 ):
-    """A readout is sampled once using the stored reference-to-native chain."""
-    from merfish3danalysis.qi2labDataStore import qi2labDataStore
+    """A readout is sampled once using the stored reference-to-native chain.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    """
+    from ist3d.qi2labDataStore import qi2labDataStore
 
     datastore = image_datastore
     datastore_path = datastore.datastore_path
@@ -71,6 +90,19 @@ def test_decode_samples_persisted_round_chromatic_and_deformable_transforms(
         emission_wavelength_um=0.67,
     )
 
+    import cupy as cp
+
+    resident = warp_bit_image_to_reference(
+        cp.asarray(native),
+        datastore=datastore,
+        tile=0,
+        bit_id="bit002",
+        emission_wavelength_um=0.67,
+        return_gpu=True,
+    )
+    assert isinstance(resident, cp.ndarray)
+    np.testing.assert_array_equal(cp.asnumpy(resident), observed)
+
     # D, spacing, round affine, inverse chromatic affine, inverse spacing map
     # reference pixel (1, 2, 4) to native (2.5, 1.5, 4). The image is a
     # linear coordinate ramp, giving an independent trilinear result of 269.
@@ -93,8 +125,8 @@ def test_decode_samples_persisted_round_chromatic_and_deformable_transforms(
     # With no applicable optimizer estimate, chromatic correction is identity.
     assert bead_warp[1, 2, 4] == pytest.approx(274.0, abs=1e-4)
 
-    from merfish3danalysis.viewer.models import WarpChainOptions
-    from merfish3danalysis.viewer.warping import load_local_warped_image_channels
+    from ist3d.viewer.models import WarpChainOptions
+    from ist3d.viewer.warping import load_local_warped_image_channels
 
     preview = load_local_warped_image_channels(
         datastore,
@@ -109,3 +141,62 @@ def test_decode_samples_persisted_round_chromatic_and_deformable_transforms(
     # corrections belong to decoding and are excluded from this local preview.
     assert preview.warnings == []
     np.testing.assert_allclose(preview.stack.data[:, 1, 2, 4], [274, 274], atol=1e-4)
+
+
+@pytest.mark.unit
+@pytest.mark.gpu
+def test_reference_point_mapping_uses_physical_round_and_flow_lattice():
+    """Reference point mapping uses physical round and flow lattice."""
+    import cupy as cp
+
+    from ist3d.utils.decode_warping import (
+        map_reference_points_to_round,
+        map_round_points_to_reference,
+    )
+
+    spacing = np.array([0.4, 0.2, 0.4])
+    point = np.array([[1, 2, 4]]) * spacing
+    flow = np.empty((3, 2, 3, 3), dtype=np.float32)
+    flow[0] = [1, 3, 5]
+    flow[1] = -1
+    flow[2] = 0.5
+    attrs = {
+        "map_stride_zyx_px": (2, 2, 4),
+        "map_box_start_xyz_px": (2, 1, 1),
+        "sofima_status": "ok",
+    }
+    transform = np.eye(4)
+    transform[:3, 3] = [0.4, 0.2, -0.4]
+    transform[2, 1] = 0.5
+    expected = np.array([[0.6 + 0.4, 0.2 + 0.2, 2.4 + 0.1 - 0.4]])
+    mapped = map_reference_points_to_round(
+        point,
+        round_transform_zyx_um=transform,
+        spacing_zyx_um=spacing,
+        loaded_flow_field=(flow, attrs),
+    )
+    np.testing.assert_allclose(cp.asnumpy(mapped), expected)
+    recovered = map_round_points_to_reference(
+        mapped,
+        round_transform_zyx_um=transform,
+        spacing_zyx_um=spacing,
+        loaded_flow_field=(flow, attrs),
+        initial_reference_points=point,
+    )
+    np.testing.assert_allclose(cp.asnumpy(recovered), point, atol=1e-6)
+
+    interior = np.array([[2, 3, 5]]) * spacing
+    mapped = map_reference_points_to_round(
+        interior,
+        round_transform_zyx_um=transform,
+        spacing_zyx_um=spacing,
+        loaded_flow_field=(flow, attrs),
+    )
+    recovered = map_round_points_to_reference(
+        mapped,
+        round_transform_zyx_um=transform,
+        spacing_zyx_um=spacing,
+        loaded_flow_field=(flow, attrs),
+        initial_reference_points=interior + np.array([[0.1, -0.05, 0.1]]) * spacing,
+    )
+    np.testing.assert_allclose(cp.asnumpy(recovered), interior, atol=4e-5, rtol=0)

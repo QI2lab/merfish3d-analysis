@@ -1,21 +1,32 @@
-# merfish3d-analysis
+# ist3d
 
 _WARNING: under active development._ Please expect breaking changes.
 
-GPU accelerated post-processing for 2D / 3D iterative barcoded FISH data. This package is currently **NVIDIA only** and **Linux only**. Documentation, including examples, is available at [https://qi2lab.github.io/merfish3d-analysis/](https://qi2lab.github.io/merfish3d-analysis/).
+`ist3d` processes 2D and 3D barcoded RNA-FISH data on Linux with NVIDIA GPUs.
+The [documentation](https://qi2lab.github.io/ist3d/) covers acquisition,
+registration, decoding and transcript filtering.
 
 ## Associated preprint publication
 [GPU-accelerated, self-optimizing processing for 3D multiplexed iterative RNA-FISH experiments](https://www.biorxiv.org/content/10.1101/2025.10.10.681751v1).
 
 ## Try it without installation
-You can try out the package in the cloud on simulated data using a [Google Colab notebook](https://colab.research.google.com/github/QI2lab/merfish3d-analysis/blob/main/examples/notebooks/Simulation_example.ipynb) that demonstrates data preprocessing and decoding.
+You can try out the package in the cloud on simulated data using a [Google Colab notebook](https://colab.research.google.com/github/qi2lab/ist3d/blob/main/examples/notebooks/Simulation_example.ipynb) that demonstrates data preprocessing and decoding.
 
 ## Sample data
+
+Compare both ist3d decoders with Serval-CoSiD using the
+[environment setup](examples/comparison/README.md) and the examples for
+[4T1 cell culture](examples/4t1_cell_culture/README.md),
+[4T1 tumor tissue](examples/4t1_tissue/README.md),
+[Zhuang motor cortex](examples/zhuang_lab/README.md) and
+[ground-truth simulations](examples/simulation/README.md).
+The experimental examples include the sequencing references, optional
+regularization search, Laminar maps and spatial comparisons.
 
 The GPU integration test workflow uses the StatPhysBio MERFISH simulations archived
 on Zenodo. Download the
 [simulation test data](https://zenodo.org/records/17274305/files/merfish3d_analysis-simulation.zip?download=1)
-or follow the complete [synthetic-data example](https://qi2lab.github.io/merfish3d-analysis/examples/statphysbio_synthetic/)
+or follow the complete [synthetic-data example](https://qi2lab.github.io/ist3d/examples/statphysbio_synthetic/)
 for checksum verification, extraction, model setup, and test commands.
 
 ## Installation
@@ -31,8 +42,8 @@ curl -LsSf https://astral.sh/uv/install.sh | sh
 Clone the repository and enter it:
 
 ```bash
-git clone https://github.com/QI2lab/merfish3d-analysis
-cd merfish3d-analysis
+git clone https://github.com/qi2lab/ist3d
+cd ist3d
 ```
 
 Create and sync the environment:
@@ -58,6 +69,24 @@ Run package entry points through `uv run`, for example:
 ```bash
 uv run qi2lab-preprocess /path/to/experiment
 ```
+
+## Choose a decoder
+
+Both decoders use the same preprocessed datastore. **ist3d-iterative** (default)
+weights readouts by U-FISH predictions and refines per-bit background and
+foreground estimates. **ist3d-cosid** masks readouts at U-FISH > 0.05 and
+fits per-bit intensity divisors with a regularized cosine objective.
+
+```bash
+uv run qi2lab-decode /path/to/experiment --decoder iterative --decode-run-key iterative
+uv run qi2lab-decode /path/to/experiment --decoder cosid --decode-run-key cosid
+```
+
+Use distinct run keys to keep both sets of learned vectors and transcripts.
+The same `--decoder` choices are available in `sim-decode` and through
+`PixelDecoder(datastore, decoder="cosid")`. Both methods share optional
+chromatic correction, duplicate removal and blank-fraction filtering.
+See [decoder settings and Python examples](docs/api.md#pixel-decoding).
 
 ## Registration conventions
 
@@ -87,7 +116,7 @@ The output is an OME-NGFF v0.6 image, with the fiducial first and then bits in
 numeric codebook order. The command uses stored local-round, stage and global
 transforms; chromatic correction is applied during decoding and SOFIMA is
 omitted from fusion.
-See the [fusion workflow](https://qi2lab.github.io/merfish3d-analysis/workflow/#fuse-all-channels)
+See the [fusion workflow](https://qi2lab.github.io/ist3d/workflow/#fuse-all-channels)
 for resource settings and restart behavior.
 
 ## View a qi2lab datastore
@@ -111,7 +140,7 @@ The viewer displays native and registered tiles, fused images, transcripts, and
 cell boundaries. It can display transcripts and boundaries from the datastore,
 Proseg, or Baysor.
 
-The documentation includes a [viewer guide with screenshots](https://qi2lab.github.io/merfish3d-analysis/viewer/) and a [current API notes](https://qi2lab.github.io/merfish3d-analysis/api/) page covering the current RLGC, PSF, and U-FISH defaults.
+The documentation includes a [viewer guide with screenshots](https://qi2lab.github.io/ist3d/viewer/) and a set of [current API notes](https://qi2lab.github.io/ist3d/api/) page covering the current RLGC, PSF, and U-FISH defaults.
 
 ## Proseg segmentation optimization
 
@@ -158,19 +187,19 @@ assertions and how to classify tests.
 
 The simulation tests require an NVIDIA GPU and the extracted Zenodo sample data.
 Pass the dataset directory with `--simulation-data-root`. See the
-[synthetic-data example](https://qi2lab.github.io/merfish3d-analysis/examples/statphysbio_synthetic/)
+[synthetic-data example](https://qi2lab.github.io/ist3d/examples/statphysbio_synthetic/)
 for setup instructions.
 
 Standard simulation matrix:
 
 ```bash
 uv run pytest tests/test_simulation_example_pipeline.py -vv \
-  --simulation-data-root simulation-data/merfish3d_analysis-simulation
+  --simulation-data-root simulation-data/ist3d-simulation
 ```
 
 Full repository suite, including the exhaustive simulation matrix:
 
 ```bash
 uv run pytest -vv --run-simulation-exhaustive \
-  --simulation-data-root simulation-data/merfish3d_analysis-simulation
+  --simulation-data-root simulation-data/ist3d-simulation
 ```

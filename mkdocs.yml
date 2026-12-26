@@ -1,10 +1,10 @@
-site_name: "merfish3d-analysis"
+site_name: "ist3d"
 site_description: "GPU-accelerated 2D/3D MERFISH data processing"
 site_author: "Quantitative Imaging and Inference Lab"
-site_url: "https://qi2lab.github.io/merfish3d-analysis/"
+site_url: "https://qi2lab.github.io/ist3d/"
 
-repo_name: merfish3d-analysis
-repo_url: https://github.com/qi2lab/merfish3d-analysis
+repo_name: ist3d
+repo_url: https://github.com/qi2lab/ist3d
 
 theme:
   name: material
@@ -36,10 +36,6 @@ theme:
         icon: material/lightbulb
         name: Switch to light mode
 
-markdown_extensions:
-  - toc:
-      permalink: true
-
 nav:
   - Home: index.md
   - Installation: installation.md
@@ -48,6 +44,11 @@ nav:
   - Current API notes: api.md
   - Datastore viewer: viewer.md
   - Examples:
+    - Decoder comparison setup: examples/comparison/README.md
+    - 4T1 cell culture: examples/4t1_cell_culture/README.md
+    - 4T1 tumor tissue: examples/4t1_tissue/README.md
+    - Zhuang motor cortex comparison: examples/zhuang_lab/README.md
+    - Simulation comparison: examples/simulation/README.md
     - Synthetic data: examples/statphysbio_synthetic.md
     - Zhuang laboratory mouse brain: examples/zhuang_lab_mouse_brain.md
     - qi2lab human olfactory bulb: examples/qi2lab_human_olfactory_bulb.md
@@ -75,14 +76,12 @@ plugins:
             summary: true
   - minify:
       minify_html: true
-  - mermaid2:
-      version: 11.3.0
-      arguments:
-        securityLevel: 'loose'
 
 site_dir: site
 
 markdown_extensions:
+  - toc:
+      permalink: true
   - pymdownx.highlight:
       anchor_linenums: true
       line_spans: __span
@@ -93,16 +92,9 @@ markdown_extensions:
       custom_fences:
         - name: mermaid
           class: mermaid
-          format: !!python/name:mermaid2.fence_mermaid_custom
+          format: !!python/name:pymdownx.superfences.fence_code_format
   - pymdownx.tasklist:
       custom_checkbox: true
   # https://squidfunk.github.io/mkdocs-material/reference/admonitions
   - admonition
   - pymdownx.details
-  - pymdownx.superfences
-
-extra_javascript:
-  - https://cdn.jsdelivr.net/npm/mermaid/dist/mermaid.min.js
-
-extra_css:
-  - https://cdn.jsdelivr.net/npm/mermaid/dist/mermaid.css

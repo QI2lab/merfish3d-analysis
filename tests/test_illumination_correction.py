@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from merfish3danalysis.utils.imageprocessing import estimate_shading
+from ist3d.utils.imageprocessing import estimate_shading
 
 
 @pytest.mark.integration
@@ -12,30 +12,39 @@ from merfish3danalysis.utils.imageprocessing import estimate_shading
     indirect=["image_datastore"],
     ids=["16-64-96", "100-2048-2048"],
 )
-def test_estimate_shading_recovers_known_illumination(image_datastore, height, width):
-    """Fit real BaSiC at half resolution, including a full 100-image camera stack."""
-    cp = pytest.importorskip("cupy")
+def test_estimate_shading_recovers_known_illumination(
+    cuda, image_datastore, height, width
+):
+    """Fit real BaSiC at half resolution, including a full 100-image camera stack.
+
+    Parameters
+    ----------
+    cuda : module
+        CuPy with an available CUDA device.
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    height : int
+        Image height in pixels.
+    width : int
+        Image width in pixels.
+    """
     pytest.importorskip("basicpy")
-    try:
-        if cp.cuda.runtime.getDeviceCount() == 0:
-            pytest.skip("requires CUDA")
-    except cp.cuda.runtime.CUDARuntimeError:
-        pytest.skip("requires CUDA")
 
     y, x = np.mgrid[-1 : 1 : complex(height), -1 : 1 : complex(width)]
     illumination = (1 - 0.2 * y**2 - 0.15 * x**2).astype(np.float32)
     illumination /= illumination.max()
 
-    for tile, intensity in enumerate(
-        np.linspace(1000, 2500, image_datastore.num_tiles)
-    ):
-        image_datastore.save_local_corrected_image(
-            np.stack([0.5 * intensity * illumination, intensity * illumination]).astype(
-                np.uint16
-            ),
-            tile=tile,
-            round=0,
-        )
+    with image_datastore.batch_updates():
+        for tile, intensity in enumerate(
+            np.linspace(1000, 2500, image_datastore.num_tiles)
+        ):
+            image_datastore.save_local_corrected_image(
+                np.stack(
+                    [0.5 * intensity * illumination, intensity * illumination]
+                ).astype(np.uint16),
+                tile=tile,
+                round=0,
+            )
     shading = estimate_shading(
         image_datastore.load_local_corrected_image(tile=tile, round=0)
         for tile in range(image_datastore.num_tiles)

@@ -5,8 +5,8 @@ import pytest
 from multiview_stitcher import misc_utils
 from yaozarrs import open_group, v06
 
-from merfish3danalysis.cli.qi2lab_microscopes.fuseall import fuse_all_channels
-from merfish3danalysis.DataRegistration import _direct_zarr_fusion_kwargs
+from ist3d.cli.qi2lab_microscopes.fuseall import fuse_all_channels
+from ist3d.DataRegistration import _direct_zarr_fusion_kwargs
 
 
 @pytest.mark.unit
@@ -20,6 +20,13 @@ from merfish3danalysis.DataRegistration import _direct_zarr_fusion_kwargs
     ],
 )
 def test_fusion_rejects_disabled_or_invalid_compression(kwargs):
+    """Fusion rejects disabled or invalid compression.
+
+    Parameters
+    ----------
+    kwargs : dict
+        Invalid fusion compression settings.
+    """
     with pytest.raises(ValueError):
         _direct_zarr_fusion_kwargs(misc_utils=misc_utils, **kwargs)
 
@@ -27,9 +34,18 @@ def test_fusion_rejects_disabled_or_invalid_compression(kwargs):
 @pytest.mark.unit
 @pytest.mark.parametrize("fusion_type", ["fiducial", "all_channels"])
 def test_fused_product_rejects_stale_publication(image_datastore, fusion_type):
+    """Fused product rejects stale publication.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    fusion_type : str
+        Fused fiducial or all-channel product.
+    """
     from yaozarrs.write.v06 import write_image
 
-    from merfish3danalysis.storage.ome import ConcurrentSceneUpdateError
+    from ist3d.storage.ome import ConcurrentSceneUpdateError
 
     datastore = image_datastore
     pixels = np.arange(48, dtype=np.uint16).reshape(3, 4, 4)
@@ -65,6 +81,19 @@ def test_fused_product_rejects_stale_publication(image_datastore, fusion_type):
 def test_multichannel_fusion_pyramid_preserves_pixels_and_codec(
     image_datastore, compression, level, workers
 ):
+    """Multichannel fusion pyramid preserves pixels and codec.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    compression : str
+        Fusion compression codec.
+    level : int
+        Compression level.
+    workers : int
+        Number of parallel workers.
+    """
     datastore = image_datastore
     pixels = np.random.default_rng(7).integers(0, 20000, (3, 20, 210), dtype=np.uint16)
     pixels[:, :2, :] = pixels[:, -2:, :] = 0

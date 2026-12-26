@@ -5,14 +5,15 @@ Contributor: Shepherd.
 """
 
 from pathlib import Path
+from typing import Literal
 
 import pandas as pd
 import typer
 
-from merfish3danalysis.PixelDecoder import PixelDecoder
-from merfish3danalysis.qi2labDataStore import qi2labDataStore
-from merfish3danalysis.utils.dataio import resolve_datastore_path
-from merfish3danalysis.utils.metrics import calculate_F1_with_radius
+from ist3d.PixelDecoder import PixelDecoder
+from ist3d.qi2labDataStore import qi2labDataStore
+from ist3d.utils.dataio import resolve_datastore_path
+from ist3d.utils.metrics import calculate_F1_with_radius
 
 app = typer.Typer(pretty_exceptions_enable=False)
 
@@ -21,7 +22,8 @@ def decode_pixels(
     root_path: Path,
     minimum_pixels_per_RNA: int = 7,
     *,
-    magnitude_threshold: tuple[float, float] = (0.2, 10.0),
+    decoder: Literal["iterative", "cosid"] = "iterative",
+    magnitude_threshold: float | tuple[float, float] | None = None,
 ) -> None:
     """Perform pixel decoding.
 
@@ -31,8 +33,10 @@ def decode_pixels(
         path to experiment
     minimum_pixels_per_RNA : int
         minimum pixels with same barcode ID required to call a spot. Default = 7.
-    magnitude_threshold : tuple[float,float], default = (0.2, 10.0)
-        lower and upper magnitude threshold to accept a spot.
+    decoder : {'iterative', 'cosid'}, default 'iterative'
+        Decoding strategy.
+    magnitude_threshold : float or tuple or None, default None
+        CoSiD minimum or ist3d-iterative magnitude range.
     """
     # initialize datastore
     datastore_path = resolve_datastore_path(root_path)
@@ -40,8 +44,11 @@ def decode_pixels(
     merfish_bits = 22
 
     # initialize decodor class
-    decoder = PixelDecoder(
+    if magnitude_threshold is None:
+        magnitude_threshold = (0.2, 10.0) if decoder == "iterative" else 0.75
+    pixel_decoder = PixelDecoder(
         datastore=datastore,
+        decoder=decoder,
         decode_mode="2d",  # Required for the 1.5 micron axial spacing.
         merfish_bits=merfish_bits,
         num_gpus=1,
@@ -50,14 +57,12 @@ def decode_pixels(
 
     tile_idx = 0
 
-    _image, _scaled, mag, distance, decoded = decoder.decode_one_tile(
+    _image, _scaled, mag, distance, decoded = pixel_decoder.decode_one_tile(
         tile_idx=tile_idx,
         display_results=False,
         return_results=True,
         magnitude_threshold=magnitude_threshold,
         minimum_pixels=minimum_pixels_per_RNA,
-        normalization_method="iterative",
-        lowpass_sigma=(3, 1, 1),
     )
     file_name = root_path / (
         "mop/mouse_sample1_raw/zhuang_decoded_codewords/spots_mouse1sample1.csv"
@@ -92,7 +97,7 @@ def decode_pixels(
         tile=tile_idx, round=0, return_future=False
     )
 
-    decoded_spots = decoder._df_barcodes
+    decoded_spots = pixel_decoder.decoded_barcodes
     qi2lab_coords = decoded_spots[["tile_z", "tile_y", "tile_x"]].to_numpy()
     qi2lab_gene_ids = decoded_spots["gene_id"].to_numpy()
 
@@ -102,7 +107,7 @@ def decode_pixels(
 
     print(f"F1 score: {results['F1 Score']}")
 
-    from merfish3danalysis.viewer.diagnostics import show_diagnostic_images
+    from ist3d.viewer.diagnostics import show_diagnostic_images
 
     show_diagnostic_images(
         {
@@ -121,16 +126,18 @@ def decode_pixels(
 
 
 @app.command()
-def main(root_path: Path) -> None:
+def main(root_path: Path, decoder: Literal["iterative", "cosid"] = "iterative") -> None:
     """Decode and compare one Zhuang tile with MERLIN.
 
     Parameters
     ----------
     root_path : Path
         Zhuang experiment or datastore directory used for the single-tile comparison.
+    decoder : {'iterative', 'cosid'}, default 'iterative'
+        Decoding strategy.
     """
     root_path = root_path.expanduser().resolve()
-    decode_pixels(root_path=root_path)
+    decode_pixels(root_path=root_path, decoder=decoder)
 
 
 if __name__ == "__main__":

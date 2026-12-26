@@ -94,4 +94,5 @@ jobs:
             tests/test_export_tile.py \
             tests/test_cellpose_rois.py \
             tests/test_segment_fiducial.py \
+            tests/test_decode_warping.py \
             tests/test_decode_helpers.py

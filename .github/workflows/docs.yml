@@ -8,7 +8,6 @@ on:
       - "README.md"
       - "mkdocs.yml"
       - "pyproject.toml"
-      - "uv.lock"
       - ".github/workflows/docs.yml"
   push:
     branches:
@@ -19,7 +18,6 @@ on:
       - "README.md"
       - "mkdocs.yml"
       - "pyproject.toml"
-      - "uv.lock"
       - ".github/workflows/docs.yml"
   workflow_dispatch:
 

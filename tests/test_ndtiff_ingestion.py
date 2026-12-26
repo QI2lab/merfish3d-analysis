@@ -6,8 +6,8 @@ import pytest
 from ndstorage import NDTiffDataset
 from tifffile import imwrite
 
-from merfish3danalysis.cli.qi2lab_microscopes.create_datastore import convert_data
-from merfish3danalysis.qi2labDataStore import qi2labDataStore
+from ist3d.cli.qi2lab_microscopes.create_datastore import convert_data
+from ist3d.qi2labDataStore import qi2labDataStore
 
 
 @pytest.mark.integration
@@ -15,6 +15,15 @@ from merfish3danalysis.qi2labDataStore import qi2labDataStore
 def test_ndtiff_ingestion_preserves_channel_pixels_and_stage(
     tmp_path, reversed_channels
 ):
+    """NDTiff ingestion preserves channel pixels and stage.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Temporary directory for test data.
+    reversed_channels : bool
+        Reverse the optical channel order in the acquisition.
+    """
     root_name = "M1"
     base = f"{root_name}_r0001_tile0000"
     raw_path = tmp_path / f"{base}_1"

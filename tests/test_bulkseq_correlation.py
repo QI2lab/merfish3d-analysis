@@ -9,7 +9,7 @@ import pandas as pd
 import pytest
 from typer.testing import CliRunner
 
-from merfish3danalysis.cli.qi2lab_microscopes.bulkseq_correlation import app
+from ist3d.cli.qi2lab_microscopes.bulkseq_correlation import app
 
 
 @pytest.mark.integration
@@ -33,7 +33,7 @@ def test_bulkseq_cli_compares_both_decoded_tables_after_prefix_filtering(
         }
     )
     image_datastore.save_global_filtered_decoded_spots(decoded)
-    decoded_path = tmp_path / "merfish3d.parquet"
+    decoded_path = tmp_path / "ist3d.parquet"
     image_datastore.load_global_filtered_decoded_spots().to_parquet(
         decoded_path, index=False
     )
@@ -75,5 +75,5 @@ def test_bulkseq_cli_compares_both_decoded_tables_after_prefix_filtering(
     assert result.exit_code == 0, (result.output, result.exception)
     assert "DropControl" not in result.output
     texts = [element.text for element in ET.parse(plot_path).findall(".//{*}text")]
-    assert "merfish3d: r = 1.000" in texts
+    assert "ist3d: r = 1.000" in texts
     assert "merlin: r = -1.000" in texts

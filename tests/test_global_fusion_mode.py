@@ -1,11 +1,18 @@
 import numpy as np
 import pytest
 
-from merfish3danalysis.DataRegistration import DataRegistration
+from ist3d.DataRegistration import DataRegistration
 
 
 @pytest.mark.unit
 def test_global_transforms_available_requires_every_tile(image_datastore) -> None:
+    """Global transforms available requires every tile.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    """
     registration = DataRegistration(image_datastore, verbose=0)
     identity = np.eye(4, dtype=np.float32)
     assert not registration._global_transforms_available()
