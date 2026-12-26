@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 from yaozarrs import open_group
 
-from merfish3danalysis.qi2labDataStore import qi2labDataStore
+from ist3d.qi2labDataStore import qi2labDataStore
 
 
 @pytest.mark.unit
@@ -23,18 +23,45 @@ from merfish3danalysis.qi2labDataStore import qi2labDataStore
     ],
 )
 def test_spatial_transform_matches_image_axes(values, ndim, fill, expected):
+    """Spatial transform matches image axes.
+
+    Parameters
+    ----------
+    values : array-like or None
+        Transform components to normalize.
+    ndim : int
+        Dimensionality of the target image.
+    fill : int
+        Identity component for nonspatial axes.
+    expected : list[float]
+        Expected transform components for the target axes.
+    """
     assert qi2labDataStore._normalize_transform(values, ndim, fill) == expected
 
 
 @pytest.mark.unit
 @pytest.mark.parametrize("values", [[1], [1, 2], [1, 2, 3, 4]])
 def test_incompatible_transform_is_rejected(values):
+    """Incompatible transform is rejected.
+
+    Parameters
+    ----------
+    values : array-like or None
+        Transform components to normalize.
+    """
     with pytest.raises(ValueError, match="transform"):
         qi2labDataStore._normalize_transform(values, 3, 1)
 
 
 @pytest.mark.unit
 def test_failed_image_write_propagates_before_success_metadata(image_datastore):
+    """Failed image write propagates before success metadata.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    """
     scene = image_datastore.tile_scene_path
     scene.chmod(0o555)
     try:
@@ -52,6 +79,15 @@ def test_failed_image_write_propagates_before_success_metadata(image_datastore):
 @pytest.mark.unit
 @pytest.mark.parametrize("spacing", [[0.315, 0.081, 0.081], [0.4, 0.2, 0.3]])
 def test_ome_zarr_v3_write_and_all_read_modes(tmp_path, spacing):
+    """Preserve OME-Zarr v3 pixels and calibration in every read mode.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Temporary directory for test data.
+    spacing : list[float]
+        ZYX voxel spacing in micrometers.
+    """
     path = tmp_path / "image.ome.zarr"
     pixels = np.arange(60, dtype=np.uint16).reshape(3, 4, 5)
     qi2labDataStore._save_to_zarr_array(pixels, path, ome_scale=spacing)
@@ -85,6 +121,19 @@ def test_ome_zarr_v3_write_and_all_read_modes(tmp_path, spacing):
 def test_mask_ome_spacing_matches_saved_downsampling(
     image_datastore, native_spacing, downsampling, expected_spacing
 ):
+    """Mask OME spacing matches saved downsampling.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    native_spacing : list[float]
+        Native ZYX voxel spacing in micrometers.
+    downsampling : list[float]
+        ZYX label downsampling factors.
+    expected_spacing : list[float]
+        Expected output ZYX spacing in micrometers.
+    """
     from yaozarrs import v06
 
     datastore = image_datastore
@@ -117,6 +166,15 @@ def test_mask_ome_spacing_matches_saved_downsampling(
 @pytest.mark.unit
 @pytest.mark.parametrize("spacing", [[0.4, 0.2, 0.3], [0.8, 0.75, 1.25]])
 def test_fused_image_writer_uses_caller_spacing_without_resampling(tmp_path, spacing):
+    """Fused image writer uses caller spacing without resampling.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Temporary directory for test data.
+    spacing : list[float]
+        ZYX voxel spacing in micrometers.
+    """
     datastore = qi2labDataStore(tmp_path / "qi2labdatastore")
     datastore.voxel_size_zyx_um = [0.4, 0.2, 0.3]
     pixels = np.arange(60, dtype=np.uint16).reshape(3, 4, 5)
@@ -140,6 +198,15 @@ def test_fused_image_writer_uses_caller_spacing_without_resampling(tmp_path, spa
 @pytest.mark.unit
 @pytest.mark.parametrize("factors", [[1, 2], [1, 0, 2], [1, -2, 2], [1, np.nan, 2]])
 def test_invalid_mask_downsampling_is_rejected_before_writing(image_datastore, factors):
+    """Invalid mask downsampling is rejected before writing.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    factors : list[float]
+        Invalid ZYX downsampling factors.
+    """
     datastore = image_datastore
     with pytest.raises(ValueError, match="Downsampling"):
         datastore.save_global_cellpose_segmentation_image(np.ones((3, 4)), factors)
@@ -148,6 +215,13 @@ def test_invalid_mask_downsampling_is_rejected_before_writing(image_datastore, f
 
 @pytest.mark.unit
 def test_missing_optional_json_is_distinct_from_corrupt_json(tmp_path):
+    """Missing optional JSON is distinct from corrupt JSON.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Temporary directory for test data.
+    """
     path = tmp_path / "attributes.json"
     assert qi2labDataStore._load_from_json(path) == {}
     path.write_text('{"incomplete":')
@@ -157,6 +231,13 @@ def test_missing_optional_json_is_distinct_from_corrupt_json(tmp_path):
 
 @pytest.mark.unit
 def test_invalid_metadata_is_rejected_before_opening_output(tmp_path):
+    """Invalid metadata is rejected before opening output.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Temporary directory for test data.
+    """
     path = tmp_path / "attributes.json"
     with pytest.raises(TypeError):
         qi2labDataStore._save_to_json({"invalid": object()}, path)
@@ -166,6 +247,17 @@ def test_invalid_metadata_is_rejected_before_opening_output(tmp_path):
 @pytest.mark.unit
 @pytest.mark.parametrize("tile, round_index", [(-1, 0), (2, 0), (0, -1), (0, 2)])
 def test_invalid_tile_or_round_index_returns_none(image_datastore, tile, round_index):
+    """Invalid tile or round index returns None.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    tile : int
+        Zero-based tile index.
+    round_index : int
+        Zero-based round index.
+    """
     assert image_datastore.load_local_bit_linker(tile, round_index) is None
 
 
@@ -174,6 +266,15 @@ def test_invalid_tile_or_round_index_returns_none(image_datastore, tile, round_i
     "masks", [np.ones((1, 3, 4), dtype=np.uint16), np.ones((3, 4), dtype=float)]
 )
 def test_invalid_mask_does_not_publish_labels(image_datastore, masks):
+    """Invalid mask does not publish labels.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    masks : ndarray
+        Invalid segmentation shape or dtype.
+    """
     datastore = image_datastore
     datastore.save_global_fiducial_projection(
         np.zeros((3, 4), dtype=np.uint16),
@@ -192,6 +293,19 @@ def test_invalid_mask_does_not_publish_labels(image_datastore, masks):
 def test_local_image_path_rejects_out_of_range_indices(
     image_datastore, tile, selection, kind
 ):
+    """Reject out-of-range image selectors.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    tile : int
+        Zero-based tile index.
+    selection : int
+        Round or bit index to test.
+    kind : str
+        Fiducial round or barcode bit selector.
+    """
     datastore = image_datastore
     if kind == "bit" and selection == 2:
         selection = len(datastore.bit_ids)
@@ -203,6 +317,17 @@ def test_local_image_path_rejects_out_of_range_indices(
 @pytest.mark.parametrize("index", [0, 1])
 @pytest.mark.parametrize("kind", ["round", "bit"])
 def test_local_image_path_accepts_first_and_last_indices(image_datastore, index, kind):
+    """Local image path accepts first and last indices.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    index : int
+        Zero-based tile and round or bit index.
+    kind : str
+        Fiducial round or barcode bit selector.
+    """
     datastore = image_datastore
     pixels = np.full((2, 3, 4), index + 1, dtype=np.uint16)
     datastore.save_local_corrected_image(pixels, tile=index, **{kind: index})

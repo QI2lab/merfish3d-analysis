@@ -10,7 +10,15 @@ from typer.testing import CliRunner
 
 @pytest.fixture
 def ndtiff_acquisition(tmp_path, request):
-    """Write and reopen a two-position acquisition using ndstorage."""
+    """Write and reopen a two-position acquisition using ndstorage.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Temporary directory for test data.
+    request : pytest.FixtureRequest
+        Numeric, named-channel, or realistic acquisition variant.
+    """
     path = tmp_path / "acquisition"
     variant = getattr(request, "param", None)
     realistic = variant == "realistic"
@@ -73,6 +81,7 @@ def ndtiff_acquisition(tmp_path, request):
 
 @pytest.mark.unit
 def test_generate_channel_psfs_uses_repository_microscope_parameters():
+    """Generate channel PSFs from the configured microscope parameters."""
     from psfmodels import make_psf
 
     spacing = (0.32, 0.0985, 0.0985)
@@ -102,6 +111,15 @@ def test_generate_channel_psfs_uses_repository_microscope_parameters():
 def test_list_channels_prints_metadata_names_without_processing(
     ndtiff_acquisition, tmp_path
 ):
+    """List channels prints metadata names without processing.
+
+    Parameters
+    ----------
+    ndtiff_acquisition : NDTiffDataset
+        Two-position synthetic acquisition.
+    tmp_path : Path
+        Temporary directory for test data.
+    """
     result = CliRunner().invoke(
         script.app, [str(tmp_path / "acquisition"), "--list-channels"]
     )
@@ -115,6 +133,13 @@ def test_list_channels_prints_metadata_names_without_processing(
 @pytest.mark.unit
 @pytest.mark.parametrize("ndtiff_acquisition", ["numeric"], indirect=True)
 def test_inspect_dataset_maps_summary_names_to_numeric_channels(ndtiff_acquisition):
+    """Inspect dataset maps summary names to numeric channels.
+
+    Parameters
+    ----------
+    ndtiff_acquisition : NDTiffDataset
+        Two-position synthetic acquisition.
+    """
     layout = script.inspect_dataset(ndtiff_acquisition)
 
     assert layout.channels == ("DAPI", "Cy5")
@@ -125,6 +150,15 @@ def test_inspect_dataset_maps_summary_names_to_numeric_channels(ndtiff_acquisiti
 def test_aliases_missing_first_stack_to_zero_suffixed_reader(
     ndtiff_acquisition, tmp_path
 ):
+    """Aliases missing first stack to zero suffixed reader.
+
+    Parameters
+    ----------
+    ndtiff_acquisition : NDTiffDataset
+        Two-position synthetic acquisition.
+    tmp_path : Path
+        Temporary directory for test data.
+    """
     ndtiff_acquisition.close()
     path = tmp_path / "acquisition"
     (path / "NDTiffStack.tif").rename(path / "NDTiffStack_0.tif")
@@ -140,6 +174,15 @@ def test_aliases_missing_first_stack_to_zero_suffixed_reader(
 
 @pytest.mark.integration
 def test_exports_corrected_channels_and_selected_z_planes(ndtiff_acquisition, tmp_path):
+    """Exports corrected channels and selected Z planes.
+
+    Parameters
+    ----------
+    ndtiff_acquisition : NDTiffDataset
+        Two-position synthetic acquisition.
+    tmp_path : Path
+        Temporary directory for test data.
+    """
     output = tmp_path / "output"
     script.process_dataset(
         ndtiff_acquisition,
@@ -178,6 +221,17 @@ def test_exports_corrected_channels_and_selected_z_planes(ndtiff_acquisition, tm
 def test_cli_deconvolves_real_ndtiff_and_predicts_selected_channels(
     ndtiff_acquisition, tmp_path, ufish_channels
 ):
+    """CLI deconvolves real NDTiff and predicts selected channels.
+
+    Parameters
+    ----------
+    ndtiff_acquisition : NDTiffDataset
+        Two-position synthetic acquisition.
+    tmp_path : Path
+        Temporary directory for test data.
+    ufish_channels : tuple[str, ...]
+        Optical channels selected for U-FISH.
+    """
     output = tmp_path / "output"
     result = CliRunner().invoke(
         script.app,
@@ -252,6 +306,15 @@ def test_cli_deconvolves_real_ndtiff_and_predicts_selected_channels(
 def test_process_dataset_preflights_existing_outputs(
     tmp_path: Path, ndtiff_acquisition
 ) -> None:
+    """Process dataset preflights existing outputs.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Temporary directory for test data.
+    ndtiff_acquisition : NDTiffDataset
+        Two-position synthetic acquisition.
+    """
     dataset = ndtiff_acquisition
     existing_path = tmp_path / "output" / "pos0000" / "DAPI.ome.tif"
     existing_path.parent.mkdir(parents=True)
@@ -275,6 +338,15 @@ def test_process_dataset_preflights_existing_outputs(
 def test_negative_one_z_stop_includes_final_plane(
     tmp_path: Path, ndtiff_acquisition
 ) -> None:
+    """Negative one Z stop includes final plane.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Temporary directory for test data.
+    ndtiff_acquisition : NDTiffDataset
+        Two-position synthetic acquisition.
+    """
     script.process_dataset(
         ndtiff_acquisition,
         output_dir=tmp_path / "output",
@@ -294,6 +366,15 @@ def test_negative_one_z_stop_includes_final_plane(
 def test_process_dataset_requires_exact_metadata_channel_name(
     tmp_path: Path, ndtiff_acquisition
 ) -> None:
+    """Process dataset requires exact metadata channel name.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Temporary directory for test data.
+    ndtiff_acquisition : NDTiffDataset
+        Two-position synthetic acquisition.
+    """
     with pytest.raises(ValueError, match="Available channels"):
         script.process_dataset(
             ndtiff_acquisition,
@@ -309,12 +390,20 @@ def test_process_dataset_requires_exact_metadata_channel_name(
 @pytest.mark.unit
 @pytest.mark.parametrize("ndtiff_acquisition", ["multiple_times"], indirect=True)
 def test_inspect_dataset_rejects_non_singleton_time_axis(ndtiff_acquisition) -> None:
+    """Inspect dataset rejects non singleton time axis.
+
+    Parameters
+    ----------
+    ndtiff_acquisition : NDTiffDataset
+        Two-position synthetic acquisition.
+    """
     with pytest.raises(ValueError, match="Axis 'time' has 2 values"):
         script.inspect_dataset(ndtiff_acquisition)
 
 
 @pytest.mark.unit
 def test_camera_correction_clips_to_uint16() -> None:
+    """Clip camera-corrected intensities to the uint16 range."""
     raw = np.asarray([[-1, 100, 101, 40000]], dtype=np.int32)
 
     corrected = script.correct_camera_image(raw, gain=2.0, offset=100.0)

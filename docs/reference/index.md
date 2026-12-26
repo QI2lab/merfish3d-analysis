@@ -1,8 +1,6 @@
 # API Reference
 
-Welcome to the API Reference for MERFISH3D Analysis.
-
-Select a module or class below for detailed documentation:
+The `ist3d` Python API uses one [PixelDecoder](classes/PixelDecoder.md) for [iterative and CoSiD decoding](../api.md#pixel-decoding).
 
 ## Classes
 - [DataRegistration](classes/DataRegistration.md)

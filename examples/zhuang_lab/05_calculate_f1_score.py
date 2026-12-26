@@ -13,9 +13,9 @@ from pprint import pp
 import pandas as pd
 import typer
 
-from merfish3danalysis.qi2labDataStore import qi2labDataStore
-from merfish3danalysis.utils.dataio import resolve_datastore_path
-from merfish3danalysis.utils.metrics import calculate_F1_with_radius
+from ist3d.qi2labDataStore import qi2labDataStore
+from ist3d.utils.dataio import resolve_datastore_path
+from ist3d.utils.metrics import calculate_F1_with_radius
 
 app = typer.Typer(pretty_exceptions_enable=False)
 

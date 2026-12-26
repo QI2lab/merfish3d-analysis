@@ -1,0 +1,1178 @@
+"""Image loading and sparse geometry helpers for the datastore viewer."""
+
+import ast
+from dataclasses import dataclass
+from operator import itemgetter
+from typing import Any
+
+import numpy as np
+import tensorstore as ts
+from shapely import from_wkb, get_coordinates, get_exterior_ring
+from shapely.geometry import Polygon
+
+from ist3d.utils.spacing import round_spacing_um
+from ist3d.viewer.models import (
+    ChannelStack,
+    GlobalChannelStack,
+    LazyGlobalChannelData,
+)
+
+
+@dataclass(frozen=True)
+class PointOverlayIndex:
+    """Reusable Z-indexed transcript point coordinates and gene ids.
+
+    Parameters
+    ----------
+    coords_sorted : numpy.ndarray
+        Transcript coordinates in Z, Y, X pixels, sorted by rounded Z.
+    genes_sorted : numpy.ndarray
+        Gene identifier for each sorted transcript coordinate.
+    z_sorted : numpy.ndarray
+        Rounded integer Z-plane index for each sorted coordinate.
+    shape : tuple[int, int, int]
+        Canvas dimensions in Z, Y, X order.
+    """
+
+    coords_sorted: np.ndarray
+    genes_sorted: np.ndarray
+    z_sorted: np.ndarray
+    shape: tuple[int, int, int]
+
+    @classmethod
+    def from_points(
+        cls,
+        coords_zyx: np.ndarray,
+        genes: np.ndarray,
+        shape: tuple[int, int, int],
+    ) -> "PointOverlayIndex":
+        """
+        Build a reusable point index sorted by rounded Z.
+
+        Parameters
+        ----------
+        coords_zyx : numpy.ndarray
+            Point coordinates in Z, Y, X pixel units.
+        genes : numpy.ndarray
+            Gene id for each point.
+        shape : tuple[int, int, int]
+            Target Z, Y, X shape.
+
+        Returns
+        -------
+        PointOverlayIndex
+            Indexed point coordinates.
+        """
+        coords = np.asarray(coords_zyx, dtype=float)
+        gene_ids = np.asarray(genes, dtype=object)
+        if coords.size == 0 or gene_ids.size == 0:
+            return cls(
+                np.empty((0, 3), dtype=float),
+                gene_ids[:0],
+                np.empty(0, dtype=np.intp),
+                shape,
+            )
+        finite = np.isfinite(coords).all(axis=1)
+        coords = coords[finite]
+        gene_ids = gene_ids[finite]
+        z_int = np.round(coords[:, 0]).astype(np.intp, copy=False)
+        order = np.argsort(z_int)
+        return cls(coords[order], gene_ids[order], z_int[order], shape)
+
+
+@dataclass(frozen=True)
+class PolylineGeometry:
+    """Sparse 2D polyline geometry virtually repeated across Z planes.
+
+    Parameters
+    ----------
+    polylines_yx : tuple[numpy.ndarray, ...]
+        Boundary vertex arrays in Y, X pixel coordinates, repeated across Z.
+    shape : tuple[int, int, int]
+        Canvas dimensions in Z, Y, X order.
+    line_thickness : int
+        Outline width in display pixels.
+    """
+
+    polylines_yx: tuple[np.ndarray, ...]
+    shape: tuple[int, int, int]
+    line_thickness: int
+
+
+@dataclass(frozen=True)
+class ZPolylineGeometry:
+    """Sparse polyline geometry valid over selected Z intervals.
+
+    Parameters
+    ----------
+    polylines : tuple[Any, ...]
+        Tuples of lower Z, upper Z, and Y, X vertices in pixel coordinates.
+    shape : tuple[int, int, int]
+        Canvas dimensions in Z, Y, X order.
+    line_thickness : int
+        Outline width in display pixels.
+    z_polylines_by_index : dict[int, tuple[numpy.ndarray, ...]] | None, default=None
+        Y, X outline vertices grouped by integer Z plane, or None if not indexed.
+    max_polylines_yx : tuple[numpy.ndarray, ...]
+        Y, X outlines for maximum-projection display.
+    """
+
+    polylines: tuple[Any, ...]
+    shape: tuple[int, int, int]
+    line_thickness: int
+    z_polylines_by_index: dict[int, tuple[np.ndarray, ...]] | None = None
+    max_polylines_yx: tuple[np.ndarray, ...] = ()
+
+
+@dataclass(frozen=True)
+class _LocalBaysorLayer:
+    """Processed local geometry for one Baysor cell layer.
+
+    Parameters
+    ----------
+    z_min : float
+        Lower local Z coordinate of the transformed cell layer, in pixels.
+    z_max : float
+        Upper local Z coordinate of the transformed cell layer, in pixels.
+    lower_yx : numpy.ndarray
+        Transformed lower-boundary vertices in local Y, X pixels.
+    closed_yx : numpy.ndarray
+        Closed lower-boundary ring in local Y, X pixels.
+    area : float
+        Area of the closed Y, X ring in square pixels.
+    """
+
+    z_min: float
+    z_max: float
+    lower_yx: np.ndarray
+    closed_yx: np.ndarray
+    area: float
+
+
+def _empty_point_index(shape_zyx: tuple[int, int, int]) -> PointOverlayIndex:
+    """Return an empty point index for the Z, Y, X canvas.
+
+    Parameters
+    ----------
+    shape_zyx : tuple[int, int, int]
+        Target Z, Y, X canvas shape.
+    """
+    empty_coords = np.empty((0, 3), dtype=float)
+    empty_genes = np.empty(0, dtype=object)
+    return PointOverlayIndex.from_points(empty_coords, empty_genes, shape_zyx)
+
+
+def build_transcript_index(
+    transcripts: Any,
+    shape_zyx: tuple[int, int, int],
+    origin_zyx_um: Any,
+    spacing_zyx_um: Any,
+    *,
+    source: str,
+    affine_zyx_um: np.ndarray | None = None,
+) -> PointOverlayIndex:
+    """Index physical transcript coordinates on a global or local image grid.
+
+    Parameters
+    ----------
+    transcripts : pandas.DataFrame or None
+        Datastore global_z/global_y/global_x/gene_id columns, or external
+        z/y/x/gene columns. Coordinates are in micrometers.
+    shape_zyx : tuple[int, int, int]
+        Target image shape in Z, Y, X order.
+    origin_zyx_um : ArrayLike
+        Image origin in Z, Y, X micrometers.
+    spacing_zyx_um : ArrayLike
+        Image voxel spacing in Z, Y, X micrometers.
+    source : str
+        Datastore, Proseg, or Baysor transcript source.
+    affine_zyx_um : numpy.ndarray or None, default None
+        Tile-to-global physical affine for a local view; None selects the fused grid.
+    """
+    if transcripts is None or len(transcripts) == 0:
+        return _empty_point_index(shape_zyx)
+    columns = (
+        ["global_z", "global_y", "global_x"]
+        if source == "datastore"
+        else ["z", "y", "x"]
+    )
+    gene_column = "gene_id" if source == "datastore" else "gene"
+    planar = (
+        source == "datastore"
+        and affine_zyx_um is None
+        and columns[0] not in transcripts.columns
+    )
+    required = {gene_column, *(columns[1:] if planar else columns)}
+    if not required.issubset(transcripts.columns):
+        return _empty_point_index(shape_zyx)
+    genes = transcripts[gene_column].astype(str).to_numpy(dtype=object, copy=False)
+    if planar:
+        origin = np.asarray(origin_zyx_um, dtype=float)
+        spacing = round_spacing_um(spacing_zyx_um)
+        yx = transcripts[columns[1:]].to_numpy(dtype=float, copy=False)
+        coords = np.column_stack([np.zeros(len(yx)), (yx - origin[1:]) / spacing[1:]])
+        return PointOverlayIndex.from_points(coords, genes, shape_zyx)
+
+    coords = transcripts[columns].to_numpy(dtype=float, copy=False)
+    if affine_zyx_um is None:
+        coords = (coords - np.asarray(origin_zyx_um, dtype=float)) / round_spacing_um(
+            spacing_zyx_um
+        )
+        return PointOverlayIndex.from_points(coords, genes, shape_zyx)
+    return _local_point_index_from_global_zyx_um(
+        coords,
+        genes,
+        shape_zyx=shape_zyx,
+        affine_zyx_um=affine_zyx_um,
+        origin_zyx_um=origin_zyx_um,
+        spacing_zyx_um=spacing_zyx_um,
+    )
+
+
+def _local_point_index_from_global_zyx_um(
+    coords_zyx_um: np.ndarray,
+    genes: np.ndarray,
+    *,
+    shape_zyx: tuple[int, int, int],
+    affine_zyx_um: np.ndarray,
+    origin_zyx_um: np.ndarray,
+    spacing_zyx_um: np.ndarray,
+) -> PointOverlayIndex:
+    """
+    Build a local point index from global Z, Y, X micron coordinates.
+
+    Parameters
+    ----------
+    coords_zyx_um : numpy.ndarray
+        Global point coordinates in Z, Y, X microns.
+    genes : numpy.ndarray
+        Gene names for each point.
+    shape_zyx : tuple[int, int, int]
+        Target Z, Y, X canvas shape.
+    affine_zyx_um : numpy.ndarray
+        Tile-to-global affine.
+    origin_zyx_um : numpy.ndarray
+        Tile origin in microns.
+    spacing_zyx_um : numpy.ndarray
+        Tile Z, Y, X voxel spacing in microns.
+
+    Returns
+    -------
+    PointOverlayIndex
+        Local transcript point index.
+    """
+    if coords_zyx_um.size == 0:
+        return _empty_point_index(shape_zyx)
+    affine = np.asarray(affine_zyx_um, dtype=float)
+    origin = np.asarray(origin_zyx_um, dtype=float)
+    spacing = round_spacing_um(spacing_zyx_um)
+    lower_bound, upper_bound = _tile_global_bounds_zyx_um(
+        shape_zyx,
+        affine_zyx_um=affine,
+        origin_zyx_um=origin,
+        spacing_zyx_um=spacing,
+        radius=0,
+    )
+    in_tile_bounds = (
+        (coords_zyx_um >= lower_bound) & (coords_zyx_um <= upper_bound)
+    ).all(axis=1)
+    if not in_tile_bounds.any():
+        return _empty_point_index(shape_zyx)
+    local_coords = _global_zyx_um_to_tile_zyx_px(
+        coords_zyx_um[in_tile_bounds],
+        affine_zyx_um=affine,
+        origin_zyx_um=origin,
+        spacing_zyx_um=spacing,
+    )
+    return PointOverlayIndex.from_points(
+        local_coords,
+        np.asarray(genes, dtype=object)[in_tile_bounds],
+        shape_zyx,
+    )
+
+
+def _global_zyx_um_to_tile_zyx_px(
+    global_zyx_um: np.ndarray,
+    affine_zyx_um: np.ndarray,
+    origin_zyx_um: np.ndarray,
+    spacing_zyx_um: np.ndarray,
+) -> np.ndarray:
+    """
+    Transform global Z, Y, X micron coordinates into tile Z, Y, X pixels.
+
+    Parameters
+    ----------
+    global_zyx_um : numpy.ndarray
+        Global coordinates in Z, Y, X microns.
+    affine_zyx_um : numpy.ndarray
+        Tile-to-global affine.
+    origin_zyx_um : numpy.ndarray
+        Tile physical origin.
+    spacing_zyx_um : numpy.ndarray
+        Tile spacing.
+
+    Returns
+    -------
+    numpy.ndarray
+        Local tile coordinates in Z, Y, X pixels.
+    """
+    inverse_affine = np.linalg.inv(np.asarray(affine_zyx_um, dtype=float))
+    homogeneous = np.concatenate(
+        [
+            np.asarray(global_zyx_um, dtype=float),
+            np.ones((global_zyx_um.shape[0], 1), dtype=float),
+        ],
+        axis=1,
+    )
+    physical_zyx = (homogeneous @ inverse_affine.T)[:, :3]
+    return (physical_zyx - origin_zyx_um) / spacing_zyx_um
+
+
+def _tile_global_bounds_zyx_um(
+    shape_zyx: tuple[int, int, int],
+    affine_zyx_um: np.ndarray,
+    origin_zyx_um: np.ndarray,
+    spacing_zyx_um: np.ndarray,
+    radius: int,
+) -> tuple[np.ndarray, np.ndarray]:
+    """
+    Return the global coordinate bounds for one local tile canvas.
+
+    Parameters
+    ----------
+    shape_zyx : tuple[int, int, int]
+        Local Z, Y, X canvas shape.
+    affine_zyx_um : numpy.ndarray
+        Tile-to-global affine.
+    origin_zyx_um : numpy.ndarray
+        Tile physical origin.
+    spacing_zyx_um : numpy.ndarray
+        Tile spacing.
+    radius : int
+        Marker radius in pixels.
+
+    Returns
+    -------
+    tuple[numpy.ndarray, numpy.ndarray]
+        Minimum and maximum global Z, Y, X bounds in microns.
+    """
+    shape = np.asarray(shape_zyx, dtype=float)
+    lower_px = np.full(3, -radius, dtype=float)
+    upper_px = shape - 1.0 + radius
+    corners_px = np.asarray(
+        [
+            [z, y, x]
+            for z in (lower_px[0], upper_px[0])
+            for y in (lower_px[1], upper_px[1])
+            for x in (lower_px[2], upper_px[2])
+        ],
+        dtype=float,
+    )
+    local_physical_zyx = origin_zyx_um + corners_px * spacing_zyx_um
+    homogeneous = np.concatenate(
+        [
+            local_physical_zyx,
+            np.ones((local_physical_zyx.shape[0], 1), dtype=float),
+        ],
+        axis=1,
+    )
+    global_corners_zyx = (homogeneous @ affine_zyx_um.T)[:, :3]
+    return global_corners_zyx.min(axis=0), global_corners_zyx.max(axis=0)
+
+
+def _parse_baysor_layer(layer: Any) -> tuple[float, float] | None:
+    """Parse a Baysor Z interval in microns, or return None if invalid.
+
+    Parameters
+    ----------
+    layer : Any
+        Baysor layer value.
+    """
+    if isinstance(layer, str):
+        try:
+            layer = ast.literal_eval(layer)
+        except (SyntaxError, ValueError):
+            return None
+    values = np.asarray(layer, dtype=float)
+    if values.size < 2 or not np.isfinite(values[:2]).all():
+        return None
+    return float(values[0]), float(values[1])
+
+
+def _iter_baysor_boundary_rows(
+    boundaries: Any,
+) -> list[tuple[str, tuple[float, float], np.ndarray]]:
+    """
+    Return valid Baysor boundary layer intervals and polygon rings.
+
+    Parameters
+    ----------
+    boundaries : Any
+        Baysor boundary table.
+
+    Returns
+    -------
+    list[tuple[str, tuple[float, float], numpy.ndarray]]
+        Cell id, Z interval, and polygon ring rows.
+    """
+    if boundaries is None or len(boundaries) == 0:
+        return []
+    required_columns = {"cell", "layer", "geometry"}
+    if not required_columns.issubset(boundaries.columns):
+        return []
+
+    rows: list[tuple[str, tuple[float, float], np.ndarray]] = []
+    for row in boundaries[["cell", "layer", "geometry"]].itertuples(index=False):
+        layer = _parse_baysor_layer(row.layer)
+        polygon_xy = get_coordinates(
+            get_exterior_ring(from_wkb(row.geometry, on_invalid="ignore"))
+        )
+        if layer is None or polygon_xy.size == 0:
+            continue
+        rows.append((str(row.cell), layer, polygon_xy))
+    return rows
+
+
+def _baysor_rows_by_cell(
+    rows: list[tuple[str, tuple[float, float], np.ndarray]],
+) -> dict[str, list[tuple[tuple[float, float], np.ndarray]]]:
+    """Group Baysor Z intervals and polygon rings by cell ID.
+
+    Parameters
+    ----------
+    rows : list[tuple[str, tuple[float, float], numpy.ndarray]]
+        Parsed Baysor boundary rows.
+    """
+    grouped: dict[str, list[tuple[tuple[float, float], np.ndarray]]] = {}
+    for cell_id, layer, polygon_xy in rows:
+        grouped.setdefault(cell_id, []).append((layer, polygon_xy))
+    for cell_rows in grouped.values():
+        cell_rows.sort(key=itemgetter(0))
+    return grouped
+
+
+def _close_ring_yx(points_yx: np.ndarray) -> np.ndarray:
+    """Close a Y, X ring without duplicating its closing vertex.
+
+    Parameters
+    ----------
+    points_yx : numpy.ndarray
+        Ring vertices in Y, X order.
+    """
+    points = np.asarray(points_yx, dtype=float)
+    if points.ndim != 2 or points.shape[0] < 2 or points.shape[1] != 2:
+        return np.empty((0, 2), dtype=float)
+    if np.allclose(points[0], points[-1]):
+        points = points[:-1]
+    if points.shape[0] < 2:
+        return np.empty((0, 2), dtype=float)
+    return np.vstack([points, points[0]])
+
+
+def _ring_area_tolerance_yx(points_yx: np.ndarray) -> float:
+    """Return a scale-relative tolerance for detecting degenerate rings.
+
+    Parameters
+    ----------
+    points_yx : numpy.ndarray
+        Ring vertices in Y, X order.
+    """
+    ring = _close_ring_yx(points_yx)
+    if ring.shape[0] < 2:
+        return 0.0
+    coordinate_scale = float(np.abs(ring).max(initial=0.0))
+    if coordinate_scale == 0.0:
+        coordinate_scale = float(np.linalg.norm(np.diff(ring, axis=0), axis=1).sum())
+    return np.finfo(float).eps * ring.shape[0] * coordinate_scale * coordinate_scale
+
+
+def _closed_valid_ring_yx(points_yx: np.ndarray) -> tuple[np.ndarray, float]:
+    """Return a closed Y, X ring and area, or an empty ring and zero area.
+
+    Parameters
+    ----------
+    points_yx : numpy.ndarray
+        Ring vertices in Y, X order.
+    """
+    ring = _close_ring_yx(points_yx)
+    if ring.shape[0] < 4:
+        return np.empty((0, 2), dtype=float), 0.0
+    area = Polygon(ring).area
+    if area <= _ring_area_tolerance_yx(ring):
+        return np.empty((0, 2), dtype=float), 0.0
+    return ring, area
+
+
+def _add_z_indexed_polyline(
+    z_polylines_by_index: dict[int, list[np.ndarray]],
+    z_min: float,
+    z_max: float,
+    points_yx: np.ndarray,
+    z_size: int,
+    closed_yx: np.ndarray | None = None,
+) -> None:
+    """
+    Add one Y, X polyline to every integer Z plane it spans.
+
+    Parameters
+    ----------
+    z_polylines_by_index : dict[int, list[numpy.ndarray]]
+        Destination map from Z index to polylines.
+    z_min : float
+        Lower Z coordinate.
+    z_max : float
+        Upper Z coordinate.
+    points_yx : numpy.ndarray
+        Polyline vertices in Y, X order.
+    z_size : int
+        Number of Z planes.
+    closed_yx : numpy.ndarray or None
+        Optional precomputed closed ring.
+    """
+    if closed_yx is None:
+        closed_yx, area = _closed_valid_ring_yx(points_yx)
+        if area == 0.0:
+            return
+    lower_index = max(0, int(np.floor(min(z_min, z_max))))
+    upper_index = min(z_size - 1, int(np.ceil(max(z_min, z_max))))
+    if closed_yx.size == 0:
+        return
+    for z_index in range(lower_index, upper_index + 1):
+        z_polylines_by_index.setdefault(z_index, []).append(closed_yx)
+
+
+def _freeze_z_indexed_polylines(
+    z_polylines_by_index: dict[int, list[np.ndarray]],
+) -> dict[int, tuple[np.ndarray, ...]]:
+    """Convert each Z-indexed polyline list to a tuple.
+
+    Parameters
+    ----------
+    z_polylines_by_index : dict[int, list[numpy.ndarray]]
+        Mutable Z-indexed polyline map.
+    """
+    return {
+        z_index: tuple(polylines)
+        for z_index, polylines in z_polylines_by_index.items()
+        if polylines
+    }
+
+
+def global_baysor_boundary_geometry(
+    boundaries: Any,
+    shape_zyx: tuple[int, int, int],
+    origin_zyx_um: Any,
+    spacing_zyx_um: Any,
+    line_thickness: int = 1,
+    source_shape_zyx: tuple[int, int, int] | None = None,
+) -> ZPolylineGeometry:
+    """
+    Create global Baysor 3D boundary geometry.
+
+    Parameters
+    ----------
+    boundaries : Any
+        Baysor boundary table.
+    shape_zyx : tuple[int, int, int]
+        Global Z, Y, X canvas shape.
+    origin_zyx_um : Any
+        Global image origin in microns.
+    spacing_zyx_um : Any
+        Global Z, Y, X voxel spacing in microns.
+    line_thickness : int, default=1
+        Line thickness in pixels.
+    source_shape_zyx : tuple[int, int, int] or None
+        Full source Z, Y, X shape used for Z filtering.
+
+    Returns
+    -------
+    ZPolylineGeometry
+        Sparse Baysor boundary geometry.
+    """
+    origin = np.asarray(origin_zyx_um, dtype=float)
+    spacing = round_spacing_um(spacing_zyx_um)
+    z_filter_size = (
+        int(source_shape_zyx[0]) if source_shape_zyx is not None else int(shape_zyx[0])
+    )
+    polylines: list[np.ndarray] = []
+    z_polylines_by_index: dict[int, list[np.ndarray]] = {}
+    max_polylines: list[np.ndarray] = []
+    for cell_rows in _baysor_rows_by_cell(
+        _iter_baysor_boundary_rows(boundaries)
+    ).values():
+        max_area = 0.0
+        max_yx: np.ndarray | None = None
+        for layer, polygon_xy in cell_rows:
+            z_min = (layer[0] - origin[0]) / spacing[0]
+            z_max = (layer[1] - origin[0]) / spacing[0]
+            if max(z_min, z_max) < 0 or min(z_min, z_max) >= z_filter_size:
+                continue
+            polygon_yx = polygon_xy[:, ::-1]
+            local_yx = (polygon_yx - origin[1:]) / spacing[1:]
+            if (
+                local_yx[:, 0].max() < 0
+                or local_yx[:, 0].min() >= shape_zyx[1]
+                or local_yx[:, 1].max() < 0
+                or local_yx[:, 1].min() >= shape_zyx[2]
+            ):
+                continue
+            closed_yx, area = _closed_valid_ring_yx(local_yx)
+            if area > max_area:
+                max_area = area
+                max_yx = closed_yx
+            if area > 0.0:
+                polylines.append((z_min, z_max, closed_yx))
+            _add_z_indexed_polyline(
+                z_polylines_by_index,
+                z_min,
+                z_max,
+                local_yx,
+                z_filter_size,
+                closed_yx=closed_yx,
+            )
+        if max_yx is not None:
+            max_polylines.append(max_yx)
+    return ZPolylineGeometry(
+        tuple(polylines),
+        shape_zyx,
+        line_thickness,
+        _freeze_z_indexed_polylines(z_polylines_by_index),
+        tuple(max_polylines),
+    )
+
+
+def _baysor_layer_polygon_zyx(
+    layer: tuple[float, float],
+    polygon_xy: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """
+    Return lower and upper global Z, Y, X polygons for one Baysor layer.
+
+    Parameters
+    ----------
+    layer : tuple[float, float]
+        Baysor Z interval in microns.
+    polygon_xy : numpy.ndarray
+        Polygon ring in X, Y microns.
+
+    Returns
+    -------
+    tuple[numpy.ndarray, numpy.ndarray]
+        Lower and upper polygons in Z, Y, X order.
+    """
+    layer_min, layer_max = min(layer), max(layer)
+    lower_polygon_zyx = np.column_stack(
+        [
+            np.full(polygon_xy.shape[0], layer_min, dtype=float),
+            polygon_xy[:, 1],
+            polygon_xy[:, 0],
+        ]
+    )
+    upper_polygon_zyx = lower_polygon_zyx.copy()
+    upper_polygon_zyx[:, 0] = layer_max
+    return lower_polygon_zyx, upper_polygon_zyx
+
+
+def _zyx_bounds_overlap(
+    coords_zyx: np.ndarray,
+    lower_bound: np.ndarray,
+    upper_bound: np.ndarray,
+) -> bool:
+    """
+    Return whether coordinates overlap an inclusive Z, Y, X bounds box.
+
+    Parameters
+    ----------
+    coords_zyx : numpy.ndarray
+        Coordinates in Z, Y, X order.
+    lower_bound : numpy.ndarray
+        Lower inclusive Z, Y, X bound.
+    upper_bound : numpy.ndarray
+        Upper inclusive Z, Y, X bound.
+
+    Returns
+    -------
+    bool
+        True when coordinates overlap the bounds.
+    """
+    return not (
+        coords_zyx[:, 0].max() < lower_bound[0]
+        or coords_zyx[:, 0].min() > upper_bound[0]
+        or coords_zyx[:, 1].max() < lower_bound[1]
+        or coords_zyx[:, 1].min() > upper_bound[1]
+        or coords_zyx[:, 2].max() < lower_bound[2]
+        or coords_zyx[:, 2].min() > upper_bound[2]
+    )
+
+
+def _zyx_inside_shape(coords_zyx: np.ndarray, shape_zyx: tuple[int, int, int]) -> bool:
+    """
+    Return whether coordinates overlap a Z, Y, X array shape.
+
+    Parameters
+    ----------
+    coords_zyx : numpy.ndarray
+        Coordinates in Z, Y, X order.
+    shape_zyx : tuple[int, int, int]
+        Z, Y, X array shape.
+
+    Returns
+    -------
+    bool
+        True when coordinates overlap the shape.
+    """
+    return not (
+        coords_zyx[:, 0].max() < 0
+        or coords_zyx[:, 0].min() >= shape_zyx[0]
+        or coords_zyx[:, 1].max() < 0
+        or coords_zyx[:, 1].min() >= shape_zyx[1]
+        or coords_zyx[:, 2].max() < 0
+        or coords_zyx[:, 2].min() >= shape_zyx[2]
+    )
+
+
+def _local_baysor_layer(
+    layer: tuple[float, float],
+    polygon_xy: np.ndarray,
+    *,
+    affine_zyx_um: np.ndarray,
+    origin_zyx_um: np.ndarray,
+    spacing_zyx_um: np.ndarray,
+    lower_bound: np.ndarray,
+    upper_bound: np.ndarray,
+    shape_zyx: tuple[int, int, int],
+) -> _LocalBaysorLayer | None:
+    """
+    Transform and validate one Baysor layer for a local tile.
+
+    Parameters
+    ----------
+    layer : tuple[float, float]
+        Baysor Z interval in microns.
+    polygon_xy : numpy.ndarray
+        Polygon ring in X, Y microns.
+    affine_zyx_um : numpy.ndarray
+        Tile-to-global affine.
+    origin_zyx_um : numpy.ndarray
+        Tile origin in microns.
+    spacing_zyx_um : numpy.ndarray
+        Tile Z, Y, X voxel spacing in microns.
+    lower_bound : numpy.ndarray
+        Lower global Z, Y, X tile bound.
+    upper_bound : numpy.ndarray
+        Upper global Z, Y, X tile bound.
+    shape_zyx : tuple[int, int, int]
+        Local Z, Y, X canvas shape.
+
+    Returns
+    -------
+    _LocalBaysorLayer or None
+        Local layer geometry, or ``None`` when outside the tile.
+    """
+    lower_polygon_zyx, upper_polygon_zyx = _baysor_layer_polygon_zyx(layer, polygon_xy)
+    polygon_zyx = np.concatenate([lower_polygon_zyx, upper_polygon_zyx])
+    if not _zyx_bounds_overlap(polygon_zyx, lower_bound, upper_bound):
+        return None
+    lower_local_zyx = _global_zyx_um_to_tile_zyx_px(
+        lower_polygon_zyx,
+        affine_zyx_um=affine_zyx_um,
+        origin_zyx_um=origin_zyx_um,
+        spacing_zyx_um=spacing_zyx_um,
+    )
+    upper_local_zyx = _global_zyx_um_to_tile_zyx_px(
+        upper_polygon_zyx,
+        affine_zyx_um=affine_zyx_um,
+        origin_zyx_um=origin_zyx_um,
+        spacing_zyx_um=spacing_zyx_um,
+    )
+    local_zyx = np.concatenate([lower_local_zyx, upper_local_zyx])
+    if not _zyx_inside_shape(local_zyx, shape_zyx):
+        return None
+    lower_yx = lower_local_zyx[:, 1:]
+    closed_yx, area = _closed_valid_ring_yx(lower_yx)
+    return _LocalBaysorLayer(
+        z_min=float(local_zyx[:, 0].min()),
+        z_max=float(local_zyx[:, 0].max()),
+        lower_yx=lower_yx,
+        closed_yx=closed_yx,
+        area=area,
+    )
+
+
+def _append_local_baysor_layer(
+    layer_geometry: _LocalBaysorLayer,
+    *,
+    polylines: list[np.ndarray],
+    z_polylines_by_index: dict[int, list[np.ndarray]],
+    shape_zyx: tuple[int, int, int],
+) -> None:
+    """
+    Append one processed Baysor layer to local geometry collections.
+
+    Parameters
+    ----------
+    layer_geometry : _LocalBaysorLayer
+        Processed local Baysor layer.
+    polylines : list[numpy.ndarray]
+        Destination 3D polyline list.
+    z_polylines_by_index : dict[int, list[numpy.ndarray]]
+        Destination Z-indexed polylines.
+    shape_zyx : tuple[int, int, int]
+        Local Z, Y, X canvas shape.
+    """
+    if layer_geometry.area > 0.0:
+        polylines.append(
+            (
+                layer_geometry.z_min,
+                layer_geometry.z_max,
+                layer_geometry.closed_yx,
+            )
+        )
+    _add_z_indexed_polyline(
+        z_polylines_by_index,
+        layer_geometry.z_min,
+        layer_geometry.z_max,
+        layer_geometry.lower_yx,
+        shape_zyx[0],
+        closed_yx=layer_geometry.closed_yx,
+    )
+
+
+def local_baysor_boundary_geometry(
+    boundaries: Any,
+    shape_zyx: tuple[int, int, int],
+    affine_zyx_um: np.ndarray,
+    origin_zyx_um: np.ndarray,
+    spacing_zyx_um: np.ndarray,
+    line_thickness: int = 1,
+) -> ZPolylineGeometry:
+    """
+    Create local Baysor boundary geometry.
+
+    Parameters
+    ----------
+    boundaries : Any
+        Baysor boundary table.
+    shape_zyx : tuple[int, int, int]
+        Local Z, Y, X canvas shape.
+    affine_zyx_um : numpy.ndarray
+        Tile-to-global affine.
+    origin_zyx_um : numpy.ndarray
+        Tile origin in microns.
+    spacing_zyx_um : numpy.ndarray
+        Tile Z, Y, X voxel spacing in microns.
+    line_thickness : int, default=1
+        Line thickness in pixels.
+
+    Returns
+    -------
+    ZPolylineGeometry
+        Sparse local Baysor boundary geometry.
+    """
+    rows = _iter_baysor_boundary_rows(boundaries)
+    if not rows:
+        return ZPolylineGeometry((), shape_zyx, line_thickness)
+
+    affine = np.asarray(affine_zyx_um, dtype=float)
+    origin = np.asarray(origin_zyx_um, dtype=float)
+    spacing = round_spacing_um(spacing_zyx_um)
+    lower_bound, upper_bound = _tile_global_bounds_zyx_um(
+        shape_zyx,
+        affine_zyx_um=affine,
+        origin_zyx_um=origin,
+        spacing_zyx_um=spacing,
+        radius=line_thickness,
+    )
+    polylines: list[np.ndarray] = []
+    z_polylines_by_index: dict[int, list[np.ndarray]] = {}
+    max_polylines: list[np.ndarray] = []
+    for cell_rows in _baysor_rows_by_cell(rows).values():
+        max_area = 0.0
+        max_yx: np.ndarray | None = None
+        for layer, polygon_xy in cell_rows:
+            layer_geometry = _local_baysor_layer(
+                layer,
+                polygon_xy,
+                affine_zyx_um=affine,
+                origin_zyx_um=origin,
+                spacing_zyx_um=spacing,
+                lower_bound=lower_bound,
+                upper_bound=upper_bound,
+                shape_zyx=shape_zyx,
+            )
+            if layer_geometry is None:
+                continue
+            if layer_geometry.area > max_area:
+                max_area = layer_geometry.area
+                max_yx = layer_geometry.closed_yx
+            _append_local_baysor_layer(
+                layer_geometry,
+                polylines=polylines,
+                z_polylines_by_index=z_polylines_by_index,
+                shape_zyx=shape_zyx,
+            )
+        if max_yx is not None:
+            max_polylines.append(max_yx)
+    return ZPolylineGeometry(
+        tuple(polylines),
+        shape_zyx,
+        line_thickness,
+        _freeze_z_indexed_polylines(z_polylines_by_index),
+        tuple(max_polylines),
+    )
+
+
+def cell_boundary_geometry(
+    cell_boundaries: dict[Any, np.ndarray] | None,
+    shape_zyx: tuple[int, int, int],
+    origin_zyx_um: Any,
+    spacing_zyx_um: Any,
+    line_thickness: int = 1,
+    *,
+    affine_zyx_um: np.ndarray | None = None,
+) -> PolylineGeometry:
+    """Map global XY cell outlines to a fused or local YX image grid.
+
+    Parameters
+    ----------
+    cell_boundaries : dict or None
+        Cell outlines in global X, Y micrometers.
+    shape_zyx : tuple[int, int, int]
+        Target image shape in Z, Y, X order.
+    origin_zyx_um : ArrayLike
+        Image origin in Z, Y, X micrometers.
+    spacing_zyx_um : ArrayLike
+        Image voxel spacing in Z, Y, X micrometers.
+    line_thickness : int, default 1
+        Outline width in display pixels.
+    affine_zyx_um : numpy.ndarray or None, default None
+        Tile-to-global physical affine for a local grid; None uses the fused grid.
+    """
+    if not cell_boundaries:
+        return PolylineGeometry((), shape_zyx, line_thickness)
+    origin = np.asarray(origin_zyx_um, dtype=float)
+    spacing = round_spacing_um(spacing_zyx_um)
+    affine = None if affine_zyx_um is None else np.asarray(affine_zyx_um, dtype=float)
+    polylines = []
+    for cell_boundary in cell_boundaries.values():
+        xy = np.asarray(cell_boundary, dtype=float)
+        if xy.ndim != 2 or xy.shape[0] < 2 or xy.shape[1] != 2:
+            continue
+        if affine is None:
+            yx = (xy[:, ::-1] - origin[1:]) / spacing[1:]
+        else:
+            zyx = np.column_stack([np.zeros(len(xy)), xy[:, ::-1]])
+            yx = _global_zyx_um_to_tile_zyx_px(zyx, affine, origin, spacing)[:, 1:]
+        if (
+            yx[:, 0].max() < 0
+            or yx[:, 0].min() >= shape_zyx[1]
+            or yx[:, 1].max() < 0
+            or yx[:, 1].min() >= shape_zyx[2]
+        ):
+            continue
+        polylines.append(yx)
+    return PolylineGeometry(tuple(polylines), shape_zyx, line_thickness)
+
+
+def cell_boundary_polylines_for_tile(
+    datastore: Any,
+    tile: str,
+    shape_zyx: tuple[int, int, int],
+) -> PolylineGeometry | None:
+    """
+    Load Cellpose cell boundaries for one tile as sparse local polylines.
+
+    Parameters
+    ----------
+    datastore : Any
+        Datastore object.
+    tile : str
+        Tile identifier.
+    shape_zyx : tuple[int, int, int]
+        Local Z, Y, X shape.
+
+    Returns
+    -------
+    PolylineGeometry or None
+        Sparse local cell_boundary geometry.
+    """
+    cell_boundaries = datastore.load_global_cellpose_boundaries()
+    if cell_boundaries is None:
+        return None
+
+    affine, origin, spacing = datastore.load_global_coord_xforms_um(tile=tile)
+    if affine is None or origin is None or spacing is None:
+        return None
+
+    return cell_boundary_geometry(
+        cell_boundaries,
+        shape_zyx=shape_zyx,
+        affine_zyx_um=np.asarray(affine, dtype=float),
+        origin_zyx_um=np.asarray(origin, dtype=float),
+        spacing_zyx_um=np.asarray(spacing, dtype=float),
+        line_thickness=5,
+    )
+
+
+def global_cell_boundary_geometry(
+    datastore: Any,
+    shape_zyx: tuple[int, int, int],
+    origin_zyx_um: Any,
+    spacing_zyx_um: Any,
+) -> PolylineGeometry | None:
+    """
+    Load Cellpose cell boundaries on the fused global canvas as sparse geometry.
+
+    Parameters
+    ----------
+    datastore : Any
+        qi2lab datastore-like object.
+    shape_zyx : tuple[int, int, int]
+        Global Z, Y, X canvas shape.
+    origin_zyx_um : Any
+        Global image origin in microns.
+    spacing_zyx_um : Any
+        Global Z, Y, X voxel spacing in microns.
+
+    Returns
+    -------
+    PolylineGeometry or None
+        Sparse global cell-boundary geometry.
+    """
+    cell_boundaries = datastore.load_global_cellpose_boundaries()
+    if cell_boundaries is None:
+        return None
+
+    return cell_boundary_geometry(
+        cell_boundaries,
+        shape_zyx=shape_zyx,
+        origin_zyx_um=origin_zyx_um,
+        spacing_zyx_um=spacing_zyx_um,
+        line_thickness=5,
+    )
+
+
+def _match_lazy_global_image_shape(
+    image: Any,
+    shape_zyx: tuple[int, int, int],
+    project_z: bool = False,
+) -> Any:
+    """
+    Match a lazy or eager global image to fused Z, Y, X shape.
+
+    Parameters
+    ----------
+    image : Any
+        Image in Y, X or Z, Y, X order.
+    shape_zyx : tuple[int, int, int]
+        Fused image shape.
+    project_z : bool
+        Whether to project Z, Y, X image data into one Z plane.
+
+    Returns
+    -------
+    Any
+        Image compatible with the lazy global channel stack.
+    """
+    image_shape = tuple(int(value) for value in image.shape)
+    if image_shape == shape_zyx:
+        return image
+    if (
+        project_z
+        and len(image_shape) == 3
+        and shape_zyx[0] == 1
+        and image_shape[1:] == shape_zyx[1:]
+    ):
+        return ts.downsample(image, (image_shape[0], 1, 1), method="max")
+    if image_shape == shape_zyx[1:]:
+        return image[None][0 : shape_zyx[0]]
+    if (
+        len(image_shape) == 3
+        and image_shape[0] == 1
+        and image_shape[1:] == shape_zyx[1:]
+    ):
+        return image[0][None][0 : shape_zyx[0]]
+    raise ValueError("Global image shape does not match fused global image.")
+
+
+def load_global_image_channels(
+    datastore: Any,
+    include_fused_image: bool = True,
+    include_segmentation: bool = True,
+    max_project_fused_image: bool = False,
+) -> GlobalChannelStack:
+    """
+    Load fused global polyDT image and optional global segmentation image.
+
+    Parameters
+    ----------
+    datastore : Any
+        qi2lab datastore-like object.
+    include_fused_image : bool
+        Whether to include the fused polyDT image channel.
+    include_segmentation : bool
+        Whether to include the global Cellpose mask channel.
+    max_project_fused_image : bool
+        Whether to display fused polyDT as one lazy Z-max projection plane.
+
+    Returns
+    -------
+    GlobalChannelStack
+        Global image stack and coordinate metadata.
+    """
+    loaded_fiducial = datastore.load_global_fiducial_image(return_future=None)
+    if loaded_fiducial is None:
+        raise ValueError("No fused global polyDT image was available to display.")
+    fused_zyx, _, origin_zyx_um, spacing_zyx_um = loaded_fiducial
+    while fused_zyx.ndim > 3 and fused_zyx.shape[0] == 1:
+        fused_zyx = fused_zyx[0]
+    if fused_zyx.ndim != 3:
+        raise ValueError("Expected fused image data with three spatial dimensions.")
+    full_shape_zyx = tuple(int(value) for value in fused_zyx.shape)
+    shape_zyx = (1, *full_shape_zyx[1:]) if max_project_fused_image else full_shape_zyx
+    if include_fused_image:
+        if max_project_fused_image:
+            image = ts.downsample(fused_zyx, (full_shape_zyx[0], 1, 1), method="max")
+            labels = ["global polyDT max projection"]
+        else:
+            image = fused_zyx
+            labels = ["global polyDT fused zarr"]
+    else:
+        image = np.broadcast_to(np.uint16(0), shape_zyx)
+        labels = ["global empty canvas"]
+
+    origin = np.asarray(origin_zyx_um, dtype=np.float32)
+    spacing = round_spacing_um(spacing_zyx_um).astype(np.float32)
+    data = LazyGlobalChannelData(
+        fused_zyx=image,
+        image_channels=(),
+        coords={
+            "c": range(1),
+            **{
+                f"{axis}_um": origin[i]
+                + np.arange(shape_zyx[i], dtype=np.float32) * spacing[i]
+                for i, axis in enumerate("zyx")
+            },
+        },
+    )
+    if include_segmentation:
+        segmentation = datastore.load_global_cellpose_segmentation_image(
+            return_future=None
+        )
+        if segmentation is not None:
+            try:
+                segmentation_zyx = _match_lazy_global_image_shape(
+                    segmentation, shape_zyx, project_z=max_project_fused_image
+                )
+            except ValueError:
+                pass
+            else:
+                labels.append("global Cellpose mask")
+                data = data.with_image_channel(segmentation_zyx)
+
+    return GlobalChannelStack(
+        stack=ChannelStack(data=data, labels=labels),
+        origin_zyx_um=origin,
+        spacing_zyx_um=spacing,
+        full_shape_zyx=full_shape_zyx,
+    )

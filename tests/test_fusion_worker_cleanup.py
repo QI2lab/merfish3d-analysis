@@ -7,13 +7,20 @@ from unittest.mock import Mock
 
 import pytest
 
-from merfish3danalysis.DataRegistration import _cleanup_fusion_worker_semaphore
+from ist3d.DataRegistration import _cleanup_fusion_worker_semaphore
 
 pytestmark = pytest.mark.skipif(os.name != "posix", reason="POSIX named semaphores")
 
 
 @pytest.mark.unit
 def test_semaphore_cleanup_preserves_other_errors_and_tracking(monkeypatch):
+    """Semaphore cleanup preserves other errors and tracking.
+
+    Parameters
+    ----------
+    monkeypatch : pytest.MonkeyPatch
+        Scoped replacement of dependencies or environment settings.
+    """
     import multiprocessing.resource_tracker as tracker
     import multiprocessing.synchronize as synchronize
 
@@ -30,13 +37,14 @@ def test_loky_worker_cleanup_race_exits_without_stale_tracker_warnings():
     # A subprocess lets us check stderr after the resource trackers exit too.
     # Removing a name before finalization reproduces Python 3.12's stale-entry
     # bug while the underlying lock remains usable by its current owner.
+    """Loky worker cleanup race exits without stale tracker warnings."""
     script = """
 import gc
 import multiprocessing as mp
 from joblib import Parallel, delayed
 from joblib.externals.loky import get_reusable_executor
 from multiview_stitcher import misc_utils
-from merfish3danalysis.DataRegistration import _direct_zarr_fusion_kwargs
+from ist3d.DataRegistration import _direct_zarr_fusion_kwargs
 
 def work(remove_first):
     from multiprocessing.synchronize import sem_unlink

@@ -44,18 +44,10 @@ def _cucim_tiny_overlap_alias_images() -> tuple[np.ndarray, np.ndarray]:
     return fixed, moving
 
 
-def _require_cuda() -> object:
-    cp = pytest.importorskip("cupy")
-    try:
-        cp.cuda.runtime.getDeviceCount()
-    except cp.cuda.runtime.CUDARuntimeError:
-        pytest.skip("CUDA device is not available.")
-    return cp
-
-
 @pytest.mark.unit
 def test_phase_shift_uses_maximum_overlap_alias_on_every_axis() -> None:
-    from merfish3danalysis.utils.multiview_registration import (
+    """Phase shift uses maximum overlap alias on every axis."""
+    from ist3d.utils.multiview_registration import (
         _maximum_overlap_phase_shift_px,
     )
 
@@ -68,9 +60,10 @@ def test_phase_shift_uses_maximum_overlap_alias_on_every_axis() -> None:
 
 @pytest.mark.unit
 def test_phase_candidate_selection_rejects_large_noise_peak_on_every_axis() -> None:
+    """Phase candidate selection rejects large noise peak on every axis."""
     from skimage.registration import phase_cross_correlation
 
-    from merfish3danalysis.utils.multiview_registration import (
+    from ist3d.utils.multiview_registration import (
         _select_phase_correlation_pull_shift_px,
     )
 
@@ -105,10 +98,16 @@ def test_phase_candidate_selection_rejects_large_noise_peak_on_every_axis() -> N
 
 @pytest.mark.unit
 @pytest.mark.gpu
-def test_register_pair_to_fixed_rejects_known_one_plane_alias() -> None:
-    _require_cuda()
+def test_register_pair_to_fixed_rejects_known_one_plane_alias(cuda) -> None:
+    """Register pair to fixed rejects known one plane alias.
+
+    Parameters
+    ----------
+    cuda : module
+        CuPy with an available CUDA device.
+    """
     pytest.importorskip("cucim")
-    from merfish3danalysis.utils.multiview_registration import register_pair_to_fixed
+    from ist3d.utils.multiview_registration import register_pair_to_fixed
 
     fixed, moving = _cucim_tiny_overlap_alias_images()
     spacing_zyx_um = (0.32, 0.098, 0.098)
@@ -126,14 +125,23 @@ def test_register_pair_to_fixed_rejects_known_one_plane_alias() -> None:
 @pytest.mark.unit
 @pytest.mark.gpu
 def test_register_pair_to_fixed_recovers_z_shift_for_warp_contract(
+    cuda,
     image_datastore,
 ) -> None:
-    _require_cuda()
+    """Register pair to fixed recovers z shift for warp contract.
+
+    Parameters
+    ----------
+    cuda : module
+        CuPy with an available CUDA device.
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    """
     pytest.importorskip("cucim")
     from scipy.ndimage import shift as ndi_shift
     from yaozarrs import open_group
 
-    from merfish3danalysis.utils.multiview_registration import (
+    from ist3d.utils.multiview_registration import (
         register_pair_to_fixed,
         warp_array_to_reference_gpu,
     )
@@ -193,12 +201,18 @@ def test_register_pair_to_fixed_recovers_z_shift_for_warp_contract(
 
 @pytest.mark.unit
 @pytest.mark.gpu
-def test_register_pair_to_fixed_residual_uses_valid_lateral_overlap() -> None:
-    _require_cuda()
+def test_register_pair_to_fixed_residual_uses_valid_lateral_overlap(cuda) -> None:
+    """Register pair to fixed residual uses valid lateral overlap.
+
+    Parameters
+    ----------
+    cuda : module
+        CuPy with an available CUDA device.
+    """
     pytest.importorskip("cucim")
     from scipy.ndimage import shift as ndi_shift
 
-    from merfish3danalysis.utils.multiview_registration import register_pair_to_fixed
+    from ist3d.utils.multiview_registration import register_pair_to_fixed
 
     shape = (24, 48, 48)
     z, y, x = np.indices(shape)

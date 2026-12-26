@@ -1,13 +1,20 @@
 import numpy as np
 import pytest
 
-from merfish3danalysis.PixelDecoder import PixelDecoder
+from ist3d.PixelDecoder import PixelDecoder
 
 
 @pytest.mark.unit
 @pytest.mark.parametrize("camera_transform", [False, True])
 def test_warp_pixel_applies_spacing_origin_camera_and_global_in_order(camera_transform):
     # All inputs are exactly representable; native physical ZYX is (12, 21.5, 31).
+    """Warp pixel applies spacing origin camera and global in order.
+
+    Parameters
+    ----------
+    camera_transform : bool
+        Apply the camera-to-stage transform.
+    """
     pixel = np.array([4, 6, 8])
     spacing = np.array([0.5, 0.25, 0.125])
     origin = np.array([10, 20, 30])
@@ -42,8 +49,22 @@ def test_warp_pixel_applies_spacing_origin_camera_and_global_in_order(camera_tra
 def test_persisted_stage_camera_and_global_coordinates(
     image_datastore, tile, origin, global_shift, expected
 ):
-    """The decoder maps reopened tile coordinates to the same physical world."""
-    from merfish3danalysis.qi2labDataStore import qi2labDataStore
+    """The decoder maps reopened tile coordinates to the same physical world.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    tile : int
+        Zero-based tile index.
+    origin : list[float]
+        Stage origin in ZYX micrometers.
+    global_shift : list[float]
+        Global ZYX translation in micrometers.
+    expected : list[float]
+        Expected physical position after all transforms, in ZYX micrometers.
+    """
+    from ist3d.qi2labDataStore import qi2labDataStore
 
     datastore = image_datastore
     camera = np.array(
@@ -75,10 +96,18 @@ def test_persisted_stage_camera_and_global_coordinates(
 @pytest.mark.unit
 @pytest.mark.parametrize("global_first", [False, True])
 def test_distinct_global_grid_and_stage_survive_reopen(image_datastore, global_first):
-    """Global registration and measured stage remain independent Scene values."""
+    """Global registration and measured stage remain independent Scene values.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    global_first : bool
+        Save the global grid before the native stage position.
+    """
     from yaozarrs import open_group, v06
 
-    from merfish3danalysis.qi2labDataStore import qi2labDataStore
+    from ist3d.qi2labDataStore import qi2labDataStore
 
     datastore = image_datastore
     stage = np.array([10, 20, 30], dtype=np.float32)

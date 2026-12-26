@@ -10,13 +10,13 @@ smFISH experiment on post-mortem human olfactory bulb tissue.
 ## Preliminaries
 
 You need to make sure you have a working `uv` environment with
-`merfish3d-analysis` properly installed, `proseg` installed if you plan to run
+`ist3d` properly installed, `proseg` installed if you plan to run
 downstream RNA-based segmentation refinement, and our human olfactory bulb 3D
 MERFISH dataset downloaded. The dataset is approximately 0.7 TB, and you will
 need roughly another 0.5 TB for the `qi2labDataStore` used for registration,
 segmentation, pixel decoding, filtering, and cell assignment.
 
-- [merfish3d-analysis](https://www.github.com/qi2lab/merfish3d-analysis)
+- [ist3d](https://github.com/qi2lab/ist3d)
 - [Raw 3D Human olfactory bulb MERFISH data](https://www.dropbox.com/scl/fo/gwtgsfoa5t65b0wszzamn/ANIjNG6s6RZRHaplw6xCJeQ?rlkey=wzsoq3f0gou4az64yv794r8pi&st=nj1q2fhh&dl=0)
 - [proseg](https://github.com/dcjones/proseg)
 
@@ -41,7 +41,7 @@ In the downloaded data, the directory structure should be as follows:
 
 ## Processing steps
 
-All required processing commands are installed with `merfish3d-analysis` and
+All required processing commands are installed with `ist3d` and
 should be invoked through `uv run`. Commands that support multiple GPUs accept
 `--num-gpus`; the default is one GPU. The commands below reproduce the
 two-GPU workflow used for this dataset.
@@ -61,9 +61,8 @@ uv run qi2lab-datastore /path/to/data
 ```
 
 This default invocation performs camera conversion and hot-pixel correction,
-then estimates and applies illumination flatfields. The fiducial flatfield is
-estimated from every tile in round 1. Each readout-channel flatfield uses up to
-100 unique tile images by default; change that limit with
+then estimates and applies illumination flatfields. Each channel uses up to
+100 distinct tiles with first-round fiducial signal. Set the limit with
 `--max-flatfield-images`. The estimated maps are saved as
 `/path/to/data/illuminations.ome.tif` by default.
 
@@ -77,12 +76,12 @@ uv run qi2lab-datastore /path/to/data --use-illuminations
 ### Preprocess with fiducial-only deconvolution
 
 ```bash
-uv run qi2lab-preprocess /path/to/data --num-gpus 2 --no-decon
+uv run qi2lab-preprocess /path/to/data --num-gpus 2 --fiducial-decon-only
 ```
 
-`--no-decon` disables readout-channel deconvolution. Fiducial deconvolution
-remains enabled and is used for local registration and global fiducial fusion.
-Readout feature prediction instead uses the flatfield-corrected readout images.
+`--fiducial-decon-only` uses deconvolved fiducials for local registration and
+global fiducial fusion. Readout feature prediction uses flatfield-corrected
+readout images.
 The command also performs local affine registration, SOFIMA residual
 estimation, readout feature prediction, and direct-to-Zarr global fiducial
 fusion.
@@ -109,18 +108,21 @@ uv run qi2lab-segment /path/to/data --normalization 0.5 99.0 --cellprob-threshol
 
 ### Pixel decoding, chromatic-affine estimation, and FDR filtering
 
-Because there are 2 smFISH bits at the end of the codebook, we instruct the `merfish3d-analysis` pixel decoder to process only the initial 16 bits of the codebook.
+Because there are 2 smFISH bits at the end of the codebook, we instruct the `ist3d` pixel decoder to process only the initial 16 bits of the codebook.
 
 ```bash
 uv run qi2lab-decode /path/to/data \
   --num-gpus 2 \
   --merfish-bits 16 \
+  --decoder iterative \
   --estimate-chromatic-affines
 ```
 
-During iterative normalization, `--estimate-chromatic-affines` estimates
-chromatic transforms from decoded RNA on-bit centroids assigned to valid,
-nonblank codewords. The resulting calibration is stored in the datastore and
+Use `--decoder cosid` to fit cosine divisors on the same preprocessed data.
+When comparing both methods, use distinct [decode run keys](../api.md#pixel-decoding)
+to retain their results.
+
+For either decoder, `--estimate-chromatic-affines` matches decoded RNA on bits to native U-FISH peaks and fits the shared centroid-based 3D RANSAC correction. The resulting calibration is stored in the datastore and
 used by the final decoding pass. Normalization and final tile decoding both use
 the requested two GPUs.
 

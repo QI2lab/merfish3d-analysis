@@ -6,7 +6,7 @@ import os
 import numpy as np
 import pytest
 
-from merfish3danalysis.qi2labDataStore import qi2labDataStore
+from ist3d.qi2labDataStore import qi2labDataStore
 
 
 @pytest.mark.unit
@@ -25,6 +25,15 @@ from merfish3danalysis.qi2labDataStore import qi2labDataStore
     ],
 )
 def test_invalid_voxel_calibration_does_not_replace_valid_calibration(tmp_path, value):
+    """Invalid voxel calibration does not replace valid calibration.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Temporary directory for test data.
+    value : float or array-like
+        Invalid ZYX voxel spacing in micrometers.
+    """
     datastore = qi2labDataStore(tmp_path / "store")
     datastore.voxel_size_zyx_um = [0.4, 0.2, 0.2]
     path = (
@@ -42,6 +51,15 @@ def test_invalid_voxel_calibration_does_not_replace_valid_calibration(tmp_path, 
 def test_invalid_stored_voxel_calibration_is_not_exposed_as_usable(
     image_datastore, value
 ):
+    """Invalid stored voxel calibration is not exposed as usable.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    value : float or array-like
+        Invalid persisted ZYX voxel spacing.
+    """
     path = (
         image_datastore.datastore_path
         / "acquisition/acquisition_metadata/acquisition.json"
@@ -55,6 +73,13 @@ def test_invalid_stored_voxel_calibration_is_not_exposed_as_usable(
 
 @pytest.mark.unit
 def test_missing_required_calibration_metadata_is_not_optional(tmp_path):
+    """Missing required calibration metadata is not optional.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Temporary directory for test data.
+    """
     datastore = qi2labDataStore(tmp_path / "store")
     (
         datastore.datastore_path / "acquisition/acquisition_metadata/acquisition.json"
@@ -80,6 +105,21 @@ def test_missing_required_calibration_metadata_is_not_optional(tmp_path):
 def test_failed_calibration_image_write_does_not_update_cache(
     image_datastore, name, cache_name, value, image_path
 ):
+    """Failed calibration image write does not update cache.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    name : str
+        Calibration property to update.
+    cache_name : str
+        Attribute holding the cached calibration image.
+    value : ndarray or list[ndarray]
+        Replacement calibration image or PSF list.
+    image_path : str
+        Calibration image path relative to the datastore.
+    """
     datastore = image_datastore
     original = [np.zeros((2, 3, 4))] if name == "channel_psfs" else np.zeros((1, 3, 4))
     setattr(datastore, name, original)
@@ -96,6 +136,13 @@ def test_failed_calibration_image_write_does_not_update_cache(
 
 @pytest.mark.unit
 def test_failed_state_write_does_not_change_cached_success_flags(image_datastore):
+    """Failed state write does not change cached success flags.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    """
     datastore = image_datastore
     previous = dict(datastore.datastore_state)
     state_dir = datastore.datastore_path / "datastore_state"
@@ -107,6 +154,13 @@ def test_failed_state_write_does_not_change_cached_success_flags(image_datastore
 
 @pytest.mark.unit
 def test_failed_voxel_metadata_write_preserves_cached_calibration(image_datastore):
+    """Failed voxel metadata write preserves cached calibration.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    """
     datastore = image_datastore
     datastore.voxel_size_zyx_um = [0.4, 0.2, 0.2]
     path = (
@@ -128,6 +182,15 @@ def test_failed_voxel_metadata_write_preserves_cached_calibration(image_datastor
 def test_corrupt_image_metadata_is_not_reported_as_a_valid_shape(
     tmp_path, metadata_file
 ):
+    """Corrupt image metadata is not reported as a valid shape.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Temporary directory for test data.
+    metadata_file : str
+        Relative metadata file path to corrupt.
+    """
     path = tmp_path / "image.ome.zarr"
     qi2labDataStore._save_to_zarr_array(np.ones((2, 3, 4), dtype=np.uint16), path)
     (path / metadata_file).write_text('{"broken":')
@@ -137,6 +200,13 @@ def test_corrupt_image_metadata_is_not_reported_as_a_valid_shape(
 
 @pytest.mark.unit
 def test_fused_state_requires_projection_scene_when_reopening(image_datastore):
+    """Fused state requires projection scene when reopening.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    """
     datastore = image_datastore
     datastore.save_global_fiducial_image(
         np.ones((2, 3, 4), dtype=np.uint16),
@@ -153,6 +223,13 @@ def test_fused_state_requires_projection_scene_when_reopening(image_datastore):
 
 @pytest.mark.unit
 def test_segmented_state_requires_cellpose_labels_when_reopening(image_datastore):
+    """Segmented state requires Cellpose labels when reopening.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    """
     from roifile import roiwrite
 
     datastore = image_datastore

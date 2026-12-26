@@ -8,9 +8,9 @@ from roifile import roiread, roiwrite
 from tifffile import TiffFile
 from yaozarrs import open_group
 
-import merfish3danalysis.DataRegistration as registration_module
-from merfish3danalysis.cli.qi2lab_microscopes import segment_fiducial
-from merfish3danalysis.qi2labDataStore import qi2labDataStore
+import ist3d.DataRegistration as registration_module
+from ist3d.cli.qi2lab_microscopes import segment_fiducial
+from ist3d.qi2labDataStore import qi2labDataStore
 
 
 @pytest.mark.integration
@@ -26,6 +26,19 @@ from merfish3danalysis.qi2labDataStore import qi2labDataStore
 def test_fiducial_fusion_tiff_and_rois_share_downsampled_grid(
     tmp_path, image_datastore, native_spacing, expected_spacing
 ):
+    """Fiducial fusion TIFF and ROIs share downsampled grid.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Temporary directory for test data.
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    native_spacing : list[float]
+        Native ZYX voxel spacing in micrometers.
+    expected_spacing : list[float]
+        Expected output ZYX spacing in micrometers.
+    """
     datastore = image_datastore
     datastore.voxel_size_zyx_um = native_spacing
     data = np.random.default_rng(8).integers(0, 65536, (7, 140, 168), dtype=np.uint16)
@@ -184,6 +197,15 @@ def test_fiducial_fusion_tiff_and_rois_share_downsampled_grid(
 def test_single_tile_fusion_reopens_with_reflected_pixels_and_stage_origin(
     tmp_path, pre_registered
 ):
+    """Single tile fusion reopens with reflected pixels and stage origin.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Temporary directory for test data.
+    pre_registered : bool
+        Save an existing global transform before fusion.
+    """
     from yaozarrs import open_group, v06
 
     datastore = qi2labDataStore(tmp_path / "qi2labdatastore")
@@ -287,6 +309,19 @@ def test_single_tile_fusion_reopens_with_reflected_pixels_and_stage_origin(
 def test_two_tile_registration_fuses_directly_to_zarr(
     image_datastore, camera_angle_deg, register_rounds, sharded
 ):
+    """Check fused pixels and the direct ZYX world transform.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Datastore fixture with two tiles and two rounds.
+    camera_angle_deg : float
+        Camera rotation in degrees about Z.
+    register_rounds : bool
+        Exercise the local affine and deformable registration paths.
+    sharded : bool
+        Store native tile pixels in sharded arrays.
+    """
     from scipy.ndimage import gaussian_filter, map_coordinates, shift
     from yaozarrs import open_group, v06
 
@@ -395,7 +430,7 @@ def test_two_tile_registration_fuses_directly_to_zarr(
         .ome_metadata()
     )
     if register_rounds:
-        from merfish3danalysis.utils.decode_warping import (
+        from ist3d.utils.decode_warping import (
             warp_bit_image_to_reference,
             warp_image_to_reference_frame,
         )
@@ -524,13 +559,20 @@ def test_two_tile_registration_fuses_directly_to_zarr(
     link = next(
         t for t in scene.scene.coordinateTransformations if t.input.path == image_path
     )
-    assert isinstance(link, v06.ProjectAxisTransformation)
-    assert link.droppedInputs == [0, 1]
+    assert isinstance(link, v06.AffineTransformation)
     assert link.output.name == "world"
+    intrinsic_axes = model.multiscales[0].intrinsic_coordinate_system.axes
+    world_axes = next(
+        cs.axes for cs in scene.scene.coordinateSystems if cs.name == "world"
+    )
+    assert intrinsic_axes == world_axes
+    assert [axis.name for axis in intrinsic_axes] == ["z", "y", "x"]
     datasets = model.multiscales[0].datasets
     assert len(datasets) == 2
     for dataset in datasets:
-        codecs = group[dataset.path].metadata.model_dump(mode="json")["codecs"]
+        metadata = group[dataset.path].metadata
+        assert list(metadata.dimension_names) == ["z", "y", "x"]
+        codecs = metadata.model_dump(mode="json")["codecs"]
         blosc = next(codec for codec in codecs if codec["name"] == "blosc")
         assert blosc["configuration"]["cname"] == "zstd"
         assert blosc["configuration"]["clevel"] == 1
@@ -539,9 +581,18 @@ def test_two_tile_registration_fuses_directly_to_zarr(
     loaded = reopened.load_global_fiducial_image(return_future=False)
     assert loaded is not None
     fused, fused_affine, fused_origin, fused_spacing = loaded
-    fused = fused.squeeze()
     np.testing.assert_array_equal(fused_affine, np.eye(4))
     np.testing.assert_allclose(fused_spacing, [0.4, 0.4, 0.4])
+    np.testing.assert_allclose(np.asarray(link.affine)[:, :3], np.eye(3))
+    np.testing.assert_allclose(np.asarray(link.affine)[:, 3], fused_origin)
+    level0_scale, level0_translation = datasets[0].transform.transformations
+    np.testing.assert_allclose(level0_scale.scale, fused_spacing)
+    np.testing.assert_array_equal(level0_translation.translation, [0, 0, 0])
+    level1_scale, level1_translation = datasets[1].transform.transformations
+    np.testing.assert_allclose(
+        level1_translation.translation,
+        (np.asarray(level1_scale.scale) - fused_spacing) / 2,
+    )
     assert fused.ndim == 3
     assert fused.shape[2] > 192
     assert fused.max() > 0
@@ -563,7 +614,7 @@ def test_two_tile_registration_fuses_directly_to_zarr(
             ]
             assert neighborhood.shape == (5, 5, 5)
             assert neighborhood.max() > 50000
-    pyramid = group[datasets[1].path].to_tensorstore().read().result().squeeze()
+    pyramid = group[datasets[1].path].to_tensorstore().read().result()
     expected_pyramid = (
         fused[..., : pyramid.shape[-1] * 2]
         .reshape(*fused.shape[:-1], pyramid.shape[-1], 2)
@@ -581,6 +632,13 @@ def test_two_tile_registration_fuses_directly_to_zarr(
 
 @pytest.mark.unit
 def test_single_tile_fiducial_publication_preserves_world_grid(image_datastore):
+    """Single tile fiducial publication preserves world grid.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    """
     from yaozarrs import v06
 
     datastore = image_datastore

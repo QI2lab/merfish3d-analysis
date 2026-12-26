@@ -6,8 +6,8 @@ import pandas as pd
 import pytest
 from tifffile import imwrite
 
-from merfish3danalysis.cli.statphysbio_simulation.build_figure import build_figure
-from merfish3danalysis.qi2labDataStore import qi2labDataStore
+from ist3d.cli.statphysbio_simulation.build_figure import build_figure
+from ist3d.qi2labDataStore import qi2labDataStore
 
 
 @pytest.mark.integration
@@ -17,6 +17,17 @@ from merfish3danalysis.qi2labDataStore import qi2labDataStore
 def test_simulation_figure_projects_each_spacing_on_the_common_physical_grid(
     tmp_path, monkeypatch, capsys
 ):
+    """Simulation figure projects each spacing on the common physical grid.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Temporary directory for test data.
+    monkeypatch : pytest.MonkeyPatch
+        Scoped replacement of dependencies or environment settings.
+    capsys : pytest.CaptureFixture
+        Captured standard output and error.
+    """
     images = []
     for label, planes, step in [("0.315", 10, 0.315), ("1.0", 3, 1.0), ("1.5", 2, 1.5)]:
         root = tmp_path / "simulation" / label

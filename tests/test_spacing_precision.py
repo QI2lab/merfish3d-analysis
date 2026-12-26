@@ -6,17 +6,24 @@ from unittest.mock import Mock
 import numpy as np
 import pytest
 
-from merfish3danalysis.DataRegistration import (
+from ist3d.DataRegistration import (
     DataRegistration,
     GlobalRegistrationConfig,
 )
-from merfish3danalysis.qi2labDataStore import qi2labDataStore
-from merfish3danalysis.utils.spacing import round_pixel_size_um, round_spacing_um
+from ist3d.qi2labDataStore import qi2labDataStore
+from ist3d.utils.spacing import round_pixel_size_um, round_spacing_um
 
 
 @pytest.mark.unit
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
 def test_spacing_rounding_and_serialization_do_not_leak_float32_digits(dtype):
+    """Spacing rounding and serialization do not leak float32 digits.
+
+    Parameters
+    ----------
+    dtype : type
+        Floating-point dtype used for input spacing.
+    """
     spacing = np.array([0.31561, 0.107999995, 0.09831], dtype=dtype)
     rounded = round_spacing_um(spacing)
     assert rounded.tolist() == [0.316, 0.108, 0.098]
@@ -27,6 +34,13 @@ def test_spacing_rounding_and_serialization_do_not_leak_float32_digits(dtype):
 
 @pytest.mark.unit
 def test_datastore_rounds_voxel_calibration_on_write_and_reopen(image_datastore):
+    """Datastore rounds voxel calibration on write and reopen.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    """
     datastore = image_datastore
     datastore.voxel_size_zyx_um = np.array(
         [0.31561, 0.107999995, 0.09831], dtype=np.float32
@@ -38,6 +52,13 @@ def test_datastore_rounds_voxel_calibration_on_write_and_reopen(image_datastore)
 
 @pytest.mark.unit
 def test_chromatic_calibration_spacing_rounds_on_read_and_write(image_datastore):
+    """Chromatic calibration spacing rounds on read and write.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    """
     datastore = image_datastore
     calibration = {"voxel_size_zyx_um": [0.31561, 0.107999995, 0.09831]}
     datastore.save_chromatic_affine_transforms_zyx_um(calibration)
@@ -49,6 +70,13 @@ def test_chromatic_calibration_spacing_rounds_on_read_and_write(image_datastore)
 
 @pytest.mark.unit
 def test_corrected_image_scene_uses_rounded_spatial_scale(image_datastore):
+    """Corrected image scene uses rounded spatial scale.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    """
     from yaozarrs import open_group
 
     datastore = image_datastore
@@ -63,6 +91,13 @@ def test_corrected_image_scene_uses_rounded_spatial_scale(image_datastore):
 
 @pytest.mark.unit
 def test_global_transform_metadata_rounds_spacing_only(image_datastore):
+    """Global transform metadata rounds spacing only.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    """
     datastore = image_datastore
     spacing = np.array([0.31561, 0.107999995, 0.09831], dtype=np.float32)
     affine = np.eye(4, dtype=np.float32)
@@ -79,6 +114,13 @@ def test_global_transform_metadata_rounds_spacing_only(image_datastore):
 
 @pytest.mark.unit
 def test_fused_image_ome_scale_matches_rounded_fused_spacing(image_datastore):
+    """Fused image OME scale matches rounded fused spacing.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    """
     from yaozarrs import open_group
 
     datastore = image_datastore
@@ -104,7 +146,18 @@ def test_fused_image_ome_scale_matches_rounded_fused_spacing(image_datastore):
 def test_global_fusion_receives_rounded_downsampled_spacing(
     tmp_path, monkeypatch, fail_projection
 ):
-    import merfish3danalysis.DataRegistration as registration_module
+    """Global fusion receives rounded downsampled spacing.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Temporary directory for test data.
+    monkeypatch : pytest.MonkeyPatch
+        Scoped replacement of dependencies or environment settings.
+    fail_projection : bool
+        Inject failure during projection publication.
+    """
+    import ist3d.DataRegistration as registration_module
 
     datastore = qi2labDataStore(tmp_path / "qi2labdatastore")
     datastore.channels_in_data = ["fiducial", "readout"]
@@ -127,7 +180,7 @@ def test_global_fusion_receives_rounded_downsampled_spacing(
     if fail_projection:
         monkeypatch.setattr(
             registration_module,
-            "_write_zarr_max_projection_tiff",
+            "write_fiducial_projection_tiff",
             Mock(side_effect=OSError("disk full")),
         )
         with pytest.raises(OSError, match="disk full"):

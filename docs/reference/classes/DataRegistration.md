@@ -1,5 +1,5 @@
 # DataRegistration Class
 
-::: merfish3danalysis.DataRegistration
+::: ist3d.DataRegistration
     options:
       show_root_toc_entry: true

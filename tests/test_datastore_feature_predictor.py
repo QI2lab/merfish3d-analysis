@@ -5,6 +5,13 @@ import pytest
 
 @pytest.mark.unit
 def test_feature_predictor_spot_directory_creation_is_idempotent(image_datastore):
+    """Feature predictor spot directory creation is idempotent.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    """
     spot_df = pd.DataFrame({"z": [1], "y": [2], "x": [3]})
     for _ in range(2):
         image_datastore.save_local_feature_predictor_spots(
@@ -20,7 +27,14 @@ def test_feature_predictor_spot_directory_creation_is_idempotent(image_datastore
 
 @pytest.mark.unit
 def test_feature_predictor_spots_preserve_tile_and_bit_on_reopen(image_datastore):
-    from merfish3danalysis.qi2labDataStore import qi2labDataStore
+    """Feature predictor spots preserve tile and bit on reopen.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    """
+    from ist3d.qi2labDataStore import qi2labDataStore
 
     expected = {}
     for tile in range(2):
@@ -45,7 +59,14 @@ def test_feature_predictor_spots_preserve_tile_and_bit_on_reopen(image_datastore
 
 @pytest.mark.integration
 def test_spot_table_must_match_current_predictor_image(image_datastore):
-    from merfish3danalysis.DataRegistration import DataRegistration
+    """Spot table must match current predictor image.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    """
+    from ist3d.DataRegistration import DataRegistration
 
     datastore = image_datastore
     image = np.ones((2, 8, 8), dtype=np.uint16)
@@ -77,11 +98,18 @@ def test_spot_table_must_match_current_predictor_image(image_datastore):
 def test_failed_spot_write_preserves_previous_table_and_requires_resume(
     image_datastore,
 ):
+    """Failed spot write preserves previous table and requires resume.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    """
     import os
     import subprocess
     import sys
 
-    from merfish3danalysis.DataRegistration import DataRegistration
+    from ist3d.DataRegistration import DataRegistration
 
     if os.name != "posix":
         pytest.skip("File size limits require POSIX")
@@ -104,7 +132,7 @@ import errno
 import resource
 import sys
 import pandas as pd
-from merfish3danalysis.qi2labDataStore import qi2labDataStore
+from ist3d.qi2labDataStore import qi2labDataStore
 
 datastore = qi2labDataStore(sys.argv[1])
 _, hard_limit = resource.getrlimit(resource.RLIMIT_FSIZE)
@@ -141,7 +169,14 @@ else:
 
 @pytest.mark.integration
 def test_untracked_spot_table_remains_readable_but_is_not_complete(image_datastore):
-    from merfish3danalysis.DataRegistration import DataRegistration
+    """Untracked spot table remains readable but is not complete.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    """
+    from ist3d.DataRegistration import DataRegistration
 
     datastore = image_datastore
     image = np.ones((2, 8, 8), dtype=np.uint16)

@@ -118,23 +118,27 @@ def _save_sofima_recovery_png(
 @pytest.mark.unit
 @pytest.mark.gpu
 def test_sofima_estimator_recovers_object_model_warp_field(
+    cuda,
     request: pytest.FixtureRequest,
 ) -> None:
-    cp = pytest.importorskip("cupy")
+    """SOFIMA estimator recovers object model warp field.
+
+    Parameters
+    ----------
+    cuda : module
+        CuPy with an available CUDA device.
+    request : pytest.FixtureRequest
+        Parameters of the current fixture or test.
+    """
     pytest.importorskip("jax")
     from scipy.ndimage import gaussian_filter, map_coordinates
 
-    from merfish3danalysis.utils.multiview_registration import (
+    from ist3d.utils.multiview_registration import (
         warp_array_to_reference_with_affine_and_sofima_flow_gpu,
     )
-    from merfish3danalysis.utils.sofima_registration import (
+    from ist3d.utils.sofima_registration import (
         estimate_sofima_flow_field_xyz_px,
     )
-
-    try:
-        cp.cuda.runtime.getDeviceCount()
-    except cp.cuda.runtime.CUDARuntimeError:
-        pytest.skip("CUDA device is not available.")
 
     upsample = 3
     camera_shape_zyx = (32, 128, 128)
@@ -152,6 +156,7 @@ def test_sofima_estimator_recovers_object_model_warp_field(
         np.ndarray,
         list[tuple[np.ndarray, np.float32, np.ndarray]],
     ]:
+        """Generate subpixel point objects and larger Gaussian features."""
         rng = np.random.default_rng(0)
         margin = np.asarray((8, 18, 18), dtype=np.float32)
         highres_shape = np.asarray(highres_shape_zyx, dtype=np.float32)
@@ -182,6 +187,17 @@ def test_sofima_estimator_recovers_object_model_warp_field(
         points_zyx: np.ndarray,
         point_weights: np.ndarray,
     ) -> None:
+        """Distribute point intensity by trilinear interpolation.
+
+        Parameters
+        ----------
+        volume : ndarray
+            High-resolution ZYX volume receiving simulated points.
+        points_zyx : ndarray
+            Point positions in high-resolution ZYX pixels.
+        point_weights : ndarray
+            Intensity integrated over each simulated point.
+        """
         shape = np.asarray(volume.shape)
         base = np.floor(points_zyx).astype(np.int32)
         fraction = points_zyx - base
@@ -216,6 +232,17 @@ def test_sofima_estimator_recovers_object_model_warp_field(
         point_weights: np.ndarray,
         blobs: list[tuple[np.ndarray, np.float32, np.ndarray]],
     ) -> np.ndarray:
+        """Render point and Gaussian objects on the fine grid.
+
+        Parameters
+        ----------
+        points_zyx : ndarray
+            Point positions in high-resolution ZYX pixels.
+        point_weights : ndarray
+            Intensity integrated over each simulated point.
+        blobs : list[tuple[ndarray, float, ndarray]]
+            Gaussian object centers, amplitudes, and ZYX widths in high-resolution pixels.
+        """
         rng = np.random.default_rng(1)
         objects = np.zeros(highres_shape_zyx, dtype=np.float32)
         _splat_points(objects, points_zyx, point_weights)
@@ -235,6 +262,17 @@ def test_sofima_estimator_recovers_object_model_warp_field(
         point_weights: np.ndarray,
         blobs: list[tuple[np.ndarray, np.float32, np.ndarray]],
     ) -> np.ndarray:
+        """Blur and sample the fine-grid image on the camera grid.
+
+        Parameters
+        ----------
+        points_zyx : ndarray
+            Point positions in high-resolution ZYX pixels.
+        point_weights : ndarray
+            Intensity integrated over each simulated point.
+        blobs : list[tuple[ndarray, float, ndarray]]
+            Gaussian object centers, amplitudes, and ZYX widths in high-resolution pixels.
+        """
         highres_image = _render_highres_objects(points_zyx, point_weights, blobs) + 1.0
         highres_image = gaussian_filter(highres_image, sigma=(3.6, 3.3, 3.3))
         z_subsampled = highres_image[upsample // 2 :: upsample]
@@ -249,6 +287,13 @@ def test_sofima_estimator_recovers_object_model_warp_field(
         return camera.astype(np.float32)
 
     def _make_camera_flow(amplitude: float) -> np.ndarray:
+        """Construct a known spatially varying displacement field.
+
+        Parameters
+        ----------
+        amplitude : float
+            Displacement amplitude in camera pixels.
+        """
         flow_shape_zyx = tuple(
             int(np.floor((axis_size - patch_size) / stride)) + 1
             for axis_size, patch_size, stride in zip(
@@ -275,6 +320,15 @@ def test_sofima_estimator_recovers_object_model_warp_field(
         flow_xyz: np.ndarray,
         points_camera_zyx: np.ndarray,
     ) -> np.ndarray:
+        """Interpolate XYZ displacement at ZYX camera positions.
+
+        Parameters
+        ----------
+        flow_xyz : ndarray
+            XYZ displacement components in camera pixels on a ZYX lattice.
+        points_camera_zyx : ndarray
+            Point positions in ZYX camera pixels.
+        """
         coords = np.stack(
             [
                 (points_camera_zyx[:, 0] - box_start_xyz[2]) / stride_zyx[0],
@@ -299,6 +353,17 @@ def test_sofima_estimator_recovers_object_model_warp_field(
         blobs: list[tuple[np.ndarray, np.float32, np.ndarray]],
         flow_xyz: np.ndarray,
     ) -> tuple[np.ndarray, list[tuple[np.ndarray, np.float32, np.ndarray]]]:
+        """Displace the object positions using the known camera field.
+
+        Parameters
+        ----------
+        points_zyx : ndarray
+            Point positions in high-resolution ZYX pixels.
+        blobs : list[tuple[ndarray, float, ndarray]]
+            Gaussian object centers, amplitudes, and ZYX widths in high-resolution pixels.
+        flow_xyz : ndarray
+            XYZ displacement components in camera pixels on a ZYX lattice.
+        """
         displacement_zyx = _interpolate_flow_at_camera_points(
             flow_xyz,
             points_zyx / upsample,
@@ -321,6 +386,17 @@ def test_sofima_estimator_recovers_object_model_warp_field(
         metadata: dict[str, object],
         known_flow_xyz: np.ndarray,
     ) -> np.ndarray:
+        """Sample the known field on the estimated-flow lattice.
+
+        Parameters
+        ----------
+        estimated_flow_xyz : ndarray
+            Estimated XYZ displacement field on its ZYX lattice.
+        metadata : dict[str, object]
+            Origin and stride of the estimated SOFIMA field.
+        known_flow_xyz : ndarray
+            Simulated XYZ displacement field in camera pixels.
+        """
         estimated_stride_zyx = tuple(float(v) for v in metadata["map_stride_zyx_px"])
         estimated_box_start_xyz = tuple(
             float(v) for v in metadata["map_box_start_xyz_px"]
@@ -429,20 +505,24 @@ def test_sofima_estimator_recovers_object_model_warp_field(
 @pytest.mark.unit
 @pytest.mark.gpu
 def test_sofima_flow_field_datastore_roundtrip_preserves_warp(
+    cuda,
     image_datastore,
 ) -> None:
-    cp = pytest.importorskip("cupy")
+    """SOFIMA flow field datastore roundtrip preserves warp.
+
+    Parameters
+    ----------
+    cuda : module
+        CuPy with an available CUDA device.
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    """
     from tensorstore import Future, TensorStore
     from yaozarrs import open_group, v06
 
-    from merfish3danalysis.utils.multiview_registration import (
+    from ist3d.utils.multiview_registration import (
         warp_array_to_reference_with_affine_and_sofima_flow_gpu,
     )
-
-    try:
-        cp.cuda.runtime.getDeviceCount()
-    except cp.cuda.runtime.CUDARuntimeError:
-        pytest.skip("CUDA device is not available.")
 
     datastore = image_datastore
     datastore.voxel_size_zyx_um = (0.3, 0.1, 0.1)

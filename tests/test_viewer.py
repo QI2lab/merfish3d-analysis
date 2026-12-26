@@ -9,12 +9,12 @@ import pandas as pd
 import pytest
 from matplotlib import colormaps
 
-from merfish3danalysis.utils.decode_warping import (
+from ist3d.utils.decode_warping import (
     compose_optional_warp_transform_zyx_um,
 )
-from merfish3danalysis.viewer.colors import transcript_color_hex
-from merfish3danalysis.viewer.display import ViewerDisplayModel
-from merfish3danalysis.viewer.models import (
+from ist3d.viewer.colors import transcript_color_hex
+from ist3d.viewer.display import ViewerDisplayModel
+from ist3d.viewer.models import (
     ChannelStack,
     DisplayContext,
     LazyGlobalChannelData,
@@ -27,25 +27,23 @@ from merfish3danalysis.viewer.models import (
     WarpChainOptions,
     warp_chain_label,
 )
-from merfish3danalysis.viewer.ndv import apply_lut_channel_labels
-from merfish3danalysis.viewer.overlays import (
+from ist3d.viewer.ndv import apply_lut_channel_labels
+from ist3d.viewer.overlays import (
     PointOverlayIndex,
     PolylineGeometry,
     ZPolylineGeometry,
+    build_transcript_index,
     cell_boundary_polylines_for_tile,
     global_cell_boundary_geometry,
-    global_transcript_index,
     load_global_image_channels,
-    local_datastore_transcript_index,
-    local_transcript_index,
 )
-from merfish3danalysis.viewer.repository import ViewerDataRepository
-from merfish3danalysis.viewer.sparse import (
+from ist3d.viewer.repository import ViewerDataRepository
+from ist3d.viewer.sparse import (
     SparseVispyOverlay,
     selected_line_data,
     selected_point_data,
 )
-from merfish3danalysis.viewer.warping import (
+from ist3d.viewer.warping import (
     load_local_warped_image_channels,
     selected_warp_label,
 )
@@ -53,7 +51,13 @@ from merfish3danalysis.viewer.warping import (
 
 @pytest.mark.integration
 def test_local_viewer_displays_native_sharded_processing_products(image_datastore):
-    """The local viewer retains pixels and channel order across stored products."""
+    """The local viewer retains pixels and channel order across stored products.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    """
     datastore = image_datastore
     z, y, x = np.indices((4, 12, 16), dtype=np.float32)
     radius = (z - 2) ** 2 + ((y - 6) / 2) ** 2 + ((x - 8) / 2) ** 2
@@ -101,6 +105,13 @@ def test_local_viewer_displays_native_sharded_processing_products(image_datastor
 
 @pytest.mark.unit
 def test_global_viewer_uses_fused_scene_world_coordinates(image_datastore):
+    """Global viewer uses fused scene world coordinates.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    """
     datastore = image_datastore
     pixels = np.arange(4 * 5 * 6, dtype=np.uint16).reshape(4, 5, 6)
     datastore.save_global_fiducial_image(
@@ -115,8 +126,12 @@ def test_global_viewer_uses_fused_scene_world_coordinates(image_datastore):
     np.testing.assert_allclose(result.spacing_zyx_um, [0.4, 0.2, 0.4])
     np.testing.assert_allclose(result.stack.data.coords["z_um"], [10, 10.4, 10.8, 11.2])
     transcript = pd.DataFrame({"z": [10.4], "y": [20.4], "x": [31.2], "gene": ["G"]})
-    indexed = global_transcript_index(
-        transcript, result.full_shape_zyx, result.origin_zyx_um, result.spacing_zyx_um
+    indexed = build_transcript_index(
+        transcript,
+        result.full_shape_zyx,
+        result.origin_zyx_um,
+        result.spacing_zyx_um,
+        source="proseg",
     )
     np.testing.assert_allclose(indexed.coords_sorted, [[1, 2, 3]], atol=1e-5)
     np.testing.assert_array_equal(result.stack.data[0, :, :, :], pixels)
@@ -126,9 +141,18 @@ def test_global_viewer_uses_fused_scene_world_coordinates(image_datastore):
 def test_ndv_transcript_and_boundary_align_with_anisotropic_fused_image(
     image_datastore, monkeypatch
 ):
+    """NDV transcript and boundary align with anisotropic fused image.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    monkeypatch : pytest.MonkeyPatch
+        Scoped replacement of dependencies or environment settings.
+    """
     from qtpy import QtWidgets
 
-    from merfish3danalysis.viewer.view import DatastoreNdvView
+    from ist3d.viewer.view import DatastoreNdvView
 
     monkeypatch.setenv("NDV_GUI_FRONTEND", "qt")
     monkeypatch.setenv("NDV_CANVAS_BACKEND", "vispy")
@@ -139,8 +163,12 @@ def test_ndv_transcript_and_boundary_align_with_anisotropic_fused_image(
     datastore.save_global_fiducial_image(pixels, np.eye(4), [10, 20, 30], [2, 1, 0.5])
     result = load_global_image_channels(datastore, include_segmentation=False)
     transcripts = pd.DataFrame({"z": [12], "y": [22], "x": [31.5], "gene": ["G"]})
-    index = global_transcript_index(
-        transcripts, result.full_shape_zyx, result.origin_zyx_um, result.spacing_zyx_um
+    index = build_transcript_index(
+        transcripts,
+        result.full_shape_zyx,
+        result.origin_zyx_um,
+        result.spacing_zyx_um,
+        source="proseg",
     )
     np.testing.assert_array_equal(index.coords_sorted, [[1, 2, 3]])
     points = SparsePointLayer(index, ("G",), 10, tuple(result.spacing_zyx_um), "point")
@@ -186,12 +214,13 @@ def test_ndv_transcript_and_boundary_align_with_anisotropic_fused_image(
         local_transcripts = pd.DataFrame(
             {"z": [1], "y": [1.2], "x": [0.6], "gene": ["G"]}
         )
-        local_index = local_transcript_index(
+        local_index = build_transcript_index(
             local_transcripts,
             shape_zyx=pixels.shape,
             affine_zyx_um=np.eye(4),
             origin_zyx_um=np.zeros(3),
             spacing_zyx_um=local_spacing,
+            source="proseg",
         )
         local_points = SparsePointLayer(
             local_index, ("G",), 10, tuple(local_spacing), "point"
@@ -222,6 +251,13 @@ def test_ndv_transcript_and_boundary_align_with_anisotropic_fused_image(
 
 @pytest.mark.unit
 def test_empty_cellpose_roi_zip_does_not_restore_legacy_outlines(image_datastore):
+    """Empty Cellpose ROI zip does not restore legacy outlines.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    """
     from roifile import roiwrite
 
     datastore = image_datastore
@@ -322,10 +358,16 @@ def test_transcript_color_hex_returns_distinct_hex_colors() -> None:
 def test_apply_lut_channel_labels_sets_image_and_cell_boundary_colors(
     monkeypatch,
 ) -> None:
-    """Viewer LUT labels apply only to image-backed NDV channels."""
+    """Viewer LUT labels apply only to image-backed NDV channels.
+
+    Parameters
+    ----------
+    monkeypatch : pytest.MonkeyPatch
+        Scoped replacement of dependencies or environment settings.
+    """
     from qtpy import QtWidgets
 
-    from merfish3danalysis.viewer.view import DatastoreNdvView
+    from ist3d.viewer.view import DatastoreNdvView
 
     monkeypatch.setenv("NDV_GUI_FRONTEND", "qt")
     monkeypatch.setenv("NDV_CANVAS_BACKEND", "vispy")
@@ -366,13 +408,25 @@ def test_apply_lut_channel_labels_sets_image_and_cell_boundary_colors(
 def test_global_viewer_retains_projection_labels_on_fused_grid(
     image_datastore, monkeypatch, project_z, include_fused_image
 ):
-    """NDV retains the fused grid and labels in volume and projection views."""
+    """NDV retains the fused grid and labels in volume and projection views.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    monkeypatch : pytest.MonkeyPatch
+        Scoped replacement of dependencies or environment settings.
+    project_z : bool
+        Display the fused maximum-Z projection.
+    include_fused_image : bool
+        Include the fused fiducial volume in the display.
+    """
     import tensorstore as ts
     from qtpy import QtWidgets
     from scipy.ndimage import gaussian_filter, label
     from skimage.data import binary_blobs
 
-    from merfish3danalysis.viewer.view import DatastoreNdvView
+    from ist3d.viewer.view import DatastoreNdvView
 
     monkeypatch.setenv("NDV_GUI_FRONTEND", "qt")
     monkeypatch.setenv("NDV_CANVAS_BACKEND", "vispy")
@@ -446,7 +500,13 @@ def test_global_viewer_retains_projection_labels_on_fused_grid(
 
 
 def _write_proseg_run(root: Path) -> None:
-    """Write a tiny datastore-like Proseg run."""
+    """Write a tiny datastore-like Proseg run.
+
+    Parameters
+    ----------
+    root : Path
+        Directory in which to write Proseg outputs.
+    """
     root.mkdir(parents=True)
     transcript_table = "transcript_id,qv,x,y,z,gene\n,inf,2.0,4.0,1.0,GeneA\n"
     with gzip.open(
@@ -477,7 +537,13 @@ def _write_proseg_run(root: Path) -> None:
 def test_qi2lab_datastore_lists_default_and_nested_proseg_runs(
     image_datastore,
 ) -> None:
-    """Datastore Proseg discovery finds default and nested 3D run folders."""
+    """Datastore Proseg discovery finds default and nested 3D run folders.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    """
     datastore = image_datastore
     proseg_root = datastore.datastore_path / "proseg" / "3D"
     _write_proseg_run(proseg_root)
@@ -492,7 +558,13 @@ def test_qi2lab_datastore_lists_default_and_nested_proseg_runs(
 
 @pytest.mark.unit
 def test_proseg_transcripts_index_global_and_local_coordinates(tmp_path: Path) -> None:
-    """Proseg transcript coordinates index in global and local coordinate frames."""
+    """Proseg transcript coordinates index in global and local coordinate frames.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Temporary directory for test data.
+    """
     run_root = tmp_path / "proseg" / "3D"
     _write_proseg_run(run_root)
     transcripts = pd.read_csv(run_root / "transcript_metadata_3D.csv.gz")
@@ -500,18 +572,20 @@ def test_proseg_transcripts_index_global_and_local_coordinates(tmp_path: Path) -
     origin = np.zeros(3, dtype=np.float32)
     spacing = np.ones(3, dtype=np.float32)
 
-    global_index = global_transcript_index(
+    global_index = build_transcript_index(
         transcripts,
         shape_zyx=shape,
         origin_zyx_um=origin,
         spacing_zyx_um=spacing,
+        source="proseg",
     )
-    local_index = local_transcript_index(
+    local_index = build_transcript_index(
         transcripts,
         shape_zyx=shape,
         affine_zyx_um=np.eye(4, dtype=np.float32),
         origin_zyx_um=origin,
         spacing_zyx_um=spacing,
+        source="proseg",
     )
 
     np.testing.assert_allclose(global_index.coords_sorted, [[1.0, 4.0, 2.0]])
@@ -522,16 +596,23 @@ def test_proseg_transcripts_index_global_and_local_coordinates(tmp_path: Path) -
 
 @pytest.mark.unit
 def test_indexed_global_transcripts_reuse_transcript_index(tmp_path: Path) -> None:
-    """Transcript coordinate indices are independent of selected genes."""
+    """Transcript coordinate indices are independent of selected genes.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Temporary directory for test data.
+    """
     run_root = tmp_path / "proseg" / "3D"
     _write_proseg_run(run_root)
     transcripts = pd.read_csv(run_root / "transcript_metadata_3D.csv.gz")
     shape = (4, 8, 8)
-    transcript_index = global_transcript_index(
+    transcript_index = build_transcript_index(
         transcripts,
         shape_zyx=shape,
         origin_zyx_um=np.zeros(3, dtype=np.float32),
         spacing_zyx_um=np.ones(3, dtype=np.float32),
+        source="proseg",
     )
 
     np.testing.assert_allclose(transcript_index.coords_sorted, [[1.0, 4.0, 2.0]])
@@ -774,7 +855,13 @@ def test_transcript_refresh_preserves_sparse_cell_boundaries() -> None:
 
 @pytest.mark.unit
 def test_local_baysor_boundaries_do_not_require_proseg_run(image_datastore) -> None:
-    """Local Baysor cell boundaries load even when no Proseg run is selected."""
+    """Local Baysor cell boundaries load even when no Proseg run is selected.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    """
     from shapely.geometry import Polygon
 
     boundaries = pd.DataFrame(
@@ -830,10 +917,16 @@ def test_local_baysor_boundaries_do_not_require_proseg_run(image_datastore) -> N
 
 @pytest.mark.unit
 def test_sparse_overlay_recreates_visuals_when_dimension_changes(monkeypatch) -> None:
-    """Sparse VisPy overlays do not reuse 2D line visuals for 3D data."""
+    """Sparse VisPy overlays do not reuse 2D line visuals for 3D data.
+
+    Parameters
+    ----------
+    monkeypatch : pytest.MonkeyPatch
+        Scoped replacement of dependencies or environment settings.
+    """
     from qtpy import QtWidgets
 
-    from merfish3danalysis.viewer.view import DatastoreNdvView
+    from ist3d.viewer.view import DatastoreNdvView
 
     monkeypatch.setenv("NDV_GUI_FRONTEND", "qt")
     monkeypatch.setenv("NDV_CANVAS_BACKEND", "vispy")
@@ -891,28 +984,45 @@ def test_local_datastore_transcripts_index_from_global_coordinates() -> None:
             "tile_x": [7.0],
         }
     )
-    transcript_index = local_datastore_transcript_index(
+    transcript_index = build_transcript_index(
         datastore_transcripts,
         shape_zyx=(4, 8, 8),
         affine_zyx_um=np.eye(4, dtype=np.float32),
         origin_zyx_um=np.zeros(3, dtype=np.float32),
         spacing_zyx_um=np.ones(3, dtype=np.float32),
+        source="datastore",
     )
 
     np.testing.assert_allclose(transcript_index.coords_sorted, [[1.0, 4.0, 2.0]])
     assert transcript_index.genes_sorted.tolist() == ["GeneA"]
 
+    planar_index = build_transcript_index(
+        datastore_transcripts.drop(columns="global_z"),
+        (1, 8, 8),
+        [10, 0, 0],
+        [1, 1, 1],
+        source="datastore",
+    )
+    np.testing.assert_allclose(planar_index.coords_sorted, [[0, 4, 2]])
+    assert planar_index.genes_sorted.tolist() == ["GeneA"]
+
 
 @pytest.mark.integration
 def test_controller_enables_view_mode_after_datastore_load(image_datastore) -> None:
-    """Datastore loading leaves the view-mode selector usable."""
+    """Datastore loading leaves the view-mode selector usable.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    """
     import os
 
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from qtpy import QtWidgets
 
-    from merfish3danalysis.viewer.controller import DatastoreViewerWindow
-    from merfish3danalysis.viewer.datastore import load_datastore_for_viewer
+    from ist3d.viewer.controller import DatastoreViewerWindow
+    from ist3d.viewer.datastore import load_datastore_for_viewer
 
     qt_app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
     window = DatastoreViewerWindow()
@@ -954,7 +1064,7 @@ def test_controller_reenables_controls_after_showing_stack() -> None:
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from qtpy import QtWidgets
 
-    from merfish3danalysis.viewer.controller import DatastoreViewerWindow
+    from ist3d.viewer.controller import DatastoreViewerWindow
 
     qt_app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
     window = DatastoreViewerWindow()
@@ -1004,7 +1114,7 @@ def test_controller_transcript_controls_remain_enabled_after_showing_stack() -> 
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from qtpy import QtWidgets
 
-    from merfish3danalysis.viewer.controller import DatastoreViewerWindow
+    from ist3d.viewer.controller import DatastoreViewerWindow
 
     qt_app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
     window = DatastoreViewerWindow()
@@ -1053,14 +1163,20 @@ def test_controller_transcript_controls_remain_enabled_after_showing_stack() -> 
 
 @pytest.mark.integration
 def test_controller_local_apply_updates_existing_viewer(image_datastore) -> None:
-    """Local selection changes enable Apply and reuse the NDV window."""
+    """Local selection changes enable Apply and reuse the NDV window.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    """
     import os
 
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from qtpy import QtCore, QtWidgets
 
-    from merfish3danalysis.viewer.controller import DatastoreViewerWindow
-    from merfish3danalysis.viewer.datastore import load_datastore_for_viewer
+    from ist3d.viewer.controller import DatastoreViewerWindow
+    from ist3d.viewer.datastore import load_datastore_for_viewer
 
     qt_app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
     window = DatastoreViewerWindow()

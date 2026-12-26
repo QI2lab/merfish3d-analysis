@@ -6,7 +6,7 @@ from cellpose import utils
 from roifile import ImagejRoi
 from shapely.geometry import Polygon
 
-from merfish3danalysis.utils.cellpose_rois import (
+from ist3d.utils.cellpose_rois import (
     extract_pixel_rois,
     global_rois,
 )
@@ -15,6 +15,13 @@ from merfish3danalysis.utils.cellpose_rois import (
 @pytest.mark.unit
 @pytest.mark.parametrize("workers", [1, 4])
 def test_cropped_parallel_contours_match_cellpose(workers):
+    """Cropped parallel contours match Cellpose.
+
+    Parameters
+    ----------
+    workers : int
+        Number of parallel workers.
+    """
     masks = np.zeros((200, 200), dtype=np.uint16)
     for i in range(300):
         y, x = divmod(i, 20)
@@ -42,6 +49,13 @@ def test_cropped_parallel_contours_match_cellpose(workers):
 @pytest.mark.unit
 @pytest.mark.parametrize("background", [True, False])
 def test_sparse_labels_preserve_original_ids_with_or_without_background(background):
+    """Sparse labels preserve original IDs with or without background.
+
+    Parameters
+    ----------
+    background : bool
+        Include background label zero.
+    """
     masks = np.full((10, 10), 2**30, dtype=np.uint32)
     masks[5:] = 7
     if background:
@@ -56,6 +70,13 @@ def test_sparse_labels_preserve_original_ids_with_or_without_background(backgrou
 @pytest.mark.unit
 @pytest.mark.parametrize("workers", [1, 4])
 def test_batched_global_transform_matches_original_coordinates_and_filter(workers):
+    """Match transformed coordinates and area filtering in batched ROI processing.
+
+    Parameters
+    ----------
+    workers : int
+        Number of parallel workers.
+    """
     rng = np.random.default_rng(84)
     pixel_rois = []
     for index in range(1600):
@@ -89,6 +110,7 @@ def test_batched_global_transform_matches_original_coordinates_and_filter(worker
 
 @pytest.mark.unit
 def test_area_filter_handles_orientation_closure_and_large_origins():
+    """Handle polygon orientation, closure, and large origins in area filtering."""
     square = np.array([[0, 0], [3, 0], [3, 3], [0, 3]], dtype=np.float32)
     polygons = [
         square,
@@ -107,6 +129,7 @@ def test_area_filter_handles_orientation_closure_and_large_origins():
 
 @pytest.mark.unit
 def test_empty_inputs_produce_no_rois():
+    """Return no ROIs for empty inputs."""
     assert (
         extract_pixel_rois(np.zeros((10, 10), dtype=np.uint16), np.array([]), workers=4)
         == []

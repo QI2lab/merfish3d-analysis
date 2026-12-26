@@ -3,11 +3,12 @@
 import numpy as np
 import pytest
 
-from merfish3danalysis.viewer.diagnostics import diagnostic_channel_data
+from ist3d.viewer.diagnostics import diagnostic_channel_data
 
 
 @pytest.mark.unit
 def test_diagnostic_channels_keep_bit_axis_and_physical_spacing():
+    """Diagnostic channels keep bit axis and physical spacing."""
     bits = np.arange(2 * 3 * 4 * 5).reshape((2, 3, 4, 5))
     labels = np.ones((3, 4, 5))
     data = diagnostic_channel_data(
@@ -23,6 +24,7 @@ def test_diagnostic_channels_keep_bit_axis_and_physical_spacing():
 
 @pytest.mark.unit
 def test_diagnostic_images_reject_incompatible_spatial_shapes():
+    """Diagnostic images reject incompatible spatial shapes."""
     with pytest.raises(ValueError, match="ZYX shape"):
         diagnostic_channel_data(
             {"image": np.zeros((2, 3, 4)), "labels": np.zeros((3, 3, 4))}, [1, 1, 1]
@@ -31,21 +33,38 @@ def test_diagnostic_images_reject_incompatible_spatial_shapes():
 
 @pytest.mark.integration
 def test_ndv_diagnostics_displays_channels_and_point_overlays(monkeypatch):
+    """Display aligned image channels and point overlays in NDV.
+
+    Parameters
+    ----------
+    monkeypatch : pytest.MonkeyPatch
+        Scoped replacement of dependencies or environment settings.
+    """
     import ndv
     from qtpy import QtWidgets
 
-    from merfish3danalysis.viewer.diagnostics import show_diagnostic_images
+    from ist3d.viewer.diagnostics import show_diagnostic_images
 
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
     created = []
     viewer_class = ndv.ArrayViewer
 
     def record_viewer(*args, **kwargs):
+        """Capture the real NDV viewer for inspection.
+
+        Parameters
+        ----------
+        *args : tuple
+            Positional arguments forwarded to ndv.ArrayViewer.
+        **kwargs : dict
+            Keyword arguments forwarded to ndv.ArrayViewer.
+        """
         viewer = viewer_class(*args, **kwargs)
         created.append(viewer)
         return viewer
 
     def inspect_viewer():
+        """Inspect diagnostic overlays without a blocking event loop."""
         app.processEvents()
         viewer = created[0]
         assert viewer.data.shape == (2, 2, 3, 4)

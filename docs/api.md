@@ -5,12 +5,14 @@ See the [API reference](reference/index.md) for full signatures and the
 
 ## U-FISH model selection
 
-`DataRegistration` uses the `simfish` U-FISH weights when `ufish_model=None`.
-Other aliases include `merfish`, `seqfish`, `deepspot`, and `exseq`. You can
-also supply a local `.onnx` or `.pth` path.
+`DataRegistration` uses the official generic U-FISH weights when `ufish_model=None`.
+Other aliases include `simfish`, `merfish`, `seqfish`, `deepspot`, and `exseq`. You can
+also supply a local `.onnx` or `.pth` path. Use `--ufish-model` on the
+preprocessing CLI to select a model. Regenerate the stored predictions when
+changing models.
 
 ```python
-from merfish3danalysis.DataRegistration import DataRegistration
+from ist3d.DataRegistration import DataRegistration
 
 registration = DataRegistration(datastore=datastore, ufish_model=None)
 ```
@@ -18,22 +20,54 @@ registration = DataRegistration(datastore=datastore, ufish_model=None)
 ## RLGC deconvolution and PSFs
 
 ```python
-from merfish3danalysis.utils.rlgc import chunked_rlgc
+from ist3d.utils.rlgc import chunked_rlgc
 
 deconvolved = chunked_rlgc(image=image_zyx, psf=psf_zyx, gpu_id=0, crop_yx=2048)
 ```
 
-`crop_yx` sets the lateral tile size; Z is processed as a full stack. RLGC
-reduces the tile size if a GPU allocation fails and normalizes the PSF unless
-`normalize_psf=False`. Datastore creation generates a 3D PSF for each channel,
-including for experiments decoded in 2D.
+`crop_yx` sets the retained lateral chunk size. Each chunk uses the full Z
+stack and a discarded lateral halo one PSF support wide. A CUDA allocation
+failure before reconstruction updates reduces the retained extent by one
+quarter. Registration reuses a successful smaller crop on subsequent images.
+
+RLGC rolls back one update when both prediction-to-half KL scores increase.
+Lateral chunks share the largest first-local rollback iteration. Chunks that
+need more updates resume from a host checkpoint with their original random
+state. Set `use_kl=False` to use the voxel fraction and relative change
+thresholds, or set `max_iterations` to cap the iteration count.
+
+For independent XY reconstruction of a multichannel Z stack, use the
+in-focus PSF for each optical channel.
+
+```python
+from ist3d.utils.rlgc import chunked_rlgc_2d
+
+deconvolved = chunked_rlgc_2d(images=images_czyx, psfs=channel_psfs)
+```
+
+For a multi-plane image, `DataRegistration` selects independent XY
+reconstructions when the stored PSF is YX or a single Z plane. A volumetric
+PSF selects 3D deconvolution. The explicit `chunked_rlgc_2d` wrapper
+processes channels and XY planes serially and reuses the GPU caches.
+The center Z slice of a volumetric PSF is normalized for the XY convolution.
+The native shared split-KL iteration budget applies to lateral chunks within
+each plane.
+
+Supply camera-calibrated counts and a centered PSF on the same voxel grid. The
+solver normalizes the PSF by default. Optional `read_noise` is RMS in the same
+units as the image. Optional `detector_response` is a positive YX sensitivity
+map for images that have yet to be flat-field corrected. Datastore creation
+generates a 3D PSF for each channel, including experiments decoded in 2D.
 
 ## Preprocessing
 
-The preprocessing CLI deconvolves fiducial and readout images and enables
-SOFIMA registration by default. Use `--no-decon` to disable readout
-deconvolution. When using `DataRegistration` directly, `decon_readout=False`
-is the default.
+`qi2lab-preprocess` deconvolves fiducial and readout images and enables
+SOFIMA registration by default. Use `--fiducial-decon-only` to deconvolve
+fiducials and process corrected readouts. Use `--no-decon` to disable
+deconvolution on both channels. When using `DataRegistration` directly,
+`decon_readout=False` is the default.
+`sim-preprocess` disables SOFIMA and deconvolves both channels only at axial
+steps of 1 µm or less.
 
 To rerun global registration and fusion without repeating local preprocessing:
 
@@ -50,32 +84,186 @@ uv run qi2lab-preprocess /path/to/experiment --fiducial-registration-only --over
 
 ## Pixel decoding
 
-Use `--decode-mode auto|2d|3d` to select decoding policy. `auto` follows the
-datastore microscope type. The `--normalization-features cells|all` option
-selects features used for normalization; `cells` is the default and uses all
-features if segmentation is absent. An empty segmentation selects no features.
-Rerun optimization when changing this setting; `--reprocess-existing` only
-refilters saved decoding.
-
-Chromatic affine estimation during iterative normalization is optional:
+Use the same preprocessed datastore for either decoder. The package has one
+`PixelDecoder` API and a `--decoder iterative|cosid` option in both
+`qi2lab-decode` and `sim-decode`. The default is `iterative`.
+Run the two commands below on a preprocessed acquisition to compare the decoders.
+A distinct `--decode-run-key` keeps each fit and its transcript tables separate.
+The acquisition's chromatic transforms are shared.
 
 ```bash
-uv run qi2lab-decode /path/to/experiment --estimate-chromatic-affines
+uv run qi2lab-decode /path/to/experiment --decoder iterative --decode-run-key iterative
+uv run qi2lab-decode /path/to/experiment --decoder cosid --decode-run-key cosid
 ```
 
-To exclude known failed codewords from iterative optimization, supply a UTF-8
-file containing one codebook `gene_id` per line. Blank lines and lines starting
-with `#` are ignored.
+| CLI default | `qi2lab-decode` | `sim-decode` |
+| --- | ---: | ---: |
+| Training tiles (`--normalization-tiles`) | 20 | 1 |
+| Iterative rounds (`--normalization-iterations`) | 5 | 3 |
+| CoSiD iteration limit (`--normalization-iterations`) | 10 | 10 |
 
-```bash
-uv run qi2lab-decode /path/to/experiment --optimization-exclusions-file bad_codewords.txt
+The examples below use a preprocessed `qi2labDataStore` instance named
+`datastore`. The Python constructor defaults to 16 bits. Pass `merfish_bits`
+to select the barcode readouts when the acquisition includes other channels.
+Use `--no-assign-to-cells` with `qi2lab-decode` to skip cell assignment.
+
+### ist3d-iterative
+
+The iterative decoder uses U-FISH-weighted readouts and optional Gaussian
+smoothing. Initial background and foreground estimates are the medians of
+per-tile lower and upper intensity deciles pooled across sampled tiles, with
+background subtraction before foreground estimation. Each normalization round
+updates the bit-wise estimates using median off-bit and on-bit mean
+intensities from accepted nonblank transcripts.
+
+For decoding, each bit is scaled as `(I - background) / foreground` and
+clipped to [0, 1]. The decoder matches L2-normalized traces
+to unit-normalized codewords by Euclidean distance, subject to magnitude
+and distance cutoffs. The HW4/HD4 distance cutoff is 0.5176.
+
+By default the iterative fit uses features inside Cellpose outlines when
+available and all features otherwise. Set `--normalization-features all` to
+use the entire field. Codeword exclusions apply only during fitting.
+
+```python
+from ist3d.PixelDecoder import PixelDecoder
+
+decoder = PixelDecoder(
+    datastore,
+    decoder="iterative",
+    normalization_features="all",
+    decode_run_key="iterative",
+    estimate_chromatic_affines=True,
+)
+decoder.optimize_normalization_by_decoding(n_random_tiles=5, n_iterations=3)
+decoder.decode_all_tiles()
 ```
 
-Relative paths are resolved in the datastore directory. Excluded codewords remain
-in the codebook and final decoding output. Use `--filter-method blank_fraction|lr`
-to select the transcript filter.
+Set the iterative magnitude interval with `--magnitude-threshold LOWER UPPER`.
+The acquisition CLI defaults to 1.5–10 in 3D and the simulation CLI to 0.9–10.
+In 2D both CLIs use 0.7–10 at 1 µm and 0.2–10 at 1.5 µm axial spacing.
+Only the iterative decoder accepts `--normalization-method` and Gaussian
+`--lowpass-sigma` overrides. The `qi2lab-decode` command also accepts
+`--optimization-exclusions-file` for iterative fitting.
+
+### ist3d-cosid
+
+This decoder independently implements the mathematical method of
+[CoSiD](https://doi.org/10.1093/bioinformatics/btag707). Before warping, retain
+processed intensity where U-FISH is strictly greater than 0.05, setting
+other pixels to zero. There is no prediction weighting or low-pass filter.
+
+Divide each readout by its positive-intensity histogram divisor and learned
+cosine divisor, then compare unit pixel vectors with the unit codebook. Both
+the unit-vector distance and minimum magnitude must pass; there is no maximum
+magnitude cutoff.
+
+| CoSiD option | Default | Applies to |
+| --- | ---: | --- |
+| `--ufish-threshold` | 0.05 | Readout mask and shared chromatic localization |
+| `--histogram-quantile` | 0.90 | Positive-intensity prescaling |
+| `--fit-magnitude-threshold` | 1.0 | Minimum training pixel magnitude |
+| `--fit-distance-threshold` | 0.5176 | Maximum training pixel distance |
+| `--fit-min-area`, `--fit-max-area` | 5, 12 | Training component area in XY pixels |
+| `--fit-max-pixels-per-plane` | 100,000 | Training pixel sample limit per plane |
+| `--fit-seed` | 0 | Training sample selection |
+| `--penalty-l2` | 0.01 | Squared deviation of divisors from one |
+| `--penalty-entropy` | 2.0 | Negative entropy of relative divisors |
+| `--cosid-magnitude-threshold` | 0.75 | Minimum final pixel magnitude |
+| `--distance-threshold` | 0.5176 | Maximum final pixel distance |
+
+Training includes accepted blank codewords and does not depend on Cellpose
+segmentation. CuPy evaluates the objective and gradient, with both
+regularization terms weighted by the training-pixel count. A bounded projected
+BFGS solver learns positive divisors. Each fit stage and final decoding spawn
+one worker per assigned physical GPU using the same CUDA isolation and tile
+partitioning as iterative decoding. A worker loads and releases one FOV at
+a time. The existing host-backed fallback applies when a single FOV cannot
+fit. The parent combines compact fit results and performs the joint fit on
+GPU 0.
+
+```python
+from ist3d.PixelDecoder import CosineOptimizationConfig, PixelDecoder
+
+decoder = PixelDecoder(
+    datastore,
+    decoder="cosid",
+    cosine_config=CosineOptimizationConfig(),
+    decode_run_key="cosid",
+    estimate_chromatic_affines=True,
+)
+decoder.optimize_normalization_by_decoding(n_random_tiles=20, n_iterations=10)
+decoder.decode_all_tiles(magnitude_threshold=0.75, distance_threshold=0.5176)
+```
+
+Set the fitting options in [`CosineOptimizationConfig`](reference/classes/PixelDecoder.md#cosine-optimization).
+Training always uses plane-wise XY components. The final component size
+is set separately with `--minimum-pixels-per-RNA`. Fitting exits early only when
+consecutive assignments and training pixels agree, the chromatic transform
+is unchanged, and the solver's existing convergence criteria are met.
+
+### Shared chromatic estimation and postprocessing
+
+Both methods use the same optional U-FISH centroid chromatic estimator.
+Decoded nonblank on bits are matched to native U-FISH peaks and refined using
+masked intensities. RANSAC estimates ZYX translation and a shared radial XY
+scale relative to the shortest emission wavelength; residuals are composed
+with the current physical correction. A single-plane acquisition has no
+axial information. The returned affine must be finite with positive lateral
+scale, and its final inliers must meet the configured count and lateral-rank
+requirement. Invalid fits or compositions retain the previous correction.
+The Python API exposes `ChromaticAffineEstimationConfig`;
+the CLI exposes `--estimate-chromatic-affines` to enable fitting.
+
+Both methods support `--decode-mode auto|2d|3d`. Auto follows the microscope
+type. Default minimum sizes are seven pixels (2D) and sixteen voxels (3D).
+Within-tile axial duplicates in 2D decoding and neighboring-tile overlaps
+are collapsed before the shared blank-fraction filter and optional cell assignment. The default
+gross misidentification target is 0.05, using the ratio of calls per blank
+codeword to calls per codeword. Filtering uses magnitude, component area,
+and minimum codeword distance.
+
+`--decode-run-key` isolates local and filtered outputs and learned vectors
+without copying the preprocessed acquisition. The unqualified default output
+can be replaced by either decoder. `ist3d-iterative` profiles use the
+`global` and `iterative` kinds; CoSiD uses `cosid`.
+
+```python
+histogram, divisors, metadata = datastore.load_decode_normalization_vectors(
+    "cosid", "cosid", include_metadata=True
+)
+```
+
+Use `--skip-optimization` with an existing profile, or
+`--reprocess-existing` to collapse and filter existing local transcripts.
+
+### Reproduce the 4T1 tissue comparison
+
+Use the shared RLGC-ON datastore, generic U-FISH, rigid registration (SOFIMA
+off), and 2D extraction with a three-pixel minimum. The comparison uses
+training tiles `[45, 11, 18, 10, 23]`.
+
+| Setting | ist3d-iterative | ist3d-cosid |
+| --- | --- | --- |
+| Fit iterations | 3 | 10 |
+| Training population | All features | Native CoSiD |
+| Final magnitude | 0.7–10.0 | At least 0.75 |
+| L2 / entropy | Not applicable | 0.01 / 0.1 |
+| Final distance | 0.5176 | 0.5176 |
+
+For the original 4T1 results, reuse the saved normalization profiles and
+their corresponding chromatic calibrations. The original iterative run used
+a different chromatic estimator. A fresh fit uses the shared estimator.
 
 ## Cellpose segmentation
+
+Configure optional `datastore.segmentation_sources` before acquisition Scene
+initialization. The `qi2lab-datastore` command accepts `--nucleus-source ROUND CHANNEL`
+and `--cell-source ROUND CHANNEL` (zero-based). See
+[segmentation sources](datastore.md#segmentation-sources) for the datastore API.
+Dedicated stains follow readout RLGC settings and are not decoded or processed
+by U-FISH. `qi2lab-segment` uses the registered cell and nuclear maximum
+projections, retaining the original 2D segmentation and ROI coordinate grid.
 
 `qi2lab-segment` defaults to the `cpsam_v2` model and leaves diameter unset.
 Use `--min-cell-area-um2` to exclude small outlines from the global Cellpose
@@ -93,8 +281,8 @@ uv run qi2lab-segment /path/to/experiment --outlines-only --min-cell-area-um2 20
 
 This recreates `cell_boundaries/cell_rois.zip` from the saved pixel ROIs. Cell
 IDs may change when the retained outlines change. Reload the viewer and rerun
-decoding if cell assignments or normalization need to reflect the updated
-outlines. Use `--roi-workers` to set the number of ROI workers or
+transcript filtering with cell assignment if assignments need to reflect the
+updated outlines. Use `--roi-workers` to set the number of ROI workers or
 `--no-roi-multiprocessing` to use one worker.
 
 ## Viewer

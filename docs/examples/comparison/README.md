@@ -1,0 +1,1 @@
+--8<-- "examples/comparison/README.md"
