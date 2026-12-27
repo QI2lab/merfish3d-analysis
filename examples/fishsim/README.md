@@ -88,6 +88,24 @@ uv run python "$example/04_score.py" "$root"
 
 Each decoder fits normalization independently per field. Both use a three-pixel minimum and the full per-pixel codeword distance cutoff of 0.5176, with no component mean-distance filter. Step 04 writes precision, recall and F1 for both matchers to `$root/recovery.csv`. Switching models replaces the predictions in each datastore. Rerun steps 03 and 04 to replace the corresponding calls and scores.
 
+### Optimize three-pixel CoSiD by transcript F1
+
+Run after step 02 with either U-FISH model. Steps 03 and 04 are optional for this search. Keep the same predictions for all three commands. Move `$root/cosid-tuning` before repeating the search with another model.
+
+```bash
+uv run python "$example/05_tune.py" "$root" --three-pixel
+uv run python "$example/05_tune.py" "$root" --magnitudes
+uv run python "$example/05_tune.py" "$root" --ufish
+```
+
+Each stage selects one setting across all ten scenarios by maximizing their equally weighted mean one-to-one transcript F1. Both matchers score all calls of at least three pixels at the full pixel distance cutoff of 0.5176. There is no component mean-distance filter. These are validation scores because the same fields determine the settings.
+
+1. Fit the 20 L2 and entropy pairs above with the default training and decoding magnitudes and U-FISH response > 0.05.
+2. At the selected penalties, refit at five training magnitudes (0.5–1.5) and decode at nine magnitudes (0–2), both in steps of 0.25. Ties favor the higher decoding magnitude.
+3. At the selected penalties and magnitudes, refit the positive-intensity histogram and cosine divisors for each of 13 U-FISH response thresholds from 0.001 to 0.5. Only thresholds that support fitting on all ten scenarios enter the ranking.
+
+`cosid-tuning/` contains per-scenario scores in `penalties.csv`, `magnitudes.csv` and `ufish_thresholds.csv`. The corresponding rankings are `penalty_summary.csv`, `magnitude_summary.csv` and `ufish_summary.csv`. Use the top `one-to-one` row in `ufish_summary.csv` for the final settings.
+
 ## Prepare U-FISH training and validation data
 
 Generate ten additional realizations of each scenario. Step 06 applies the same camera correction and 2D RLGC as the decoder workflow. It processes one field at a time without building datastores or running a decoder.
