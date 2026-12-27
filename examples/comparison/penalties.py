@@ -24,10 +24,15 @@ from ist3d.utils.decode_warping import (
 from ist3d.utils.rlgc import _gpu_memory_budget
 
 LOCAL_COORDS = ["z", "y", "x"]
-GRID = list(product((0.001, 0.002, 0.005, 0.01), (0.01, 0.1, 0.5, 1, 2)))
+GRID = tuple(product((0.001, 0.002, 0.005, 0.01), (0.01, 0.1, 0.5, 1, 2)))
 
 
-def train(decoder: PixelDecoder, training: list[int] | None = None) -> dict:
+def train(
+    decoder: PixelDecoder,
+    training: list[int] | None = None,
+    *,
+    grid: tuple[tuple[float, float], ...] = GRID,
+) -> dict:
     """Fit the same registered traces under each pair of penalties.
 
     Parameters
@@ -36,11 +41,13 @@ def train(decoder: PixelDecoder, training: list[int] | None = None) -> dict:
         Calibrated CoSiD decoder with fixed histogram divisors.
     training : list of int or None, default None
         Signal-containing tile indices. None reuses the single loaded field.
+    grid : tuple of pairs, default GRID
+        L2 and entropy coefficients to fit independently.
     """
     # The public optimizer also fits the histogram and chromatic transform.
     # Here those are fixed and only one FOV is held at a time.
     tiles = [decoder._tile_idx] if training is None else training
-    vectors = {pair: np.ones(decoder._datastore.num_bits) for pair in GRID}
+    vectors = {pair: np.ones(decoder._datastore.num_bits) for pair in grid}
     previous = {}
     active = list(vectors)
     for iteration in range(10):
