@@ -43,7 +43,8 @@ Serval-CoSiD and Laminar. Follow the dataset-specific instructions for
 [simulation comparison](examples/simulation/README.md).
 
 The [FISHsim example](examples/fishsim/README.md) generates the ten Serval paper
-scenarios and scores both ist3d decoders against their emitter tables.
+scenarios and scores both ist3d decoders against their emitter tables. It also
+fine-tunes U-FISH on independent simulations and validates on the paper fields.
 
 Multiple examples are provided with the library, including [qi2lab data](examples/qi2lab_human_olfactory_bulb.md), [Zhuang laboratory data](examples/zhuang_lab_mouse_brain.md), and [synthetic data](examples/statphysbio_synthetic.md).
 

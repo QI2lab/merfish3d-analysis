@@ -24,7 +24,8 @@ The experimental examples include the sequencing references, optional
 regularization search, Laminar maps and spatial comparisons.
 
 The [FISHsim example](examples/fishsim/README.md) generates the ten Serval paper
-scenarios and scores both ist3d decoders against their emitter tables.
+scenarios and scores both ist3d decoders against their emitter tables. It also
+fine-tunes U-FISH on independent simulations and validates on the paper fields.
 
 The GPU integration test workflow uses the StatPhysBio MERFISH simulations archived
 on Zenodo. Download the
