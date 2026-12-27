@@ -118,6 +118,7 @@ uv run pytest -vv --run-simulation-exhaustive \
   --simulation-data-root simulation-data/ist3d-simulation
 ```
 
-The official generic U-FISH weights are used by default. The exhaustive
-run writes performance records to `tests/data/simulation_performance.json`;
-set `IST3D_PERFORMANCE_REPORT` to use another path.
+Both decoders use predictions from the default model bundled with U-FISH.
+The exhaustive run writes performance records to
+`tests/data/simulation_performance.json`. Set `IST3D_PERFORMANCE_REPORT`
+to use another path.

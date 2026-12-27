@@ -18,7 +18,7 @@ uv pip install --python "$root/.venv/bin/python" \
 
 ## Generate and preprocess
 
-Run these commands in the same shell. Adjust `--jobs` for the number of concurrent CPU simulations. GPU processing runs one field at a time. The first run downloads the [paper inputs](https://github.com/Roth-Lab/serval-fishsim-smk/tree/0ef6d604e3a70c28038f8629119f8a007561ce56/config/runs/paper) and generic U-FISH weights as needed. The simulator seeds both NumPy random generators and skips existing image and emitter pairs.
+Run these commands in the same shell. Adjust `--jobs` for the number of concurrent CPU simulations. GPU processing runs one field at a time. The first run downloads the [paper inputs](https://github.com/Roth-Lab/serval-fishsim-smk/tree/0ef6d604e3a70c28038f8629119f8a007561ce56/config/runs/paper) as needed. The simulator seeds both NumPy random generators and skips existing image and emitter pairs.
 
 ```bash
 set -e
@@ -31,7 +31,7 @@ done
 
 Each field contains `spot_img.tif`, `emitters.tsv.gz` and a shared `qi2labdatastore`. The converter follows `data_org.tsv` for bit order and channel assignment. It subtracts 100 ADU, multiplies by 1.33 electrons per ADU and clips to the uint16 range. High background in scenario 4 can push corrected intensities above 65,535. The source TIFFs remain unchanged.
 
-FISHsim provides aligned images without fiducials or physical voxel spacing. The datastore uses unit spacing for pixel coordinates and identity transforms. Zero denotes an unspecified wavelength. Both decoders use 2D RLGC with the central plane of FISHsim's PSF followed by generic U-FISH. The maximum U-FISH response across each round's two readouts fills the reference channel for ist3d's signal check. The workflow skips registration, SOFIMA, illumination fitting and chromatic estimation.
+FISHsim provides aligned images without fiducials or physical voxel spacing. The datastore uses unit spacing for pixel coordinates and identity transforms. Zero denotes an unspecified wavelength. Both decoders use 2D RLGC with the central plane of FISHsim's PSF followed by the default model bundled with U-FISH. The maximum U-FISH response across each round's two readouts fills the reference channel for ist3d's signal check. The workflow skips registration, SOFIMA, illumination fitting and chromatic estimation.
 
 ## Decode and score
 

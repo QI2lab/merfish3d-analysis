@@ -3,19 +3,13 @@
 See the [API reference](reference/index.md) for full signatures and the
 [workflow](workflow.md) for the processing commands.
 
-## U-FISH model selection
+## U-FISH predictions
 
-`DataRegistration` uses the official generic U-FISH weights when `ufish_model=None`.
-Other aliases include `simfish`, `merfish`, `seqfish`, `deepspot`, and `exseq`. You can
-also supply a local `.onnx` or `.pth` path. Use `--ufish-model` on the
-preprocessing CLI to select a model. Regenerate the stored predictions when
-changing models.
+Readout preprocessing and bead calibration use the default weights bundled
+with U-FISH. Both decoders use the same saved readout predictions. Regenerate
+predictions if a previous run used other weights.
 
-```python
-from ist3d.DataRegistration import DataRegistration
-
-registration = DataRegistration(datastore=datastore, ufish_model=None)
-```
+In `DataRegistration`, pass options after `crop_yx_decon` by keyword.
 
 ## RLGC deconvolution and PSFs
 
