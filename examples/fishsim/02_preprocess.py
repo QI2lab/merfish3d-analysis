@@ -7,8 +7,9 @@ import numpy as np
 import pandas as pd
 from spot_data import readouts
 
-from ist3d.DataRegistration import DataRegistration
+from ist3d.DataRegistration import DataRegistration, _sum_pixels_in_roi
 from ist3d.qi2labDataStore import qi2labDataStore
+from ist3d.utils.rlgc import chunked_rlgc
 
 
 def convert(folder: Path) -> qi2labDataStore:
@@ -60,6 +61,47 @@ def convert(folder: Path) -> qi2labDataStore:
     return ds
 
 
+def predict_fine_tuned(ds: qi2labDataStore) -> None:
+    """Apply the example checkpoint to the deconvolved readouts.
+
+    Parameters
+    ----------
+    ds : qi2labDataStore
+        Single FISHsim field with one in-focus PSF for all readouts.
+    """
+    from ufish.api import UFish
+
+    weights = Path(__file__).with_name("ufish-fishsim.pth")
+    model = UFish(device="cuda:0").load_weights(weights_path=str(weights))
+    psf = ds.channel_psfs[0]
+    with ds.batch_updates():
+        for index, bit in enumerate(ds.bit_ids, start=1):
+            if ds.local_deconvolution_is_current(0, bit=bit):
+                image = ds.load_local_deconvolved_image(0, bit=bit, return_future=False)
+            else:
+                raw = ds.load_local_corrected_image(0, bit=bit, return_future=False)
+                image = chunked_rlgc(raw, psf).clip(0, 65535).astype(np.uint16)
+                ds.save_local_deconvolved_image(image, tile=0, bit=bit)
+            spots, response = model.predict(
+                image, axes="zyx", blend_3d=False, batch_size=1
+            )
+            spots = spots.rename(columns={"axis-0": "z", "axis-1": "y", "axis-2": "x"})
+            for column, values in (
+                ("sum_prob_pixels", response),
+                ("sum_decon_pixels", image),
+            ):
+                spots[column] = spots.apply(
+                    _sum_pixels_in_roi, axis=1, image=values, roi_dims=(7, 5, 5)
+                )
+            spots["tile_idx"] = 0
+            spots["bit_idx"] = index
+            spots[["tile_z_px", "tile_y_px", "tile_x_px"]] = spots[["z", "y", "x"]]
+            ds.save_local_feature_predictor_image(
+                response, tile=0, bit=bit, source_image="decon_data"
+            )
+            ds.save_local_feature_predictor_spots(spots, tile=0, bit=bit)
+
+
 def save_references(ds: qi2labDataStore) -> None:
     """Use the maximum U-FISH response per round for the fiducial signal check.
 
@@ -89,18 +131,26 @@ def save_references(ds: qi2labDataStore) -> None:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folder", type=Path)
-    folder = parser.parse_args().folder
+    parser.add_argument(
+        "--fine-tuned", action="store_true", help="Use the FISHsim U-FISH checkpoint."
+    )
+    args = parser.parse_args()
+    folder = args.folder
     path = folder / "qi2labdatastore"
     ds = qi2labDataStore(path) if path.exists() else convert(folder)
     if ds.voxel_size_zyx_um[1:] == [1.0, 1.0]:
         raise ValueError("Recreate the FISHsim datastore to replace unit XY spacing.")
-    registration = DataRegistration(
-        ds,
-        decon_fiducial=False,
-        decon_readout=True,
-        perform_deformable_registration=False,
-    )
-    registration.apply_registration_to_one_tile(0)
+    if args.fine_tuned:
+        predict_fine_tuned(ds)
+    else:
+        registration = DataRegistration(
+            ds,
+            decon_fiducial=False,
+            decon_readout=True,
+            perform_deformable_registration=False,
+            overwrite_outputs=True,
+        )
+        registration.apply_registration_to_one_tile(0)
     save_references(ds)
     ds.datastore_state = {
         "Corrected": True,
