@@ -5,8 +5,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
-import tifffile
-import yaml
+from spot_data import readouts
 
 from ist3d.DataRegistration import DataRegistration
 from ist3d.qi2labDataStore import qi2labDataStore
@@ -21,14 +20,9 @@ def convert(folder: Path) -> qi2labDataStore:
         Paper scenario containing spot_img.tif.
     """
     config = folder.parent / "config"
-    settings = config / "runs" / "paper" / f"{folder.name}.yaml"
-    camera = yaml.safe_load(settings.read_text())["camera"]
-    bits = pd.read_csv(config / "data_org.tsv", sep="\t").sort_values("bit_number")
+    bits, counts, gain = readouts(folder)
     book = pd.read_csv(config / "codebook.tsv", sep="\t", index_col="target")
     order = bits.pivot(index="imaging_round", columns="channel", values="bit_number")
-    raw = tifffile.imread(folder / "spot_img.tif")
-    if raw.ndim != 3 or raw.shape[0] != len(bits):
-        raise ValueError("Expected one YX plane per bit in FISHsim order.")
 
     ds = qi2labDataStore(folder / "qi2labdatastore")
     ds.channels_in_data = ["readout_max", *order.columns.astype(str)]
@@ -37,7 +31,7 @@ def convert(folder: Path) -> qi2labDataStore:
     ds.experiment_order = np.column_stack((order.index + 1, order.to_numpy()))
     ds.microscope_type = "2D"
     ds.camera_model = "FISHsim"
-    ds.e_per_ADU = camera["gain"]
+    ds.e_per_ADU = gain
     # Nominal Prime 95B sampling at 60x. The single XY plane has no Z step.
     xy_um = 11.0 / 60
     ds.voxel_size_zyx_um = [1.0, xy_um, xy_um]
@@ -50,8 +44,7 @@ def convert(folder: Path) -> qi2labDataStore:
     ds.initialize_tile(0)
     with ds.batch_updates():
         for r, pair in enumerate(order.to_numpy()):
-            images = (raw[pair - 1].astype(np.float32) - camera["bias"]) * ds.e_per_ADU
-            images = images.clip(0, 65535).astype(np.uint16)
+            images = counts[pair - 1]
             ds.save_local_stage_position_zyx_um(np.zeros(3), np.eye(4), tile=0, round=r)
             ds.save_local_round_transform_zyx_um(np.eye(4), tile=0, round=r)
             for channel, bit, image in zip(order.columns, pair, images, strict=True):
