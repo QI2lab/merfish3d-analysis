@@ -24,7 +24,7 @@ uv pip install --python "$root/.venv/bin/python" "$root/FISHsim" "numpy>=2" tiff
 
 ## Generate the paper fields
 
-Run these commands in the same shell. Adjust `--jobs` for the number of concurrent CPU simulations. The first run downloads the [paper inputs](https://github.com/Roth-Lab/serval-fishsim-smk/tree/0ef6d604e3a70c28038f8629119f8a007561ce56/config/runs/paper). For U-FISH fine-tuning alone, continue to [Prepare U-FISH training and validation data](#prepare-u-fish-training-and-validation-data) after generating these fields.
+Run these commands in the same shell. Adjust `--jobs` for the number of concurrent CPU simulations. The first run downloads the [paper inputs](https://github.com/Roth-Lab/serval-fishsim-smk/tree/0ef6d604e3a70c28038f8629119f8a007561ce56/config/runs/paper). To use the saved checkpoint, continue to [Decode with the fine-tuned U-FISH model](#decode-with-the-fine-tuned-u-fish-model). To train U-FISH, continue to [Prepare U-FISH training and validation data](#prepare-u-fish-training-and-validation-data) after generating these fields.
 
 ```bash
 "$root/.venv/bin/python" "$example/01_simulate.py" "$root" --jobs 4
@@ -42,7 +42,7 @@ Each field contains `spot_img.tif`, `emitters.tsv.gz` and a shared `qi2labdatast
 
 The images and PSF use **nominal XY sampling of 0.1833 µm/pixel**. The [original FISHsim configuration](https://github.com/Roth-Lab/FISHsim/blob/89c45008ccab78c09e2212d58673d265f5efb870/fishsim/resources/config_serval_experiment_randomdist_noisy_scenario4.yml#L35-L64) specifies a 60× objective and a [Prime 95B with 11 µm pixels](https://www.photometrics.com/wp-content/uploads/2022/06/Prime-95B-25mm-Datasheet-06062022.pdf#page=3). The paper inputs omit a measured calibration. ist3d stores 11/60 µm at its standard precision of 0.183 µm. Each bit has one XY plane, so the singleton Z scale is unused. If you previously used unit XY spacing, move the old `qi2labdatastore` out of each scenario folder and rerun preprocessing and decoding.
 
-FISHsim provides aligned images without fiducials. The datastore uses identity transforms. Zero denotes an unspecified wavelength. Both decoders use 2D RLGC with the central plane of FISHsim's PSF followed by the default model bundled with U-FISH. The maximum U-FISH response across each round's two readouts fills the reference channel for ist3d's signal check. The workflow skips registration, SOFIMA, illumination fitting and chromatic estimation.
+FISHsim provides aligned images without fiducials. The datastore uses identity transforms. Zero denotes an unspecified wavelength. Both decoders use 2D RLGC with the central plane of FISHsim's PSF followed by generic U-FISH by default. The maximum U-FISH response across each round's two readouts fills the reference channel for ist3d's signal check. The workflow skips registration, SOFIMA, illumination fitting and chromatic estimation.
 
 ## Decode and score
 
@@ -74,6 +74,20 @@ The search reuses each field's positive-intensity histogram and refits CoSiD fro
 
 Omit `--paper` from both decoding and scoring commands to fit separate runs with three-pixel minima. These use ist3d defaults, including CoSiD training area 5–12 pixels, L2 penalty 0.01, entropy penalty 2 and final minimum magnitude 0.75. The baseline writes `recovery.csv` at the simulation root using all accepted calls.
 
+## Decode with the fine-tuned U-FISH model
+
+After generating the seed-0 fields, run the following commands to use `examples/fishsim/ufish-fishsim.pth`. The checkpoint was fine-tuned on seeds 1–10 and selected by validation loss on seed 0 after five epochs. These fields therefore give validation results. No retraining is required.
+
+```bash
+for i in {1..10}; do
+    uv run python "$example/02_preprocess.py" "$root/scenario$i" --fine-tuned
+    uv run python "$example/03_decode.py" "$root/scenario$i"
+done
+uv run python "$example/04_score.py" "$root"
+```
+
+Each decoder fits normalization independently per field. Both use a three-pixel minimum and the full per-pixel codeword distance cutoff of 0.5176, with no component mean-distance filter. Step 04 writes precision, recall and F1 for both matchers to `$root/recovery.csv`. Switching models replaces the predictions in each datastore. Rerun steps 03 and 04 to replace the corresponding calls and scores.
+
 ## Prepare U-FISH training and validation data
 
 Generate ten additional realizations of each scenario. Step 06 applies the same camera correction and 2D RLGC as the decoder workflow. It processes one field at a time without building datastores or running a decoder.
@@ -97,7 +111,7 @@ uv run python "$example/07_train_ufish.py" "$root" --epochs 5 --batch-size 4 --l
 uv run python "$example/08_evaluate_ufish.py" "$root"
 ```
 
-Step 07 starts from the [generic U-FISH weights](https://huggingface.co/GangCaoLab/U-FISH/blob/main/v1.0-alldata-ufish_c32.pth). The native trainer uses Gaussian spot targets, Dice–RMSE loss and training-only augmentation. It logs training and validation loss to `ufish/runs/` and saves the checkpoint with the lowest validation loss as `ufish/models/best_model.pth`. The decoder example keeps its bundled generic weights.
+Step 07 starts from the [generic U-FISH weights](https://huggingface.co/GangCaoLab/U-FISH/blob/main/v1.0-alldata-ufish_c32.pth). The native trainer uses Gaussian spot targets, Dice–RMSE loss and training-only augmentation. It logs training and validation loss to `ufish/runs/` and saves the checkpoint with the lowest validation loss as `ufish/models/best_model.pth`. Training leaves the checkpoint distributed with this example unchanged.
 
 Step 08 scores the generic model and the selected checkpoint on the same 160 validation planes. These are validation scores because the same fields determined the checkpoint.
 
