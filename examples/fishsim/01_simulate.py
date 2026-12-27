@@ -2,7 +2,6 @@
 
 import argparse
 from concurrent.futures import ProcessPoolExecutor
-from functools import partial
 from pathlib import Path
 from urllib.request import urlopen
 
@@ -35,7 +34,7 @@ def fetch(root: Path, name: str) -> Path:
     return path
 
 
-def generate(scenario: str, *, root: Path, seed: int) -> None:
+def generate(scenario: str, root: Path, seed: int) -> None:
     """Simulate one replicate with the upstream paper settings.
 
     Parameters
@@ -65,6 +64,7 @@ def generate(scenario: str, *, root: Path, seed: int) -> None:
         img_file=image,
         seed=seed,
     )
+    print(f"Finished {scenario} with seed {seed}", flush=True)
 
 
 if __name__ == "__main__":
@@ -73,11 +73,15 @@ if __name__ == "__main__":
     parser.add_argument("scenarios", nargs="*", help="Default: all paper scenarios")
     parser.add_argument("--jobs", type=int, default=1)
     parser.add_argument(
-        "--seed", type=int, default=0, help="Save nonzero seeds under seed-N."
+        "--seeds",
+        type=int,
+        nargs="+",
+        default=[0],
+        help="Seed 0 is the paper field. Save other seeds under seed-N.",
     )
     args = parser.parse_args()
-    if not 0 <= args.seed < 2**32:
-        parser.error("The seed must be an unsigned 32-bit integer.")
+    if not all(0 <= seed < 2**32 for seed in args.seeds):
+        parser.error("Seeds must be unsigned 32-bit integers.")
     manifest = yaml.safe_load(fetch(args.root, "paper.yaml").read_text())
     # The upstream manifest also contains an eleventh, unpublished scenario.
     published = manifest["runs"][:10]
@@ -88,13 +92,16 @@ if __name__ == "__main__":
         fetch(args.root, name)
     for run in runs:
         fetch(args.root, f"runs/paper/{run}.yaml")
-    root = args.root
-    if args.seed:
-        root = root / f"seed-{args.seed}"
-        root.mkdir(exist_ok=True)
-        if not (root / "config").exists():
-            (root / "config").symlink_to("../config", target_is_directory=True)
     psf = load_psf()
-    np.save(root / "psf_yx.npy", psf[:, :, psf.shape[2] // 2])
     with ProcessPoolExecutor(max_workers=args.jobs) as pool:
-        list(pool.map(partial(generate, root=root, seed=args.seed), runs))
+        tasks = []
+        for seed in dict.fromkeys(args.seeds):
+            root = args.root if seed == 0 else args.root / f"seed-{seed}"
+            root.mkdir(exist_ok=True)
+            if seed and not (root / "config").exists():
+                (root / "config").symlink_to("../config", target_is_directory=True)
+            np.save(root / "psf_yx.npy", psf[:, :, psf.shape[2] // 2])
+            for name in runs:
+                tasks.append(pool.submit(generate, name, root, seed))
+        for task in tasks:
+            task.result()

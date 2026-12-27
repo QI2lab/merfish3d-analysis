@@ -1,0 +1,39 @@
+--- a/fishsim/run.py
++++ b/fishsim/run.py
+@@ -69,4 +69,5 @@
+         config_camera["read_noise"],
+         rng,
++        well_depth=config_camera["well_depth"],
+     )
+
+@@ -98,4 +99,5 @@
+     )
+
++    df[data_org.bit_ids] = probed_fov.emitter_barcodes
+     df.to_csv(emitter_file, index=False, sep="\t")
+
+--- a/fishsim/simulate.py
++++ b/fishsim/simulate.py
+@@ -171,7 +171,9 @@
+
+     def __init__(
+-        self, bias, dark_current, exposure_time, gain, quantum_efficiency, read_noise, rng, threshold_dark_current=True
++        self, bias, dark_current, exposure_time, gain, quantum_efficiency, read_noise, rng, threshold_dark_current=True,
++        *, well_depth=np.inf,
+     ):
+         self.bias = bias
++        self.well_depth = well_depth
+
+         self.dark_current = dark_current
+@@ -210,4 +212,5 @@
+         # Add photon shot noise
+         img = self.rng.poisson(img).astype(float)
++        np.minimum(img, self.well_depth, out=img)
+
+         # Add read noise
+@@ -216,3 +219,4 @@
+         img += self.rng.lognormal(0, self.read_noise, size=img.shape)
+
+-        return (img / self.gain) + self.bias
++        adu = (img / self.gain) + self.bias
++        return np.clip(adu, 0, np.iinfo(np.uint16).max).astype(np.uint16)
