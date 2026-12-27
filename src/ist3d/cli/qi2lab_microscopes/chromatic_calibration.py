@@ -73,11 +73,6 @@ def calibrate(
         "--crop-yx",
         help="Initial lateral RLGC crop size.",
     ),
-    ufish_model: str | None = typer.Option(
-        None,
-        "--ufish-model",
-        help="U-FISH model alias or path. Defaults to the generic U-FISH weights.",
-    ),
     match_radius_um: float = typer.Option(
         1.0,
         "--match-radius-um",
@@ -135,8 +130,6 @@ def calibrate(
         CUDA device index.
     crop_yx : int
         Initial lateral crop size.
-    ufish_model : str or None
-        U-FISH model alias or path.
     match_radius_um : float
         Bead match radius in microns.
     outlier_threshold_um : float
@@ -161,7 +154,6 @@ def calibrate(
         psf_nx=psf_nx,
         gpu_id=gpu_id,
         crop_yx=crop_yx,
-        ufish_model=ufish_model,
         match_radius_um=match_radius_um,
         outlier_threshold_um=outlier_threshold_um,
         min_intensity_quantile=min_intensity_quantile,

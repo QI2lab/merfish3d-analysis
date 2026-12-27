@@ -132,7 +132,7 @@ def test_readout_processing_switches_from_deconvolved_to_corrected_images(
     image_datastore,
     gpu_count,
 ):
-    """Reuse deconvolution when the predictor model or input selection changes.
+    """Verify default U-FISH predictions on deconvolved and corrected readouts.
 
     Parameters
     ----------
@@ -141,21 +141,15 @@ def test_readout_processing_switches_from_deconvolved_to_corrected_images(
     gpu_count : int
         Number of physical GPUs processing the readouts.
     """
-    import shutil
-    from pathlib import Path
-
     from scipy.signal import fftconvolve
     from typer.testing import CliRunner
     from ufish.api import UFish
     from yaozarrs import open_group
 
     from ist3d.cli.qi2lab_microscopes import preprocess
+    from ist3d.DataRegistration import _sum_pixels_in_roi
     from ist3d.qi2labDataStore import qi2labDataStore
     from ist3d.utils.psf import generate_qi2lab_psf
-    from ist3d.utils.ufish import (
-        load_ufish_model,
-        resolve_ufish_weights_path,
-    )
 
     datastore = image_datastore
     shape = (9, 96, 96)
@@ -194,7 +188,6 @@ def test_readout_processing_switches_from_deconvolved_to_corrected_images(
         perform_deformable_registration=False,
         overwrite_outputs=True,
         num_gpus=gpu_count,
-        ufish_model="simfish",
         verbose=0,
     )
     registration.register_all_tiles()
@@ -215,8 +208,12 @@ def test_readout_processing_switches_from_deconvolved_to_corrected_images(
         datastore.load_local_round_transform_zyx_um(0, round_id)
         for round_id in datastore.round_ids
     ]
-    simfish_prediction = datastore.load_local_feature_predictor_image(0, 0, False)
-    from ist3d.DataRegistration import _sum_pixels_in_roi
+    prediction = datastore.load_local_feature_predictor_image(0, 0, False)
+    model = UFish(device="cuda:0").load_weights()
+    _, deconvolved_prediction = model.predict(
+        old_deconvolved, axes="zyx", blend_3d=False, batch_size=1
+    )
+    np.testing.assert_allclose(prediction, deconvolved_prediction, atol=1e-5)
 
     detected = datastore.load_local_feature_predictor_spots(0, 0)
     assert len(detected) > 0
@@ -227,7 +224,7 @@ def test_readout_processing_switches_from_deconvolved_to_corrected_images(
         detected[["z", "y", "x"]].to_numpy(),
     )
     for source, column in (
-        (simfish_prediction, "sum_prob_pixels"),
+        (prediction, "sum_prob_pixels"),
         (old_deconvolved, "sum_decon_pixels"),
     ):
         expected = detected.apply(
@@ -235,19 +232,6 @@ def test_readout_processing_switches_from_deconvolved_to_corrected_images(
         )
         np.testing.assert_array_equal(detected[column], expected)
 
-    model = UFish(device="cuda:0")
-    weights_file = resolve_ufish_weights_path(None)
-    custom_cache = datastore.datastore_path.parent / "ufish-cache"
-    custom_weights = custom_cache / weights_file
-    custom_weights.parent.mkdir(parents=True)
-    shutil.copyfile(model.local_store_path / weights_file, custom_weights)
-    model = UFish(device="cuda:0", local_store_path=str(custom_cache))
-    load_ufish_model(model)
-    assert Path(model.weight_path) == custom_weights
-    _, generic_prediction = model.predict(
-        old_deconvolved, axes="zyx", blend_3d=False, batch_size=1
-    )
-    assert not np.allclose(generic_prediction, simfish_prediction)
     for bit in datastore.bit_ids:
         datastore.local_feature_predictor_spots_path(
             datastore.tile_ids[0], bit
@@ -263,7 +247,7 @@ def test_readout_processing_switches_from_deconvolved_to_corrected_images(
     registration.register_all_tiles()
     np.testing.assert_allclose(
         datastore.load_local_feature_predictor_image(0, 0, False),
-        generic_prediction,
+        deconvolved_prediction,
         atol=1e-5,
     )
     products = open_group(datastore.tile_scene_path).attrs["qi2lab"]["products"]

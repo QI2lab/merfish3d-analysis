@@ -32,7 +32,7 @@ def run(source: Path) -> None:
         raise FileExistsError("Use a fresh simulation directory for the comparison.")
     convert_simulation(source)
     convert_data(acquisition)
-    manage_data_registration_states(acquisition, ufish_model="generic")
+    manage_data_registration_states(acquisition)
     rows = []
     for method in ("iterative", "cosid"):
         decode_pixels(

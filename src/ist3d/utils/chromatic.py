@@ -14,7 +14,6 @@ from scipy.spatial import cKDTree
 from tifffile import TiffFile, imread
 
 from ist3d.utils.spacing import round_spacing_um
-from ist3d.utils.ufish import load_ufish_model
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -565,12 +564,11 @@ def detect_bead_centroids(
     image_zyx: np.ndarray,
     *,
     gpu_id: int = 0,
-    ufish_model: str | Path | None = None,
     min_intensity_quantile: float = 0.5,
     max_beads: int | None = None,
 ) -> pd.DataFrame:
     """
-    Detect bead centroids in one channel using U-FISH.
+    Detect bead centroids in one channel using the default U-FISH model.
 
     Parameters
     ----------
@@ -578,8 +576,6 @@ def detect_bead_centroids(
         Deconvolved bead image in Z, Y, X order.
     gpu_id : int, default=0
         CUDA device ID.
-    ufish_model : str or pathlib.Path or None, default=None
-        U-FISH model alias or path.
     min_intensity_quantile : float, default=0.5
         Quantile threshold on local deconvolved intensity.
     max_beads : int or None, default=None
@@ -593,8 +589,7 @@ def detect_bead_centroids(
     """
     from ufish.api import UFish
 
-    ufish = UFish(device=f"cuda:{int(gpu_id)}")
-    load_ufish_model(ufish, ufish_model)
+    ufish = UFish(device=f"cuda:{int(gpu_id)}").load_weights()
     loc, _prediction = ufish.predict(
         image_zyx.astype(np.float32, copy=False),
         axes="zyx",
@@ -988,7 +983,6 @@ def run_chromatic_calibration(
     psf_nx: int = 51,
     gpu_id: int = 0,
     crop_yx: int = 2048,
-    ufish_model: str | Path | None = None,
     match_radius_um: float = 1.0,
     outlier_threshold_um: float = 1.0,
     min_intensity_quantile: float = 0.5,
@@ -1023,8 +1017,6 @@ def run_chromatic_calibration(
         CUDA device ID.
     crop_yx : int, default=2048
         Initial RLGC crop size.
-    ufish_model : str or pathlib.Path or None, default=None
-        U-FISH model alias or path.
     match_radius_um : float, default=1.0
         Bead matching radius in microns.
     outlier_threshold_um : float, default=1.0
@@ -1060,7 +1052,6 @@ def run_chromatic_calibration(
         detect_bead_centroids(
             deconvolved[channel_index],
             gpu_id=gpu_id,
-            ufish_model=ufish_model,
             min_intensity_quantile=min_intensity_quantile,
             max_beads=max_beads,
         )

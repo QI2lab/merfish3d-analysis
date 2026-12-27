@@ -41,7 +41,6 @@ def local_register_data(root_path: Path, decon_readouts: bool = False) -> None:
         decon_readout=decon_readouts,
         perform_deformable_registration=False,
         overwrite_outputs=False,
-        ufish_model="generic",
         crop_yx_decon=2048,
     )
 

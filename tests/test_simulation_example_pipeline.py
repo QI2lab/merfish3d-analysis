@@ -29,7 +29,6 @@ from ist3d.PixelDecoder import (
 from ist3d.utils.cosine import (
     DEFAULT_DECODE_MAGNITUDE_THRESHOLD as COSID_MAGNITUDE_THRESHOLD,
 )
-from ist3d.utils.ufish import DEFAULT_UFISH_MODEL
 
 DEFAULT_TESTS_DATA_DIR = Path(__file__).resolve().parent / "data"
 PERFORMANCE_REPORT_ENV = "IST3D_PERFORMANCE_REPORT"
@@ -167,31 +166,11 @@ def _simulation_dataset_case_id(item: tuple[str, str]) -> str:
     return item[0]
 
 
-def _ufish_model_id(model: tuple[str, str | None]) -> str:
-    """
-    Return the pytest ID for a U-FISH model fixture value.
-
-    Parameters
-    ----------
-    model : tuple[str, str | None]
-        Model display name and optional local weights path.
-
-    Returns
-    -------
-    str
-        Model display name.
-    """
-    return model[0]
-
-
-DEFAULT_UFISH_MODELS = ((DEFAULT_UFISH_MODEL, DEFAULT_UFISH_MODEL),)
 EXHAUSTIVE_SIMULATION_MATRIX = tuple(
     {
         "dataset_variant": dataset_variant,
         "dataset_dir": dataset_dir,
         "axial_spacing_um": axial_spacing_um,
-        "ufish_model_name": ufish_model_name,
-        "ufish_model": ufish_model,
         "preprocess_mode": "decon"
         if DECONVOLVE_BY_AXIAL_SPACING_UM[axial_spacing_um]
         else "no-decon",
@@ -203,9 +182,6 @@ EXHAUSTIVE_SIMULATION_MATRIX = tuple(
         "estimate_chromatic_affines": estimate_chromatic_affines,
     }
     for (dataset_variant, dataset_dir), axial_spacing_um, (
-        ufish_model_name,
-        ufish_model,
-    ), (
         registration_mode,
         perform_deformable_registration,
     ), (
@@ -215,7 +191,6 @@ EXHAUSTIVE_SIMULATION_MATRIX = tuple(
     ) in product(
         SIMULATION_DATASET_DIRS.items(),
         AXIAL_SPACING_UM,
-        DEFAULT_UFISH_MODELS,
         (("sofima", True),),
         (("chromatic", True, True),),
     )
@@ -308,7 +283,6 @@ def performance_records() -> list[dict[str, Any]]:
     for record in ordered_records:
         dataset_variant = record.get("dataset_variant", "flat")
         preprocess_mode = record.get("preprocess_mode", "no-decon")
-        ufish_model = record.get("ufish_model", "unknown")
         magnitude_threshold_lower = record.get("magnitude_threshold_lower")
         magnitude_suffix = (
             f":mag={magnitude_threshold_lower}"
@@ -317,7 +291,7 @@ def performance_records() -> list[dict[str, Any]]:
         )
         print(
             (
-                f"{dataset_variant}:{record['axial_spacing_um']} um:{ufish_model}:{preprocess_mode}{magnitude_suffix} | "
+                f"{dataset_variant}:{record['axial_spacing_um']} um:{preprocess_mode}{magnitude_suffix} | "
                 f"total={record['total_seconds']:.2f}s | "
                 f"decode={record['timings_seconds']['decode_pixels']:.2f}s | "
                 f"F1={record['f1_score']:.4f} | "
@@ -391,7 +365,6 @@ def _run_simulation_preprocess(
     acquisition_root: Path,
     simulation_api: dict[str, Any],
     deconvolve: bool,
-    ufish_model: str | None,
     perform_deformable_registration: bool,
 ) -> None:
     """Register and preprocess a simulated acquisition.
@@ -404,8 +377,6 @@ def _run_simulation_preprocess(
         Datastore and registration APIs used by the simulation workflow.
     deconvolve : bool
         Deconvolve both fiducials and readouts when True.
-    ufish_model : str or None
-        U-FISH weights alias or path. None selects the package default.
     perform_deformable_registration : bool
         Estimate residual SOFIMA transforms when True.
     """
@@ -416,7 +387,6 @@ def _run_simulation_preprocess(
         overwrite_outputs=True,
         decon_fiducial=deconvolve,
         decon_readout=deconvolve,
-        ufish_model=ufish_model,
         num_gpus=1,
         verbose=1,
     )
@@ -442,7 +412,6 @@ def _run_simulation_case_setup(
     case_root: Path,
     simulation_api: dict[str, Any],
     deconvolve: bool,
-    ufish_model: str | None,
     perform_deformable_registration: bool,
     case_label: str,
     synthetic_chromatic_aberration: bool = False,
@@ -457,8 +426,6 @@ def _run_simulation_case_setup(
         Conversion, datastore, and registration APIs for the simulation.
     deconvolve : bool
         Matrix deconvolution setting for both fiducials and readouts.
-    ufish_model : str or None
-        U-FISH weights alias or path. None selects the package default.
     perform_deformable_registration : bool
         Estimate residual SOFIMA transforms when True.
     case_label : str
@@ -499,7 +466,6 @@ def _run_simulation_case_setup(
         acquisition_root,
         simulation_api,
         deconvolve=deconvolve,
-        ufish_model=ufish_model,
         perform_deformable_registration=perform_deformable_registration,
     )
     timings_seconds["preprocess_registration"] = time.perf_counter() - start
@@ -540,8 +506,6 @@ def _prepare_preprocessed_magnitude_case(
     decoder_method = case_spec["decoder_method"]
     dataset_variant = case_spec["dataset_variant"]
     axial_spacing_um = case_spec["axial_spacing_um"]
-    ufish_model_name = case_spec["ufish_model_name"]
-    ufish_model = case_spec["ufish_model"]
     deconvolve = case_spec["deconvolve"]
     perform_deformable_registration = case_spec.get(
         "perform_deformable_registration", False
@@ -570,14 +534,13 @@ def _prepare_preprocessed_magnitude_case(
 
     case_root = _prepare_case_workspace(source_case_dir, tmp_path)
     case_label = (
-        f"{decoder_method}-{dataset_variant}-{axial_spacing_um}-{ufish_model_name}-{preprocess_mode}-"
+        f"{decoder_method}-{dataset_variant}-{axial_spacing_um}-{preprocess_mode}-"
         f"{case_spec.get('registration_mode', 'affine')}"
     )
     setup_timings = _run_simulation_case_setup(
         case_root,
         simulation_api,
         deconvolve=deconvolve,
-        ufish_model=ufish_model,
         perform_deformable_registration=perform_deformable_registration,
         case_label=case_label,
         synthetic_chromatic_aberration=synthetic_chromatic_aberration,
@@ -731,7 +694,6 @@ def _run_simulation_pipeline(
     simulation_api: dict[str, Any],
     search_radius: float,
     deconvolve: bool,
-    ufish_model: str | None,
     perform_deformable_registration: bool = False,
     synthetic_chromatic_aberration: bool = False,
     estimate_chromatic_affines: bool = False,
@@ -753,8 +715,6 @@ def _run_simulation_pipeline(
         Same-gene spherical matching radius in micrometers.
     deconvolve : bool
         Deconvolve fiducials and readouts when True.
-    ufish_model : str or None
-        U-FISH weights alias or path. None selects the package default.
     perform_deformable_registration : bool, default False
         Estimate residual SOFIMA transforms when True.
     synthetic_chromatic_aberration : bool, default False
@@ -778,7 +738,6 @@ def _run_simulation_pipeline(
         case_root,
         simulation_api,
         deconvolve=deconvolve,
-        ufish_model=ufish_model,
         perform_deformable_registration=perform_deformable_registration,
         case_label=case_label,
         synthetic_chromatic_aberration=synthetic_chromatic_aberration,
@@ -842,26 +801,6 @@ def simulation_standard_axial_spacing_um(
     return request.param
 
 
-@pytest.fixture(params=DEFAULT_UFISH_MODELS, ids=_ufish_model_id)
-def simulation_standard_ufish_model(
-    request: pytest.FixtureRequest,
-) -> tuple[str, str | None]:
-    """
-    Return one standard U-FISH model.
-
-    Parameters
-    ----------
-    request : pytest.FixtureRequest
-        Active pytest fixture request.
-
-    Returns
-    -------
-    tuple[str, str | None]
-        Model display name and optional local weights path.
-    """
-    return request.param
-
-
 @pytest.fixture(
     params=(
         pytest.param(("no-chromatic", False, False), id="no-chromatic"),
@@ -918,7 +857,6 @@ def _run_standard_simulation_case(
     performance_records: list[dict[str, Any]],
     dataset_case: tuple[str, str],
     axial_spacing_um: str,
-    ufish_model_case: tuple[str, str | None],
     chromatic_case: tuple[str, bool, bool],
     registration_case: tuple[str, bool],
     work_root: Path,
@@ -938,8 +876,6 @@ def _run_standard_simulation_case(
         Simulation variant and source directory name.
     axial_spacing_um : str
         Axial spacing and source directory name in micrometers.
-    ufish_model_case : tuple[str, str | None]
-        Model label and optional U-FISH weight selection.
     chromatic_case : tuple[str, bool, bool]
         Case label, synthetic aberration, and correction flag.
     registration_case : tuple[str, bool]
@@ -950,7 +886,6 @@ def _run_standard_simulation_case(
         Decoder selection: iterative or cosid.
     """
     dataset_variant, _ = dataset_case
-    ufish_model_name, ufish_model = ufish_model_case
     chromatic_mode, synthetic_chromatic_aberration, estimate_chromatic_affines = (
         chromatic_case
     )
@@ -973,7 +908,7 @@ def _run_standard_simulation_case(
 
     case_root = _prepare_case_workspace(source_case_dir, work_root)
     case_label = (
-        f"{decoder_method}-{dataset_variant}-{axial_spacing_um}-{ufish_model_name}-{preprocess_mode}-"
+        f"{decoder_method}-{dataset_variant}-{axial_spacing_um}-{preprocess_mode}-"
         f"{registration_mode}-"
         f"{chromatic_mode}"
     )
@@ -982,7 +917,6 @@ def _run_standard_simulation_case(
         simulation_api,
         search_radius,
         deconvolve=deconvolve,
-        ufish_model=ufish_model,
         perform_deformable_registration=perform_deformable_registration,
         synthetic_chromatic_aberration=synthetic_chromatic_aberration,
         estimate_chromatic_affines=estimate_chromatic_affines,
@@ -996,7 +930,6 @@ def _run_standard_simulation_case(
         "decoder": decoder_method,
         "dataset_variant": dataset_variant,
         "axial_spacing_um": axial_spacing_um,
-        "ufish_model": ufish_model_name,
         "preprocess_mode": preprocess_mode,
         "decon_fiducial": deconvolve,
         "decon_readout": deconvolve,
@@ -1460,7 +1393,6 @@ def test_simulation_standard_matrix(
     performance_records: list[dict[str, Any]],
     simulation_standard_dataset_case: tuple[str, str],
     simulation_standard_axial_spacing_um: str,
-    simulation_standard_ufish_model: tuple[str, str | None],
     simulation_standard_chromatic_case: tuple[str, bool, bool],
     tmp_path: Path,
     decoder_method: str,
@@ -1479,8 +1411,6 @@ def test_simulation_standard_matrix(
         Simulation variant and source directory name.
     simulation_standard_axial_spacing_um : str
         Axial spacing and dataset directory name in micrometers.
-    simulation_standard_ufish_model : tuple[str, str | None]
-        Model label and optional U-FISH weight selection.
     simulation_standard_chromatic_case : tuple[str, bool, bool]
         Case label, synthetic aberration, and correction flag.
     tmp_path : Path
@@ -1494,7 +1424,6 @@ def test_simulation_standard_matrix(
         performance_records,
         simulation_standard_dataset_case,
         simulation_standard_axial_spacing_um,
-        simulation_standard_ufish_model,
         simulation_standard_chromatic_case,
         ("affine", False),
         tmp_path / "affine",
@@ -1508,7 +1437,6 @@ def test_simulation_standard_matrix(
         performance_records,
         simulation_standard_dataset_case,
         simulation_standard_axial_spacing_um,
-        simulation_standard_ufish_model,
         simulation_standard_chromatic_case,
         ("sofima", True),
         tmp_path / "sofima",
@@ -1544,7 +1472,6 @@ def test_simulation_standard_matrix(
         (
             f"{case['dataset_variant']}-"
             f"{case['axial_spacing_um']}-"
-            f"{case['ufish_model_name']}-"
             f"{case['preprocess_mode']}-"
             f"{case['registration_mode']}-{method}"
         )
@@ -1617,7 +1544,6 @@ def simulation_full_case_result(
     decoder_method = case_spec["decoder_method"]
     dataset_variant = case_spec["dataset_variant"]
     axial_spacing_um = case_spec["axial_spacing_um"]
-    ufish_model_name = case_spec["ufish_model_name"]
     preprocess_mode = case_spec["preprocess_mode"]
     deconvolve = case_spec["deconvolve"]
     registration_mode = case_spec["registration_mode"]
@@ -1652,7 +1578,6 @@ def simulation_full_case_result(
         "decoder": decoder_method,
         "dataset_variant": dataset_variant,
         "axial_spacing_um": axial_spacing_um,
-        "ufish_model": ufish_model_name,
         "preprocess_mode": preprocess_mode,
         "decon_fiducial": deconvolve,
         "decon_readout": deconvolve,

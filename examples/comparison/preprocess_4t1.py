@@ -22,7 +22,6 @@ def preprocess(output: Path) -> None:
         ds,
         decon_fiducial=True,
         decon_readout=True,
-        ufish_model="generic",
         perform_deformable_registration=False,
         global_registration_config=GlobalRegistrationConfig(
             registration_binning_zyx=(1, 3, 3)

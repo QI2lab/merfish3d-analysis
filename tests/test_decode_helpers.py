@@ -1,29 +1,9 @@
-"""Model resolution and transcript matching contracts."""
+"""One-to-one matching of decoded transcripts to ground truth."""
 
 import numpy as np
 import pytest
 
 from ist3d.utils.metrics import calculate_F1_with_radius
-from ist3d.utils.ufish import resolve_ufish_weights_path
-
-
-@pytest.mark.unit
-def test_ufish_resolves_local_weights_and_leaves_alias_caching_to_upstream(tmp_path):
-    """U-FISH resolves local weights and leaves alias caching to upstream.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Temporary directory for test data.
-    """
-    weights = tmp_path / "weights.onnx"
-    weights.touch()
-    assert resolve_ufish_weights_path(weights) == weights
-    assert resolve_ufish_weights_path("simfish") == (
-        "finetune_models/v1.0.1-simfish_model.onnx"
-    )
-    assert resolve_ufish_weights_path(None) == "v1.0-alldata-ufish_c32.onnx"
-    assert resolve_ufish_weights_path(None) == resolve_ufish_weights_path("generic")
 
 
 @pytest.mark.unit

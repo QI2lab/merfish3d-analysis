@@ -101,7 +101,6 @@ if __name__ == "__main__":
         decon_fiducial=False,
         decon_readout=True,
         perform_deformable_registration=False,
-        ufish_model="generic",
     )
     registration.apply_registration_to_one_tile(0)
     save_references(ds)
