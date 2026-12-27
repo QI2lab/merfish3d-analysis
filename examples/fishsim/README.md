@@ -1,6 +1,6 @@
 # FISHsim paper simulations
 
-Generate scenarios 1–10 from [Supplementary Table 1 of the Serval paper](https://pmc-oa-opendata.s3.amazonaws.com/PMC13648210.1/btag707_supplementary_data.pdf#page=6). Each field has 16 single-plane readouts and 10,000 emitters. The [upstream manifest](https://github.com/Roth-Lab/serval-fishsim-smk/blob/0ef6d604e3a70c28038f8629119f8a007561ce56/config/paper.yaml) also lists scenario 11, which falls outside the primary benchmark. This example uses one realization per scenario, with seed 0. The paper evaluated 100 replicates per scenario.
+Generate scenarios 1–10 from [Supplementary Table 1 of the Serval paper](https://pmc-oa-opendata.s3.amazonaws.com/PMC13648210.1/btag707_supplementary_data.pdf#page=6). Each field has 16 single-plane readouts and 10,000 emitters. The [upstream manifest](https://github.com/Roth-Lab/serval-fishsim-smk/blob/0ef6d604e3a70c28038f8629119f8a007561ce56/config/paper.yaml) also lists scenario 11, which falls outside the primary benchmark. The decoder benchmark uses seed 0. The optional U-FISH example trains on seed 0 and evaluates on seed 1. The paper evaluated 100 replicates per scenario.
 
 ## Install
 
@@ -9,11 +9,10 @@ Run from the ist3d repository root on Linux with Git, uv and a CUDA-capable NVID
 ```bash
 uv sync
 root="$PWD/simulation-data/fishsim"
+fishsim="git+https://github.com/Roth-Lab/FISHsim.git@c0d2096e40cc57acc3223d66cd9f65ff1c49a050"
 mkdir -p "$root"
 uv venv --python 3.12 "$root/.venv"
-uv pip install --python "$root/.venv/bin/python" \
-    "git+https://github.com/Roth-Lab/FISHsim.git@c0d2096e40cc57acc3223d66cd9f65ff1c49a050" \
-    "numpy>=2" tifffile
+uv pip install --python "$root/.venv/bin/python" "$fishsim" "numpy>=2" tifffile
 ```
 
 ## Generate and preprocess
@@ -64,3 +63,33 @@ The search reuses each field's positive-intensity histogram and refits CoSiD fro
 ## Optional three-pixel baseline
 
 Omit `--paper` from both decoding and scoring commands to fit separate runs with three-pixel minima. These use ist3d defaults, including CoSiD training area 5–12 pixels, L2 penalty 0.01, entropy penalty 2 and final minimum magnitude 0.75. The baseline writes `recovery.csv` at the simulation root using all accepted calls.
+
+## Optional U-FISH fine-tuning
+
+After steps 01 and 02, fine-tune the [generic U-FISH weights](https://huggingface.co/GangCaoLab/U-FISH/blob/main/v1.0-alldata-ufish_c32.pth) on all 160 RLGC readout planes from scenarios 1–10. Each epoch uses each full plane once, in shuffled order. Decoding and the CoSiD penalty search are independent of this step.
+
+```bash
+uv run --no-sync --with "$fishsim" python "$example/06_train_ufish.py" "$root" \
+    --epochs 5 --learning-rate 1e-4
+```
+
+FISHsim records which emitters gained or lost a bit but omits the affected readout. The script replays seed-zero probe generation, checks the positions, targets and bit changes against each emitter table, and uses the resulting spot positions for each plane. U-FISH supplies the image scaling, Gaussian spot targets and Dice–RMSE loss.
+
+The script saves `$root/ufish-fishsim.pth` separately. The decoder benchmark continues to use the bundled generic weights.
+
+## Evaluate spot enhancement on new simulations
+
+Generate one independent field per paper scenario and run the usual preprocessing. A nonzero seed writes to its own directory and shares only the paper configuration with the training fields. The evaluation uses the same RLGC planes for both models and runs no decoder.
+
+```bash
+seed=1
+"$root/.venv/bin/python" "$example/01_simulate.py" "$root" --seed "$seed" --jobs 4
+for i in {1..10}; do
+    uv run python "$example/02_preprocess.py" "$root/seed-$seed/scenario$i"
+done
+uv run --no-sync --with "$fishsim" python "$example/07_evaluate_ufish.py" "$root" --seed "$seed"
+```
+
+`seed-1/ufish_by_readout.csv` compares each enhancement map with the Gaussian spot target using soft Dice and root-mean-square error (RMSE). U-FISH calls peaks with its default settings. For each simulated spot, its nearest peak within one XY pixel is eligible, and each peak counts at most once within that readout.
+
+`seed-1/ufish_scores.csv` reports each model and scenario separately. It averages the map scores over the 16 readouts and computes precision, recall and F1 from their pooled spot counts.
