@@ -31,7 +31,9 @@ done
 
 Each field contains `spot_img.tif`, `emitters.tsv.gz` and a shared `qi2labdatastore`. The converter follows `data_org.tsv` for bit order and channel assignment. It subtracts 100 ADU, multiplies by 1.33 electrons per ADU and clips to the uint16 range. High background in scenario 4 can push corrected intensities above 65,535. The source TIFFs remain unchanged.
 
-FISHsim provides aligned images without fiducials or physical voxel spacing. The datastore uses unit spacing for pixel coordinates and identity transforms. Zero denotes an unspecified wavelength. Both decoders use 2D RLGC with the central plane of FISHsim's PSF followed by the default model bundled with U-FISH. The maximum U-FISH response across each round's two readouts fills the reference channel for ist3d's signal check. The workflow skips registration, SOFIMA, illumination fitting and chromatic estimation.
+The images and PSF use **nominal XY sampling of 0.1833 µm/pixel**. The [original FISHsim configuration](https://github.com/Roth-Lab/FISHsim/blob/89c45008ccab78c09e2212d58673d265f5efb870/fishsim/resources/config_serval_experiment_randomdist_noisy_scenario4.yml#L35-L64) specifies a 60× objective and a [Prime 95B with 11 µm pixels](https://www.photometrics.com/wp-content/uploads/2022/06/Prime-95B-25mm-Datasheet-06062022.pdf#page=3). The paper inputs omit a measured calibration. ist3d stores 11/60 µm at its standard precision of 0.183 µm. Each bit has one XY plane, so the singleton Z scale is unused. If you previously used unit XY spacing, move the old `qi2labdatastore` out of each scenario folder and rerun preprocessing and decoding.
+
+FISHsim provides aligned images without fiducials. The datastore uses identity transforms. Zero denotes an unspecified wavelength. Both decoders use 2D RLGC with the central plane of FISHsim's PSF followed by the default model bundled with U-FISH. The maximum U-FISH response across each round's two readouts fills the reference channel for ist3d's signal check. The workflow skips registration, SOFIMA, illumination fitting and chromatic estimation.
 
 ## Decode and score
 

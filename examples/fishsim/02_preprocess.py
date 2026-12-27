@@ -38,8 +38,9 @@ def convert(folder: Path) -> qi2labDataStore:
     ds.microscope_type = "2D"
     ds.camera_model = "FISHsim"
     ds.e_per_ADU = camera["gain"]
-    # FISHsim specifies pixel indices and supplies the PSF directly.
-    ds.voxel_size_zyx_um = [1.0, 1.0, 1.0]
+    # Nominal Prime 95B sampling at 60x. The single XY plane has no Z step.
+    xy_um = 11.0 / 60
+    ds.voxel_size_zyx_um = [1.0, xy_um, xy_um]
     ds.binning = None
     ds.tile_overlap = None
     ds.na = None
@@ -60,7 +61,9 @@ def convert(folder: Path) -> qi2labDataStore:
                 ds.save_local_wavelengths_um(
                     (0.0, channel / 1000), tile=0, bit=int(bit - 1)
                 )
-        ds.save_global_coord_xforms_um(np.eye(4), np.zeros(3), np.ones(3), tile=0)
+        ds.save_global_coord_xforms_um(
+            np.eye(4), np.zeros(3), ds.voxel_size_zyx_um, tile=0
+        )
     return ds
 
 
@@ -96,6 +99,8 @@ if __name__ == "__main__":
     folder = parser.parse_args().folder
     path = folder / "qi2labdatastore"
     ds = qi2labDataStore(path) if path.exists() else convert(folder)
+    if ds.voxel_size_zyx_um[1:] == [1.0, 1.0]:
+        raise ValueError("Recreate the FISHsim datastore to replace unit XY spacing.")
     registration = DataRegistration(
         ds,
         decon_fiducial=False,
