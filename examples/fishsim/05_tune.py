@@ -9,50 +9,65 @@ from scoring import SCENARIOS, operating_points, sweep
 
 from ist3d.PixelDecoder import CosineOptimizationConfig, PixelDecoder
 from ist3d.qi2labDataStore import qi2labDataStore
+from ist3d.utils.cosine import DEFAULT_DECODE_MAGNITUDE_THRESHOLD
 from ist3d.utils.rlgc import _gpu_memory_budget
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "comparison"))
 
 
-def tune(folder: Path) -> pd.DataFrame:
+def tune(folder: Path, *, three_pixel: bool = False) -> pd.DataFrame:
     """Fit and score each penalty pair on a single synthetic image.
 
     Parameters
     ----------
     folder : Path
-        Scenario with a completed cosid-paper run and simulated emitters.
+        Preprocessed scenario with simulated emitters.
+    three_pixel : bool, default False
+        Score three-pixel calls at the full ist3d cutoff. Otherwise use the
+        paper training settings and sweep component mean distance.
     """
     from penalties import train
 
     ds = qi2labDataStore(folder / "qi2labdatastore", validate=False)
-    hist, _, metadata = ds.load_decode_normalization_vectors(
-        "cosid-paper", "cosid", include_metadata=True
-    )
-    if hist is None:
-        raise FileNotFoundError(f"Run 03_decode.py --paper on {folder} first.")
-    config = CosineOptimizationConfig(**metadata["config"])
+    if three_pixel:
+        config = CosineOptimizationConfig()
+        magnitude = DEFAULT_DECODE_MAGNITUDE_THRESHOLD
+    else:
+        metadata = ds.load_decode_normalization_metadata("cosid-paper", "cosid")
+        if metadata is None:
+            raise FileNotFoundError(f"Run 03_decode.py --paper on {folder} first.")
+        config = CosineOptimizationConfig(**metadata["config"])
+        magnitude = config.magnitude_threshold
     decoder = PixelDecoder(
         ds, decoder="cosid", decode_mode="2d", cosine_config=config, verbose=0
     )
-    # Histogram scaling is independent of the penalties. Each fit starts at unity.
-    decoder._histogram_divisors = hist
-    truth = pd.read_csv(folder / "emitters.tsv.gz", sep="\t")
+    truth = pd.read_csv(
+        folder / "emitters.tsv.gz", sep="\t", usecols=["x", "y", "target"]
+    )
     results = []
     with _gpu_memory_budget(0):
-        vectors = train(decoder, [0])
         decoder._tile_idx = 0
         decoder._load_bit_data()
         try:
+            # Refit the positive histogram from the current U-FISH predictions.
+            decoder._histogram_divisors = decoder._fit_histogram_divisors(
+                {0: decoder._collect_fit_tile("histograms", 0)}
+            )
+            vectors = train(decoder)
             for (l2, entropy), vector in vectors.items():
                 decoder._cosine_divisors = vector
                 decoder._decode_loaded_tile(
-                    magnitude_threshold=config.magnitude_threshold,
+                    magnitude_threshold=magnitude,
                     distance_threshold=config.distance_threshold,
-                    minimum_pixels=1,
+                    minimum_pixels=3 if three_pixel else 1,
                 )
                 # Single XY field, no blank barcodes or overlapping tiles.
-                curve = sweep(decoder.decoded_barcodes, truth)
-                points = operating_points(curve)
+                calls = decoder.decoded_barcodes
+                if three_pixel:
+                    calls["distance_mean"] = config.distance_threshold
+                    points = sweep(calls, truth).assign(point="full")
+                else:
+                    points = operating_points(sweep(calls, truth))
                 points.insert(0, "entropy", entropy)
                 points.insert(0, "l2", l2)
                 points.insert(0, "scenario", folder.name)
@@ -65,13 +80,17 @@ def tune(folder: Path) -> pd.DataFrame:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path)
-    root = parser.parse_args().root
-    output = root / "paper"
+    parser.add_argument(
+        "--three-pixel", action="store_true", help="Rank full three-pixel calls by F1."
+    )
+    args = parser.parse_args()
+    root = args.root
+    output = root / ("cosid-tuning" if args.three_pixel else "paper")
     output.mkdir(exist_ok=True)
     tables = []
     for name in SCENARIOS:
         print(f"Fitting {name}", flush=True)
-        tables.append(tune(root / name))
+        tables.append(tune(root / name, three_pixel=args.three_pixel))
         table = pd.concat(tables, ignore_index=True)
         table.to_csv(output / "penalties.csv", index=False)
     summary = (

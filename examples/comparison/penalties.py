@@ -27,18 +27,19 @@ LOCAL_COORDS = ["z", "y", "x"]
 GRID = list(product((0.001, 0.002, 0.005, 0.01), (0.01, 0.1, 0.5, 1, 2)))
 
 
-def train(decoder: PixelDecoder, training: list[int]) -> dict:
+def train(decoder: PixelDecoder, training: list[int] | None = None) -> dict:
     """Fit the same registered traces under each pair of penalties.
 
     Parameters
     ----------
     decoder : PixelDecoder
         Calibrated CoSiD decoder with fixed histogram divisors.
-    training : list of int
-        Signal-containing tile indices for fitting.
+    training : list of int or None, default None
+        Signal-containing tile indices. None reuses the single loaded field.
     """
     # The public optimizer also fits the histogram and chromatic transform.
-    # Here those are fixed and each FOV is read only once per iteration.
+    # Here those are fixed and only one FOV is held at a time.
+    tiles = [decoder._tile_idx] if training is None else training
     vectors = {pair: np.ones(decoder._datastore.num_bits) for pair in GRID}
     previous = {}
     active = list(vectors)
@@ -49,9 +50,10 @@ def train(decoder: PixelDecoder, training: list[int]) -> dict:
             f"Iteration {iteration + 1}, fitting {len(active)} combinations", flush=True
         )
         batches = {key: [] for key in active}
-        for tile in training:
-            decoder._tile_idx = tile
-            decoder._load_bit_data()
+        for tile in tiles:
+            if training is not None:
+                decoder._tile_idx = tile
+                decoder._load_bit_data()
             cache = {}
             for pair in active:
                 decoder._cosine_divisors = vectors[pair]
@@ -62,7 +64,8 @@ def train(decoder: PixelDecoder, training: list[int]) -> dict:
                     del value
                 batches[pair].append(cache[key])
             del cache
-            decoder._cleanup()
+            if training is not None:
+                decoder._cleanup()
         for pair in active.copy():
             traces, labels, signature = zip(*batches.pop(pair), strict=True)
             config = replace(
