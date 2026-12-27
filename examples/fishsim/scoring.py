@@ -1,4 +1,4 @@
-"""Exact-gene F1 sweeps for single-plane FISHsim images."""
+"""One-to-one transcript recovery for single-plane FISHsim images."""
 
 import numpy as np
 import pandas as pd
@@ -10,6 +10,22 @@ from ist3d.utils.metrics import calculate_F1_with_radius
 
 # Supplementary Table 1 stops at scenario 10. The repository also lists an eleventh.
 SCENARIOS = tuple(f"scenario{i}" for i in range(1, 11))
+
+
+def score_field(calls: pd.DataFrame, truth: pd.DataFrame) -> dict:
+    """Match same-gene calls to emitters within one XY pixel.
+
+    Parameters
+    ----------
+    calls : pandas.DataFrame
+        Local ist3d centroids in pixels with gene_id, y and x.
+    truth : pandas.DataFrame
+        FISHsim emitters with target, x (TIFF row) and y (TIFF column).
+    """
+    scores, *_ = calculate_F1_with_radius(
+        calls[["y", "x"]], calls.gene_id, truth[["x", "y"]], truth.target, 1.0
+    )
+    return scores
 
 
 def sweep(calls: pd.DataFrame, truth: pd.DataFrame) -> pd.DataFrame:
@@ -39,12 +55,6 @@ def sweep(calls: pd.DataFrame, truth: pd.DataFrame) -> pd.DataFrame:
     i, j = pairs.row[same], pairs.col[same]
     n = np.bincount(rank).cumsum()
 
-    # The paper counts predictions and covered emitters independently.
-    hits = np.bincount(rank[np.unique(i)], minlength=len(limits)).cumsum()
-    first = np.full(len(truth), len(limits))
-    np.minimum.at(first, j, rank[i])
-    covered = np.bincount(first, minlength=len(limits) + 1)[:-1].cumsum()
-
     # A connected group containing a single prediction or emitter gives one
     # match at its first threshold. Only ambiguous groups require rematching.
     size = len(calls) + len(truth)
@@ -73,29 +83,19 @@ def sweep(calls: pd.DataFrame, truth: pd.DataFrame) -> pd.DataFrame:
             matches = scores["True Positives"]
             increments[k] += matches - previous
             previous = matches
-    unique = increments.cumsum()
-
-    rows = []
-    for matcher, tp, fn in (
-        ("one-to-one", unique, len(truth) - unique),
-        ("paper", hits, len(truth) - covered),
-    ):
-        rows.append(
-            pd.DataFrame(
-                {
-                    "matcher": matcher,
-                    "distance": limits,
-                    "calls": n,
-                    "Precision": tp / n,
-                    "Recall": tp / (tp + fn),
-                    "F1 Score": 2 * tp / (tp + n + fn),
-                    "True Positives": tp,
-                    "False Positives": n - tp,
-                    "False Negatives": fn,
-                }
-            )
-        )
-    return pd.concat(rows, ignore_index=True)
+    tp = increments.cumsum()
+    return pd.DataFrame(
+        {
+            "distance": limits,
+            "calls": n,
+            "Precision": tp / n,
+            "Recall": tp / len(truth),
+            "F1 Score": 2 * tp / (n + len(truth)),
+            "True Positives": tp,
+            "False Positives": n - tp,
+            "False Negatives": len(truth) - tp,
+        }
+    )
 
 
 def operating_points(curve: pd.DataFrame) -> pd.DataFrame:
@@ -106,11 +106,11 @@ def operating_points(curve: pd.DataFrame) -> pd.DataFrame:
     curve : pandas.DataFrame
         Distance sweep for one field and decoder, ordered by increasing cutoff.
     """
-    best = curve.iloc[::-1].groupby("matcher")["F1 Score"].idxmax()
+    best = curve.iloc[::-1]["F1 Score"].idxmax()
     return pd.concat(
         [
-            curve.groupby("matcher").tail(1).assign(point="full"),
-            curve.loc[best].assign(point="best"),
+            curve.tail(1).assign(point="full"),
+            curve.loc[[best]].assign(point="best"),
         ],
         ignore_index=True,
     )

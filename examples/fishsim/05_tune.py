@@ -7,7 +7,7 @@ from itertools import product
 from pathlib import Path
 
 import pandas as pd
-from scoring import SCENARIOS, operating_points, sweep
+from scoring import SCENARIOS, operating_points, score_field, sweep
 
 from ist3d.PixelDecoder import CosineOptimizationConfig, PixelDecoder
 from ist3d.qi2labDataStore import qi2labDataStore
@@ -111,8 +111,9 @@ def tune(
                     # Single XY field, no blank barcodes or overlapping tiles.
                     calls = decoder.decoded_barcodes
                     if three_pixel:
-                        calls["distance_mean"] = config.distance_threshold
-                        points = sweep(calls, truth).assign(point="full")
+                        points = pd.DataFrame([score_field(calls, truth)]).assign(
+                            point="full", calls=len(calls)
+                        )
                     else:
                         points = operating_points(sweep(calls, truth))
                     if selected is not None:
@@ -151,13 +152,14 @@ if __name__ == "__main__":
     output.mkdir(exist_ok=True)
     selected = None
     thresholds = (DEFAULT_UFISH_THRESHOLD,)
-    parameters = ["matcher", "point", "l2", "entropy"]
+    parameters = ["point", "l2", "entropy"]
     scores_file, summary_file = "penalties.csv", "penalty_summary.csv"
     if args.magnitudes or args.ufish:
         scores_file, summary_file = "magnitudes.csv", "magnitude_summary.csv"
         previous = "magnitude_summary.csv" if args.ufish else "penalty_summary.csv"
         ranking = pd.read_csv(output / previous)
-        ranking = ranking.loc[ranking.matcher == "one-to-one"]
+        if "matcher" in ranking:
+            ranking = ranking.loc[ranking.matcher == "one-to-one"]
         parameters += ["fit_magnitude", "decode_magnitude"]
         if args.ufish:
             scores_file, summary_file = "ufish_thresholds.csv", "ufish_summary.csv"
@@ -196,7 +198,7 @@ if __name__ == "__main__":
     summary = (
         table.groupby(parameters, as_index=False)[["Precision", "Recall", "F1 Score"]]
         .mean()
-        .sort_values(["matcher", "point", "F1 Score"], ascending=[True, True, False])
+        .sort_values(["point", "F1 Score"], ascending=[True, False])
     )
     summary.to_csv(output / summary_file, index=False)
-    print(summary.groupby(["matcher", "point"]).head(1).to_string(index=False))
+    print(summary.groupby("point").head(1).to_string(index=False))

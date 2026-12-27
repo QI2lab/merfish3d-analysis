@@ -55,12 +55,9 @@ done
 uv run python "$example/04_score.py" "$root" --paper
 ```
 
-Both matchers require the same gene within one XY pixel over the entire field. FISHsim's emitter `x` is the TIFF row and `y` is the column. Its `z` selects a PSF plane and is excluded from XY scoring.
+All runs use ist3d's closest-first, one-to-one matching over the entire field. Each call can match one emitter of the same gene within one XY pixel. FISHsim's emitter `x` is the TIFF row and `y` is the column. Its `z` selects a PSF plane and is excluded from XY scoring. The `--paper` option changes the decoding settings and distance sweep only.
 
-- `one-to-one` uses ist3d's closest-first rule. Each emitter and each call can be used once.
-- `paper` follows the [authors' exact-gene scoring](https://github.com/Roth-Lab/serval-fishsim-smk/blob/0ef6d604e3a70c28038f8629119f8a007561ce56/scripts/compute_emitter_metrics.py). Each matching prediction counts as a true positive, even if another prediction matches the same emitter. Each unmatched emitter counts as a false negative.
-
-`paper/thresholds.parquet` contains precision, recall, F1 and counts at every distinct component mean distance. Calls at or below each threshold are retained. Following [Supplementary Text §8](https://pmc-oa-opendata.s3.amazonaws.com/PMC13648210.1/btag707_supplementary_data.pdf#page=8), `paper/recovery.csv` reports the maximum F1 for each scenario, decoder and matcher (`best`), alongside all accepted calls (`full`). The distance column gives the largest observed mean distance retained. Ties use the least restrictive cutoff.
+`paper/thresholds.parquet` contains precision, recall, F1 and counts at every distinct component mean distance. Calls at or below each threshold are retained. Following [Supplementary Text §8](https://pmc-oa-opendata.s3.amazonaws.com/PMC13648210.1/btag707_supplementary_data.pdf#page=8), `paper/recovery.csv` reports the maximum F1 for each scenario and decoder (`best`), alongside all accepted calls (`full`). The distance column gives the largest observed mean distance retained. Ties use the least restrictive cutoff.
 
 ## Optional CoSiD penalty search
 
@@ -86,7 +83,7 @@ done
 uv run python "$example/04_score.py" "$root"
 ```
 
-Each decoder fits normalization independently per field. Both use a three-pixel minimum and the full per-pixel codeword distance cutoff of 0.5176, with no component mean-distance filter. Step 04 writes precision, recall and F1 for both matchers to `$root/recovery.csv`. Switching models replaces the predictions in each datastore. Rerun steps 03 and 04 to replace the corresponding calls and scores.
+Each decoder fits normalization independently per field. Both use a three-pixel minimum and the full per-pixel codeword distance cutoff of 0.5176, with no component mean-distance filter. Step 04 writes one-to-one precision, recall and F1 to `$root/recovery.csv`. Switching models replaces the predictions in each datastore. Rerun steps 03 and 04 to replace the corresponding calls and scores.
 
 ### Optimize three-pixel CoSiD by transcript F1
 
@@ -98,13 +95,13 @@ uv run python "$example/05_tune.py" "$root" --magnitudes
 uv run python "$example/05_tune.py" "$root" --ufish
 ```
 
-Each stage selects one setting across all ten scenarios by maximizing their equally weighted mean one-to-one transcript F1. Both matchers score all calls of at least three pixels at the full pixel distance cutoff of 0.5176. There is no component mean-distance filter. These are validation scores because the same fields determine the settings.
+Each stage selects one setting across all ten scenarios by maximizing their equally weighted mean one-to-one transcript F1. The search scores all calls of at least three pixels at the full pixel distance cutoff of 0.5176. There is no component mean-distance filter. These are validation scores because the same fields determine the settings.
 
 1. Fit the 20 L2 and entropy pairs above with the default training and decoding magnitudes and U-FISH response > 0.05.
 2. At the selected penalties, refit at five training magnitudes (0.5–1.5) and decode at nine magnitudes (0–2), both in steps of 0.25. Ties favor the higher decoding magnitude.
 3. At the selected penalties and magnitudes, refit the positive-intensity histogram and cosine divisors for each of 13 U-FISH response thresholds from 0.001 to 0.5. Only thresholds that support fitting on all ten scenarios enter the ranking.
 
-`cosid-tuning/` contains per-scenario scores in `penalties.csv`, `magnitudes.csv` and `ufish_thresholds.csv`. The corresponding rankings are `penalty_summary.csv`, `magnitude_summary.csv` and `ufish_summary.csv`. Use the top `one-to-one` row in `ufish_summary.csv` for the final settings.
+`cosid-tuning/` contains per-scenario scores in `penalties.csv`, `magnitudes.csv` and `ufish_thresholds.csv`. The corresponding rankings are `penalty_summary.csv`, `magnitude_summary.csv` and `ufish_summary.csv`. Use the top row in `ufish_summary.csv` for the final settings.
 
 ## Prepare U-FISH training and validation data
 

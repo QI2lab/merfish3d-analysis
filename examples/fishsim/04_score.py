@@ -4,14 +4,13 @@ import argparse
 from pathlib import Path
 
 import pandas as pd
-from scoring import SCENARIOS, operating_points, sweep
+from scoring import SCENARIOS, operating_points, score_field, sweep
 
 from ist3d.qi2labDataStore import qi2labDataStore
-from ist3d.utils.cosine import DEFAULT_DECODE_DISTANCE_THRESHOLD
 
 
 def score(root: Path, paper: bool) -> pd.DataFrame:
-    """Save both matchers' results and return the reported operating points.
+    """Save one-to-one scores and return the reported operating points.
 
     Parameters
     ----------
@@ -34,19 +33,21 @@ def score(root: Path, paper: bool) -> pd.DataFrame:
             if calls is None:
                 raise FileNotFoundError(f"Missing {key} calls in {folder}.")
             if not paper:
-                # The native iterative table does not retain component mean distances.
-                calls = calls.assign(distance_mean=DEFAULT_DECODE_DISTANCE_THRESHOLD)
+                scores = score_field(calls, truth)
+                results.append(
+                    {"scenario": name, "decoder": f"ist3d-{method}", **scores}
+                )
+                continue
             curve = sweep(calls, truth)
             curve.insert(0, "decoder", f"ist3d-{method}")
             curve.insert(0, "scenario", name)
-            if paper:
-                curves.append(curve)
-                results.append(operating_points(curve))
-            else:
-                results.append(curve.drop(columns=["distance", "calls"]))
+            curves.append(curve)
+            results.append(operating_points(curve))
     if paper:
         pd.concat(curves, ignore_index=True).to_parquet(output / "thresholds.parquet")
-    table = pd.concat(results, ignore_index=True)
+        table = pd.concat(results, ignore_index=True)
+    else:
+        table = pd.DataFrame(results)
     table.to_csv(output / "recovery.csv", index=False)
     return table
 
