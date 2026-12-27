@@ -165,8 +165,8 @@ def convert_data(
     datastore.ri = ri
     datastore.binning = 1
     datastore.noise_map = offset * (np.ones((2048, 2048), dtype=np.float32))
-    datastore.channel_psfs = psfs
     datastore.voxel_size_zyx_um = voxel_zyx_um
+    datastore.channel_psfs = psfs
 
     # Update datastore state to note that calibrations are done
     datastore_state = datastore.datastore_state.copy()

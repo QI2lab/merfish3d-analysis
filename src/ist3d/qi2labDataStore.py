@@ -1299,12 +1299,12 @@ class qi2labDataStore:
 
     @channel_psfs.setter
     def channel_psfs(self, value: ArrayLike) -> None:
-        """Set the channel point spread functions (PSF).
+        """Save channel PSFs on the acquisition pixel grid.
 
         Parameters
         ----------
         value : ArrayLike
-            New channel point spread functions (PSF).
+            Channel kernels in YX or ZYX order. Set voxel_size_zyx_um first.
         """
         if isinstance(value, np.ndarray):
             if value.dtype == object:
@@ -1332,6 +1332,7 @@ class qi2labDataStore:
             self._save_to_zarr_array(
                 psf_array,
                 current_psf_path,
+                ome_scale=self.voxel_size_zyx_um,
                 extra_attributes={"calibration_type": "psf", "psf_idx": psf_idx},
             )
             psf_manifest[str(psf_idx)] = {"id": psf_id}

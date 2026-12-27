@@ -246,6 +246,7 @@ def test_calibration_images_written_before_tiles_reopen_with_channel_order(tmp_p
             assert attrs["channel_indices"] == [0, 1]
         else:
             assert attrs["psf_idx"] == psf_index
+            assert model.datasets[0].transform.scale == datastore.voxel_size_zyx_um
 
     reopened = qi2labDataStore(datastore.datastore_path)
     np.testing.assert_array_equal(reopened.noise_map, noise)
