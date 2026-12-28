@@ -21,6 +21,9 @@ import numpy as np
 import pytest
 from typer.testing import CliRunner
 
+from ist3d.cli.statphysbio_simulation.pixeldecode import (
+    default_cosid_magnitude_threshold,
+)
 from ist3d.PixelDecoder import (
     DEFAULT_2D_MINIMUM_PIXELS,
     DEFAULT_3D_MINIMUM_PIXELS,
@@ -548,7 +551,7 @@ def _prepare_preprocessed_magnitude_case(
     default_magnitude_threshold = (
         SIMULATION_MAGNITUDE_THRESHOLDS[axial_spacing_um]
         if decoder_method == "iterative"
-        else COSID_MAGNITUDE_THRESHOLD
+        else default_cosid_magnitude_threshold(float(axial_spacing_um))
     )
 
     case_root = _prepare_case_workspace(source_case_dir, tmp_path)
@@ -945,7 +948,7 @@ def _run_standard_simulation_case(
     default_magnitude_threshold = (
         SIMULATION_MAGNITUDE_THRESHOLDS[axial_spacing_um]
         if decoder_method == "iterative"
-        else COSID_MAGNITUDE_THRESHOLD
+        else default_cosid_magnitude_threshold(float(axial_spacing_um))
     )
 
     case_root = _prepare_case_workspace(source_case_dir, work_root)
@@ -1602,7 +1605,7 @@ def simulation_full_case_result(
     default_magnitude_threshold = (
         SIMULATION_MAGNITUDE_THRESHOLDS[axial_spacing_um]
         if decoder_method == "iterative"
-        else COSID_MAGNITUDE_THRESHOLD
+        else default_cosid_magnitude_threshold(float(axial_spacing_um))
     )
 
     f1_results, decode_timings, performance_metrics = _run_simulation_decode_and_f1(

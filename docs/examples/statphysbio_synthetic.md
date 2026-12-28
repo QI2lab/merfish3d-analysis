@@ -96,7 +96,9 @@ The decoder uses a 5% blank-fraction misidentification target.
 Precision and recall come from the known simulation
 transcripts. Iterative normalization uses three rounds. CoSiD uses up to ten iterations, with training
 components restricted to 5–12 XY pixels. The final CoSiD magnitude threshold is
-0.75 for every spacing. In 2D mode, same-gene calls within three XY pixels and
+0.75 at 0.315 and 1.0 µm and 0.20 at 1.5 µm. The training magnitude remains 1.0.
+Use `--cosid-magnitude-threshold` to override the final cutoff.
+In 2D mode, same-gene calls within three XY pixels and
 one Z step are collapsed before blank-fraction filtering.
 
 To test decoding with reused normalization after SOFIMA and chromatic
