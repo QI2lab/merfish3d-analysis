@@ -18,6 +18,8 @@ Each `example_16bit_cells` and `example_16bit_flat` directory contains `0.315`, 
 
 ## Run the comparison
 
+The StatPhysBio simulations use an 80× objective with NA 1.4. The converter sets NA to 1.4 for the RLGC PSFs, matching `/experiment/Microscope/NA` in the original `experiment_and_GT.h5` files. Reconvert existing acquisitions and repeat preprocessing before decoding with the updated PSFs.
+
 Each run creates one datastore shared by ist3d-iterative and ist3d-CoSiD. Both use standard u-fish and rigid registration. RLGC deconvolves fiducials and readouts in 3D at 0.315 and 1.0 µm. At 1.5 µm, RLGC processes each XY plane independently with its channel's in-focus PSF. The minimum component size is nine voxels in 3D at 0.315 µm and three pixels in 2D at 1.0 and 1.5 µm. CoSiD fits at a minimum magnitude of 1.0. Its final magnitude cutoff is 0.75 at 0.315 and 1.0 µm and 0.20 at 1.5 µm.
 
 ```bash
