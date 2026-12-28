@@ -2,8 +2,8 @@
 
 The matrix converts StatPhysBio simulation outputs into qi2lab datastores,
 runs preprocessing, decodes transcripts, and scores decoded features against
-simulation ground truth. Both matrices deconvolve fiducials and readouts at
-0.315 and 1.0 µm and skip deconvolution at 1.5 µm.
+simulation ground truth. Both matrices use 3D RLGC at 0.315 and 1.0 µm
+and independent XY RLGC at 1.5 µm for fiducials and readouts.
 """
 
 import hashlib
@@ -39,9 +39,7 @@ SIMULATION_DATASET_DIRS = {
     "cells": "example_16bit_cells",
     "uniform": "example_16bit_flat",
 }
-DECONVOLVE_BY_AXIAL_SPACING_UM = {
-    spacing: float(spacing) <= 1.0 for spacing in AXIAL_SPACING_UM
-}
+RLGC_MODE = {"0.315": "3D", "1.0": "3D", "1.5": "2D"}
 F1_ACCURACY_ALLOWANCE = 0.02
 SIMULATION_TARGET_GROSS_MISID_RATE = 0.05
 SIMULATION_NORMALIZATION_ITERATIONS = 3
@@ -108,9 +106,8 @@ ZENODO_ALIGNED_IMAGE_SHA256 = {
     ): "9e21b88fc5cb0cb39f4a9c9f90540145e903e6b6fcc6c1e94b012d6042a83b16",
 }
 
-# Reference accuracy on Zenodo record 17274305 at decode distance 0.5176.
-# Both registration modes gave these scores with the spacing-specific
-# deconvolution policy and three normalization rounds.
+# Accuracy targets for both registration modes on Zenodo record 17274305
+# at a decode distance of 0.5176.
 STANDARD_EXPECTED_F1_SCORES = {
     ("cells", "0.315", "no-chromatic"): 0.9958,
     ("cells", "0.315", "chromatic"): 0.9933,
@@ -192,10 +189,7 @@ EXHAUSTIVE_SIMULATION_MATRIX = tuple(
         "axial_spacing_um": axial_spacing_um,
         "ufish_model_name": ufish_model_name,
         "ufish_model": ufish_model,
-        "preprocess_mode": "decon"
-        if DECONVOLVE_BY_AXIAL_SPACING_UM[axial_spacing_um]
-        else "no-decon",
-        "deconvolve": DECONVOLVE_BY_AXIAL_SPACING_UM[axial_spacing_um],
+        "preprocess_mode": RLGC_MODE[axial_spacing_um],
         "registration_mode": registration_mode,
         "perform_deformable_registration": perform_deformable_registration,
         "chromatic_mode": chromatic_mode,
@@ -307,7 +301,7 @@ def performance_records() -> list[dict[str, Any]]:
     print("\n=== Simulation Performance Summary ===", flush=True)
     for record in ordered_records:
         dataset_variant = record.get("dataset_variant", "flat")
-        preprocess_mode = record.get("preprocess_mode", "no-decon")
+        preprocess_mode = record["preprocess_mode"]
         ufish_model = record.get("ufish_model", "unknown")
         magnitude_threshold_lower = record.get("magnitude_threshold_lower")
         magnitude_suffix = (
@@ -390,7 +384,6 @@ def _prepare_case_workspace(source_case_dir: Path, work_root: Path) -> Path:
 def _run_simulation_preprocess(
     acquisition_root: Path,
     simulation_api: dict[str, Any],
-    deconvolve: bool,
     ufish_model: str | None,
     perform_deformable_registration: bool,
 ) -> None:
@@ -402,8 +395,6 @@ def _run_simulation_preprocess(
         Simulated acquisition containing the corrected datastore.
     simulation_api : dict[str, Any]
         Datastore and registration APIs used by the simulation workflow.
-    deconvolve : bool
-        Deconvolve both fiducials and readouts when True.
     ufish_model : str or None
         U-FISH weights alias or path. None selects the package default.
     perform_deformable_registration : bool
@@ -414,8 +405,8 @@ def _run_simulation_preprocess(
         datastore=datastore,
         perform_deformable_registration=perform_deformable_registration,
         overwrite_outputs=True,
-        decon_fiducial=deconvolve,
-        decon_readout=deconvolve,
+        decon_fiducial=True,
+        decon_readout=True,
         ufish_model=ufish_model,
         num_gpus=1,
         verbose=1,
@@ -424,10 +415,10 @@ def _run_simulation_preprocess(
     for tile in datastore.tile_ids:
         for round_id in datastore.round_ids:
             path = datastore.local_image_path(tile, "decon_data", round=round_id)
-            assert path.exists() == deconvolve, path
+            assert path.exists(), path
         for bit_id in datastore.bit_ids:
             path = datastore.local_image_path(tile, "decon_data", bit=bit_id)
-            assert path.exists() == deconvolve, path
+            assert path.exists(), path
     registration_factory.global_register(create_max_proj_tiff=False)
 
     # Mark local registration complete only after global registration succeeds so
@@ -441,7 +432,6 @@ def _run_simulation_preprocess(
 def _run_simulation_case_setup(
     case_root: Path,
     simulation_api: dict[str, Any],
-    deconvolve: bool,
     ufish_model: str | None,
     perform_deformable_registration: bool,
     case_label: str,
@@ -455,8 +445,6 @@ def _run_simulation_case_setup(
         Working directory containing the simulation source files.
     simulation_api : dict[str, Any]
         Conversion, datastore, and registration APIs for the simulation.
-    deconvolve : bool
-        Matrix deconvolution setting for both fiducials and readouts.
     ufish_model : str or None
         U-FISH weights alias or path. None selects the package default.
     perform_deformable_registration : bool
@@ -492,20 +480,19 @@ def _run_simulation_case_setup(
 
     start = time.perf_counter()
     print(
-        f"[{case_label}] preprocess (registration, deconvolution={deconvolve}): start",
+        f"[{case_label}] preprocess (registration and RLGC): start",
         flush=True,
     )
     _run_simulation_preprocess(
         acquisition_root,
         simulation_api,
-        deconvolve=deconvolve,
         ufish_model=ufish_model,
         perform_deformable_registration=perform_deformable_registration,
     )
     timings_seconds["preprocess_registration"] = time.perf_counter() - start
     print(
         (
-            f"[{case_label}] preprocess (registration, deconvolution={deconvolve}): "
+            f"[{case_label}] preprocess (registration and RLGC): "
             f"done ({timings_seconds['preprocess_registration']:.2f}s)"
         ),
         flush=True,
@@ -542,7 +529,6 @@ def _prepare_preprocessed_magnitude_case(
     axial_spacing_um = case_spec["axial_spacing_um"]
     ufish_model_name = case_spec["ufish_model_name"]
     ufish_model = case_spec["ufish_model"]
-    deconvolve = case_spec["deconvolve"]
     perform_deformable_registration = case_spec.get(
         "perform_deformable_registration", False
     )
@@ -550,10 +536,7 @@ def _prepare_preprocessed_magnitude_case(
         "synthetic_chromatic_aberration", False
     )
     estimate_chromatic_affines = case_spec.get("estimate_chromatic_affines", False)
-    preprocess_mode = case_spec.get(
-        "preprocess_mode",
-        "decon" if deconvolve else "no-decon",
-    )
+    preprocess_mode = case_spec["preprocess_mode"]
 
     source_case_dir = simulation_dataset_dirs[dataset_variant] / axial_spacing_um
     search_radius = F1_RADIUS_BY_AXIAL_SPACING_UM.get(axial_spacing_um)
@@ -576,7 +559,6 @@ def _prepare_preprocessed_magnitude_case(
     setup_timings = _run_simulation_case_setup(
         case_root,
         simulation_api,
-        deconvolve=deconvolve,
         ufish_model=ufish_model,
         perform_deformable_registration=perform_deformable_registration,
         case_label=case_label,
@@ -730,7 +712,6 @@ def _run_simulation_pipeline(
     case_root: Path,
     simulation_api: dict[str, Any],
     search_radius: float,
-    deconvolve: bool,
     ufish_model: str | None,
     perform_deformable_registration: bool = False,
     synthetic_chromatic_aberration: bool = False,
@@ -751,8 +732,6 @@ def _run_simulation_pipeline(
         Conversion, registration, decoding, and scoring APIs.
     search_radius : float
         Same-gene spherical matching radius in micrometers.
-    deconvolve : bool
-        Deconvolve fiducials and readouts when True.
     ufish_model : str or None
         U-FISH weights alias or path. None selects the package default.
     perform_deformable_registration : bool, default False
@@ -777,7 +756,6 @@ def _run_simulation_pipeline(
     timings_seconds = _run_simulation_case_setup(
         case_root,
         simulation_api,
-        deconvolve=deconvolve,
         ufish_model=ufish_model,
         perform_deformable_registration=perform_deformable_registration,
         case_label=case_label,
@@ -955,8 +933,7 @@ def _run_standard_simulation_case(
         chromatic_case
     )
     registration_mode, perform_deformable_registration = registration_case
-    deconvolve = DECONVOLVE_BY_AXIAL_SPACING_UM[axial_spacing_um]
-    preprocess_mode = "decon" if deconvolve else "no-decon"
+    preprocess_mode = RLGC_MODE[axial_spacing_um]
 
     source_case_dir = simulation_dataset_dirs[dataset_variant] / axial_spacing_um
     search_radius = F1_RADIUS_BY_AXIAL_SPACING_UM.get(axial_spacing_um)
@@ -981,7 +958,6 @@ def _run_standard_simulation_case(
         case_root,
         simulation_api,
         search_radius,
-        deconvolve=deconvolve,
         ufish_model=ufish_model,
         perform_deformable_registration=perform_deformable_registration,
         synthetic_chromatic_aberration=synthetic_chromatic_aberration,
@@ -998,8 +974,8 @@ def _run_standard_simulation_case(
         "axial_spacing_um": axial_spacing_um,
         "ufish_model": ufish_model_name,
         "preprocess_mode": preprocess_mode,
-        "decon_fiducial": deconvolve,
-        "decon_readout": deconvolve,
+        "decon_fiducial": True,
+        "decon_readout": True,
         "target_gross_misid_rate": SIMULATION_TARGET_GROSS_MISID_RATE,
         "normalization_iterations": SIMULATION_NORMALIZATION_ITERATIONS
         if decoder_method == "iterative"
@@ -1046,7 +1022,7 @@ def _run_standard_simulation_case(
 def test_published_simulation_cli_preprocessing_at_1_5_um(
     simulation_dataset_dirs, simulation_api, tmp_path, workflow
 ):
-    """Preprocess the published 1.5 µm simulation without deconvolution.
+    """Check both CLI workflows on the published 1.5 µm simulation.
 
     Parameters
     ----------
@@ -1084,24 +1060,22 @@ def test_published_simulation_cli_preprocessing_at_1_5_um(
     for round_id in datastore.round_ids:
         transform = datastore.load_local_round_transform_zyx_um(0, round_id)
         assert transform is not None and np.isfinite(transform).all()
-        assert (
-            datastore.load_local_deconvolved_fiducial_image(0, round_id, None) is None
-        )
+        fiducial = datastore.load_local_deconvolved_fiducial_image(0, round_id, None)
+        assert (fiducial is not None) == (workflow == "statphysbio")
     for bit in datastore.bit_ids:
         corrected = datastore.load_local_corrected_image(0, bit=bit, return_future=None)
         prediction = datastore.load_local_feature_predictor_image(0, bit, None)
         assert prediction is not None and prediction.shape == corrected.shape
         assert datastore.load_local_feature_predictor_spots(0, bit) is not None
-        assert datastore.load_local_deconvolved_readout_image(0, bit, None) is None
+        readout = datastore.load_local_deconvolved_readout_image(0, bit, None)
+        assert (readout is not None) == (workflow == "statphysbio")
     projection = datastore.load_global_fiducial_projection(False)
     if workflow == "zhuang":
         assert projection is None
     else:
         assert projection is not None
-        corrected = datastore.load_local_corrected_image(
-            0, round=0, return_future=False
-        )
-        np.testing.assert_array_equal(projection[0], corrected.max(axis=0))
+        fiducial = datastore.load_local_deconvolved_fiducial_image(0, 0, False)
+        np.testing.assert_array_equal(projection[0], fiducial.max(axis=0))
 
 
 @pytest.mark.integration
@@ -1619,7 +1593,6 @@ def simulation_full_case_result(
     axial_spacing_um = case_spec["axial_spacing_um"]
     ufish_model_name = case_spec["ufish_model_name"]
     preprocess_mode = case_spec["preprocess_mode"]
-    deconvolve = case_spec["deconvolve"]
     registration_mode = case_spec["registration_mode"]
     perform_deformable_registration = case_spec["perform_deformable_registration"]
     chromatic_mode = case_spec["chromatic_mode"]
@@ -1654,8 +1627,8 @@ def simulation_full_case_result(
         "axial_spacing_um": axial_spacing_um,
         "ufish_model": ufish_model_name,
         "preprocess_mode": preprocess_mode,
-        "decon_fiducial": deconvolve,
-        "decon_readout": deconvolve,
+        "decon_fiducial": True,
+        "decon_readout": True,
         "target_gross_misid_rate": SIMULATION_TARGET_GROSS_MISID_RATE,
         "normalization_iterations": SIMULATION_NORMALIZATION_ITERATIONS
         if decoder_method == "iterative"

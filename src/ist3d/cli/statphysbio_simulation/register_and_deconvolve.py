@@ -15,7 +15,6 @@ from ist3d.utils.dataio import resolve_datastore_path, write_fiducial_projection
 
 app = typer.Typer()
 app.pretty_exceptions_enable = False
-MAX_DECONVOLUTION_Z_STEP_UM = 1.0
 
 
 @app.command()
@@ -37,7 +36,7 @@ def manage_data_registration_states(
 
 
 def local_register_data(root_path: Path, ufish_model: str | None = None) -> None:
-    """Register each tile across rounds, deconvolving at Z steps up to 1 µm.
+    """Apply RLGC to fiducials and readouts and register rounds to the first.
 
     Parameters
     ----------
@@ -49,15 +48,14 @@ def local_register_data(root_path: Path, ufish_model: str | None = None) -> None
     # initialize datastore
     datastore_path = resolve_datastore_path(root_path)
     datastore = qi2labDataStore(datastore_path)
-    deconvolve = datastore.voxel_size_zyx_um[0] <= MAX_DECONVOLUTION_Z_STEP_UM
 
     # initialize registration class
     registration_factory = DataRegistration(
         datastore=datastore,
         perform_deformable_registration=False,
         overwrite_outputs=True,
-        decon_fiducial=deconvolve,
-        decon_readout=deconvolve,
+        decon_fiducial=True,
+        decon_readout=True,
         ufish_model=ufish_model,
     )
 
@@ -103,14 +101,9 @@ def global_register_data(
         tile=0,
     )
 
-    if spacing[0] <= MAX_DECONVOLUTION_Z_STEP_UM:
-        fiducial_fused = datastore.load_local_fiducial_image(
-            tile=0, round=0, return_future=False
-        )
-    else:
-        fiducial_fused = datastore.load_local_corrected_image(
-            tile=0, round=0, return_future=False
-        )
+    fiducial_fused = datastore.load_local_fiducial_image(
+        tile=0, round=0, return_future=False
+    )
     datastore.save_global_fiducial_image(
         fused_image=fiducial_fused,
         affine_zyx_um=affine_zyx_px,
