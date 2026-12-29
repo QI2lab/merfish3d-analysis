@@ -1,8 +1,17 @@
-# Simulation comparison
+# StatPhysBio simulation comparison
+
+## Install
+
+Run from the root of the ist3d checkout with Git and uv installed.
+The `examples` group installs ist3d and [Serval from the Roth Lab GitHub repository](https://github.com/Roth-Lab/serval/tree/6a41b1f1bfac7ce5ddd188e18afe8915b1c796a3).
+
+```bash
+uv sync --group examples
+```
 
 ## Download
 
-Download the [StatPhysBio simulation archive](https://zenodo.org/records/17274305) into a writable directory. Run from the repository root after [setting up ist3d and Serval](../comparison/README.md).
+Download the [StatPhysBio simulation archive](https://zenodo.org/records/17274305) into a writable directory.
 
 ```bash
 mkdir -p simulation-data
@@ -26,14 +35,14 @@ Each run creates one datastore shared by ist3d-iterative and ist3d-CoSiD. Both u
 for distribution in cells flat; do
     for dz in 0.315 1.0 1.5; do
         case_dir="$root/example_16bit_$distribution/$dz"
-        uv run python examples/simulation/run_decoders.py "$case_dir"
+        uv run --group examples python examples/simulation/run_decoders.py "$case_dir"
         for profile in default synthetic culture; do
-            "$SERVAL_PYTHON" examples/comparison/run_serval.py simulation \
+            uv run --group examples python examples/comparison/run_serval.py simulation \
                 "$case_dir" "$case_dir" --profile "$profile" --published
         done
     done
 done
-uv run python examples/simulation/figures.py "$root"
+uv run --group examples python examples/simulation/figures.py "$root"
 ```
 
 To try one case first, use just `cells` and `1.5` in the loops. The plotting script accepts a subset of completed cases. Skip completed conversions when extending a run.
@@ -46,8 +55,8 @@ For a separate check of the original decoder, omit `--published`. For example, a
 
 ```bash
 case_dir="$root/example_16bit_cells/1.5"
-"$SERVAL_PYTHON" examples/comparison/run_serval.py simulation "$case_dir" "$case_dir" --profile synthetic
-uv run python examples/simulation/figures.py "$root" --upstream
+uv run --group examples python examples/comparison/run_serval.py simulation "$case_dir" "$case_dir" --profile synthetic
+uv run --group examples python examples/simulation/figures.py "$root" --upstream
 ```
 
 ## Figures and scoring

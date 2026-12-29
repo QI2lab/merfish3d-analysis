@@ -4,20 +4,12 @@ Run the examples from the root of the ist3d checkout. Use a separate writable lo
 
 ## Environments
 
-Use Linux, an NVIDIA GPU with a CUDA 12.9 compatible driver, Git and uv. The commands below keep Serval and Laminar out of the ist3d environment. Run them in the same shell as the dataset example. The checkout and both environments can be reused.
+Use Linux, an NVIDIA GPU with a CUDA 12.9 compatible driver, Git and uv. The `examples` group installs Serval from the Roth Lab GitHub repository into the ist3d environment. Run these commands from the repository root in the same shell as the dataset example.
 
 ```bash
-uv sync
+uv sync --group examples
 export MPLBACKEND=Agg
-export EXAMPLE_ENVS="$HOME/.local/share/ist3d-examples"
-mkdir -p "$EXAMPLE_ENVS"
-git clone https://github.com/Roth-Lab/serval.git "$EXAMPLE_ENVS/serval-src"
-git -C "$EXAMPLE_ENVS/serval-src" checkout --detach 6a41b1f1bfac7ce5ddd188e18afe8915b1c796a3
-uv venv --python 3.12 "$EXAMPLE_ENVS/serval"
-export SERVAL_PYTHON="$EXAMPLE_ENVS/serval/bin/python"
-uv pip install --python "$SERVAL_PYTHON" "$EXAMPLE_ENVS/serval-src" \
-    dask opencv-python-headless "scikit-image==0.26.0" scikit-learn imagecodecs tifffile
-"$SERVAL_PYTHON" -c "from serval.decode.pixel import CosineOptimizedPixelDecoder"
+export SERVAL_PYTHON="$PWD/.venv/bin/python"
 ```
 
 See the [Serval repository and license](https://github.com/Roth-Lab/serval/tree/6a41b1f1bfac7ce5ddd188e18afe8915b1c796a3), the [upstream example](https://github.com/Roth-Lab/serval/blob/6a41b1f1bfac7ce5ddd188e18afe8915b1c796a3/examples/standard_run.py) and [Tsui et al.](https://doi.org/10.1093/bioinformatics/btag707). The example runner supplies the acquisition-specific readout order and streams one plane at a time through Serval's serial pipeline. It reads source TIFFs independently of ist3d image processing. Use the complete experimental acquisition for fitting. Small crops can lack enough cross-channel spots to estimate the chromatic transform.
@@ -50,6 +42,8 @@ Each supplied TSV contains the measured validation grid from the comparison. Use
 For the experimental samples, install [Laminar](https://github.com/gerstung-lab/laminar) once. The first embedding downloads [Laminar-B](https://huggingface.co/Elihei/laminar-b). Allow additional disk space for registered calls, fields, 16 µm queries and high-resolution figures. Run one sample at a time.
 
 ```bash
+export EXAMPLE_ENVS="$HOME/.local/share/ist3d-examples"
+mkdir -p "$EXAMPLE_ENVS"
 uv venv --python 3.12 "$EXAMPLE_ENVS/laminar"
 export LAMINAR_PYTHON="$EXAMPLE_ENVS/laminar/bin/python"
 uv pip install --python "$LAMINAR_PYTHON" --index https://download.pytorch.org/whl/cu129 \
