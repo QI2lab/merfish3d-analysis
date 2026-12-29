@@ -10,20 +10,13 @@ registration, decoding and transcript filtering.
 [GPU-accelerated, self-optimizing processing for 3D multiplexed iterative RNA-FISH experiments](https://www.biorxiv.org/content/10.1101/2025.10.10.681751v1).
 
 ## Try it without installation
-You can try out the package in the cloud on simulated data using a [Google Colab notebook](https://colab.research.google.com/github/qi2lab/ist3d/blob/main/examples/notebooks/Simulation_example.ipynb) that demonstrates data preprocessing and decoding.
+You can try out the package in the cloud on simulated data using a [Google Colab notebook](https://colab.research.google.com/github/qi2lab/ist3d/blob/main/docs/examples/Simulation_example.ipynb) that demonstrates data preprocessing and decoding.
 
 ## Sample data
 
-Compare both ist3d decoders with Serval-CoSiD using the
-[environment setup](examples/comparison/README.md) and the examples for
-[4T1 cell culture](examples/4t1_cell_culture/README.md),
-[4T1 tumor tissue](examples/4t1_tissue/README.md),
-[Zhuang motor cortex](examples/zhuang_lab/README.md) and
-[StatPhysBio simulations](examples/simulation/README.md).
-The [FISHsim example](examples/fishsim/README.md) regenerates the defocused
-and focused simulations from local configurations.
-The experimental examples include the sequencing references, optional
-regularization search, Laminar maps and spatial comparisons.
+The [paper examples](examples/paper/README.md) include data sources and a
+single command for the StatPhysBio, FISHsim, 4T1 cell culture, 4T1 tissue
+and Zhuang motor cortex analyses.
 
 The GPU integration test workflow uses the StatPhysBio MERFISH simulations archived
 on Zenodo. Download the

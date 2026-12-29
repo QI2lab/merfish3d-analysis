@@ -44,12 +44,7 @@ nav:
   - Current API notes: api.md
   - Datastore viewer: viewer.md
   - Examples:
-    - Decoder comparison setup: examples/comparison/README.md
-    - 4T1 cell culture: examples/4t1_cell_culture/README.md
-    - 4T1 tumor tissue: examples/4t1_tissue/README.md
-    - Zhuang motor cortex comparison: examples/zhuang_lab/README.md
-    - StatPhysBio simulation comparison: examples/simulation/README.md
-    - FISHsim simulations: examples/fishsim/README.md
+    - Paper analyses: examples/paper/README.md
     - Synthetic data: examples/statphysbio_synthetic.md
     - Zhuang laboratory mouse brain: examples/zhuang_lab_mouse_brain.md
     - qi2lab human olfactory bulb: examples/qi2lab_human_olfactory_bulb.md

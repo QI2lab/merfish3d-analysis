@@ -35,12 +35,9 @@ To efficiently perform 3D MERFISH processing, we created this `ist3d` package. T
 
 ## Examples
 
-The [comparison setup](examples/comparison/README.md) covers both ist3d decoders,
-Serval-CoSiD and Laminar. Follow the dataset-specific instructions for
-[4T1 cell culture](examples/4t1_cell_culture/README.md),
-[4T1 tumor tissue](examples/4t1_tissue/README.md),
-[Zhuang motor cortex](examples/zhuang_lab/README.md) and the
-[simulation comparison](examples/simulation/README.md).
+The [paper examples](examples/paper/README.md) include data sources and a
+single command for the StatPhysBio, FISHsim, 4T1 cell culture, 4T1 tissue
+and Zhuang motor cortex analyses.
 
 Multiple examples are provided with the library, including [qi2lab data](examples/qi2lab_human_olfactory_bulb.md), [Zhuang laboratory data](examples/zhuang_lab_mouse_brain.md), and [synthetic data](examples/statphysbio_synthetic.md).
 

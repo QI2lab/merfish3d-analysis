@@ -1,1 +1,0 @@
---8<-- "examples/4t1_tissue/README.md"

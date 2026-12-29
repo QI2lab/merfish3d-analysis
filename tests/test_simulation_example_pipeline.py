@@ -1049,7 +1049,7 @@ def test_published_simulation_cli_preprocessing_at_1_5_um(
         example = runpy.run_path(
             str(
                 Path(__file__).resolve().parents[1]
-                / "examples/zhuang_lab/02_register_and_deconvolve.py"
+                / "examples/paper/zhuang_lab/02_register_and_deconvolve.py"
             )
         )
         result = runner.invoke(example["app"], [str(acquisition_root), "--local-only"])
