@@ -1,1 +1,0 @@
---8<-- "examples/fishsim/camera_saturation.md"

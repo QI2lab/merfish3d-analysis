@@ -9,7 +9,7 @@ from ist3d.qi2labDataStore import qi2labDataStore
 
 EXAMPLE_PATH = (
     Path(__file__).resolve().parents[1]
-    / "examples/zhuang_lab/02_register_and_deconvolve.py"
+    / "examples/paper/zhuang_lab/02_register_and_deconvolve.py"
 )
 
 

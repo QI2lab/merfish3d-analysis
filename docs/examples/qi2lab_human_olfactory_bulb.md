@@ -17,6 +17,7 @@ need roughly another 0.5 TB for the `qi2labDataStore` used for registration,
 segmentation, pixel decoding, filtering, and cell assignment.
 
 - [ist3d](https://github.com/qi2lab/ist3d)
+- [Example configuration](qi2lab_humanOB.toml)
 - [Raw 3D Human olfactory bulb MERFISH data](https://www.dropbox.com/scl/fo/gwtgsfoa5t65b0wszzamn/ANIjNG6s6RZRHaplw6xCJeQ?rlkey=wzsoq3f0gou4az64yv794r8pi&st=nj1q2fhh&dl=0)
 - [proseg](https://github.com/dcjones/proseg)
 

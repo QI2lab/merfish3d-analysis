@@ -1,0 +1,21 @@
+--- a/fishsim/simulate.py
++++ b/fishsim/simulate.py
+@@ -120,6 +120,7 @@
+         self.photon_counts = photon_counts
+
+         self.psf = psf
++        self.focus_z = int(psf.max(axis=(0, 1)).argmax())
+
+         self.subpixel = subpixel
+
+@@ -147,6 +148,10 @@
+
+         idxs = idxs.astype(int)
+
++        # sparse_convolve3d reflects z about the midpoint. Shift only its
++        # input indices so an emitter at offset dz samples focus_z - dz.
++        idxs[:, 2] += z_dim // 2 - self.focus_z
++
+         sparse_matrix = SparseMatrix3D(on_vals, idxs, (y_dim, x_dim, z_dim), self.subpixel)
+
+         img = sparse_convolve3d(sparse_matrix, self.psf)

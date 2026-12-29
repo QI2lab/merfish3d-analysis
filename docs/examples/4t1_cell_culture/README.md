@@ -1,1 +1,0 @@
---8<-- "examples/4t1_cell_culture/README.md"

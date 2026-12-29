@@ -163,7 +163,7 @@ magnitude cutoff.
 | `--fit-seed` | 0 | Training sample selection |
 | `--penalty-l2` | 0.01 | Squared deviation of divisors from one |
 | `--penalty-entropy` | 2.0 | Negative entropy of relative divisors |
-| `--cosid-magnitude-threshold` | 0.75 | Minimum final pixel magnitude |
+| `--cosid-magnitude-threshold` | 0.75 (0.20 for `sim-decode` at 1.5 µm) | Minimum final pixel magnitude |
 | `--distance-threshold` | 0.5176 | Maximum final pixel distance |
 
 Training includes accepted blank codewords and does not depend on Cellpose

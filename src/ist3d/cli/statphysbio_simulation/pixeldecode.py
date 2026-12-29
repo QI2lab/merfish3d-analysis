@@ -34,6 +34,23 @@ app = typer.Typer(pretty_exceptions_enable=False)
 SIMULATION_3D_DEFAULT_MAGNITUDE_THRESHOLD = (0.9, 10.0)
 
 
+def default_cosid_magnitude_threshold(axial_spacing_um: float) -> float:
+    """Return the final CoSiD magnitude cutoff for a simulated acquisition.
+
+    Parameters
+    ----------
+    axial_spacing_um : float
+        Distance between acquired planes in micrometers.
+
+    Returns
+    -------
+    float
+        Minimum scaled pixel magnitude for the final decode.
+    """
+    # At 1.5 µm, emitters between focal planes have weaker pixel traces.
+    return 0.20 if axial_spacing_um == 1.5 else COSID_DECODE_MAGNITUDE_THRESHOLD
+
+
 def _default_simulation_magnitude_threshold(
     datastore: qi2labDataStore,
 ) -> tuple[float, float]:
@@ -64,7 +81,7 @@ def decode_pixels(
     *,
     decoder: DecoderMethod = "iterative",
     magnitude_threshold: tuple[float, float] | None = None,
-    cosid_magnitude_threshold: float = COSID_DECODE_MAGNITUDE_THRESHOLD,
+    cosid_magnitude_threshold: float | None = None,
     lowpass_sigma: tuple[float, float, float] = DEFAULT_DECODE_LOWPASS_SIGMA,
     normalization_method: Literal["iterative", "global", "none"] = "iterative",
     normalization_features: Literal["all", "cells"] | None = None,
@@ -107,8 +124,9 @@ def decode_pixels(
         Decoding strategy.
     magnitude_threshold : tuple[float, float] or None, default None
         ist3d-iterative magnitude interval. None uses the acquisition sampling preset.
-    cosid_magnitude_threshold : float, default 0.75
-        CoSiD minimum final scaled pixel magnitude.
+    cosid_magnitude_threshold : float or None, default None
+        Minimum final CoSiD magnitude. None selects 0.20 at 1.5 µm and
+        0.75 at the other published spacings. The fit cutoff is independent.
     lowpass_sigma : tuple[float, float, float], default (3, 1, 1)
         ist3d-iterative Gaussian ZYX standard deviations in pixels.
     normalization_method : {'iterative', 'global', 'none'}, default 'iterative'
@@ -168,6 +186,16 @@ def decode_pixels(
             magnitude_threshold = _default_simulation_magnitude_threshold(datastore)
         if normalization_iterations is None:
             normalization_iterations = 3
+    if cosid_magnitude_threshold is None:
+        if decoder == "cosid":
+            datastore = qi2labDataStore(
+                resolve_datastore_path(root_path), validate=False
+            )
+            cosid_magnitude_threshold = default_cosid_magnitude_threshold(
+                datastore.voxel_size_zyx_um[0]
+            )
+        else:
+            cosid_magnitude_threshold = COSID_DECODE_MAGNITUDE_THRESHOLD
     decode_qi2lab_pixels(
         root_path=root_path,
         num_gpus=num_gpus,
