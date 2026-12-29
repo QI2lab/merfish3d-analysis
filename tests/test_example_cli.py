@@ -9,7 +9,7 @@ from typer.testing import CliRunner
 from ist3d.cli.qi2lab_microscopes import pixeldecode as qi2lab_decode
 
 ROOT = Path(__file__).resolve().parents[1]
-EXAMPLES = ROOT / "examples/zhuang_lab"
+EXAMPLES = ROOT / "examples/paper/zhuang_lab"
 runner = CliRunner()
 
 

@@ -29,6 +29,7 @@ from ist3d.utils.spacing import round_spacing_um
 
 app = typer.Typer()
 app.pretty_exceptions_enable = False
+MAX_3D_RLGC_Z_STEP_UM = 1.0
 
 
 def synthetic_chromatic_affines_zyx_um(
@@ -344,7 +345,8 @@ def convert_data(
 
     # generate PSFs
     # --------------
-    psf_z = int(output_z_planes)
+    # A single focal plane selects independent XY RLGC for coarse Z sampling.
+    psf_z = int(output_z_planes) if voxel_size_zyx_um[0] <= MAX_3D_RLGC_Z_STEP_UM else 1
     channel_psfs = []
     for channel_id in channels_in_data:
         psf = make_psf(

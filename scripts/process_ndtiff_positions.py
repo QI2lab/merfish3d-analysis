@@ -584,23 +584,6 @@ def _write_stack(
     )
 
 
-def load_default_ufish(gpu_id: int) -> Any:
-    """Load the official default U-FISH model.
-
-    Parameters
-    ----------
-    gpu_id : int
-        CUDA device index on which to load the model.
-    """
-    from ufish.api import UFish
-
-    from ist3d.utils.ufish import load_ufish_model
-
-    ufish = UFish(device=f"cuda:{gpu_id}")
-    load_ufish_model(ufish)
-    return ufish
-
-
 def process_dataset(
     dataset: Any,
     *,
@@ -609,7 +592,6 @@ def process_dataset(
     z_start: int,
     z_stop: int,
     overwrite: bool,
-    ufish: Any | None,
     gpu_id: int = 0,
     deconvolve: bool = False,
 ) -> None:
@@ -629,8 +611,6 @@ def process_dataset(
         Exclusive Z-plane offset, or -1 to include the end of the stack.
     overwrite : bool
         Replace existing output TIFFs when True.
-    ufish : ufish.api.UFish or None
-        Loaded U-FISH predictor, or None to load the default model when needed.
     gpu_id : int, default=0
         CUDA device index used by deconvolution and the default U-FISH model.
     deconvolve : bool, default=False
@@ -694,8 +674,7 @@ def process_dataset(
     typer.echo(
         "Voxel size (Z, Y, X): " + ", ".join(f"{value:g} µm" for value in voxel_spacing)
     )
-    if ufish_channel_set and ufish is None:
-        ufish = load_default_ufish(gpu_id)
+    ufish = None
     channel_psfs = (
         generate_channel_psfs(
             layout.channels,
@@ -748,7 +727,9 @@ def process_dataset(
                 predictor_input_stack = deconvolved_stack
             if channel in ufish_channel_set:
                 if ufish is None:
-                    raise RuntimeError("U-FISH was not initialized.")
+                    from ufish.api import UFish
+
+                    ufish = UFish(device=f"cuda:{gpu_id}").load_weights()
                 _locations, prediction = ufish.predict(
                     predictor_input_stack,
                     axes="zyx",
@@ -914,7 +895,6 @@ def process(
             z_start=z_start,
             z_stop=z_stop,
             overwrite=overwrite,
-            ufish=None,
             gpu_id=gpu_id,
             deconvolve=deconvolve,
         )

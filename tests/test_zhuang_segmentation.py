@@ -13,7 +13,7 @@ from ist3d.cli.qi2lab_microscopes import segment_fiducial
 
 EXAMPLE_PATH = (
     Path(__file__).resolve().parents[1]
-    / "examples/zhuang_lab/03_cellpose_segmentation.py"
+    / "examples/paper/zhuang_lab/03_cellpose_segmentation.py"
 )
 
 

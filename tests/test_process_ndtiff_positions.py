@@ -191,7 +191,6 @@ def test_exports_corrected_channels_and_selected_z_planes(ndtiff_acquisition, tm
         z_start=1,
         z_stop=3,
         overwrite=False,
-        ufish=None,
     )
     for position in (0, 2):
         directory = output / f"pos{position:04d}"
@@ -232,6 +231,8 @@ def test_cli_deconvolves_real_ndtiff_and_predicts_selected_channels(
     ufish_channels : tuple[str, ...]
         Optical channels selected for U-FISH.
     """
+    from ufish.api import UFish
+
     output = tmp_path / "output"
     result = CliRunner().invoke(
         script.app,
@@ -290,7 +291,7 @@ def test_cli_deconvolves_real_ndtiff_and_predicts_selected_channels(
             assert prediction.max() > 0
 
     # Check the actual model received deconvolved rather than corrected pixels.
-    model = script.load_default_ufish(0)
+    model = UFish(device="cuda:0").load_weights()
     _, expected = model.predict(
         imread(output / "pos0000" / "F-Red_decon.ome.tif"),
         axes="zyx",
@@ -328,7 +329,6 @@ def test_process_dataset_preflights_existing_outputs(
             z_start=0,
             z_stop=1,
             overwrite=False,
-            ufish=None,
         )
 
     assert existing_path.read_bytes() == b"keep me"
@@ -354,7 +354,6 @@ def test_negative_one_z_stop_includes_final_plane(
         z_start=0,
         z_stop=-1,
         overwrite=False,
-        ufish=None,
     )
 
     corrected = imread(tmp_path / "output" / "pos0000" / "DAPI.ome.tif")
@@ -383,7 +382,6 @@ def test_process_dataset_requires_exact_metadata_channel_name(
             z_start=0,
             z_stop=1,
             overwrite=False,
-            ufish=None,
         )
 
 

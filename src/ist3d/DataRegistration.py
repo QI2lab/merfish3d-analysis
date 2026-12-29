@@ -16,7 +16,6 @@ import os
 import warnings
 
 from ist3d.utils.dataio import time_stamp, write_fiducial_projection_tiff
-from ist3d.utils.ufish import load_ufish_model
 
 warnings.filterwarnings(
     "ignore",
@@ -1167,8 +1166,7 @@ def _apply_bits_on_gpu(
                     )
                 continue
 
-            ufish = UFish(device=f"cuda:{local_gpu_id}")
-            load_ufish_model(ufish, dr._ufish_model)
+            ufish = UFish(device=f"cuda:{local_gpu_id}").load_weights()
             start_time = timeit.default_timer()
             feature_predictor_loc, feature_predictor_data = ufish.predict(
                 predictor_input_image, axes="zyx", blend_3d=False, batch_size=1
@@ -1275,12 +1273,6 @@ class DataRegistration:
     crop_yx_decon : int, default 2048
         Initial lateral deconvolution crop size. GPU memory fallback can reduce
         this value and cache the successful size.
-    ufish_model : str or pathlib.Path or None, default None
-        U-FISH model to use for feature prediction. If omitted or ``None``, use
-        the official default ``generic`` weights. Known aliases include
-        ``generic``, ``simfish``, ``merfish``, ``seqfish``,
-        ``deepspot``, and ``exseq``. A local ``.onnx``/``.pth`` path or
-        HuggingFace weights filename can also be supplied.
     global_registration : bool, default False
         Run global tile registration and fused fiducial OME-Zarr generation
         after local tile preprocessing.
@@ -1303,7 +1295,7 @@ class DataRegistration:
         perform_deformable_registration: bool = True,
         num_gpus: int = 1,
         crop_yx_decon: int = 2048,
-        ufish_model: str | Path | None = None,
+        *,
         global_registration: bool = False,
         registration_diagnostics: bool = False,
         sofima_config: SofimaRegistrationConfig | None = None,
@@ -1334,12 +1326,6 @@ class DataRegistration:
         crop_yx_decon : int, default 2048
             Initial lateral deconvolution crop size. GPU memory fallback can reduce
             this value and cache the successful size.
-        ufish_model : str or pathlib.Path or None, default None
-            U-FISH model to use for feature prediction. If omitted or ``None``, use
-            the official default ``generic`` weights. Known aliases include
-            ``generic``, ``simfish``, ``merfish``, ``seqfish``,
-            ``deepspot``, and ``exseq``. A local ``.onnx``/``.pth`` path or
-            HuggingFace weights filename can also be supplied.
         global_registration : bool, default False
             Run global tile registration and fused fiducial OME-Zarr generation
             after local tile preprocessing.
@@ -1364,7 +1350,6 @@ class DataRegistration:
         self._tile_id: str | None = None
         self._overwrite_outputs = overwrite_outputs
         self._decon_readout = decon_readout
-        self._ufish_model = ufish_model
         self._global_registration = global_registration
         self._registration_diagnostics = bool(registration_diagnostics)
         self._sofima_config = sofima_config or SofimaRegistrationConfig()

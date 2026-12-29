@@ -121,7 +121,8 @@ def convert_simulation(root_path: Path) -> None:
             "num_xyz": 1,
             "num_z": int(num_z),
             "num_ch": int(num_ch),
-            "na": 1.35,
+            # StatPhysBio records NA in experiment_and_GT.h5 at /experiment/Microscope/NA.
+            "na": 1.4,
             "ri": 1.51,
             "z_step_um": float(z_pixel_um),
             "yx_pixel_um": float(yx_pixel_um),
