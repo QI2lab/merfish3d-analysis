@@ -1,15 +1,16 @@
 # Comparing ist3d and Serval-CoSiD
 
-Run the examples from the root of the ist3d checkout. Use a separate writable location for each sample. The experimental examples share the converter, decoders and plotting scripts in `examples/comparison`. Each simulation has its own ground truth.
+Run the examples from the root of the ist3d checkout. Use a separate writable location for each sample. The [StatPhysBio](../simulation/README.md), 4T1 and Zhuang examples use local datasets. The [FISHsim example](../fishsim/README.md) generates images and ground truth from local configurations.
 
 ## Environments
 
-Use Linux, an NVIDIA GPU with a CUDA 12.9 compatible driver, Git and uv. The `examples` group installs Serval from the Roth Lab GitHub repository into the ist3d environment. Run these commands from the repository root in the same shell as the dataset example.
+Use Linux, an NVIDIA GPU with a CUDA 12.9 compatible driver, Git and uv. The `examples` group installs the pinned GitHub revisions of Serval and FISHsim and [Laminar](https://github.com/gerstung-lab/laminar) in the ist3d environment. Run these commands in the same shell as the dataset example.
 
 ```bash
 uv sync --group examples
 export MPLBACKEND=Agg
 export SERVAL_PYTHON="$PWD/.venv/bin/python"
+export LAMINAR_PYTHON="$SERVAL_PYTHON"
 ```
 
 See the [Serval repository and license](https://github.com/Roth-Lab/serval/tree/6a41b1f1bfac7ce5ddd188e18afe8915b1c796a3), the [upstream example](https://github.com/Roth-Lab/serval/blob/6a41b1f1bfac7ce5ddd188e18afe8915b1c796a3/examples/standard_run.py) and [Tsui et al.](https://doi.org/10.1093/bioinformatics/btag707). The example runner supplies the acquisition-specific readout order and streams one plane at a time through Serval's serial pipeline. It reads source TIFFs independently of ist3d image processing. Use the complete experimental acquisition for fitting. Small crops can lack enough cross-channel spots to estimate the chromatic transform.
@@ -39,17 +40,7 @@ Each supplied TSV contains the measured validation grid from the comparison. Use
 
 ## Optional Laminar maps and spatial correlations
 
-For the experimental samples, install [Laminar](https://github.com/gerstung-lab/laminar) once. The first embedding downloads [Laminar-B](https://huggingface.co/Elihei/laminar-b). Allow additional disk space for registered calls, fields, 16 µm queries and high-resolution figures. Run one sample at a time.
-
-```bash
-export EXAMPLE_ENVS="$HOME/.local/share/ist3d-examples"
-mkdir -p "$EXAMPLE_ENVS"
-uv venv --python 3.12 "$EXAMPLE_ENVS/laminar"
-export LAMINAR_PYTHON="$EXAMPLE_ENVS/laminar/bin/python"
-uv pip install --python "$LAMINAR_PYTHON" --index https://download.pytorch.org/whl/cu129 \
-    "torch==2.13.0+cu129"
-uv pip install --python "$LAMINAR_PYTHON" "laminar-bio[plot]==1.0.1" "pypdf==7.1.1"
-```
+The first embedding downloads the [Laminar-B weights](https://huggingface.co/Elihei/laminar-b) if they are missing from the local cache. Run one sample at a time.
 
 Use the sample's `prepare_laminar.py` command after the sweeps. The optional `--upstream` flag selects the upstream comparison and writes `laminar-upstream/`. All methods use the registered XY coordinates in micrometers. Only nonblank calls enter Laminar. Serval's `full` directory uses all accepted components. The `cutoff` directory uses the largest nonblank count at or below 5% estimated FDR, or the lowest observed FDR if none qualify. `index.csv` records the actual counts, cutoff and FDR.
 

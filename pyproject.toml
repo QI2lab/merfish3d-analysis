@@ -138,6 +138,9 @@ skip-magic-trailing-comma = false
 [dependency-groups]
 examples = [
     "serval-decode @ git+https://github.com/Roth-Lab/serval.git@6a41b1f1bfac7ce5ddd188e18afe8915b1c796a3",
+    "FISHsim @ git+https://github.com/Roth-Lab/FISHsim.git@c0d2096e40cc57acc3223d66cd9f65ff1c49a050",
+    "laminar-bio[plot]==1.0.1",
+    "pypdf==7.1.1",
     "opencv-python-headless",
     "scikit-image==0.26.0",
     "scikit-learn",

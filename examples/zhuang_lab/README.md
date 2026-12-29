@@ -1,8 +1,8 @@
 # Zhuang motor cortex comparison
 
-## Download
+## Inputs
 
-Download mouse 1, sample 1 from the [Brain Image Library](https://download.brainimagelibrary.org/cf/1c/cf1c1a431ef8d021/) ([dataset DOI](https://doi.org/10.35077/g.21)). Keep the extracted paths below. Allow about 760 GB for the images plus space for the datastore, per-field calls and maps.
+Use the extracted images and metadata for mouse 1, sample 1 from the [Brain Image Library](https://download.brainimagelibrary.org/cf/1c/cf1c1a431ef8d021/) ([dataset DOI](https://doi.org/10.35077/g.21)). Keep the paths below.
 
 ```text
 zhuang-data/
@@ -22,7 +22,6 @@ The independent motor-cortex RNA-seq reference is [Fang et al., Figure 2 source 
 out=/data/zhuang-data
 raw="$out/mop/mouse_sample1_raw"
 bulk="$out/elife-90029-fig2-data1-v1.xlsx"
-curl -fL "https://cdn.elifesciences.org/articles/90029/elife-90029-fig2-data1-v1.xlsx" -o "$bulk"
 ```
 
 ## Convert and preprocess
@@ -70,7 +69,7 @@ for area in 3 2; do
 done
 ```
 
-After completing **both** area sweeps and [installing Laminar](../comparison/README.md#optional-laminar-maps-and-spatial-correlations), register the MERlin coordinates, embed the calls, and generate the spatial comparisons. The two figures share the registered two-pixel MERlin field. The lower-middle section includes a 200 µm inset on the native DAPI projection from field 278.
+After completing **both** area sweeps, use [Laminar](../comparison/README.md#optional-laminar-maps-and-spatial-correlations) to embed the registered calls and generate the spatial comparisons. The two figures share the registered two-pixel MERlin field. The lower-middle section includes a 200 µm inset on the native DAPI projection from field 278.
 
 ```bash
 uv run python examples/comparison/prepare_laminar.py zhuang "$raw" "$out"

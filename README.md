@@ -19,7 +19,9 @@ Compare both ist3d decoders with Serval-CoSiD using the
 [4T1 cell culture](examples/4t1_cell_culture/README.md),
 [4T1 tumor tissue](examples/4t1_tissue/README.md),
 [Zhuang motor cortex](examples/zhuang_lab/README.md) and
-[ground-truth simulations](examples/simulation/README.md).
+[StatPhysBio simulations](examples/simulation/README.md).
+The [FISHsim example](examples/fishsim/README.md) regenerates the defocused
+and focused simulations from local configurations.
 The experimental examples include the sequencing references, optional
 regularization search, Laminar maps and spatial comparisons.
 

@@ -3,24 +3,18 @@
 ## Install
 
 Run from the root of the ist3d checkout with Git and uv installed.
-The `examples` group installs ist3d and [Serval from the Roth Lab GitHub repository](https://github.com/Roth-Lab/serval/tree/6a41b1f1bfac7ce5ddd188e18afe8915b1c796a3).
+The [shared examples environment](../comparison/README.md#environments) includes ist3d and [Serval from the Roth Lab GitHub repository](https://github.com/Roth-Lab/serval/tree/6a41b1f1bfac7ce5ddd188e18afe8915b1c796a3).
 
 ```bash
 uv sync --group examples
 ```
 
-## Download
+## Inputs
 
-Download the [StatPhysBio simulation archive](https://zenodo.org/records/17274305) into a writable directory.
+Set `root` to the writable directory containing the extracted [StatPhysBio simulations](https://zenodo.org/records/17274305).
 
 ```bash
-mkdir -p simulation-data
-curl -fL -C - "https://zenodo.org/records/17274305/files/merfish3d_analysis-simulation.zip?download=1" \
-    -o simulation-data/ist3d-simulation.zip
-echo "3c415493ca37bd19af14464badc45fae  simulation-data/ist3d-simulation.zip" | md5sum --check -
-unzip -n simulation-data/ist3d-simulation.zip -d simulation-data
-mv simulation-data/merfish3d_analysis-simulation simulation-data/ist3d-simulation
-root="$PWD/simulation-data/ist3d-simulation"
+root=/data/merfish3d_analysis-simulation
 ```
 
 Each `example_16bit_cells` and `example_16bit_flat` directory contains `0.315`, `1.0` and `1.5`. Each case needs `aligned_1.tiff`, `GT_spots.csv`, `codebook.csv`, `bit_order.csv` and `scan_metadata.csv`. Use a fresh extraction for conversion.

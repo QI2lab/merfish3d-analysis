@@ -1,8 +1,8 @@
 # 4T1 cell culture
 
-## Download
+## Inputs
 
-Download the complete [4T1 cell-culture release from Harvard Dataverse](https://doi.org/10.7910/DVN/NE0WOP) in **Original File Format**. Extract the archive and set `raw` to the directory containing the TIFFs and CSVs. If the site supplies converted tabular files, download the original CSVs. The comparison uses the [XP2474 bulk RNA-seq table](https://dataverse.harvard.edu/api/access/datafile/12555508?format=original) in this release.
+Set `raw` to the extracted [4T1 cell-culture release](https://doi.org/10.7910/DVN/NE0WOP). Use the original CSVs, including the [XP2474 bulk RNA-seq table](https://dataverse.harvard.edu/api/access/datafile/12555508?format=original).
 
 ```text
 4t1-culture/
@@ -47,7 +47,7 @@ To refit the 20 penalty pairs and score them on five different fields, run the s
 uv run python examples/comparison/penalties.py culture "$out" "$bulk"
 ```
 
-After [installing Laminar](../comparison/README.md#optional-laminar-maps-and-spatial-correlations), generate the native fields, maps and spatial correlations.
+Use [Laminar](../comparison/README.md#optional-laminar-maps-and-spatial-correlations) to generate the native fields, maps and spatial correlations.
 
 ```bash
 uv run python examples/comparison/prepare_laminar.py culture "$raw" "$out"
