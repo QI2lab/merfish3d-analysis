@@ -4,11 +4,10 @@ import argparse
 from pathlib import Path
 
 import pandas as pd
+from download_config import SCENARIOS
 
 from ist3d.qi2labDataStore import qi2labDataStore
 from ist3d.utils.metrics import calculate_F1_with_radius
-
-SCENARIOS = tuple(f"scenario{i}" for i in range(1, 11))
 
 
 def score_field(calls: pd.DataFrame, truth: pd.DataFrame) -> dict:

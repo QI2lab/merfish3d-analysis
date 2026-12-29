@@ -13,12 +13,11 @@ def plan(job: Analysis) -> None:
     Parameters
     ----------
     job : Analysis
-        Paths to the local configurations and new simulations.
+        Data root and destination for the new simulations.
     """
-    config = job.data / "fishsim/config"
+    config = job.output / "config"
     scenarios = [f"scenario{i}" for i in range(1, 11)]
-    job.inputs.extend([config / "codebook.tsv", config / "data_org.tsv"])
-    job.inputs.extend(config / f"runs/paper/{name}.yaml" for name in scenarios)
+    job.add(HERE / "download_config.py", job.data / "fishsim/config", config)
     job.add(
         HERE / "simulate.py",
         config,

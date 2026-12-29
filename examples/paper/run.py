@@ -1,4 +1,4 @@
-"""Run the paper analyses from local acquisitions and FISHsim configurations."""
+"""Run the paper analyses from local data and automatically fetch FISHsim inputs."""
 
 import argparse
 import os
@@ -59,7 +59,8 @@ def main() -> None:
     env = dict(os.environ, MPLBACKEND="Agg")
     for analysis in analyses:
         if not args.dry_run:
-            analysis.output.mkdir(parents=True)
+            # Each workflow creates its output when its first inputs are ready.
+            # A failed FISHsim download can then be retried with the same path.
             for link, source in analysis.links.items():
                 link.parent.mkdir(parents=True, exist_ok=True)
                 link.symlink_to(source)

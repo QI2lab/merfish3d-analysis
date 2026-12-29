@@ -1,6 +1,7 @@
 """Regenerate the ten FISHsim scenarios with defocused and focused PSFs."""
 
 import argparse
+import os
 import shutil
 import subprocess
 import sys
@@ -10,8 +11,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import numpy as np
-
-SCENARIOS = tuple(f"scenario{i}" for i in range(1, 11))
+from download_config import INPUTS, SCENARIOS
 
 
 def _use_simulator(source: Path) -> None:
@@ -89,9 +89,7 @@ def main() -> None:
         parser.error("Seeds must be unsigned 32-bit integers.")
     scenarios = tuple(dict.fromkeys(args.scenarios))
     config = args.config.resolve()
-    inputs = ["codebook.tsv", "data_org.tsv"]
-    inputs.extend(f"runs/paper/{scenario}.yaml" for scenario in SCENARIOS)
-    for name in inputs:
+    for name in INPUTS:
         if not (config / name).is_file():
             parser.error(f"Missing input {config / name}")
     for window in ("defocused", "focused"):
@@ -141,7 +139,9 @@ def main() -> None:
                     if seed:
                         root = root / f"seed-{seed}"
                     root.mkdir(parents=True, exist_ok=True)
-                    (root / "config").symlink_to(config, target_is_directory=True)
+                    (root / "config").symlink_to(
+                        os.path.relpath(config, root), target_is_directory=True
+                    )
                     np.save(root / "psf_yx.npy", psf[:, :, plane])
                     for scenario in scenarios:
                         tasks.append(pool.submit(_generate, root, scenario, seed))

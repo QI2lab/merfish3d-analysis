@@ -1,8 +1,8 @@
 # Paper analyses
 
 Run all five analyses with `examples/paper/run.py`. The runner reads local
-raw data and builds new ist3d datastores under the results directory. FISHsim
-generates its images and ground truth from local configurations.
+raw data and builds new ist3d datastores under the results directory.
+The FISHsim workflow downloads its configurations automatically.
 
 ## Environment
 
@@ -23,17 +23,13 @@ access on first use.
 ## Local data
 
 Use the extracted releases in the layout below. The runner checks the
-required files for all selected examples before processing begins.
+required local files for all selected examples before processing begins.
 
 ```text
 /data/
 ├── merfish3d_analysis-simulation/
 │   ├── example_16bit_cells/{0.315,1.0,1.5}/
 │   └── example_16bit_flat/{0.315,1.0,1.5}/
-├── fishsim/config/
-│   ├── codebook.tsv
-│   ├── data_org.tsv
-│   └── runs/paper/scenario1.yaml … scenario10.yaml
 ├── 4t1-culture/
 │   ├── XP2474_4T1_C1E1_new_bulk.csv
 │   └── merFISH_merged_01_000.tiff … merFISH_merged_09_014.tiff
@@ -57,9 +53,14 @@ for each of the six conditions.
 
 ### FISHsim
 
-Use the [benchmark configuration directory](https://github.com/Roth-Lab/serval-fishsim-smk/tree/0ef6d604e3a70c28038f8629119f8a007561ce56/config)
-with the ten scenarios listed above. The runner applies the camera correction
-to a temporary copy of FISHsim and shifts the PSF only for the focused fields.
+The runner downloads `codebook.tsv`, `data_org.tsv` and the ten scenario YAML
+files from the [pinned benchmark revision](https://github.com/Roth-Lab/serval-fishsim-smk/tree/0ef6d604e3a70c28038f8629119f8a007561ce56/config).
+It reuses any files already in `/data/fishsim/config/` and saves the complete
+set in `/results/fishsim/config/`. Both PSF windows use this copy. To run
+offline, place the two TSV files in `/data/fishsim/config/` and
+`scenario1.yaml` through `scenario10.yaml` in its `runs/paper/` subdirectory.
+The runner applies the camera correction to a temporary copy of FISHsim
+and shifts the PSF only for the focused fields.
 
 | Window | Sampled PSF planes | RLGC plane |
 | --- | ---: | ---: |
