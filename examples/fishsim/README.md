@@ -69,7 +69,7 @@ The search reuses each field's positive-intensity histogram and refits CoSiD fro
 
 ## Optional three-pixel baseline
 
-Omit `--paper` from both decoding and scoring commands to fit separate runs with three-pixel minima. These use ist3d defaults, including CoSiD training area 5–12 pixels, L2 penalty 0.01, entropy penalty 2 and final minimum magnitude 0.75. The baseline writes `recovery.csv` at the simulation root using all accepted calls.
+Omit `--paper` from both decoding and scoring commands to fit separate runs with three-pixel minima. The three-pixel FISHsim workflow uses a final CoSiD magnitude cutoff of 0.20. The default fit uses a minimum magnitude of 1.0, training areas of 5–12 pixels, L2 penalty 0.01 and entropy penalty 2. The baseline writes `recovery.csv` at the simulation root using all accepted calls.
 
 ## Decode with the fine-tuned U-FISH model
 
@@ -101,7 +101,29 @@ Each stage selects one setting across all ten scenarios by maximizing their equa
 2. At the selected penalties, refit at five training magnitudes (0.5–1.5) and decode at nine magnitudes (0–2), both in steps of 0.25. Ties favor the higher decoding magnitude.
 3. At the selected penalties and magnitudes, refit the positive-intensity histogram and cosine divisors for each of 13 U-FISH response thresholds from 0.001 to 0.5. Only thresholds that support fitting on all ten scenarios enter the ranking.
 
-`cosid-tuning/` contains per-scenario scores in `penalties.csv`, `magnitudes.csv` and `ufish_thresholds.csv`. The corresponding rankings are `penalty_summary.csv`, `magnitude_summary.csv` and `ufish_summary.csv`. Use the top row in `ufish_summary.csv` for the final settings.
+`cosid-tuning/` contains per-scenario scores in `penalties.csv`, `magnitudes.csv` and `ufish_thresholds.csv`. The corresponding rankings are `penalty_summary.csv`, `magnitude_summary.csv` and `ufish_summary.csv`. Use the top row in `ufish_summary.csv` for the fit settings.
+
+### Decode with selected settings and a fixed magnitude
+
+For each PSF window and u-fish model, use the corresponding ranked summary.
+Step 03 reads the L2 and entropy penalties, training magnitude and u-fish
+threshold from its first row. It applies the same final magnitude cutoff of
+0.20 to all ten fields. The distance cutoff is 0.5176 and the minimum area
+is three pixels.
+
+```bash
+for i in {1..10}; do
+    uv run python "$example/03_decode.py" "$root/scenario$i" \
+        --cosid-only --cosid-settings "$root/cosid-tuning/ufish_summary.csv"
+done
+uv run python "$example/04_score.py" "$root"
+```
+
+Use `--cosid-only` when iterative calls for the same u-fish model already
+exist. To reuse a fitted normalization on the same images and predictions,
+add `--normalization-run` with its run name. Otherwise, step 03 fits each
+field independently. Set `--cosid-magnitude-threshold` to override the
+final cutoff. The one-pixel `--paper` workflow retains its own settings.
 
 ## Prepare U-FISH training and validation data
 

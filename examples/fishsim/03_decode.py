@@ -4,14 +4,79 @@ import argparse
 import sys
 from pathlib import Path
 
+import pandas as pd
+
 from ist3d.PixelDecoder import (
     DEFAULT_DECODE_MAGNITUDE_THRESHOLD,
     CosineOptimizationConfig,
     PixelDecoder,
 )
 from ist3d.qi2labDataStore import qi2labDataStore
+from ist3d.utils.cosine import DEFAULT_UFISH_THRESHOLD
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "comparison"))
+
+
+FISHSIM_COSID_MAGNITUDE = 0.20
+
+
+def decode_cosid(
+    ds: qi2labDataStore,
+    settings: Path | None = None,
+    *,
+    magnitude_threshold: float = FISHSIM_COSID_MAGNITUDE,
+    normalization_run: str | None = None,
+) -> None:
+    """Decode one single-plane validation field with a three-pixel minimum.
+
+    Parameters
+    ----------
+    ds : qi2labDataStore
+        Preprocessed FISHsim field with the selected u-fish model.
+    settings : pathlib.Path or None, default None
+        Ranked ufish_summary.csv from step 05. The first row sets the fit
+        magnitude, penalties and u-fish threshold. None uses the package fit.
+    magnitude_threshold : float, default 0.20
+        Minimum scaled magnitude for final decoding, independent of fitting.
+    normalization_run : str or None, default None
+        Reuse a named fit on the same images and u-fish responses. None refits.
+    """
+    config = CosineOptimizationConfig()
+    threshold = DEFAULT_UFISH_THRESHOLD
+    if settings is not None:
+        best = pd.read_csv(settings, nrows=1).iloc[0]
+        config = CosineOptimizationConfig(
+            penalty_l2=float(best.l2),
+            penalty_entropy=float(best.entropy),
+            magnitude_threshold=float(best.fit_magnitude),
+        )
+        threshold = float(best.ufish_threshold)
+    decoder = PixelDecoder(
+        ds,
+        decoder="cosid",
+        decode_mode="2d",
+        decode_run_key="cosid",
+        cosine_config=config,
+        ufish_threshold=threshold,
+    )
+    if normalization_run is None:
+        decoder.optimize_normalization_by_decoding(n_random_tiles=1)
+    else:
+        prescaling, divisors, metadata = ds.load_decode_normalization_vectors(
+            normalization_run, "cosid", include_metadata=True
+        )
+        if metadata is None or CosineOptimizationConfig(**metadata["config"]) != config:
+            raise ValueError("The saved CoSiD fit differs from the selected settings.")
+        if metadata["ufish_threshold"] != threshold:
+            raise ValueError("The saved fit uses a different u-fish threshold.")
+        ds.save_decode_normalization_vectors(
+            "cosid", "cosid", prescaling, divisors, decode_mode="2d", metadata=metadata
+        )
+    decoder.decode_one_tile(
+        tile_idx=0, minimum_pixels=3, magnitude_threshold=magnitude_threshold
+    )
+    decoder.save_decoded_barcodes()
+    decoder.optimize_filtering(assign_to_cells=False)
 
 
 def decode_paper(ds: qi2labDataStore) -> None:
@@ -58,7 +123,29 @@ if __name__ == "__main__":
     parser.add_argument(
         "--paper", action="store_true", help="Use the synthetic benchmark settings."
     )
+    parser.add_argument(
+        "--cosid-only", action="store_true", help="Skip iterative decoding."
+    )
+    parser.add_argument(
+        "--cosid-settings", type=Path, help="Ranked ufish_summary.csv from step 05."
+    )
+    parser.add_argument(
+        "--cosid-magnitude-threshold",
+        type=float,
+        help="Final magnitude cutoff for three-pixel CoSiD (default 0.20).",
+    )
+    parser.add_argument(
+        "--normalization-run",
+        help="Saved CoSiD fit for these same readouts and u-fish responses.",
+    )
     args = parser.parse_args()
+    if args.paper and (
+        args.cosid_only
+        or args.cosid_settings
+        or args.normalization_run
+        or args.cosid_magnitude_threshold is not None
+    ):
+        parser.error("--paper uses its own fitting and decoding settings.")
     folder = args.folder
     ds = qi2labDataStore(folder / "qi2labdatastore")
     if not ds.datastore_state["LocalRegistered"]:
@@ -66,15 +153,23 @@ if __name__ == "__main__":
     if args.paper:
         decode_paper(ds)
         sys.exit(0)
-    for method in ("iterative", "cosid"):
-        print(f"{folder.name} ist3d-{method}", flush=True)
+    if not args.cosid_only:
+        print(f"{folder.name} ist3d-iterative", flush=True)
         decoder = PixelDecoder(
-            ds, decoder=method, decode_mode="2d", decode_run_key=method
+            ds, decoder="iterative", decode_mode="2d", decode_run_key="iterative"
         )
-        if method == "iterative":
-            decoder.optimize_normalization_by_decoding(
-                n_random_tiles=1, n_iterations=3, minimum_pixels=3
-            )
-        else:
-            decoder.optimize_normalization_by_decoding(n_random_tiles=1)
+        decoder.optimize_normalization_by_decoding(
+            n_random_tiles=1, n_iterations=3, minimum_pixels=3
+        )
         decoder.decode_all_tiles(assign_to_cells=False, minimum_pixels=3)
+    print(f"{folder.name} ist3d-cosid", flush=True)
+    decode_cosid(
+        ds,
+        args.cosid_settings,
+        magnitude_threshold=(
+            FISHSIM_COSID_MAGNITUDE
+            if args.cosid_magnitude_threshold is None
+            else args.cosid_magnitude_threshold
+        ),
+        normalization_run=args.normalization_run,
+    )
