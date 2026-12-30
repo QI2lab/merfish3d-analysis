@@ -551,7 +551,7 @@ class istDatastore:
         bit: int | str | None = None,
         channel: int | None = None,
     ) -> bool:
-        """Check native deconvolution shape and corrected-image revision.
+        """Return whether the deconvolution used the current corrected image.
 
         Parameters
         ----------
@@ -577,22 +577,16 @@ class istDatastore:
         root : Path
             Logical acquisition image entity.
         for_resume : bool, default False
-            Require a tracked source and matching grids to skip preprocessing.
+            Require a tracked source to skip preprocessing.
             Direct reads also accept manually supplied images without a source.
         """
         path = self._entity_image_path(root, "decon_data")
         if path is None:
             return False
-        group = open_group(path)
-        revision = group.attrs.get("source_revision")
+        revision = open_group(path).attrs.get("source_revision")
         if revision is None:
             return not for_resume
-        source = self._image_product(root, "corrected_data")
-        if source.get("revision") != revision:
-            return False
-        return not for_resume or self._image_array(group).shape == self.image_shape(
-            self._tile_scene_path / source["path"]
-        )
+        return revision == self._image_product(root, "corrected_data").get("revision")
 
     def local_feature_predictor_spots_path(self, tile: str, bit: str) -> Path:
         """Return the localization table path for a tile and readout identifier.

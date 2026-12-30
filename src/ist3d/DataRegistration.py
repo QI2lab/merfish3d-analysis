@@ -1409,7 +1409,7 @@ class DataRegistration:
         self._overwrite_outputs = value
 
     def _has_valid_feature_predictor_outputs(self, tile_id: str, bit_id: str) -> bool:
-        """Check the prediction grid, input revision, and spot localizations.
+        """Check whether U-FISH used the requested input and saved matching spots.
 
         Parameters
         ----------
@@ -1418,21 +1418,13 @@ class DataRegistration:
         bit_id : str
             Stored readout bit identifier.
         """
-        corrected_shape = self._datastore.image_shape(
-            self._datastore.local_image_path(tile_id, "corrected_data", bit=bit_id)
-        )
+        if not self._datastore.local_feature_predictor_spots_are_current(
+            tile_id, bit_id
+        ):
+            return False
         feature_path = self._datastore.local_image_path(
             tile_id, PREDICTOR_IMAGE, bit=bit_id
         )
-        feature_shape = self._datastore.image_shape(feature_path)
-        if (
-            corrected_shape is None
-            or feature_shape != corrected_shape
-            or not self._datastore.local_feature_predictor_spots_are_current(
-                tile_id, bit_id
-            )
-        ):
-            return False
         expected = "decon_data" if self._decon_readout else "corrected_data"
         attributes = self._datastore.load_image_metadata(feature_path)
         if attributes.get("source_image") != expected:
