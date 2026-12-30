@@ -257,28 +257,26 @@ class istDatastore:
         )
         return f"{tile_id}/{channel_id}"
 
-    def _entity_image_path(self, key: str, name: str | None) -> Path | None:
-        """Find an image in the tile Scene.
+    def _native_sources(self, key: str) -> tuple[Path | None, ZarrGroup | None]:
+        """Find the native intensity image and its optional prediction.
 
         Parameters
         ----------
         key : str
             Tile and acquisition channel in the Scene.
-        name : str or None
-            Product name. None selects the U-FISH input when recorded,
-            otherwise the deconvolution or the corrected image.
         """
         scene = read_scene(self._tile_scene_path)
-        if name is None:
-            name = (
-                "decon_data"
-                if f"{key}/decon_data" in scene.transforms
-                else "corrected_data"
-            )
-            predictor = scene.image_path(f"{key}/{PREDICTOR_IMAGE}")
-            if predictor:
-                name = open_group(predictor).attrs.get("source_image", name)
-        return scene.image_path(f"{key}/{name}")
+        path = scene.image_path(f"{key}/{PREDICTOR_IMAGE}")
+        prediction = open_group(path) if path else None
+        source = (
+            prediction.attrs.get("source_image") if prediction is not None else None
+        )
+        if source:
+            return scene.image_path(f"{key}/{source}"), prediction
+        image = scene.image_path(f"{key}/decon_data") or scene.image_path(
+            f"{key}/corrected_data"
+        )
+        return image, prediction
 
     def local_image_path(
         self,
@@ -310,7 +308,7 @@ class istDatastore:
             Path recorded by the tile Scene, or None before the image is saved.
         """
         key = self._local_key(tile, round, bit, channel=channel)
-        return self._entity_image_path(key, image_name)
+        return read_scene(self._tile_scene_path).image_path(f"{key}/{image_name}")
 
     def load_local_fusion_image(
         self,
@@ -352,14 +350,12 @@ class istDatastore:
         from ist3d.storage.mvs import mvs_array
 
         key = self._local_key(tile, round, bit, channel=channel)
-        if bit is None and not channel:
-            name = None if decon_fiducial else "corrected_data"
-        elif decon_readout is None and "/bit" in key:
-            name = None
+        fiducial = bit is None and not channel
+        if (fiducial and decon_fiducial) or ("/bit" in key and decon_readout is None):
+            path, _ = self._native_sources(key)
         else:
-            name = "decon_data" if decon_readout else "corrected_data"
-
-        path = self._entity_image_path(key, name)
+            name = "decon_data" if not fiducial and decon_readout else "corrected_data"
+            path = read_scene(self._tile_scene_path).image_path(f"{key}/{name}")
         if path is None:
             raise FileNotFoundError(f"Missing fusion input for {key}.")
         return mvs_array(self._image_array(path), chunks)
@@ -1715,23 +1711,22 @@ class istDatastore:
                 )
 
     def _read_native_image(
-        self, key: str, name: str | None, return_future: bool | None
+        self, image: Path | ZarrGroup | None, return_future: bool | None
     ) -> ImageRead | None:
-        """Read the native image, returning None before publication.
+        """Read a native image when available.
 
         Parameters
         ----------
-        key : str
-            Tile and acquisition channel in the Scene.
-        name : str or None
-            Native product name, or None for the preferred input image.
+        image : Path, yaozarrs.ZarrGroup or None
+            Native image path, open group or missing product.
         return_future : bool or None
-            True for a future, False for pixels, or None for a TensorStore handle.
+            True for a future, False for pixels, or None for a lazy TensorStore.
         """
-        path = self._entity_image_path(key, name)
-        if path is None:
-            return None
-        return read_array(self._image_array(path), return_future)
+        return (
+            None
+            if image is None
+            else read_array(self._image_array(image), return_future)
+        )
 
     def load_local_corrected_image(
         self,
@@ -1762,8 +1757,10 @@ class istDatastore:
         corrected_image : numpy.ndarray or tensorstore.Future or tensorstore.TensorStore or None
             Corrected native ZYX image.
         """
-        key = self._local_key(tile, round, bit, channel=channel)
-        return self._read_native_image(key, "corrected_data", return_future)
+        path = self.local_image_path(
+            tile, "corrected_data", round=round, bit=bit, channel=channel
+        )
+        return self._read_native_image(path, return_future)
 
     def save_local_corrected_image(
         self,
@@ -2070,8 +2067,10 @@ class istDatastore:
         numpy.ndarray or tensorstore.Future or tensorstore.TensorStore or None
             Deconvolved ZYX pixels, or None if unavailable.
         """
-        key = self._local_key(tile, round, bit, channel=channel)
-        return self._read_native_image(key, "decon_data", return_future)
+        path = self.local_image_path(
+            tile, "decon_data", round=round, bit=bit, channel=channel
+        )
+        return self._read_native_image(path, return_future)
 
     def save_local_deconvolved_image(
         self,
@@ -2130,8 +2129,8 @@ class istDatastore:
         numpy.ndarray or tensorstore.Future or tensorstore.TensorStore or None
             Native ZYX pixels, or None if neither product exists.
         """
-        key = self._local_key(tile, round)
-        return self._read_native_image(key, None, return_future)
+        path, _ = self._native_sources(self._local_key(tile, round))
+        return self._read_native_image(path, return_future)
 
     def load_local_readout_image(
         self,
@@ -2158,8 +2157,28 @@ class istDatastore:
         numpy.ndarray or tensorstore.Future or tensorstore.TensorStore or None
             The feature predictor input, or the best available readout image.
         """
-        key = self._local_key(tile, bit=bit)
-        return self._read_native_image(key, None, return_future)
+        path, _ = self._native_sources(self._local_key(tile, bit=bit))
+        return self._read_native_image(path, return_future)
+
+    def load_local_decode_images(
+        self, tile: int | str, bit: int | str, return_future: bool | None = True
+    ) -> tuple[ImageRead | None, ImageRead | None]:
+        """Read the U-FISH input and prediction on the same native grid.
+
+        Parameters
+        ----------
+        tile : int or str
+            Zero-based tile index or identifier.
+        bit : int or str
+            Zero-based bit index or identifier.
+        return_future : bool or None, default True
+            True returns futures, False NumPy arrays and None lazy TensorStores.
+        """
+        source, prediction = self._native_sources(self._local_key(tile, bit=bit))
+        return (
+            self._read_native_image(source, return_future),
+            self._read_native_image(prediction, return_future),
+        )
 
     def load_local_feature_predictor_image(
         self,
@@ -2183,8 +2202,8 @@ class istDatastore:
         feature_predictor_image : numpy.ndarray or tensorstore.Future or tensorstore.TensorStore or None
             Prediction image on the native readout grid.
         """
-        key = self._local_key(tile, bit=bit)
-        return self._read_native_image(key, PREDICTOR_IMAGE, return_future)
+        path = self.local_image_path(tile, PREDICTOR_IMAGE, bit=bit)
+        return self._read_native_image(path, return_future)
 
     def save_local_feature_predictor_image(
         self,

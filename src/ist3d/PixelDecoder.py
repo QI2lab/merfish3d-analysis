@@ -582,11 +582,8 @@ class PixelDecoder:
         tuple of array and float
             Registered float32 ZYX intensities and emission wavelength in micrometers.
         """
-        readout = self._datastore.load_local_readout_image(
-            tile=tile, bit=bit, return_future=not synchronous
-        )
-        prediction = self._datastore.load_local_feature_predictor_image(
-            tile=tile, bit=bit, return_future=not synchronous
+        readout, prediction = self._datastore.load_local_decode_images(
+            tile, bit, return_future=not synchronous
         )
         if not synchronous:
             prediction = prediction.result()
@@ -788,18 +785,14 @@ class PixelDecoder:
                 rows, slots, match = rows[keep], slots[keep], match[keep]
                 if not rows.size:
                     continue
-                intensity = cp.asarray(
-                    self._datastore.load_local_readout_image(
-                        tile_idx, bit_id, return_future=False
-                    ),
-                    dtype=cp.float32,
+                readout, prediction = self._datastore.load_local_decode_images(
+                    tile_idx, bit_id, return_future=False
                 )
-                prediction = cp.asarray(
-                    self._datastore.load_local_feature_predictor_image(
-                        tile_idx, bit_id, return_future=False
-                    )
+                masked = cp.where(
+                    cp.asarray(prediction) > self._ufish_threshold,
+                    cp.asarray(readout, dtype=cp.float32),
+                    0,
                 )
-                masked = cp.where(prediction > self._ufish_threshold, intensity, 0)
                 centers, totals = ufish_weighted_centroids(
                     masked, cp.rint(peaks[match]).astype(cp.int64), radii
                 )
@@ -822,7 +815,7 @@ class PixelDecoder:
                 )
                 localized[rows[valid], slots[valid]] = registered[valid]
                 weights[rows[valid], slots[valid]] = confidence[valid]
-                del intensity, prediction, masked
+                del readout, prediction, masked
             for first, second in itertools.permutations(range(4), 2):
                 valid = (
                     (wavelengths[:, first] == reference)

@@ -723,6 +723,9 @@ def test_predictor_source_selects_readout_for_decoding_and_fusion(
     )
 
     expected = corrected if source == "corrected_data" else deconvolved
+    readout, prediction = datastore.load_local_decode_images(0, 0, return_future=None)
+    np.testing.assert_array_equal(readout[1].read().result(), expected[1])
+    np.testing.assert_array_equal(prediction[1].read().result(), 0.5)
     np.testing.assert_array_equal(
         datastore.load_local_readout_image(0, 0, return_future=False), expected
     )
