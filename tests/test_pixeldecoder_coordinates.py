@@ -2,6 +2,7 @@ import numpy as np
 import pytest
 
 from ist3d.PixelDecoder import PixelDecoder
+from ist3d.storage._scene_update import read_scene
 
 
 @pytest.mark.unit
@@ -152,9 +153,8 @@ def test_distinct_global_grid_and_stage_survive_reopen(image_datastore, global_f
         [9, -2, 16],
     )
 
-    group = open_group(datastore.tile_scene_path).validate(strict=True)
-    scene = group.ome_metadata(strict=True)
-    transforms = {t.name: t for t in scene.scene.coordinateTransformations}
+    open_group(reopened.tile_scene_path).validate(strict=True)
+    transforms = read_scene(reopened.tile_scene_path).transforms
     stage_model = transforms["tile0000/round001/stage"]
     camera_model = transforms["tile0000/round001/camera"]
     global_model = transforms["tile0000/global"]

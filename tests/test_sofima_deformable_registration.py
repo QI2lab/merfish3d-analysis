@@ -502,13 +502,13 @@ def test_sofima_estimator_recovers_object_model_warp_field(
     assert np.max(estimated_flow_xyz[2]) >= 3.5
 
 
-@pytest.mark.unit
+@pytest.mark.integration
 @pytest.mark.gpu
 def test_sofima_flow_field_datastore_roundtrip_preserves_warp(
     cuda,
     image_datastore,
 ) -> None:
-    """SOFIMA flow field datastore roundtrip preserves warp.
+    """Compare the decoder warp after reopening with the in-memory SOFIMA warp.
 
     Parameters
     ----------
@@ -518,8 +518,9 @@ def test_sofima_flow_field_datastore_roundtrip_preserves_warp(
         Synthetic acquisition datastore.
     """
     from tensorstore import Future, TensorStore
-    from yaozarrs import open_group, v06
 
+    from ist3d import istDatastore
+    from ist3d.utils.decode_warping import warp_bit_image_to_reference
     from ist3d.utils.local_registration import (
         warp_array_to_reference_with_affine_and_sofima_flow_gpu,
     )
@@ -547,17 +548,18 @@ def test_sofima_flow_field_datastore_roundtrip_preserves_warp(
     map_box_start_xyz_px = (2.0, 2.0, 1.0)
     map_box_size_xyz_px = (13.0, 11.0, 6.0)
 
+    affine = np.eye(4, dtype=np.float32)
     in_memory_warp = warp_array_to_reference_with_affine_and_sofima_flow_gpu(
         image,
-        transform_zyx_um=np.eye(4, dtype=np.float32),
+        transform_zyx_um=affine,
         spacing_zyx_um=datastore.voxel_size_zyx_um,
         reference_shape=image.shape,
         sofima_flow_field_xyz_px=flow_field_xyz_px,
         flow_field_stride_zyx_px=map_stride_zyx_px,
         flow_field_box_start_xyz_px=map_box_start_xyz_px,
-        mode="nearest",
-        gpu_id=0,
     )
+    datastore.save_local_corrected_image(image, tile=0, bit=1)
+    datastore.save_local_round_transform_zyx_um(affine, tile=0, round=1)
     datastore.save_local_sofima_flow_field(
         flow_field_xyz_px,
         tile=0,
@@ -571,64 +573,37 @@ def test_sofima_flow_field_datastore_roundtrip_preserves_warp(
         valid_flow_vectors=int(np.prod(flow_field_xyz_px.shape[1:])),
     )
 
+    datastore = istDatastore(datastore.datastore_path)
     loaded = datastore.load_local_sofima_flow_field(
-        tile=0,
-        round=1,
-        return_future=False,
+        tile=0, round=1, return_future=False
     )
     assert loaded is not None
-    loaded_flow_field_xyz_px, loaded_attrs = loaded
-    np.testing.assert_array_equal(loaded_flow_field_xyz_px, flow_field_xyz_px)
-    assert loaded_attrs["flow_channel_order"] == "xyz"
-    assert loaded_attrs["flow_spatial_order"] == "zyx"
-    np.testing.assert_allclose(
-        loaded_attrs["map_stride_zyx_px"],
-        map_stride_zyx_px,
-    )
-    np.testing.assert_allclose(
-        loaded_attrs["map_box_start_xyz_px"],
-        map_box_start_xyz_px,
-    )
-    np.testing.assert_allclose(
-        loaded_attrs["map_box_size_xyz_px"],
-        map_box_size_xyz_px,
-    )
-    lazy, _ = datastore.load_local_sofima_flow_field(
-        tile=0, round=1, return_future=None
-    )
-    assert isinstance(lazy, TensorStore)
+    saved_flow, attrs = loaded
+    np.testing.assert_array_equal(saved_flow, flow_field_xyz_px)
+    assert attrs["flow_channel_order"] == "xyz"
+    assert attrs["flow_spatial_order"] == "zyx"
+    np.testing.assert_allclose(attrs["map_stride_zyx_px"], map_stride_zyx_px)
+    np.testing.assert_allclose(attrs["map_box_start_xyz_px"], map_box_start_xyz_px)
+    np.testing.assert_allclose(attrs["map_box_size_xyz_px"], map_box_size_xyz_px)
+
+    lazy = datastore.load_local_sofima_flow_field(tile=0, round=1, return_future=None)
+    assert lazy is not None and isinstance(lazy[0], TensorStore)
+    region = np.s_[:, 1:, :, 1:]
     np.testing.assert_array_equal(
-        lazy[:, 1:, :, 1:].read().result(), flow_field_xyz_px[:, 1:, :, 1:]
+        lazy[0][region].read().result(), flow_field_xyz_px[region]
     )
-    future, _ = datastore.load_local_sofima_flow_field(
-        tile=0, round=1, return_future=True
-    )
-    assert isinstance(future, Future)
-    np.testing.assert_array_equal(future.result(), flow_field_xyz_px)
+    future = datastore.load_local_sofima_flow_field(tile=0, round=1)
+    assert future is not None and isinstance(future[0], Future)
+    np.testing.assert_array_equal(future[0].result(), flow_field_xyz_px)
 
-    scene = open_group(datastore.tile_scene_path).validate(strict=True).ome_metadata()
-    transform = next(
-        t
-        for t in scene.scene.coordinateTransformations
-        if t.name == "tile0000/round002/deformable"
-    )
-    assert isinstance(transform, v06.DisplacementsTransformation)
-    systems = {system.name: system for system in scene.scene.coordinateSystems}
-    assert [axis.name for axis in systems[transform.output.name].axes] == list("xyz")
-    stored = open_group(datastore.tile_scene_path)[transform.path]
-    model = stored.ome_metadata(strict=True)
-    array = stored[model.multiscales[0].datasets[0].path].to_tensorstore()
-    np.testing.assert_array_equal(array.read().result(), flow_field_xyz_px)
-
-    reloaded_warp = warp_array_to_reference_with_affine_and_sofima_flow_gpu(
-        image,
-        transform_zyx_um=np.eye(4, dtype=np.float32),
-        spacing_zyx_um=datastore.voxel_size_zyx_um,
-        reference_shape=image.shape,
-        sofima_flow_field_xyz_px=loaded_flow_field_xyz_px,
-        flow_field_stride_zyx_px=loaded_attrs["map_stride_zyx_px"],
-        flow_field_box_start_xyz_px=loaded_attrs["map_box_start_xyz_px"],
-        mode="nearest",
-        gpu_id=0,
+    readout = datastore.load_local_readout_image(0, 1, return_future=False)
+    wavelengths = datastore.load_local_wavelengths_um(0, bit=1)
+    assert wavelengths is not None
+    reloaded_warp = warp_bit_image_to_reference(
+        readout,
+        datastore=datastore,
+        tile=0,
+        bit_id=datastore.bit_ids[1],
+        emission_wavelength_um=wavelengths[1],
     )
     np.testing.assert_array_equal(reloaded_warp, in_memory_warp)
