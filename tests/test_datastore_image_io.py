@@ -158,6 +158,7 @@ def test_local_image_path_accepts_first_and_last_indices(image_datastore, index,
     """
     datastore = image_datastore
     pixels = np.full((2, 3, 4), index + 1, dtype=np.uint16)
+    assert datastore.local_image_path(index, "corrected_data", **{kind: index}) is None
     datastore.save_local_corrected_image(pixels, tile=index, **{kind: index})
     path = datastore.local_image_path(index, "corrected_data", **{kind: index})
     named_path = datastore.local_image_path(

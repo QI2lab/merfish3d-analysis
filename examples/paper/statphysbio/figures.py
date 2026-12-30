@@ -45,7 +45,7 @@ def score_serval(source: Path, path: Path, key: str) -> dict:
     decoder = PixelDecoder(ds, merfish_bits=ds.num_bits, num_gpus=0, verbose=0)
     decoder._df_barcodes_loaded = table
     # Include every adjacent pair despite floating-point subtraction at large Z.
-    planes = ds.image_shape(ds.local_image_path(0, "corrected_data", round=0))[0]
+    planes = ds.load_local_corrected_image(0, round=0, return_future=None).shape[0]
     radius = np.diff(np.arange(planes) * spacing[0]).max()
     decoder._remove_duplicates_within_tile(radius_xy=3 * spacing[2], radius_z=radius)
     ds.save_global_filtered_decoded_spots(

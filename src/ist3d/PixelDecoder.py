@@ -8,7 +8,7 @@ import warnings
 from collections.abc import Iterable, Sequence
 from pathlib import Path
 from random import sample
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 import cupy as cp
 import numpy as np
@@ -51,6 +51,9 @@ from ist3d.utils.decode_warping import (
 )
 from ist3d.utils.imageprocessing import image_has_signal
 from ist3d.utils.spacing import round_spacing_um
+
+if TYPE_CHECKING:
+    from tensorstore import TensorStore
 
 DEFAULT_DECODE_LOWPASS_SIGMA = (3.0, 1.0, 1.0)
 DEFAULT_DECODE_MAGNITUDE_THRESHOLD = (1.5, 10.0)
@@ -871,10 +874,11 @@ class PixelDecoder:
         reference = wavelengths[0]
         config = self._chromatic_affine_config
         spacing = self._datastore.voxel_size_zyx_um
-        image_shape = self._datastore.image_shape(
-            self._datastore.local_image_path(0, "corrected_data", bit=0)
+        image = cast(
+            "TensorStore",
+            self._datastore.load_local_corrected_image(0, bit=0, return_future=None),
         )
-        estimate_z = image_shape[0] > 1
+        estimate_z = image.shape[0] > 1
         threshold = (
             max(
                 config.residual_threshold_um,

@@ -1157,11 +1157,11 @@ class DataRegistration:
 
         from ist3d.utils.rlgc import chunked_rlgc, chunked_rlgc_2d
 
-        path = store.local_image_path(
-            tile, "corrected_data", round=round, bit=bit, channel=channel
+        metadata = store.load_local_image_metadata(
+            tile, round=round, bit=bit, channel=channel, image_names=("corrected_data",)
         )
         psfs = cast("list[np.ndarray]", store.channel_psfs)
-        psf = psfs[store.load_image_metadata(path)["psf_idx"]]
+        psf = psfs[metadata["psf_idx"]]
         start_time = timeit.default_timer()
         _release_worker_gpu_memory(cp)
 
@@ -1229,7 +1229,7 @@ class DataRegistration:
             return False
         if (
             self._decon_readout
-            and not store.local_image_path(tile_id, "decon_data", bit=bit_id).exists()
+            and store.local_image_path(tile_id, "decon_data", bit=bit_id) is None
         ):
             return False
         metadata = store.load_local_image_metadata(
@@ -1252,9 +1252,8 @@ class DataRegistration:
                 return False
             if (
                 self._decon_fiducial
-                and not store.local_image_path(
-                    tile_id, "decon_data", round=round_id
-                ).exists()
+                and store.local_image_path(tile_id, "decon_data", round=round_id)
+                is None
             ):
                 return False
             # The first round is the reference and has no residual field.
@@ -1978,9 +1977,10 @@ class DataRegistration:
             for r, channel in self._datastore.auxiliary_channels:
                 if (
                     self._overwrite_outputs
-                    or not self._datastore.local_image_path(
+                    or self._datastore.local_image_path(
                         tile_id, "decon_data", round=r, channel=channel
-                    ).exists()
+                    )
+                    is None
                 ):
                     tasks.append((r, channel))
         if not tasks:

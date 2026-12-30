@@ -366,16 +366,11 @@ class istDatastore:
         products = read_scene(self._tile_scene_path).attrs["ist3d"]["products"]
         key = f"{root.parent.name}/{root.name}"
         if name is None:
+            name = "decon_data" if f"{key}/decon_data" in products else "corrected_data"
             predictor = products.get(f"{key}/{PREDICTOR_IMAGE}")
             if predictor:
                 group = open_group(self._tile_scene_path / predictor["path"])
-                name = group.attrs.get("source_image")
-            if name is None:
-                name = (
-                    "decon_data"
-                    if f"{key}/decon_data" in products
-                    else "corrected_data"
-                )
+                name = group.attrs.get("source_image", name)
         product = products.get(f"{key}/{name}")
         return self._tile_scene_path / product["path"] if product else None
 
@@ -387,7 +382,7 @@ class istDatastore:
         round: int | str | None = None,
         bit: int | str | None = None,
         channel: int | None = None,
-    ) -> Path:
+    ) -> Path | None:
         """Return a native acquisition OME-Zarr image path.
 
         Parameters
@@ -405,13 +400,11 @@ class istDatastore:
 
         Returns
         -------
-        Path
-            Image path without loading pixels or creating directories.
+        Path or None
+            Path recorded by the tile Scene, or None before the image is saved.
         """
         root = self._local_entity_root(tile, round, bit, channel=channel)
-        return (
-            self._entity_image_path(root, image_name) or root / f"{image_name}.ome.zarr"
-        )
+        return self._entity_image_path(root, image_name)
 
     def load_local_fusion_image(
         self,
@@ -1382,26 +1375,6 @@ class istDatastore:
         if isinstance(value, (list, tuple)):
             return [istDatastore._to_json_compatible(v) for v in value]
         return value
-
-    @staticmethod
-    def image_shape(image_path: Path | str) -> tuple[int, ...] | None:
-        """
-        Read image shape without loading all pixels.
-
-        Parameters
-        ----------
-        image_path : Path | str
-            Image store path.
-
-        Returns
-        -------
-        tuple[int, ...] | None
-            Image array shape, or ``None`` when the image is unavailable.
-        """
-        try:
-            return istDatastore._image_array(image_path).shape
-        except (FileNotFoundError, KeyError):
-            return None
 
     def _save_entity_attributes(
         self,
@@ -2838,10 +2811,7 @@ class istDatastore:
         tile_id = _acquisition_id(self.tile_ids, tile)
 
         path = self._decode_path("tiles", decode_run_key) / f"{tile_id}.parquet"
-        if not path.exists():
-            print("Decoded spots not found.")
-            return None
-        return pd.read_parquet(path)
+        return pd.read_parquet(path) if path.exists() else None
 
     def save_local_decoded_spots(
         self,
@@ -2897,7 +2867,6 @@ class istDatastore:
             / "decoded_features.parquet"
         )
         if not path.exists():
-            print("Global, filtered, decoded spots not found.")
             return None
         filters = None
         if gene_ids is not None:
