@@ -6,7 +6,6 @@ Contributions: Shepherd.
 import os
 from collections.abc import Iterator
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from time import perf_counter
 from typing import TYPE_CHECKING, Annotated, cast
 
@@ -378,10 +377,7 @@ def _save_global_rois(
             if kept_count % 10000 == 0:
                 print(f"Saved {kept_count} global ImageJ ROIs.", flush=True)
 
-    with TemporaryDirectory(dir=global_roi_path.parent) as temporary_directory:
-        temporary_path = Path(temporary_directory) / global_roi_path.name
-        roiwrite(temporary_path, retained_rois(), mode="w")
-        temporary_path.replace(global_roi_path)
+    roiwrite(global_roi_path, retained_rois(), mode="w")
     print(
         f"Saved {kept_count}/{len(pixel_spacing_rois)} ImageJ ROIs; "
         f"removed {len(pixel_spacing_rois) - kept_count} with "
