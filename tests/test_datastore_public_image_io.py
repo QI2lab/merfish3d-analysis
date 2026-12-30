@@ -12,7 +12,7 @@ from tifffile import TiffFile, xml2dict
 from yaozarrs import open_group, v06
 
 from ist3d import istDatastore
-from ist3d.storage._scene_update import read_scene
+from ist3d.storage._scene_update import edit_scene, read_scene
 
 
 @pytest.mark.unit
@@ -387,9 +387,10 @@ def test_chromatic_calibration_tracks_each_tile_and_late_wavelengths(
 
     # Correct tile 0's first emission and supply tile 1's for the first time.
     wavelengths = [(green, red, green, green), (red, red, green, green)]
-    for tile, channels in enumerate(wavelengths):
-        for bit, pair in enumerate(channels):
-            datastore.save_local_wavelengths_um(pair, tile=tile, bit=bit)
+    with edit_scene(datastore.tile_scene_path):
+        for tile, channels in enumerate(wavelengths):
+            for bit, pair in enumerate(channels):
+                datastore.save_local_wavelengths_um(pair, tile=tile, bit=bit)
 
     reopened = istDatastore(datastore.datastore_path)
     open_group(reopened.tile_scene_path).validate(strict=True)
@@ -398,7 +399,7 @@ def test_chromatic_calibration_tracks_each_tile_and_late_wavelengths(
         reopened.load_chromatic_affine_transform_zyx_um(wavelength_um=0.67), affine
     )
     stored = reopened.load_chromatic_affine_transforms_zyx_um()
-    assert stored is not None and stored["voxel_size_zyx_um"] == [0.316, 0.108, 0.108]
+    assert stored["voxel_size_zyx_um"] == [0.316, 0.108, 0.108]
     # Decoding takes the first occurrence. Both rounds need the same correction.
     assert reopened.channel_rounds["bit001"] == "round001"
     acquisitions = [(reopened.channel_rounds[bit], bit) for bit in reopened.bit_ids]
@@ -419,9 +420,9 @@ def test_chromatic_calibration_tracks_each_tile_and_late_wavelengths(
                 affine=decoded[:3].tolist(),
             )
 
-    # Only the optimizer fit affects decoding and the Scene transforms.
-    calibration["estimator"] = "bead_calibration"
-    reopened.save_chromatic_affine_transforms_zyx_um(calibration)
+    # Independent decoding runs clear the previous fit before optimizing.
+    reopened.save_chromatic_affine_transforms_zyx_um({})
+    assert reopened.load_chromatic_affine_transforms_zyx_um() == {}
     decoded = load_optimizer_chromatic_affine(reopened, wavelength_um=0.67)
     np.testing.assert_array_equal(decoded, np.eye(4))
     link = read_scene(reopened.tile_scene_path).transforms[
@@ -496,42 +497,52 @@ def test_normalizations_reopen_by_run_and_method(image_datastore: istDatastore) 
     image_datastore : istDatastore
         Synthetic four-bit acquisition.
     """
-    profiles: dict[
-        Literal["global", "iterative", "cosid"], tuple[np.ndarray, np.ndarray]
+    signal = np.arange(1, 5, dtype=np.float32)
+    offsets = np.zeros(4, dtype=np.float32)
+    fits: dict[
+        tuple[str | None, Literal["global", "iterative", "cosid"]],
+        tuple[np.ndarray, np.ndarray, dict | None],
     ] = {
-        "global": (np.ones(4, dtype=np.float32), np.zeros(4, dtype=np.float32)),
-        "iterative": (
-            np.full(4, 2, dtype=np.float32),
-            np.full(4, 0.25, dtype=np.float32),
+        (None, "global"): (signal, offsets, None),
+        (None, "iterative"): (
+            2 * signal,
+            offsets + 0.25,
+            {"normalization_features": "cells"},
         ),
-        "cosid": (np.arange(1, 5, dtype=np.float64), np.full(4, 0.8)),
+        ("comparison", "iterative"): (
+            3 * signal,
+            offsets + 0.5,
+            {"normalization_features": "all"},
+        ),
+        ("cosid", "cosid"): (
+            signal.astype(np.float64),
+            np.full(4, 0.8),
+            {"training_tiles": [0, 1]},
+        ),
     }
-    runs = {None: 1, "comparison": 2}
-    for run, scale in runs.items():
-        for kind, (first, second) in profiles.items():
-            assert image_datastore.load_decode_normalization_vectors(run, kind) == (
-                None,
-                None,
-                None,
-            )
-            image_datastore.save_decode_normalization_vectors(
-                run,
-                kind,
-                first * scale,
-                second * scale,
-                decode_mode="3d",
-                metadata={"method": kind, "scale": scale},
-            )
+    for (run, kind), (first, second, metadata) in fits.items():
+        assert image_datastore.load_decode_normalization_vectors(run, kind) == (
+            None,
+            None,
+            None,
+        )
+        image_datastore.save_decode_normalization_vectors(
+            run,
+            kind,
+            first,
+            second,
+            decode_mode="3d" if kind == "iterative" else None,
+            metadata=metadata,
+        )
 
     reopened = istDatastore(image_datastore.datastore_path)
-    for run, scale in runs.items():
-        for kind, (first, second) in profiles.items():
-            foreground, background, metadata = (
-                reopened.load_decode_normalization_vectors(run, kind)
-            )
-            np.testing.assert_array_equal(foreground, first * scale, strict=True)
-            np.testing.assert_array_equal(background, second * scale, strict=True)
-            assert metadata == {"method": kind, "scale": scale}
+    for (run, kind), (first, second, expected) in fits.items():
+        foreground, background, metadata = reopened.load_decode_normalization_vectors(
+            run, kind
+        )
+        np.testing.assert_array_equal(foreground, first, strict=True)
+        np.testing.assert_array_equal(background, second, strict=True)
+        assert metadata == expected
 
 
 @pytest.mark.integration
