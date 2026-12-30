@@ -151,13 +151,26 @@ class istDatastore:
         """Return the Scene containing the fiducial projection and labels."""
         return self._datastore_path / "fiducial_projection.ome.zarr"
 
-    def batch_updates(self) -> AbstractContextManager[None]:
-        """Batch native tile metadata writes into one validated Scene publication.
+    def batch_updates(
+        self, *, fusion_type: str | None = None
+    ) -> AbstractContextManager[None]:
+        """Publish a group of image and transform updates in one Scene write.
 
         Array writes are synchronous. Pending metadata is visible inside the
         batch and published atomically on exit.
+
+        Parameters
+        ----------
+        fusion_type : str or None, default None
+            None selects the tile Scene. Use "fiducial" for the shared
+            fiducial and segmentation grid or "all_channels" for full fusion.
         """
-        return batch_scene_updates(self._tile_scene_path)
+        path = (
+            self._tile_scene_path
+            if fusion_type is None
+            else self._ensure_fused_scene(fusion_type)
+        )
+        return batch_scene_updates(path)
 
     def fused_scene_path(self, fusion_type: str = "fiducial") -> Path:
         """Return the Scene for downsampled volumes or full-data fusion.
@@ -222,14 +235,8 @@ class istDatastore:
             fusion_type = self.segmentation_fusion_type(fusion_type)
         scene_path = self.fused_scene_path(fusion_type)
         if scene_path.exists():
-            state = read_scene(scene_path).attrs["ist3d"]
-            products = state["products"]
+            products = read_scene(scene_path).attrs["ist3d"]["products"]
             product = products.get(FUSED_PRODUCT_KEYS[fusion_type])
-            if fusion_type in ("nucleus", "cell") and (
-                state.get("segmentation_grid_revision")
-                != products.get(FUSED_PRODUCT_KEYS["fiducial"], {}).get("revision")
-            ):
-                product = None
             if product is not None:
                 return scene_path / product["path"]
         name = (
@@ -305,41 +312,6 @@ class istDatastore:
             expected_revision=expected_revision,
             affine_zyx_um=scene_affine,
         )
-
-    def publish_segmentation_grid(self, reference_path: Path) -> None:
-        """Associate completed segmentation fusions with the current fiducial grid.
-
-        Parameters
-        ----------
-        reference_path : Path
-            Fused fiducial image used to define the segmentation grid.
-        """
-        from ist3d.storage._scene_update import update_scene
-        from ist3d.storage.ome import ConcurrentSceneUpdateError
-
-        path = self.fused_scene_path()
-
-        def update(scene: v06.SceneDef, state: dict[str, Any]) -> v06.SceneDef:
-            """Record the shared grid revision under the Scene lock.
-
-            Parameters
-            ----------
-            scene : yaozarrs.v06.SceneDef
-                Current fused Scene.
-            state : dict
-                Private copy of the ist3d attributes.
-            """
-            reference = state["products"][FUSED_PRODUCT_KEYS["fiducial"]]
-            if path / reference["path"] != reference_path:
-                raise ConcurrentSceneUpdateError("The fiducial fusion grid changed.")
-            for role in self.segmentation_sources:
-                product = self.segmentation_fusion_type(role)
-                if FUSED_PRODUCT_KEYS[product] not in state["products"]:
-                    raise ValueError(f"Missing fused {role} volume.")
-            state["segmentation_grid_revision"] = reference["revision"]
-            return scene
-
-        update_scene(path, update)
 
     def _local_entity_root(
         self,

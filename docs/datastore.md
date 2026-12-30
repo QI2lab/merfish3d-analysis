@@ -119,6 +119,8 @@ segmentation is unavailable.
 Preprocessing registers all acquisition rounds and deconvolves dedicated stains
 according to the readout setting, without U-FISH. Global fusion places the
 configured segmentation volumes on the downsampled fiducial world grid.
+The Scene publishes these volumes together. Fusing only the fiducial
+replaces the grid and removes links to stains from the previous fusion.
 Access the full 3D volumes with
 `datastore.load_global_fused_image("nucleus", return_future=None)` and
 `datastore.load_global_fused_image("cell", return_future=None)`.

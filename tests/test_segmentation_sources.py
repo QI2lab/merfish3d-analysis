@@ -191,7 +191,7 @@ def test_segmentation_volumes_and_cellpose_use_registered_world_grid(
         )
 
     projection = reopened.load_global_fiducial_projection(return_future=None)
-    cellpose_image = _segmentation_image(reopened, projection)
+    cellpose_image = _segmentation_image(reopened, projection[0])
     roles = list(
         dict.fromkeys(
             reopened.segmentation_fusion_type(role)

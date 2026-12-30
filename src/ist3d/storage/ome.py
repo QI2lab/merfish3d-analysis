@@ -12,6 +12,7 @@ from yaozarrs import open_group, v06, validate_zarr_store
 from yaozarrs.write.v06 import write_image, write_scene
 
 from ist3d import __version__
+from ist3d.storage import FUSED_PRODUCT_KEYS
 from ist3d.storage._scene_update import read_scene, update_scene
 
 if TYPE_CHECKING:
@@ -736,9 +737,16 @@ def publish_completed_image(
         if previous.get("revision") != expected_revision:
             raise ConcurrentSceneUpdateError(f"Image {selection!r} has changed.")
         intrinsic = image.multiscales[0].intrinsic_coordinate_system
-        transforms = list(scene.coordinateTransformations)
-        if previous:
-            transforms = [t for t in transforms if t.name != previous["edge"]]
+        # The downsampled Scene contains one fiducial grid and its stains.
+        # A new grid replaces all the links together, leaving old pixels intact.
+        if selection == FUSED_PRODUCT_KEYS["fiducial"]:
+            replaced = {product["edge"] for product in products.values()}
+            products.clear()
+        else:
+            replaced = {previous["edge"]} if previous else set()
+        transforms = [
+            t for t in scene.coordinateTransformations if t.name not in replaced
+        ]
         source = v06.CoordinateSystemRef(name=intrinsic.name, path=relative_path)
         target = v06.CoordinateSystemRef(name=frame)
         axes = [axis.name for axis in intrinsic.axes]

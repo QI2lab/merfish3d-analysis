@@ -8,7 +8,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import perf_counter
-from typing import TYPE_CHECKING, Annotated
+from typing import TYPE_CHECKING, Annotated, cast
 
 import numpy as np
 import typer
@@ -121,7 +121,7 @@ def run_cellpose(
     projection = datastore.load_global_fiducial_projection(return_future=None)
     if projection is None:
         raise FileNotFoundError("Fused fiducial projection Scene not found.")
-    _projection_array, affine_zyx_um, origin_zyx_um, spacing_zyx_um = projection
+    array, affine_zyx_um, origin_zyx_um, spacing_zyx_um = projection
 
     cellpose_roi_path = datastore.cellpose_pixel_rois_path()
     global_roi_path = datastore.cellpose_global_rois_path()
@@ -132,7 +132,7 @@ def run_cellpose(
                 "Run qi2lab-segment without --outlines-only first."
             )
         _save_global_rois(
-            roiread(cellpose_roi_path),
+            cast("list[ImagejRoi]", roiread(cellpose_roi_path)),
             global_roi_path,
             spacing_zyx_um,
             origin_zyx_um,
@@ -143,7 +143,7 @@ def run_cellpose(
         datastore.datastore_state = {"SegmentedCells": True}
         return
 
-    segmentation_image = _segmentation_image(datastore, projection)
+    segmentation_image = _segmentation_image(datastore, cast("TensorStore", array))
     print(
         "Prepared Cellpose input image "
         f"shape={tuple(int(v) for v in segmentation_image.shape)} "
@@ -282,7 +282,7 @@ def run_cellpose(
 
 def _segmentation_image(
     datastore: istDatastore,
-    projection: "tuple[TensorStore, np.ndarray, np.ndarray, np.ndarray]",
+    projection: "TensorStore",
 ) -> np.ndarray:
     """Return the registered YX or CYX maximum projections for Cellpose.
 
@@ -290,11 +290,9 @@ def _segmentation_image(
     ----------
     datastore : istDatastore
         Datastore containing the configured segmentation volumes.
-    projection : tuple
-        Lazy fiducial maximum projection and its affine, origin, and ZYX
-        spacing in micrometers.
+    projection : tensorstore.TensorStore
+        Lazy fiducial maximum projection in YX order.
     """
-    array, affine, origin, spacing = projection
     sources = datastore.segmentation_sources
     products = tuple(
         dict.fromkeys(
@@ -303,32 +301,20 @@ def _segmentation_image(
             if role in sources
         )
     )
-    if not products or products == ("fiducial",):
-        return array.read().result()
+    if not products:
+        return projection.read().result()
 
     images = []
     for product in products:
         if product == "fiducial":
-            image = array.read().result()
+            image = projection.read().result()
         else:
             fused = datastore.load_global_fused_image(product, return_future=None)
             if fused is None:
                 raise FileNotFoundError(
                     f"Fused {product} volume missing. Run preprocessing."
                 )
-            volume, metadata = fused
-            for key, reference in (
-                ("affine_zyx_um", affine),
-                ("origin_zyx_um", origin),
-                ("spacing_zyx_um", spacing),
-            ):
-                if not np.allclose(metadata[key], reference, rtol=0, atol=1e-5):
-                    raise ValueError(
-                        f"Fused {product} does not match the fiducial grid."
-                    )
-            image = max_projection_from_fused_array(volume)
-            if tuple(image.shape) != tuple(array.shape):
-                raise ValueError(f"Fused {product} does not match the fiducial grid.")
+            image = max_projection_from_fused_array(cast("TensorStore", fused[0]))
         images.append(image)
     return images[0] if len(images) == 1 else np.stack(images)
 

@@ -47,6 +47,7 @@ from ist3d.utils.spacing import round_pixel_size_um, round_spacing_um
 
 if TYPE_CHECKING:
     import pandas as pd
+    from tensorstore import TensorStore
 
 _SPAWN_CONTEXT = mp.get_context("spawn")
 
@@ -224,7 +225,7 @@ def _fuse_views_to_scene(
     extra_attributes: dict[str, Any] | None = None,
     verbose: bool = False,
     output_stack_properties: dict[str, Any] | None = None,
-) -> tuple[Path, dict[str, Any]]:
+) -> None:
     """Fuse directly into a Scene because MVS cannot write v0.6 metadata.
 
     Parameters
@@ -448,11 +449,6 @@ def _fuse_views_to_scene(
     datastore.publish_global_fused_image(
         fusion_type, image, revision, expected_revision, scene_affine=scene_affine
     )
-    return output_zarr_path, {
-        "affine_zyx_um": affine.tolist(),
-        "origin_zyx_um": origin.astype(np.float32).tolist(),
-        "spacing_zyx_um": spacing.tolist(),
-    }
 
 
 def _restrict_worker_to_assigned_gpu(gpu_id: int) -> int:
@@ -769,7 +765,7 @@ def _read_fiducial_sim(
     )
 
 
-def max_projection_from_fused_array(array: Any) -> np.ndarray:
+def max_projection_from_fused_array(array: "TensorStore") -> np.ndarray:
     """Return a YX max projection from a lazy, labeled fused volume.
 
     Parameters
@@ -779,20 +775,9 @@ def max_projection_from_fused_array(array: Any) -> np.ndarray:
     """
     import tensorstore as ts
 
-    dims = tuple(array.domain.labels)
-    spatial = {"z", "y", "x"}
-    if not spatial.issubset(dims):
-        raise ValueError(f"Expected z, y, and x axes in fused Zarr array; got {dims}.")
-    for dim, size in zip(dims, array.shape, strict=True):
-        if dim not in spatial and size != 1:
-            raise ValueError(
-                "Fused max projection requires singleton non-spatial axes; "
-                f"axis {dim!r} has size {size}."
-            )
-    selection = tuple(slice(None) if dim in spatial else 0 for dim in dims)
+    # Fiducial volumes can carry singleton T and C axes.
+    selection = tuple(slice(None) if dim in "zyx" else 0 for dim in array.domain.labels)
     volume = array[selection].transpose(["z", "y", "x"])
-    if volume.shape[0] == 0:
-        raise ValueError("Cannot project a fused Zarr array with an empty z axis.")
     view = ts.downsample(volume, (volume.shape[0], 1, 1), method="max")[0]
     projection = np.empty(view.shape, dtype=view.dtype.numpy_dtype)
     # Read one lateral tile at a time, rather than loading the fused volume.
@@ -1453,17 +1438,25 @@ class DataRegistration:
             misc_utils=misc_utils,
             fusion_workers=self._global_registration_config.fusion_workers,
         )["batch_options"]
-        reference_path, metadata = _fuse_views_to_scene(
-            self._datastore,
-            msims,
-            fusion_type="fiducial",
-            output_spacing=output_spacing,
-            output_chunksize=None,
-            batch_options=options,
-            compression="blosc-zstd",
-            compression_level=1,
-            verbose=self._verbose >= 1,
-        )
+        with self._datastore.batch_updates(fusion_type="fiducial"):
+            _fuse_views_to_scene(
+                self._datastore,
+                msims,
+                fusion_type="fiducial",
+                output_spacing=output_spacing,
+                output_chunksize=None,
+                batch_options=options,
+                compression="blosc-zstd",
+                compression_level=1,
+                verbose=self._verbose >= 1,
+            )
+            fused_array, metadata = cast(
+                "tuple[TensorStore, dict[str, Any]]",
+                self._datastore.load_global_fused_image(return_future=None),
+            )
+            if fuse_segmentation and self._datastore.segmentation_sources:
+                self._fuse_segmentation_sources(fused_array, metadata, options)
+
         affine = np.asarray(metadata["affine_zyx_um"], dtype=np.float32)
         origin = np.asarray(metadata["origin_zyx_um"], dtype=np.float32)
         spacing = np.asarray(metadata["spacing_zyx_um"], dtype=np.float32)
@@ -1476,10 +1469,6 @@ class DataRegistration:
 
         gc.collect()
 
-        fused_image = self._datastore.load_global_fused_image(return_future=None)
-        if fused_image is None:
-            raise RuntimeError("The fused fiducial image was not published.")
-        fused_array, _ = fused_image
         projection = max_projection_from_fused_array(fused_array)
         self._datastore.save_global_fiducial_projection(
             projection,
@@ -1501,18 +1490,6 @@ class DataRegistration:
                     f"elapsed_s={timeit.default_timer() - projection_start_time:.2f}",
                 )
 
-        del projection
-
-        if fuse_segmentation and self._datastore.segmentation_sources:
-            self._fuse_segmentation_sources(fused_array, metadata, options)
-            if any(
-                self._datastore.segmentation_fusion_type(role) != "fiducial"
-                for role in self._datastore.segmentation_sources
-            ):
-                self._datastore.publish_segmentation_grid(reference_path)
-
-        del fused_array
-
         self._datastore.datastore_state = {"GlobalRegistered": True, "Fused": True}
 
         if self._verbose >= 1:
@@ -1524,7 +1501,7 @@ class DataRegistration:
 
     def _fuse_segmentation_sources(
         self,
-        reference_array: Any,
+        reference_array: "TensorStore",
         reference_metadata: dict[str, Any],
         batch_options: dict[str, Any],
     ) -> None:
