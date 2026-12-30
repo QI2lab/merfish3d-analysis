@@ -20,7 +20,6 @@ from roifile import roiread, roiwrite
 from ist3d import istDatastore
 from ist3d.utils.cellpose_rois import global_rois
 from ist3d.utils.dataio import resolve_datastore_path
-from ist3d.utils.spacing import round_spacing_um
 
 app = typer.Typer(pretty_exceptions_enable=False)
 
@@ -64,12 +63,7 @@ def run_cellpose(root_path: Path, cellpose_parameters: dict) -> None:
     )
 
     # save masks
-    downsampling_zyx = round_spacing_um(spacing_zyx_um) / round_spacing_um(
-        datastore.voxel_size_zyx_um
-    )
-    datastore.save_global_cellpose_segmentation_image(
-        masks, downsampling=downsampling_zyx.tolist()
-    )
+    datastore.save_global_cellpose_segmentation_image(masks)
 
     # save pixel spaced ROIs
     cellpose_roi_path = datastore.cellpose_pixel_rois_path()

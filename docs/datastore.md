@@ -389,9 +389,10 @@ if product is not None:
 ```
 
 The fused fiducial image and its maximum projection share the downsampled
-segmentation grid. Cellpose labels use YX axes and the projection grid; ImageJ
-ROIs are mapped to world coordinates using the fused image metadata. For this
-mapping, the projection is assigned pixel Z=10. An optional TIFF can be exported
+segmentation grid. Pass the YX label array to
+`datastore.save_global_cellpose_segmentation_image(masks)`. Labels inherit
+the projection's coordinates. ImageJ ROIs map to world coordinates using
+the fused image metadata and pixel Z=10. An optional TIFF can be exported
 for the Cellpose GUI.
 
 Processing commands accept either an experiment directory containing

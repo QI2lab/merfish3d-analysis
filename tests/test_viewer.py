@@ -439,7 +439,7 @@ def test_global_viewer_retains_projection_labels_on_fused_grid(
     spacing = datastore.voxel_size_zyx_um
     datastore.save_global_fused_image(pixels, np.eye(4), origin, spacing)
     datastore.save_global_fiducial_projection(projection, np.eye(4), origin, spacing)
-    datastore.save_global_cellpose_segmentation_image(masks, downsampling=[1, 1, 1])
+    datastore.save_global_cellpose_segmentation_image(masks)
 
     displayed = load_global_image_channels(
         datastore,

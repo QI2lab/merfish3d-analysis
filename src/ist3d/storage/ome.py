@@ -866,7 +866,6 @@ def publish_projection_labels(path: str | Path, labels: ArrayLike) -> None:
         Fiducial projection Scene path.
     labels : ArrayLike
         Integer YX labels on the projection grid.
-
     """
     import os
     import shutil
@@ -883,15 +882,9 @@ def publish_projection_labels(path: str | Path, labels: ArrayLike) -> None:
     image_path = path / product["path"]
     target = image_path / "labels"
     previous_labels = projection_label_names(target)
-    source = open_group(image_path)
-    model = cast("v06.Image", source.ome_metadata(strict=True))
-    dataset = model.multiscales[0].datasets[0]
-    projection = cast("ZarrArray", source[dataset.path])
-    masks = np.asarray(labels)
-    if masks.shape != projection.shape:
-        raise ValueError("Cellpose labels must match the YX projection grid.")
+    projection = cast("v06.Image", open_group(image_path).ome_metadata(strict=True))
     label_model = v06.LabelImage(
-        multiscales=model.multiscales,
+        multiscales=projection.multiscales,
         image_label=v06.ImageLabel(source=v06.LabelSource()),
     )
     name = f"cellpose_{uuid4().hex}.ome.zarr"
@@ -904,7 +897,7 @@ def publish_projection_labels(path: str | Path, labels: ArrayLike) -> None:
                 (staged_image / child.name).symlink_to(child.resolve())
         staged_labels = staged_image / "labels"
         builder = LabelsBuilder(staged_labels, writer="tensorstore")
-        builder.write_label(name, label_model, masks)
+        builder.write_label(name, label_model, np.asarray(labels))
         validate_zarr_store(staged_image, strict=True)
 
         with _scene_lock(path.resolve()):

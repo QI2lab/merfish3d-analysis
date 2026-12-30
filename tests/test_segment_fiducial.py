@@ -85,7 +85,7 @@ def saved_segmentation(image_datastore):
     )
     labels = np.zeros((20, 20), dtype=np.uint16)
     labels[:3, :3] = 1
-    datastore.save_global_cellpose_segmentation_image(labels, downsampling=[1, 1, 1])
+    datastore.save_global_cellpose_segmentation_image(labels)
     datastore_path = datastore.datastore_path
     pixel_path = datastore.cellpose_pixel_rois_path()
     pixel_path.parent.mkdir(parents=True, exist_ok=True)
@@ -133,9 +133,7 @@ def test_outlines_only_cli_can_remove_all_then_restore_from_raw_rois(
     # Replacing a populated segmentation with no cells must clear the old
     # global outlines as well as the labels and pixel-space ROI archive.
     empty_labels = np.zeros_like(original_labels)
-    reopened.save_global_cellpose_segmentation_image(
-        empty_labels, downsampling=[1, 1, 1]
-    )
+    reopened.save_global_cellpose_segmentation_image(empty_labels)
     roiwrite(pixel_path, [], mode="w")
     result = runner.invoke(segment_fiducial.app, [str(root), "--outlines-only"])
     assert result.exit_code == 0, result.output

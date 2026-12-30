@@ -19,7 +19,6 @@ from ist3d import istDatastore
 from ist3d.DataRegistration import max_projection_from_fused_array
 from ist3d.utils.cellpose_rois import extract_pixel_rois, global_rois
 from ist3d.utils.dataio import resolve_datastore_path
-from ist3d.utils.spacing import round_spacing_um
 
 if TYPE_CHECKING:
     from tensorstore import TensorStore
@@ -239,13 +238,7 @@ def run_cellpose(
         f"shape={tuple(int(v) for v in masks.shape)} dtype={masks.dtype}.",
         flush=True,
     )
-    # save the scale difference between the fused grid and the original tiles
-    downsampling_zyx = round_spacing_um(spacing_zyx_um) / round_spacing_um(
-        datastore.voxel_size_zyx_um
-    )
-    datastore.save_global_cellpose_segmentation_image(
-        masks, downsampling=downsampling_zyx.tolist()
-    )
+    datastore.save_global_cellpose_segmentation_image(masks)
     print(
         f"Saved Cellpose mask image in {perf_counter() - step_start:.1f} s.", flush=True
     )

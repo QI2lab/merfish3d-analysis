@@ -40,7 +40,7 @@ def segmented_projection(image_datastore):
     )
     labels = np.zeros(projection.shape, dtype=np.uint16)
     labels[1:5, 2:7] = 1
-    datastore.save_global_cellpose_segmentation_image(labels, [1, 1, 1])
+    datastore.save_global_cellpose_segmentation_image(labels)
     roi = ImagejRoi.frompoints([[2, 1], [6, 1], [6, 4], [2, 4]])
     for path in (
         datastore.cellpose_pixel_rois_path(),
@@ -364,9 +364,7 @@ def test_projection_scene_reopens_with_cellpose_labels(image_datastore):
         origin_zyx_um=origin,
         spacing_zyx_um=spacing,
     )
-    datastore.save_global_cellpose_segmentation_image(
-        masks, downsampling=spacing / datastore.voxel_size_zyx_um
-    )
+    datastore.save_global_cellpose_segmentation_image(masks)
 
     reopened = istDatastore(datastore.datastore_path)
     loaded_projection, loaded_affine, loaded_origin, loaded_spacing = (
@@ -427,10 +425,7 @@ def test_projection_scene_reopens_with_cellpose_labels(image_datastore):
     )
     replacement = masks.copy()
     replacement[0, 0] = 3
-    reopened.save_global_cellpose_segmentation_image(
-        replacement,
-        downsampling=spacing / datastore.voxel_size_zyx_um,
-    )
+    reopened.save_global_cellpose_segmentation_image(replacement)
     np.testing.assert_array_equal(lazy_masks.read().result(), masks)
     np.testing.assert_array_equal(
         reopened.load_global_cellpose_segmentation_image(return_future=False),

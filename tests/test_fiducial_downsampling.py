@@ -87,9 +87,7 @@ def test_fiducial_fusion_tiff_and_rois_share_downsampled_grid(
 
     masks = np.zeros(projection.shape, dtype=np.uint16)
     masks[1:5, 2:6] = 1
-    datastore.save_global_cellpose_segmentation_image(
-        masks, downsampling=np.asarray(expected_spacing) / np.asarray(native_spacing)
-    )
+    datastore.save_global_cellpose_segmentation_image(masks)
     pixel_roi_path = datastore.cellpose_pixel_rois_path()
     pixel_roi_path.parent.mkdir(parents=True, exist_ok=True)
     roiwrite(
@@ -171,9 +169,7 @@ def test_fiducial_fusion_tiff_and_rois_share_downsampled_grid(
         segment_fiducial.run_cellpose(tmp_path, outlines_only=True)
 
     # A new segmentation can be saved against the replacement projection.
-    reopened.save_global_cellpose_segmentation_image(
-        masks, downsampling=np.asarray(expected_spacing) / np.asarray(native_spacing)
-    )
+    reopened.save_global_cellpose_segmentation_image(masks)
     roiwrite(
         pixel_roi_path,
         segment_fiducial.extract_pixel_rois(masks, np.array([1]), workers=1),

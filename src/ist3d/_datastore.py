@@ -3418,40 +3418,15 @@ class istDatastore:
         return None
 
     def save_global_cellpose_segmentation_image(
-        self,
-        cellpose_image: ArrayLike,
-        downsampling: Sequence[float],
+        self, cellpose_image: ArrayLike
     ) -> None:
-        """Store the YX labels on the fused fiducial projection grid.
+        """Store Cellpose labels with the fiducial projection's NGFF coordinates.
 
         Parameters
         ----------
         cellpose_image : ArrayLike
-            Integer Cellpose labels in YX order.
-        downsampling : sequence of float
-            Ratio of projection spacing to native voxel spacing in ZYX order.
-            The projection retains its Z coordinate for world-space overlays.
+            Integer labels on the projection's YX pixel grid.
         """
-        factors = np.asarray(downsampling, dtype=np.float64)
-        if (
-            factors.shape != (3,)
-            or not np.all(np.isfinite(factors))
-            or np.any(factors <= 0)
-        ):
-            raise ValueError(
-                "Downsampling must contain three positive finite Z, Y, X factors."
-            )
-        projection = self.load_global_fiducial_projection(return_future=None)
-        if projection is None:
-            raise ValueError(
-                "A fused fiducial projection is required before saving labels."
-            )
-        _, _, _, spacing = projection
-        if not np.allclose(self._voxel_size_zyx_um * factors, spacing):
-            raise ValueError("Label downsampling must match the projection grid.")
         from ist3d.storage.ome import publish_projection_labels
 
-        publish_projection_labels(
-            self.fiducial_projection_path(),
-            cellpose_image,
-        )
+        publish_projection_labels(self.fiducial_projection_path(), cellpose_image)

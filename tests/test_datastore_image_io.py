@@ -58,17 +58,17 @@ def test_corrected_image_stores_zyx_spacing_in_micrometers(image_datastore, spac
 
 @pytest.mark.unit
 @pytest.mark.parametrize(
-    "native_spacing, downsampling, expected_spacing",
+    "native_spacing, projection_spacing",
     [
-        ([0.4, 0.2, 0.3], [1, 1, 1], [0.4, 0.2, 0.3]),
-        ([0.4, 0.2, 0.3], [2, 2.5, 3], [0.8, 0.5, 0.9]),
-        ([0.8, 0.25, 0.5], [1, 3, 2.5], [0.8, 0.75, 1.25]),
+        ([0.4, 0.2, 0.3], [0.4, 0.2, 0.3]),
+        ([0.4, 0.2, 0.3], [0.8, 0.5, 0.9]),
+        ([0.8, 0.25, 0.5], [0.8, 0.75, 1.25]),
     ],
 )
-def test_mask_ome_spacing_matches_saved_downsampling(
-    image_datastore, native_spacing, downsampling, expected_spacing
+def test_cellpose_labels_inherit_projection_spacing(
+    image_datastore, native_spacing, projection_spacing
 ):
-    """Mask OME spacing matches saved downsampling.
+    """Read the label spacing from the stored projection grid.
 
     Parameters
     ----------
@@ -76,10 +76,8 @@ def test_mask_ome_spacing_matches_saved_downsampling(
         Synthetic acquisition datastore.
     native_spacing : list[float]
         Native ZYX voxel spacing in micrometers.
-    downsampling : list[float]
-        ZYX label downsampling factors.
-    expected_spacing : list[float]
-        Expected output ZYX spacing in micrometers.
+    projection_spacing : list[float]
+        Fused ZYX grid spacing in micrometers.
     """
     from yaozarrs import v06
 
@@ -87,9 +85,9 @@ def test_mask_ome_spacing_matches_saved_downsampling(
     datastore.voxel_size_zyx_um = native_spacing
     masks = np.arange(48, dtype=np.uint32).reshape(6, 8)
     datastore.save_global_fiducial_projection(
-        np.zeros_like(masks), np.eye(4), [0, 0, 0], expected_spacing
+        np.zeros_like(masks), np.eye(4), [0, 0, 0], projection_spacing
     )
-    datastore.save_global_cellpose_segmentation_image(masks, downsampling)
+    datastore.save_global_cellpose_segmentation_image(masks)
     scene = open_group(datastore.fiducial_projection_path()).validate(strict=True)
     image_path = next(
         t.input.path
@@ -104,7 +102,7 @@ def test_mask_ome_spacing_matches_saved_downsampling(
     multiscale = model.multiscales[0]
     assert [axis.name for axis in multiscale.axes] == list("yx")
     assert all(axis.unit == "micrometer" for axis in multiscale.axes)
-    assert multiscale.datasets[0].transform.scale == expected_spacing[1:]
+    assert multiscale.datasets[0].transform.scale == projection_spacing[1:]
     np.testing.assert_array_equal(
         datastore.load_global_cellpose_segmentation_image().result(), masks
     )
@@ -141,24 +139,6 @@ def test_fused_image_writer_uses_caller_spacing_without_resampling(
     np.testing.assert_array_equal(attrs["spacing_zyx_um"], spacing)
     volume, _ = datastore.load_global_fused_image(return_future=None)
     np.testing.assert_array_equal(volume[0].read().result(), pixels[0])
-
-
-@pytest.mark.unit
-@pytest.mark.parametrize("factors", [[1, 2], [1, 0, 2], [1, -2, 2], [1, np.nan, 2]])
-def test_invalid_mask_downsampling_is_rejected_before_writing(image_datastore, factors):
-    """Invalid mask downsampling is rejected before writing.
-
-    Parameters
-    ----------
-    image_datastore : istDatastore
-        Synthetic acquisition datastore.
-    factors : list[float]
-        Invalid ZYX downsampling factors.
-    """
-    datastore = image_datastore
-    with pytest.raises(ValueError, match="Downsampling"):
-        datastore.save_global_cellpose_segmentation_image(np.ones((3, 4)), factors)
-    assert not datastore.fiducial_projection_path().exists()
 
 
 @pytest.mark.unit
