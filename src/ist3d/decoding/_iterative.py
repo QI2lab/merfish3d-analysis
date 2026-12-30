@@ -1,9 +1,7 @@
 """Foreground/background normalization and soft-decision pixel decoding."""
 
 import gc
-import operator
 import os
-import shutil
 import tempfile
 import warnings
 from collections.abc import Sequence
@@ -126,7 +124,6 @@ def decode_tiles_worker(
         )
     if normalization_method == "iterative":
         local_decoder._load_iterative_normalization_vectors(gpu_id=gpu_id)
-    local_decoder._optimize_normalization_weights = False
 
     for tile_tracker, tile_idx in enumerate(tile_indices):
         if verbose >= 1:
@@ -235,7 +232,6 @@ def _optimize_norm_worker(
         lowpass_sigma=lowpass_sigma,
     )
     local_decoder._optimize_normalization_weights = True
-    local_decoder._temp_dir = temp_dir
 
     # Seed the first iteration from global normalization, then refine iteratively.
     use_norm = iteration > 0
@@ -250,9 +246,7 @@ def _optimize_norm_worker(
             normalization_method="iterative" if use_norm else "global",
             gpu_id=gpu_id,
         )
-        local_decoder._save_barcodes()
-
-    local_decoder._optimize_normalization_weights = False
+        local_decoder._df_barcodes.to_parquet(temp_dir / f"tile{tile_idx:04d}.parquet")
 
     cp.cuda.Stream.null.synchronize()
     cp.get_default_memory_pool().free_all_blocks()
@@ -1762,21 +1756,6 @@ class _IterativeDecoder(PixelDecoder):
             cp.get_default_memory_pool().free_all_blocks()
             cp.get_default_pinned_memory_pool().free_all_blocks()
 
-    def _save_barcodes(self) -> None:
-        """Save barcodes to datastore."""
-        if self._verbose > 1:
-            print("save barcodes")
-
-        if self._optimize_normalization_weights:
-            decoded_dir_path = self._temp_dir
-            decoded_dir_path.mkdir(parents=True, exist_ok=True)
-            temp_decoded_path = decoded_dir_path / Path(
-                "tile" + str(self._tile_idx).zfill(3) + "_temp_decoded.parquet"
-            )
-            self._df_barcodes.to_parquet(temp_decoded_path)
-        else:
-            super()._save_barcodes()
-
     def _prepare_normalization_state(
         self,
         normalization_method: Literal["iterative", "global", "none"],
@@ -1815,46 +1794,6 @@ class _IterativeDecoder(PixelDecoder):
             raise ValueError(
                 "normalization_method must be one of 'iterative', 'global', "
                 f"'none'. Got {normalization_method!r}."
-            )
-
-    def _load_all_barcodes(self) -> None:
-        """Load local transcripts or temporary normalization features."""
-        if not self._optimize_normalization_weights:
-            super()._load_all_barcodes()
-            return
-        decoded_dir_path = self._temp_dir
-
-        tile_files = decoded_dir_path.glob("*.parquet")
-        tile_files = sorted(tile_files, key=operator.attrgetter("name"))
-
-        if self._verbose >= 1:
-            iterable_files = tqdm(tile_files, desc="tile", leave=False)
-        else:
-            iterable_files = tile_files
-
-        tile_data = [pd.read_parquet(parquet_file) for parquet_file in iterable_files]
-        self._df_barcodes_loaded = pd.concat(tile_data)
-        self._barcodes_filtered = False
-
-        if self._df_barcodes_loaded.empty:
-            if "gene_id" not in self._df_barcodes_loaded.columns:
-                self._df_barcodes_loaded["gene_id"] = pd.Series(dtype="string")
-            for column in ("distance_min", "magnitude_mean", "area"):
-                if column not in self._df_barcodes_loaded.columns:
-                    self._df_barcodes_loaded[column] = pd.Series(dtype=np.float32)
-
-        self._df_barcodes_loaded = self._df_barcodes_loaded[
-            self._df_barcodes_loaded["gene_id"].notna()
-            & self._df_barcodes_loaded["gene_id"].astype(str).str.strip().ne("")
-        ]
-        if self._optimize_normalization_weights:
-            self._df_barcodes_loaded = self._restrict_barcodes_to_segmented_cells(
-                self._df_barcodes_loaded
-            )
-        if "distance_min" not in self._df_barcodes_loaded.columns:
-            raise ValueError(
-                "Decoded transcripts are missing 'distance_min'. "
-                "Re-decode local transcript parquet files with the exact two-threshold caller."
             )
 
     def _display_results(self) -> None:
@@ -2103,7 +2042,6 @@ class _IterativeDecoder(PixelDecoder):
         self._iterative_background_vector = None
         self._iterative_normalization_vector = None
         self._global_background_vector = None
-        self._optimize_normalization_weights = True
         run_chromatic_estimation = (
             self._estimate_chromatic_affines
             if estimate_chromatic_affines is None
@@ -2119,9 +2057,6 @@ class _IterativeDecoder(PixelDecoder):
             tile_indices=random_tiles,
             lowpass_sigma=lowpass_sigma,
         )
-        # Named runs keep their per-iteration tables in the datastore.
-        temp_dir = Path(tempfile.mkdtemp()) if self._decode_run_key is None else None
-
         # split the same set of tiles each iteration
         chunk_size = (len(random_tiles) + self._num_gpus - 1) // self._num_gpus
 
@@ -2131,48 +2066,47 @@ class _IterativeDecoder(PixelDecoder):
             iterator = range(n_iterations)
 
         for iteration in iterator:
-            if temp_dir is None:
-                self._temp_dir = self._datastore.decoded_temporary_dir(
-                    self._decode_run_key, iteration=iteration
-                )
-                self._temp_dir.mkdir(parents=True, exist_ok=True)
-            else:
-                self._temp_dir = temp_dir
-            # launch one process per GPU
-            processes = []
-            for gpu in range(self._num_gpus):
-                start = gpu * chunk_size
-                end = min(start + chunk_size, len(random_tiles))
-                subset = random_tiles[start:end]
-                if not subset:
-                    continue
-                p = _start_gpu_worker_process(
-                    target=_optimize_norm_worker,
-                    args=(
-                        self._datastore.datastore_path,
-                        subset,
-                        0,
-                        self._n_merfish_bits,
-                        self._decode_mode,
-                        self._temp_dir,
-                        iteration,
-                        lowpass_sigma,
-                        magnitude_threshold,
-                        minimum_pixels,
-                        self._optimization_excluded_gene_ids,
-                        self._decode_run_key,
-                        getattr(self, "_normalization_features", "cells"),
-                    ),
-                    physical_gpu_id=gpu,
-                )
-                processes.append(p)
+            # Each GPU writes its tiles for this fit only.
+            with tempfile.TemporaryDirectory() as temp_dir:
+                processes = []
+                for gpu in range(self._num_gpus):
+                    start = gpu * chunk_size
+                    end = min(start + chunk_size, len(random_tiles))
+                    subset = random_tiles[start:end]
+                    if not subset:
+                        continue
+                    p = _start_gpu_worker_process(
+                        target=_optimize_norm_worker,
+                        args=(
+                            self._datastore.datastore_path,
+                            subset,
+                            0,
+                            self._n_merfish_bits,
+                            self._decode_mode,
+                            Path(temp_dir),
+                            iteration,
+                            lowpass_sigma,
+                            magnitude_threshold,
+                            minimum_pixels,
+                            self._optimization_excluded_gene_ids,
+                            self._decode_run_key,
+                            self._normalization_features,
+                        ),
+                        physical_gpu_id=gpu,
+                    )
+                    processes.append(p)
 
-            _join_gpu_workers(processes, "Iterative normalization")
+                _join_gpu_workers(processes, "Iterative normalization")
+
+                tables = sorted(Path(temp_dir).glob("*.parquet"))
+                barcodes = pd.concat(map(pd.read_parquet, tables), ignore_index=True)
 
             with cp.cuda.Device(0):
-                # gather results and update
-                self._load_all_barcodes()
-                if not (self._is_3D):
+                self._barcodes_filtered = False
+                self._df_barcodes_loaded = self._restrict_barcodes_to_segmented_cells(
+                    barcodes
+                )
+                if not self._is_3D:
                     self._remove_duplicates_within_tile(
                         radius_xy=self._datastore.voxel_size_zyx_um[-1]
                     )
@@ -2205,11 +2139,7 @@ class _IterativeDecoder(PixelDecoder):
                 cp.get_default_memory_pool().free_all_blocks()
                 cp.get_default_pinned_memory_pool().free_all_blocks()
 
-        # cleanup temp files, etc.
         self._cleanup()
-        self._optimize_normalization_weights = False
-        if temp_dir is not None:
-            shutil.rmtree(temp_dir)
 
     def _decode_all_tiles(
         self,

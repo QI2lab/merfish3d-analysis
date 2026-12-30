@@ -975,7 +975,7 @@ class istDatastore:
 
     def _decode_path(
         self,
-        product: Literal["tiles", "global_filtered", "normalization", "optimization"],
+        product: Literal["tiles", "global_filtered", "normalization"],
         decode_run_key: str | None = None,
     ) -> Path:
         """Resolve a default or named product below the codewords directory.
@@ -983,7 +983,7 @@ class istDatastore:
         Parameters
         ----------
         product : str
-            Tile tables, filtered spots, normalization JSON, or optimization directory.
+            Tile tables, filtered spots, or normalization JSON.
         decode_run_key : str or None
             Name below runs, or None for the default output.
         """
@@ -1001,23 +1001,6 @@ class istDatastore:
         return root / (
             f"{decode_run_key}.json" if product == "normalization" else decode_run_key
         )
-
-    def decoded_temporary_dir(
-        self,
-        decode_run_key: str | None = None,
-        iteration: int | None = None,
-    ) -> Path:
-        """Locate intermediate decoded spots for one run or iteration.
-
-        Parameters
-        ----------
-        decode_run_key : str or None, default None
-            Optional decoded-output run key.
-        iteration : int or None, default None
-            Zero-based optimization iteration. None selects the run directory.
-        """
-        root = self._decode_path("optimization", decode_run_key)
-        return root if iteration is None else root / f"iteration_{int(iteration):03d}"
 
     @staticmethod
     def _normalization_fields(kind: str) -> tuple[str, str, type]:

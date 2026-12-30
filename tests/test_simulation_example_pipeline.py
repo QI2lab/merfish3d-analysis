@@ -1234,10 +1234,8 @@ def test_qi2lab_commands_decode_simulation_ground_truth(
     result = runner.invoke(pixeldecode.app, arguments)
     assert result.exit_code == 0, (result.output, result.exception)
     datastore = simulation_api["istDatastore"](acquisition_root / "istdatastore")
-    assert (
-        datastore.load_local_decoded_spots(tile=0, decode_run_key=decode_run_key)
-        is not None
-    )
+    baseline = datastore.load_local_decoded_spots(tile=0, decode_run_key=decode_run_key)
+    assert baseline is not None
     assert (
         datastore.load_global_filtered_decoded_spots(decode_run_key=decode_run_key)
         is not None
@@ -1316,18 +1314,12 @@ def test_qi2lab_commands_decode_simulation_ground_truth(
         assert records[str(parameters)] == scores
 
     if check_exclusions:
-        import pandas as pd
+        import shapely
         from roifile import ImagejRoi, roiwrite
-        from shapely.geometry import Point, Polygon
 
         from ist3d.PixelDecoder import PixelDecoder
 
-        # Reuse the real first optimization iteration to select an abundant,
-        # nonblank gene and a cell ROI containing only part of the field.
-        baseline = pd.read_parquet(
-            datastore.decoded_temporary_dir(decode_run_key, iteration=0)
-            / "tile000_temp_decoded.parquet"
-        )
+        # Choose a frequent nonblank gene and cover only part of the decoded field.
         genes = baseline["gene_id"].astype("string")
         excluded_gene = (
             genes[~genes.str.lower().str.startswith("blank")].value_counts().index[0]
@@ -1341,7 +1333,12 @@ def test_qi2lab_commands_decode_simulation_ground_truth(
             np.array([[x_min, y_min], [x_max, y_min], [x_max, y_max], [x_min, y_max]])
         )
         roiwrite(datastore.cellpose_global_rois_path, [roi], mode="w")
-        polygon = Polygon(next(iter(datastore.load_global_cellpose_roi_zip().values())))
+        polygon = shapely.Polygon(
+            next(iter(datastore.load_global_cellpose_roi_zip().values()))
+        )
+        assert not shapely.intersects_xy(
+            polygon, baseline.global_x, baseline.global_y
+        ).all()
 
         run = "excluded_cells"
         decoder = PixelDecoder(
@@ -1359,25 +1356,12 @@ def test_qi2lab_commands_decode_simulation_ground_truth(
             excluded_gene_ids=[excluded_gene, excluded_gene],
         )
 
-        optimization = pd.read_parquet(
-            datastore.decoded_temporary_dir(run, iteration=0)
-            / "tile000_temp_decoded.parquet"
-        )
-        assert (genes == excluded_gene).any()
-        assert not (optimization["gene_id"] == excluded_gene).any()
-        inside = np.array(
-            [
-                polygon.covers(Point(x, y))
-                for x, y in zip(
-                    optimization["global_x"], optimization["global_y"], strict=True
-                )
-            ]
-        )
-        assert inside.any() and (~inside).any()
-        pd.testing.assert_frame_equal(
-            decoder._df_barcodes_loaded.reset_index(drop=True),
-            optimization.loc[inside].reset_index(drop=True),
-        )
+        training = decoder._df_barcodes_loaded
+        assert not training.empty
+        assert excluded_gene not in training["gene_id"].values
+        assert shapely.intersects_xy(
+            polygon, training.global_x, training.global_y
+        ).all()
         _, _, metadata = datastore.load_decode_normalization_vectors(run, "iterative")
         assert metadata["excluded_gene_ids"] == [excluded_gene]
         assert metadata["normalization_features"] == "cells"

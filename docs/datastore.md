@@ -321,8 +321,7 @@ overwrites the same image. Reopen any lazy readers after a write.
     ├── codewords/
     │   ├── tiles/
     │   ├── global_filtered/
-    │   ├── normalization/
-    │   └── optimization/
+    │   └── normalization/
     ├── cell_boundaries/
     │   ├── cell_rois.zip
     │   └── pixel_rois.zip

@@ -1,5 +1,4 @@
 import json
-from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -272,7 +271,6 @@ def test_present_empty_segmentation_does_not_fall_back_to_all_pixels(
     ],
 )
 def test_iterative_normalization_selects_requested_features(
-    tmp_path: Path,
     image_datastore,
     features: str,
     expected: list[str],
@@ -281,8 +279,6 @@ def test_iterative_normalization_selects_requested_features(
 
     Parameters
     ----------
-    tmp_path : Path
-        Temporary directory for test data.
     image_datastore : istDatastore
         Synthetic acquisition datastore.
     features : str
@@ -290,25 +286,13 @@ def test_iterative_normalization_selects_requested_features(
     expected : list[str]
         Expected identifiers of retained training features.
     """
-    first_tile = pd.DataFrame(
+    barcodes = pd.DataFrame(
         {
-            "gene_id": ["inside", "outside"],
-            "distance_min": [0.1, 0.1],
-            "global_x": [2.0, 20.0],
-            "global_y": [2.0, 20.0],
+            "gene_id": ["inside", "outside", "boundary", "outside_2"],
+            "global_x": [2.0, 20.0, 4.0, -2.0],
+            "global_y": [2.0, 20.0, 2.0, -2.0],
         }
     )
-    second_tile = pd.DataFrame(
-        {
-            "gene_id": ["boundary", "outside_2"],
-            "distance_min": [0.1, 0.1],
-            "global_x": [4.0, -2.0],
-            "global_y": [2.0, -2.0],
-        }
-    )
-    first_tile.to_parquet(tmp_path / "tile000_temp_decoded.parquet")
-    second_tile.to_parquet(tmp_path / "tile001_temp_decoded.parquet")
-
     roi_path = image_datastore.cellpose_global_rois_path
     roi_path.parent.mkdir(parents=True, exist_ok=True)
     roiwrite(
@@ -321,12 +305,8 @@ def test_iterative_normalization_selects_requested_features(
         verbose=0,
         normalization_features=features,
     )
-    decoder._optimize_normalization_weights = True
-    decoder._temp_dir = tmp_path
-
-    decoder._load_all_barcodes()
-
-    assert decoder._df_barcodes_loaded["gene_id"].tolist() == expected
+    selected = decoder._restrict_barcodes_to_segmented_cells(barcodes)
+    assert selected["gene_id"].tolist() == expected
 
 
 @pytest.mark.unit
