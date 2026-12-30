@@ -25,9 +25,7 @@ def score_serval(source: Path, path: Path, key: str) -> dict:
     key : str
         Separate datastore run name for these calls.
     """
-    ds = istDatastore(
-        resolve_datastore_path(source / "sim_acquisition"), validate=False
-    )
+    ds = istDatastore(resolve_datastore_path(source / "sim_acquisition"))
     table = (
         pd.read_csv(path)
         .query("area >= 3")

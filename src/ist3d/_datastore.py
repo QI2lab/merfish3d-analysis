@@ -6,7 +6,6 @@ import re
 from collections.abc import Collection, Generator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from copy import deepcopy
-from itertools import product
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
 
@@ -71,12 +70,13 @@ def _acquisition_id(names: list[str], value: int | str) -> str:
 class istDatastore:
     """Create or open an ist3d datastore.
 
+    Opening an existing store reads its state, tile Scene and acquisition
+    metadata. Images, PSFs and processing results are loaded on demand.
+
     Parameters
     ----------
     datastore_path : str or Path
         Datastore root directory. A missing directory is created.
-    validate : bool, default True
-        Check image arrays on open. Version checks always apply.
 
     Attributes
     ----------
@@ -88,15 +88,13 @@ class istDatastore:
         Barcode names starting at bit001, excluding nonbarcoded channels.
     """
 
-    def __init__(self, datastore_path: str | Path, validate: bool = True) -> None:
+    def __init__(self, datastore_path: str | Path) -> None:
         """Initialize an ist3d datastore handle.
 
         Parameters
         ----------
         datastore_path : str | Path
             Datastore root path.
-        validate : bool, default True
-            Whether to validate existing image arrays while parsing the store.
         """
         self.tile_ids: list[str] = []
         self.round_ids: list[str] = []
@@ -118,10 +116,20 @@ class istDatastore:
         )
         self._readouts_root_path = self._tile_scene_path / "readouts"
 
-        if self._datastore_path.exists():
-            self._parse_datastore(validate=validate)
-        else:
+        if not self._datastore_path.exists():
             self._init_datastore()
+            return
+
+        self._datastore_state = self._load_from_json(self._datastore_state_json_path)
+        if self._datastore_state.get("Version") != __version__:
+            raise ValueError(
+                f"Expected ist3d datastore version {__version__}. "
+                "Please regenerate the datastore from the acquisition data."
+            )
+        # The tile Scene has its own schema version, checked once per revision.
+        read_scene(self._tile_scene_path)
+        if self._datastore_state["Calibrations"]:
+            self._load_acquisition()
 
     @property
     def datastore_path(self) -> Path:
@@ -1830,151 +1838,6 @@ class istDatastore:
             order.set_axis(list(map(str, self._channels_in_data)), axis="columns")
         )
         self._segmentation_sources = attributes.get("segmentation_sources", {})
-
-    def _validate_native_images(self, root: Path) -> None:
-        """Check metadata and transforms for one round or bit.
-
-        Parameters
-        ----------
-        root : Path
-            Logical fiducial or readout entity in the tile Scene.
-        """
-        tile, entity = root.parts[-2:]
-        fiducial = root.parent.parent == self._fiducial_root_path
-        path = self._entity_image_path(root, "corrected_data")
-        group = open_group(path) if path is not None else None
-
-        if self._datastore_state["Corrected"]:
-            kind = "fiducial" if fiducial else "readout"
-            linker = "bit_linker" if fiducial else "round_linker"
-            # The Scene owns the linkers and wavelengths, and the image owns its PSF.
-            if group is None:
-                attributes = self._load_entity_attributes(root)
-            else:
-                attributes = dict(group.attrs)
-                attributes.update(self._load_entity_attributes(root, image_names=()))
-            required = {"excitation_um", "emission_um", "psf_idx", linker}
-            if missing := required.difference(attributes):
-                raise KeyError(
-                    f"Corrected {kind} attributes incomplete for {tile}/{entity}: {sorted(missing)}"
-                )
-            if fiducial and self.load_local_stage_position_zyx_um(tile, entity) is None:
-                raise KeyError("Corrected fiducial stage transforms incomplete")
-
-        if path is None and self._datastore_state["Corrected"]:
-            print(f"Corrected data missing for {tile}/{entity}.")
-        if not self._datastore_state["LocalRegistered"]:
-            return
-        if fiducial:
-            if (
-                entity != self.round_ids[0]
-                and self.load_local_round_transform_zyx_um(tile, entity) is None
-            ):
-                raise KeyError(f"{tile}/{entity} local round transform missing")
-        else:
-            if not self._image_product(root, PREDICTOR_IMAGE):
-                print(f"Feature predictor prediction missing for {tile}/{entity}.")
-            if not self.local_feature_predictor_spots_path(tile, entity).exists():
-                raise FileNotFoundError(
-                    f"{tile} {entity} feature_predictor localization missing"
-                )
-
-    def _parse_datastore(self, validate: bool = True) -> None:
-        """Restore acquisition metadata and check completed processing stages.
-
-        Parameters
-        ----------
-        validate : bool, default True
-            Check stored image grids, transforms, and associated products.
-        """
-        self._datastore_state = self._load_from_json(self._datastore_state_json_path)
-        if self._datastore_state.get("Version") != __version__:
-            raise ValueError(
-                f"Expected ist3d datastore version {__version__}. "
-                "Please regenerate the datastore from the acquisition data."
-            )
-        scene_state = read_scene(self._tile_scene_path).attrs["ist3d"]
-
-        if self._datastore_state["Calibrations"]:
-            self._load_acquisition()
-        if not validate:
-            return
-        if self._datastore_state["Calibrations"]:
-            _ = self.channel_psfs
-
-        if self._datastore_state["Corrected"]:
-            if (
-                scene_state["tile_ids"] != self.tile_ids
-                or scene_state["channels_in_data"] != self._channels_in_data
-                or scene_state["experiment_order"]
-                != self._experiment_order.to_numpy().tolist()
-            ):
-                raise ValueError("Datastore acquisition does not match the tile Scene.")
-
-            for tile_id, (round_idx, channel) in product(
-                self.tile_ids, self.auxiliary_channels
-            ):
-                if (
-                    self.load_local_wavelengths_um(
-                        tile_id, round=round_idx, channel=channel
-                    )
-                    is None
-                ):
-                    raise KeyError(
-                        f"Auxiliary wavelengths missing for {tile_id}, round {round_idx}, channel {channel}."
-                    )
-
-        if (
-            self._datastore_state["Corrected"]
-            or self._datastore_state["LocalRegistered"]
-        ):
-            for base, ids in (
-                (self._fiducial_root_path, self.round_ids),
-                (self._readouts_root_path, self.bit_ids),
-            ):
-                for tile_id, entity_id in product(self.tile_ids, ids):
-                    self._validate_native_images(base / tile_id / entity_id)
-
-        if self._datastore_state["GlobalRegistered"]:
-            for tile_id in self.tile_ids:
-                coordinates = self.load_global_coord_xforms_um(tile_id)
-                if coordinates is None or any(value is None for value in coordinates):
-                    raise KeyError("Global registration missing")
-
-        if self._datastore_state["Fused"]:
-            group = open_group(self.fused_image_path())
-            if not {"affine_zyx_um", "origin_zyx_um", "spacing_zyx_um"}.issubset(
-                group.attrs
-            ):
-                raise KeyError("Fused image metadata missing")
-            try:
-                self._image_array(group)
-            except (OSError, ValueError) as exc:
-                raise FileNotFoundError("Fused data missing.") from exc
-            if self.load_global_fiducial_projection(return_future=None) is None:
-                raise FileNotFoundError("Fiducial projection missing.")
-
-        if self._datastore_state["SegmentedCells"]:
-            if self.load_global_cellpose_segmentation_image(return_future=None) is None:
-                raise FileNotFoundError("Cellpose labels missing.")
-            if not self.cellpose_global_rois_path().exists():
-                raise FileNotFoundError("Cellpose cell outlines missing.")
-
-        if self._datastore_state["DecodedSpots"]:
-            base = self._decode_path("tiles")
-            if not any(
-                all((root / f"{tile}.parquet").is_file() for tile in self.tile_ids)
-                for root in (base, *(base / "runs").glob("*"))
-            ):
-                raise FileNotFoundError("Decoded spots missing for a complete run.")
-
-        if self._datastore_state["FilteredSpots"]:
-            base = self._decode_path("global_filtered")
-            if not any(
-                (root / "decoded_features.parquet").is_file()
-                for root in (base, *(base / "runs").glob("*"))
-            ):
-                raise FileNotFoundError("filtered decoded spots missing.")
 
     def initialize_acquisition(self) -> None:
         """Connect all tiles, rounds, and channels in the acquisition Scene.

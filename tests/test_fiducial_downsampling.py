@@ -433,7 +433,7 @@ def test_two_tile_registration_fuses_directly_to_zarr(
             warp_image_to_reference_frame,
         )
 
-        reopened = istDatastore(image_datastore.datastore_path, validate=False)
+        reopened = istDatastore(image_datastore.datastore_path)
         scene_group = open_group(reopened.tile_scene_path).validate(strict=True)
         transforms = {
             transform.name: transform
@@ -575,7 +575,7 @@ def test_two_tile_registration_fuses_directly_to_zarr(
         assert blosc["configuration"]["cname"] == "zstd"
         assert blosc["configuration"]["clevel"] == 1
         assert blosc["configuration"]["shuffle"] == "bitshuffle"
-    reopened = istDatastore(image_datastore.datastore_path, validate=False)
+    reopened = istDatastore(image_datastore.datastore_path)
     loaded = reopened.load_global_fused_image(return_future=False)
     assert loaded is not None
     fused, attrs = loaded

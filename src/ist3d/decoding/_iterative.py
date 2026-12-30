@@ -108,7 +108,7 @@ def decode_tiles_worker(
         visible_devices.split(",")[gpu_id].strip() if visible_devices else str(gpu_id)
     )
 
-    local_datastore = istDatastore(datastore_path, validate=False)
+    local_datastore = istDatastore(datastore_path)
     local_decoder = PixelDecoder(
         datastore=local_datastore,
         merfish_bits=merfish_bits,
@@ -218,7 +218,7 @@ def _optimize_norm_worker(
     cp.cuda.Device(gpu_id).use()
     cp.cuda.Stream.null.synchronize()
 
-    local_datastore = istDatastore(datastore_path, validate=False)
+    local_datastore = istDatastore(datastore_path)
     local_decoder = PixelDecoder(
         datastore=local_datastore,
         merfish_bits=merfish_bits,

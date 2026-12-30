@@ -79,7 +79,7 @@ def test_decode_samples_persisted_round_chromatic_and_deformable_transforms(
         sofima_status="ok",
     )
 
-    datastore = istDatastore(datastore_path, validate=False)
+    datastore = istDatastore(datastore_path)
     native = datastore.load_local_corrected_image(tile=0, bit=1, return_future=False)
     observed = warp_bit_image_to_reference(
         native,

@@ -165,7 +165,7 @@ def export_tile(
         Progress verbosity; zero suppresses routine output.
     """
     datastore_path = resolve_datastore_path(root_path)
-    datastore = istDatastore(datastore_path, validate=False)
+    datastore = istDatastore(datastore_path)
     tile_ids = list(datastore.tile_ids)
     if tile_id not in tile_ids:
         raise typer.BadParameter(f"Unknown tile ID: {tile_id}", param_hint="--tile-id")

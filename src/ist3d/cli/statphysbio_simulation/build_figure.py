@@ -74,7 +74,7 @@ def build_figure(root_path: Path, sim_path: Path = "example_16bit_cells") -> Non
         codebook_genes = codebook["gene_id"].to_numpy()
 
         datastore_path = resolve_datastore_path(top_path / str(z) / "sim_acquisition")
-        datastore = istDatastore(datastore_path, validate=False)
+        datastore = istDatastore(datastore_path)
         decoded_spots = datastore.load_global_filtered_decoded_spots()
         if decoded_spots is None:
             raise FileNotFoundError(

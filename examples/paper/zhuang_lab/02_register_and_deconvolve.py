@@ -72,7 +72,7 @@ def global_register_data(
     )
 
     datastore_path = resolve_datastore_path(root_path)
-    datastore = istDatastore(datastore_path, validate=False)
+    datastore = istDatastore(datastore_path)
     registration_factory = DataRegistration(
         datastore=datastore,
         perform_deformable_registration=False,

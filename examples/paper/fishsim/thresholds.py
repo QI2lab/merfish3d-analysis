@@ -120,7 +120,7 @@ def score(root: Path, paper: bool) -> pd.DataFrame:
     for name in SCENARIOS:
         folder = root / name
         truth = pd.read_csv(root.parent / name / "emitters.tsv.gz", sep="\t")
-        ds = istDatastore(resolve_datastore_path(folder), validate=False)
+        ds = istDatastore(resolve_datastore_path(folder))
         for method in ("iterative", "cosid"):
             key = f"{method}-paper" if paper else method
             calls = ds.load_global_filtered_decoded_spots(decode_run_key=key)

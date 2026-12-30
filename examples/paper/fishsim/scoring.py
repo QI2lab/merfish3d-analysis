@@ -53,9 +53,7 @@ def score(root: Path) -> pd.DataFrame:
                 }
             )
             for model in ("ufish", "ufish-fine-tuned"):
-                ds = istDatastore(
-                    resolve_datastore_path(base / model / name), validate=False
-                )
+                ds = istDatastore(resolve_datastore_path(base / model / name))
                 for key in ("iterative", "cosid"):
                     calls = ds.load_global_filtered_decoded_spots(decode_run_key=key)
                     if calls is None:

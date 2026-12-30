@@ -214,7 +214,7 @@ def sweep(
     merlin : Path or None
         Optional deposited Zhuang calls with no component distances or areas.
     """
-    ds = istDatastore(resolve_datastore_path(output), validate=False)
+    ds = istDatastore(resolve_datastore_path(output))
     targets = pd.Index(ds.codebook["gene_id"], name="gene_id")
     expression = reference(bulk, targets)
     rows, sizes = [], {}

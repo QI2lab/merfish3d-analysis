@@ -92,7 +92,7 @@ def _cosine_fit_worker(
     """
     cp.cuda.Device(gpu_id).use()
     decoder = PixelDecoder(
-        datastore=istDatastore(datastore_path, validate=False),
+        datastore=istDatastore(datastore_path),
         decoder="cosid",
         merfish_bits=merfish_bits,
         num_gpus=1,
@@ -177,7 +177,7 @@ def _cosine_decode_worker(
     """
     cp.cuda.Device(gpu_id).use()
     decoder = PixelDecoder(
-        datastore=istDatastore(datastore_path, validate=False),
+        datastore=istDatastore(datastore_path),
         decoder="cosid",
         merfish_bits=merfish_bits,
         num_gpus=1,

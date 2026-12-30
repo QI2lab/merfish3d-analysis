@@ -32,7 +32,7 @@ def load_fused_channels(root_path: Path) -> list[LazyGlobalChannelData]:
         No datastore or fused image is found at the supplied path.
     """
     datastore_path = resolve_datastore_path(root_path)
-    datastore = istDatastore(datastore_path, validate=False)
+    datastore = istDatastore(datastore_path)
     stacks = []
     sources = datastore.segmentation_sources
     segmentation_products = [

@@ -43,7 +43,7 @@ def test_decoded_codewords_and_normalization_remain_isolated_by_run(image_datast
     ):
         assert (root / path).is_file()
 
-    reopened = istDatastore(datastore.datastore_path, validate=False)
+    reopened = istDatastore(datastore.datastore_path)
     for run, gene in ((None, "default"), ("run1", "named")):
         assert reopened.load_local_decoded_spots(0, run).iloc[0]["gene_id"] == gene
         assert (
@@ -126,10 +126,10 @@ def test_decoded_run_name_cannot_escape_its_product_folder(image_datastore, run)
 
 @pytest.mark.unit
 @pytest.mark.parametrize("string_dtype", [None, "string"])
-def test_validated_reopen_accepts_complete_named_decoding_run(
+def test_named_decoding_run_preserves_spot_columns_on_reopen(
     image_datastore, string_dtype
 ):
-    """Validated reopen accepts complete named decoding run.
+    """Read complete and filtered spot tables from a named decoding run.
 
     Parameters
     ----------
@@ -155,6 +155,10 @@ def test_validated_reopen_accepts_complete_named_decoding_run(
     image_datastore.datastore_state = {"DecodedSpots": True, "FilteredSpots": True}
 
     reopened = istDatastore(image_datastore.datastore_path)
+    for tile in range(reopened.num_tiles):
+        pd.testing.assert_frame_equal(
+            reopened.load_local_decoded_spots(tile, "run1"), features
+        )
     pd.testing.assert_frame_equal(
         reopened.load_global_filtered_decoded_spots("run1"), features
     )
@@ -265,9 +269,6 @@ def test_calibration_images_written_before_tiles_reopen_with_channel_order(tmp_p
     assert len(reopened.channel_psfs) == len(psfs)
     for actual, expected in zip(reopened.channel_psfs, psfs, strict=True):
         np.testing.assert_array_equal(actual, expected)
-    unchecked = istDatastore(datastore.datastore_path, validate=False)
-    for actual, expected in zip(unchecked.channel_psfs, psfs, strict=True):
-        np.testing.assert_array_equal(actual, expected)
     reopened.channel_psfs = psfs[:1]
     reopened = istDatastore(datastore.datastore_path)
     assert len(reopened.channel_psfs) == 1
@@ -332,7 +333,7 @@ def test_native_images_are_published_in_the_acquisition_scene(
             pixels, tile=0, **selection, **options, source_image="corrected_data"
         )
 
-    reopened = istDatastore(datastore.datastore_path, validate=False)
+    reopened = istDatastore(datastore.datastore_path)
     path = reopened.local_image_path(0, image_name, **selection)
     scene = open_group(reopened.tile_scene_path).validate(strict=True)
     image_group = open_group(path)
@@ -592,7 +593,7 @@ def test_round_linker_update_moves_the_readout_images_in_the_scene(image_datasto
     datastore.save_local_feature_predictor_image(pixels, tile=0, bit=0)
     datastore.save_local_round_linker(2, tile=0, bit=0)
 
-    datastore = istDatastore(datastore.datastore_path, validate=False)
+    datastore = istDatastore(datastore.datastore_path)
     scene = open_group(datastore.tile_scene_path).validate(strict=True).ome_metadata()
     for image_name in ("corrected_data", "feature_predictor_data"):
         path = datastore.local_image_path(0, image_name, bit=0)
@@ -664,7 +665,7 @@ def test_chromatic_calibration_tracks_each_tile_and_late_wavelengths(image_datas
     # Per-tile emission can be published after calibration and can also change.
     datastore.save_local_wavelengths_um((0.63, 0.67), tile=1, bit=0)
     datastore.save_local_wavelengths_um((0.53, 0.58), tile=0, bit=0)
-    reopened = istDatastore(datastore.datastore_path, validate=False)
+    reopened = istDatastore(datastore.datastore_path)
     assert reopened.load_local_wavelengths_um(tile=1, bit=0) == (0.63, 0.67)
     assert reopened.load_local_wavelengths_um(tile=0, bit=0) == (0.53, 0.58)
     np.testing.assert_allclose(
@@ -1096,7 +1097,7 @@ def test_both_decoder_normalizations_can_share_a_datastore(image_datastore):
             image_datastore.save_decode_normalization_vectors(
                 run, kind, *vectors, metadata={"method": kind}
             )
-    reopened = istDatastore(image_datastore.datastore_path, validate=False)
+    reopened = istDatastore(image_datastore.datastore_path)
     for run in (None, "comparison"):
         for kind, vectors in profiles.items():
             first, second, metadata = reopened.load_decode_normalization_vectors(

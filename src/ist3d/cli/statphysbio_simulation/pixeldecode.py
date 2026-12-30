@@ -180,13 +180,13 @@ def decode_pixels(
     """
     if decoder == "iterative":
         if magnitude_threshold is None:
-            datastore = istDatastore(resolve_datastore_path(root_path), validate=False)
+            datastore = istDatastore(resolve_datastore_path(root_path))
             magnitude_threshold = _default_simulation_magnitude_threshold(datastore)
         if normalization_iterations is None:
             normalization_iterations = 3
     if cosid_magnitude_threshold is None:
         if decoder == "cosid":
-            datastore = istDatastore(resolve_datastore_path(root_path), validate=False)
+            datastore = istDatastore(resolve_datastore_path(root_path))
             cosid_magnitude_threshold = default_cosid_magnitude_threshold(
                 datastore.voxel_size_zyx_um[0]
             )

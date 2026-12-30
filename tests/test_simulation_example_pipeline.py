@@ -396,9 +396,7 @@ def _run_simulation_preprocess(
 
     # Mark local registration complete only after global registration succeeds so
     # follow-on datastore opens do not validate a half-updated local state.
-    datastore = simulation_api["istDatastore"](
-        acquisition_root / "istdatastore", validate=False
-    )
+    datastore = simulation_api["istDatastore"](acquisition_root / "istdatastore")
     datastore.datastore_state = {"LocalRegistered": True}
 
 
@@ -1207,9 +1205,7 @@ def test_qi2lab_commands_decode_simulation_ground_truth(
     # The 256x256 simulation has a centered stage position: XY is
     # -128 * 0.081 um rounded to 0.01 um, and recorded stage Z is zero.
     # Reopen the datastore; command completion alone is insufficient.
-    datastore = simulation_api["istDatastore"](
-        acquisition_root / "istdatastore", validate=False
-    )
+    datastore = simulation_api["istDatastore"](acquisition_root / "istdatastore")
     affine, origin, spacing = datastore.load_global_coord_xforms_um(tile=0)
     np.testing.assert_array_equal(affine, np.eye(4))
     np.testing.assert_allclose(origin, [0, -10.37, -10.37])

@@ -34,7 +34,7 @@ def load_qi2lab_transcripts_within_cells(specified_dir: Path) -> pd.DataFrame:
         else:
             transcripts_df = pd.read_parquet(specified_dir)
     else:
-        datastore = istDatastore(resolve_datastore_path(specified_dir), validate=False)
+        datastore = istDatastore(resolve_datastore_path(specified_dir))
         transcripts_df = datastore.load_global_filtered_decoded_spots()
         if transcripts_df is None:
             raise FileNotFoundError("Filtered decoded features not found in datastore.")

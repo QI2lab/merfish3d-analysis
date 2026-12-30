@@ -214,7 +214,7 @@ def test_run_scoped_normalization_metadata_round_trips(image_datastore) -> None:
         metadata=metadata,
     )
 
-    reopened = istDatastore(datastore.datastore_path, validate=False)
+    reopened = istDatastore(datastore.datastore_path)
     norm, background, stored = reopened.load_decode_normalization_vectors(
         "run1", "iterative"
     )

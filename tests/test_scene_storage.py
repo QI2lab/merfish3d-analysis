@@ -263,7 +263,7 @@ def test_disjoint_worker_transform_updates_survive_reopen(image_datastore):
     }
     alias = image_datastore.datastore_path.parent / "scene-alias"
     alias.symlink_to(image_datastore.datastore_path, target_is_directory=True)
-    alias_datastore = istDatastore(alias, validate=False)
+    alias_datastore = istDatastore(alias)
 
     with ProcessPoolExecutor(max_workers=2, mp_context=get_context("spawn")) as pool:
         futures = [
@@ -292,7 +292,7 @@ def test_disjoint_worker_transform_updates_survive_reopen(image_datastore):
     statuses = group.attrs["ist3d"]["transform_status"]
     assert all(statuses[name] == "calculated" for name in names + cameras)
     assert statuses["tile0000/round002/local"] == "pending"
-    reopened = istDatastore(image_datastore.datastore_path, validate=False)
+    reopened = istDatastore(image_datastore.datastore_path)
     for tile in range(2):
         stage, camera = reopened.load_local_stage_position_zyx_um(tile=tile, round=0)
         np.testing.assert_array_equal(stage, [tile + 1, -2, 3])
@@ -325,7 +325,7 @@ def test_concurrent_tile_metadata_updates_survive_reopen(image_datastore):
 
     pixels = np.arange(24, dtype=np.uint16).reshape(2, 3, 4)
     image_datastore.save_local_corrected_image(pixels, tile=0, round=1)
-    reopened = istDatastore(image_datastore.datastore_path, validate=False)
+    reopened = istDatastore(image_datastore.datastore_path)
     assert reopened.load_local_bit_linker(tile=0, round=1) == [0, 2]
     np.testing.assert_allclose(
         reopened.load_local_wavelengths_um(tile=0, round=1), (0.53, 0.61)
@@ -630,7 +630,7 @@ def test_sofima_field_uses_xyz_pixels_and_patch_centered_lattice(image_datastore
     )
     from ist3d import istDatastore
 
-    datastore = istDatastore(image_datastore.datastore_path, validate=False)
+    datastore = istDatastore(image_datastore.datastore_path)
     updated, metadata = datastore.load_local_sofima_flow_field(
         tile=0, round=1, return_future=False
     )
@@ -692,7 +692,7 @@ def test_batched_acquisition_products_remain_readable_and_aligned(image_datastor
         )
         assert (path / "zarr.json").read_bytes() == before
     open_group(path).validate(strict=True)
-    reopened = istDatastore(datastore.datastore_path, validate=False)
+    reopened = istDatastore(datastore.datastore_path)
     origin, affine = reopened.load_local_stage_position_zyx_um(0, 0)
     np.testing.assert_array_equal(origin, [1, 2, 3])
     np.testing.assert_array_equal(affine, camera)

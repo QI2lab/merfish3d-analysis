@@ -449,7 +449,7 @@ def search(sample: str, output: Path, bulk: Path, area: int) -> None:
     area : int
         Inclusive minimum component area in validation.
     """
-    ds = istDatastore(resolve_datastore_path(output), validate=False)
+    ds = istDatastore(resolve_datastore_path(output))
     check_fields(ds, sample)
     training, validation = FIELDS[sample]
     expression = reference(bulk, pd.Index(ds.codebook["gene_id"]))

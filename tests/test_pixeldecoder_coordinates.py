@@ -77,7 +77,7 @@ def test_persisted_stage_camera_and_global_coordinates(
     datastore.save_local_stage_position_zyx_um(origin, camera, tile=tile, round=0)
     datastore.save_global_coord_xforms_um(global_affine, origin, spacing, tile=tile)
 
-    reopened = istDatastore(datastore.datastore_path, validate=False)
+    reopened = istDatastore(datastore.datastore_path)
     loaded_origin, loaded_camera = reopened.load_local_stage_position_zyx_um(tile, 0)
     loaded_global, global_origin, global_spacing = reopened.load_global_coord_xforms_um(
         tile
@@ -131,7 +131,7 @@ def test_distinct_global_grid_and_stage_survive_reopen(image_datastore, global_f
             global_affine, global_origin, global_spacing, tile=0
         )
 
-    reopened = istDatastore(datastore.datastore_path, validate=False)
+    reopened = istDatastore(datastore.datastore_path)
     loaded_stage, loaded_camera = reopened.load_local_stage_position_zyx_um(0, 0)
     loaded_affine, loaded_origin, loaded_spacing = reopened.load_global_coord_xforms_um(
         0

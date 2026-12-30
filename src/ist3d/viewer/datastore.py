@@ -154,7 +154,7 @@ def load_datastore_for_viewer(path: Path) -> ViewerDatastoreLoadResult:
         Open datastore and controller selector metadata.
     """
     datastore_path = resolve_datastore_path(path)
-    datastore = istDatastore(datastore_path, validate=False)
+    datastore = istDatastore(datastore_path)
     return ViewerDatastoreLoadResult(
         datastore_path=datastore_path,
         datastore=datastore,

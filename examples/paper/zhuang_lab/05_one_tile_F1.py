@@ -40,7 +40,7 @@ def decode_pixels(
     """
     # initialize datastore
     datastore_path = resolve_datastore_path(root_path)
-    datastore = istDatastore(datastore_path, validate=False)
+    datastore = istDatastore(datastore_path)
     merfish_bits = 22
 
     # initialize decodor class

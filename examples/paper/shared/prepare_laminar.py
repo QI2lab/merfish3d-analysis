@@ -125,7 +125,7 @@ def prepare(sample: str, source: Path, output: Path, upstream: bool) -> None:
     upstream : bool
         Use the unmodified upstream Serval objective.
     """
-    ds = istDatastore(resolve_datastore_path(output), validate=False)
+    ds = istDatastore(resolve_datastore_path(output))
     suffix = "-upstream" if upstream else ""
     root = output / ("laminar" + suffix) / SAMPLES[sample]
     brain = sample == "zhuang"

@@ -289,7 +289,7 @@ def decode_pixels(
                 param_hint="--optimization-exclusions-file",
             )
     datastore_path = resolve_datastore_path(root_path)
-    datastore = istDatastore(datastore_path, validate=False)
+    datastore = istDatastore(datastore_path)
     excluded_gene_ids = []
     if optimization_exclusions_file is not None:
         exclusions_path = _optimization_exclusions_path(

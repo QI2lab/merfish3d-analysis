@@ -190,7 +190,7 @@ def test_zhuang_failed_estimation_does_not_mark_conversion_complete(
     output = tmp_path / "istdatastore"
     with pytest.raises(RuntimeError, match="estimation failed"):
         zhuang_conversion(tmp_path, output_path=output)
-    datastore = istDatastore(output, validate=False)
+    datastore = istDatastore(output)
     assert datastore.datastore_state["Corrected"] is False
 
 
@@ -214,7 +214,7 @@ def test_zhuang_no_signal_stops_before_flatfield_fitting(zhuang_conversion, tmp_
     output = tmp_path / "istdatastore"
     with pytest.raises(ValueError, match="No fiducial tiles"):
         zhuang_conversion(tmp_path, output_path=output, max_flatfield_images=1)
-    datastore = istDatastore(output, validate=False)
+    datastore = istDatastore(output)
     assert json.loads(datastore.shading_flatfield_tile_ids_path().read_text()) == []
     assert datastore.datastore_state["Corrected"] is False
 

@@ -230,7 +230,7 @@ def test_cosine_fit_and_decode_masked_readout_acquisition(image_datastore, gpu_c
     assert np.all(divisors > 0)
     assert metadata["iterations"][0]["sampled_pixels"] == 27 * datastore.num_tiles
 
-    reopened = istDatastore(datastore.datastore_path, validate=False)
+    reopened = istDatastore(datastore.datastore_path)
     decoder = PixelDecoder(
         reopened, merfish_bits=6, verbose=0, decode_run_key=run, decoder="cosid"
     )

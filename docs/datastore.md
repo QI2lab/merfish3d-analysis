@@ -13,9 +13,12 @@ creates `/path/to/experiment/istdatastore/` by default.
 
 ist3d 0.16.0 writes `"0.16.0"` to `Version` in `datastore_state/state.json`
 and to `ist3d.schema_version` in each Scene's root attributes. Both values
-must match the installed package version. Opening with `validate=False`
-skips image checks and still enforces these versions. The OME-NGFF version
-remains `0.6`.
+must match the installed package version. The OME-NGFF version remains `0.6`.
+
+Opening a datastore reads the processing flags, tile Scene and acquisition
+metadata. Images, PSFs and processing results are read on demand. The
+library checks the source revisions of derived images when deciding
+whether to resume preprocessing.
 
 ## Selecting images
 

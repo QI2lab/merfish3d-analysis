@@ -65,7 +65,7 @@ def tune(
     from penalties import GRID, train
 
     path = resolve_datastore_path(folder.parent / model / folder.name)
-    ds = istDatastore(path, validate=False)
+    ds = istDatastore(path)
     if three_pixel:
         config = CosineOptimizationConfig()
         magnitude = DEFAULT_DECODE_MAGNITUDE_THRESHOLD

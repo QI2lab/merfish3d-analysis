@@ -267,7 +267,7 @@ def run(sample: str, output: Path, method: str, area: int) -> None:
     area : int
         Inclusive minimum XY component size.
     """
-    ds = istDatastore(resolve_datastore_path(output), validate=False)
+    ds = istDatastore(resolve_datastore_path(output))
     eligible = check_fields(ds, sample)
     training, validation = FIELDS[sample]
     (output / "fields.json").write_text(

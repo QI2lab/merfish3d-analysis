@@ -46,7 +46,7 @@ def test_datastore_rounds_voxel_calibration_on_write_and_reopen(image_datastore)
         [0.31561, 0.107999995, 0.09831], dtype=np.float32
     )
     assert datastore.voxel_size_zyx_um == [0.316, 0.108, 0.098]
-    reopened = istDatastore(datastore.datastore_path, validate=False)
+    reopened = istDatastore(datastore.datastore_path)
     assert reopened.voxel_size_zyx_um == [0.316, 0.108, 0.098]
 
 
@@ -62,7 +62,7 @@ def test_chromatic_calibration_spacing_rounds_on_read_and_write(image_datastore)
     datastore = image_datastore
     calibration = {"voxel_size_zyx_um": [0.31561, 0.107999995, 0.09831]}
     datastore.save_chromatic_affine_transforms_zyx_um(calibration)
-    reopened = istDatastore(datastore.datastore_path, validate=False)
+    reopened = istDatastore(datastore.datastore_path)
     assert reopened.load_chromatic_affine_transforms_zyx_um() == {
         "voxel_size_zyx_um": [0.316, 0.108, 0.098]
     }
