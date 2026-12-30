@@ -1,22 +1,22 @@
 """Register acquisition rounds within a tile and resample images on the GPU."""
 
-import gc
 import timeit
 from collections.abc import Sequence
 from math import ceil
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 import numpy as np
 from numpy.typing import ArrayLike
 
+from ist3d.utils.dataio import time_stamp
 from ist3d.utils.spacing import round_spacing_um
 
 if TYPE_CHECKING:
     import cupy as cp
 
 
-def _diag(message: str, *, enabled: bool) -> None:
-    """Print a local registration diagnostic when enabled.
+def _registration_diag(message: str, *, enabled: bool) -> None:
+    """Print a timestamped registration diagnostic when enabled.
 
     Parameters
     ----------
@@ -26,29 +26,7 @@ def _diag(message: str, *, enabled: bool) -> None:
         If True, print the diagnostic message.
     """
     if enabled:
-        print(f"[local-registration] {message}", flush=True)
-
-
-def _clear_cupy_memory(cp: Any, *, collect: bool = True) -> None:
-    """Synchronize and release CuPy allocations and FFT plans.
-
-    Parameters
-    ----------
-    cp : Any
-        Imported ``cupy`` module.
-    collect : bool, default True
-        Collect Python objects here unless the worker manages collection
-        across both CuPy and Torch.
-    """
-    cp.cuda.Stream.null.synchronize()
-    try:
-        cp.fft.config.get_plan_cache().clear()
-    except Exception:
-        pass
-    cp.get_default_memory_pool().free_all_blocks()
-    cp.get_default_pinned_memory_pool().free_all_blocks()
-    if collect:
-        gc.collect()
+        print(time_stamp(), f"[registration-diagnostics] {message}", flush=True)
 
 
 def _overlap_slices(
@@ -158,7 +136,7 @@ def _select_phase_correlation_pull_shift_px(
             f"{label}:pull_px={tuple(pull.tolist())}:score={scores[label]:.6f}"
             for label, pull in candidates.items()
         )
-        _diag(f"phase_candidates {details} selected={best}", enabled=True)
+        _registration_diag(f"phase_candidates {details} selected={best}", enabled=True)
     return candidates[best]
 
 
@@ -235,7 +213,7 @@ def register_pair_to_fixed(
     """
     import cupy as cp
 
-    _diag(
+    _registration_diag(
         "register_pair_to_fixed_start "
         f"fixed_shape={tuple(int(v) for v in fixed.shape)} "
         f"moving_shape={tuple(int(v) for v in moving.shape)} "
@@ -280,7 +258,7 @@ def register_pair_to_fixed(
 
     transform = np.eye(4, dtype=np.float32)
     transform[:3, 3] = total_shift_px * spacing
-    _diag(
+    _registration_diag(
         "register_pair_to_fixed_done "
         f"xy_pull_shift_px=(0.000, {float(xy_pull_shift_px[0]):.3f}, {float(xy_pull_shift_px[1]):.3f}) "
         f"residual_pull_shift_px={tuple(float(v) for v in residual_pull_shift_px)} "
@@ -288,7 +266,6 @@ def register_pair_to_fixed(
         f"elapsed_s={timeit.default_timer() - start_time:.2f}",
         enabled=diagnostics,
     )
-    _clear_cupy_memory(cp)
     return transform
 
 
@@ -364,7 +341,7 @@ def warp_array_to_reference_gpu(
     matrix_px = (linear_um * spacing[np.newaxis, :]) / spacing[:, np.newaxis]
     offset_px = (linear_um @ origin + translation_um - origin) / spacing
 
-    _diag(
+    _registration_diag(
         "warp_array_to_reference_gpu_start "
         f"image_shape={tuple(int(v) for v in image.shape)} "
         f"reference_shape={tuple(int(v) for v in reference_shape)} "
@@ -392,7 +369,7 @@ def warp_array_to_reference_gpu(
     if not return_gpu:
         cp.get_default_memory_pool().free_all_blocks()
         cp.get_default_pinned_memory_pool().free_all_blocks()
-    _diag(
+    _registration_diag(
         "warp_array_to_reference_gpu_done "
         f"elapsed_s={timeit.default_timer() - start_time:.2f}",
         enabled=diagnostics,
@@ -537,7 +514,7 @@ def warp_array_to_reference_with_affine_and_sofima_flow_gpu(
     stride_zyx = cp.asarray(flow_field_stride_zyx_px, dtype=cp.float32)
     box_start_xyz = cp.asarray(flow_field_box_start_xyz_px, dtype=cp.float32)
 
-    _diag(
+    _registration_diag(
         "warp_array_to_reference_with_affine_and_sofima_flow_gpu_start "
         f"image_shape={tuple(int(v) for v in image.shape)} "
         f"reference_shape={ref_shape} "
@@ -585,7 +562,7 @@ def warp_array_to_reference_with_affine_and_sofima_flow_gpu(
         cp.get_default_memory_pool().free_all_blocks()
         cp.get_default_pinned_memory_pool().free_all_blocks()
 
-    _diag(
+    _registration_diag(
         "warp_array_to_reference_with_affine_and_sofima_flow_gpu_done "
         f"elapsed_s={timeit.default_timer() - start_time:.2f}",
         enabled=diagnostics,

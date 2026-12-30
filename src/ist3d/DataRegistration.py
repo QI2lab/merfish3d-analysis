@@ -1,5 +1,5 @@
 """
-Register qi2lab 3D MERFISH data using multiview-stitcher.
+Align acquisition rounds on the GPU and stitch tiles with multiview-stitcher.
 
 This module registers fiducial rounds to the first fiducial round, saves the
 unwarped deconvolved readout data and U-FISH predictions, and records the
@@ -41,7 +41,12 @@ import numpy as np
 from ist3d import istDatastore
 from ist3d.storage import PREDICTOR_IMAGE
 from ist3d.storage.ome import edit_scene
-from ist3d.utils.local_registration import _clear_cupy_memory
+from ist3d.utils.local_registration import (
+    _registration_diag,
+    register_pair_to_fixed,
+    round_to_world_affine_zyx_um,
+    warp_array_to_reference_gpu,
+)
 from ist3d.utils.sofima_registration import SofimaRegistrationConfig
 from ist3d.utils.spacing import round_pixel_size_um, round_spacing_um
 
@@ -93,20 +98,6 @@ class GlobalRegistrationConfig:
     n_parallel_pairwise_regs: int = 1
     fusion_workers: int | None = None
     affine_round_decimals: int | None = 2
-
-
-def _registration_diag(message: str, *, enabled: bool) -> None:
-    """Print a timestamped registration diagnostic when enabled.
-
-    Parameters
-    ----------
-    message : str
-        Diagnostic message body.
-    enabled : bool
-        If True, print the diagnostic message.
-    """
-    if enabled:
-        print(time_stamp(), f"[registration-diagnostics] {message}", flush=True)
 
 
 def _cleanup_fusion_worker_semaphore(name: str) -> None:
@@ -420,25 +411,16 @@ def _restrict_worker_to_assigned_gpu(gpu_id: int) -> int:
     return 0
 
 
-def _release_worker_gpu_memory(cp: Any) -> None:
-    """Synchronize the worker and release cached CuPy and Torch allocations.
+def _release_worker_gpu_memory() -> None:
+    """Release CuPy FFT plans and GPU pools between worker stages."""
+    import torch
 
-    Parameters
-    ----------
-    cp : Any
-        Imported CuPy module for the worker process.
-    """
-    gc.collect()
-    _clear_cupy_memory(cp, collect=False)
-    try:
-        import torch
+    from ist3d.utils.rlgc import clear_rlgc_caches
 
-        if torch.cuda.is_available():
-            torch.cuda.synchronize()
-            torch.cuda.empty_cache()
-    except Exception:
-        pass
-    gc.collect()
+    clear_rlgc_caches(clear_memory_pool=True)
+    if torch.cuda.is_initialized():
+        torch.cuda.synchronize()
+        torch.cuda.empty_cache()
 
 
 def _process_fiducial_rounds_on_gpu(
@@ -470,17 +452,11 @@ def _process_fiducial_rounds_on_gpu(
     torch.cuda.set_device(local_gpu_id)
     cp.cuda.Device(local_gpu_id).use()
 
-    from ist3d.utils.local_registration import (
-        register_pair_to_fixed,
-    )
-    from ist3d.utils.rlgc import clear_rlgc_caches
-
     spacing_zyx_um = dr._datastore.voxel_size_zyx_um
     reference_float = reference_image.astype(np.float32, copy=False)
     for round_id in round_list:
         decon = dr._load_registration_image(local_gpu_id, round=round_id)
-        clear_rlgc_caches(clear_memory_pool=True)
-        _release_worker_gpu_memory(cp)
+        _release_worker_gpu_memory()
 
         _registration_diag(
             "fiducial_phase_registration_start "
@@ -497,8 +473,6 @@ def _process_fiducial_rounds_on_gpu(
             spacing_zyx_um=spacing_zyx_um,
             diagnostics=dr._registration_diagnostics,
         )
-        clear_rlgc_caches(clear_memory_pool=True)
-        _release_worker_gpu_memory(cp)
         dr._datastore.save_local_round_transform_zyx_um(
             transform_zyx_um=local_transform_zyx_um,
             tile=tile_id,
@@ -517,11 +491,8 @@ def _process_fiducial_rounds_on_gpu(
                 f"Finished fiducial tile id: {tile_id}; round id: {round_id}.",
             )
         del decon
-        clear_rlgc_caches(clear_memory_pool=True)
-        _release_worker_gpu_memory(cp)
+        _release_worker_gpu_memory()
 
-    clear_rlgc_caches(clear_memory_pool=True)
-    _release_worker_gpu_memory(cp)
     return dr._crop_yx_decon
 
 
@@ -548,10 +519,6 @@ def _process_sofima_rounds_on_gpu(
     tile_id = cast("str", dr._tile_id)
     cp.cuda.Device(local_gpu_id).use()
 
-    from ist3d.utils.local_registration import (
-        warp_array_to_reference_gpu,
-    )
-    from ist3d.utils.rlgc import clear_rlgc_caches
     from ist3d.utils.sofima_registration import (
         estimate_sofima_flow_field_xyz_px,
     )
@@ -574,7 +541,6 @@ def _process_sofima_rounds_on_gpu(
         transform_zyx_um = dr._datastore.load_local_round_transform_zyx_um(
             tile_id, round_id
         )
-        _release_worker_gpu_memory(cp)
         warp_start_time = timeit.default_timer()
         warped = warp_array_to_reference_gpu(
             moving,
@@ -591,8 +557,7 @@ def _process_sofima_rounds_on_gpu(
             f"elapsed_s={timeit.default_timer() - warp_start_time:.2f}",
             enabled=dr._registration_diagnostics,
         )
-        clear_rlgc_caches(clear_memory_pool=True)
-        _release_worker_gpu_memory(cp)
+        _release_worker_gpu_memory()
 
         sofima_start_time = timeit.default_timer()
         sofima_flow_field, metadata = estimate_sofima_flow_field_xyz_px(
@@ -621,12 +586,7 @@ def _process_sofima_rounds_on_gpu(
             enabled=dr._registration_diagnostics,
         )
         del moving, warped, sofima_flow_field
-        clear_rlgc_caches(clear_memory_pool=True)
-        _release_worker_gpu_memory(cp)
-
-    del fixed
-    clear_rlgc_caches(clear_memory_pool=True)
-    _release_worker_gpu_memory(cp)
+        _release_worker_gpu_memory()
 
 
 def _read_fiducial_sim(
@@ -815,14 +775,7 @@ def _apply_bits_on_gpu(
         for r, channel in auxiliary_channels:
             dr._load_registration_image(local_gpu_id, round=r, channel=channel)
 
-    try:
-        clear_rlgc_caches(clear_memory_pool=False)
-        cp.cuda.Stream.null.synchronize()
-        cp.get_default_memory_pool().free_all_blocks()
-        cp.get_default_pinned_memory_pool().free_all_blocks()
-    except Exception:
-        pass
-
+    clear_rlgc_caches(clear_memory_pool=True)
     return True
 
 
@@ -1055,8 +1008,6 @@ class DataRegistration:
         if not deconvolve:
             return image.astype(np.uint16) if fiducial else image
 
-        import cupy as cp
-
         from ist3d.utils.rlgc import chunked_rlgc, chunked_rlgc_2d
 
         metadata = store.load_local_image_metadata(
@@ -1065,7 +1016,7 @@ class DataRegistration:
         psfs = cast("list[np.ndarray]", store.channel_psfs)
         psf = psfs[metadata["psf_idx"]]
         start_time = timeit.default_timer()
-        _release_worker_gpu_memory(cp)
+        _release_worker_gpu_memory()
 
         def remember_crop(successful_crop_yx: int) -> None:
             """Reuse a smaller crop after a GPU memory fallback.
@@ -1343,8 +1294,6 @@ class DataRegistration:
             Existing MVS fusion worker options.
         """
         from multiview_stitcher import msi_utils
-
-        from ist3d.utils.local_registration import round_to_world_affine_zyx_um
 
         datastore = self._datastore
         scale = dict(zip("zyx", datastore.voxel_size_zyx_um, strict=True))
@@ -1634,8 +1583,6 @@ class DataRegistration:
             ]
             self._crop_yx_decon = min(job.result() for job in registrations)
             del reference_image
-            clear_rlgc_caches(clear_memory_pool=True)
-            gc.collect()
 
             if self._perform_deformable_registration:
                 residuals = [
