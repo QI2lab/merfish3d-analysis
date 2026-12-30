@@ -21,7 +21,12 @@ from ist3d.storage import (
     FUSED_PRODUCT_KEYS,
     PREDICTOR_IMAGE,
 )
-from ist3d.storage._scene_update import batch_scene_updates, read_scene
+from ist3d.storage._scene_update import (
+    SceneState,
+    batch_scene_updates,
+    read_scene,
+    update_scene,
+)
 from ist3d.storage.ome import ImageRead, publish_image, publish_transforms, read_array
 from ist3d.utils.spacing import round_spacing_um
 
@@ -1370,22 +1375,17 @@ class istDatastore:
             Wavelengths in micrometers or one-based bit assignments.
         """
         key = entity_root_path.relative_to(self._tile_scene_path).as_posix()
-        from ist3d.storage._scene_update import update_scene
 
-        def update(scene: v06.SceneDef, state: dict[str, Any]) -> v06.SceneDef:
-            """Merge the entity update under the Scene lock.
+        def update(scene: SceneState) -> None:
+            """Merge the measurements for one acquisition.
 
             Parameters
             ----------
-            scene : yaozarrs.v06.SceneDef
-                Current coordinate systems and transforms.
-            state : dict[str, Any]
-                Private copy of the ist3d attributes.
+            scene : SceneState
+                Tile Scene being edited.
             """
-            metadata = dict(state.get("entity_metadata", {}))
-            metadata[key] = {**metadata.get(key, {}), **updates}
-            state["entity_metadata"] = metadata
-            return scene
+            metadata = scene.attrs["ist3d"]["entity_metadata"]
+            metadata.setdefault(key, {}).update(updates)
 
         update_scene(self._tile_scene_path, update)
 
@@ -1659,79 +1659,51 @@ class istDatastore:
         entity_root = self._local_entity_root(tile, None, bit)
         tile_id, bit_id = entity_root.parts[-2:]
 
-        from ist3d.storage._scene_update import update_scene
-
         target_round = self.round_ids[int(round_linker) - 1]
         target_native = f"{tile_id}/{target_round}/{bit_id}/native"
         target_chromatic = f"{tile_id}/{target_round}/{bit_id}/chromatic"
 
-        def update(scene: v06.SceneDef, state: dict[str, Any]) -> v06.SceneDef:
-            """Move the bit's image and chromatic links in one Scene update.
+        def update(scene: SceneState) -> None:
+            """Move the native frame and chromatic link together.
 
             Parameters
             ----------
-            scene : yaozarrs.v06.SceneDef
-                Current coordinate systems and transforms.
-            state : dict[str, Any]
-                Private copy of the ist3d attributes.
+            scene : SceneState
+                Tile Scene being edited.
             """
-            links = dict(state["round_links"])
+            state = scene.attrs["ist3d"]
+            links = state["round_links"]
             previous_round = links[f"{tile_id}/{bit_id}"]
             if previous_round == target_round:
-                return scene
+                return
             old_native = f"{tile_id}/{previous_round}/{bit_id}/native"
             old_name = f"{tile_id}/{previous_round}/{bit_id}/chromatic"
             old_ref = v06.CoordinateSystemRef(name=old_native)
             new_ref = v06.CoordinateSystemRef(name=target_native)
 
-            # The pixels keep their revision. Move the native frame and both
-            # ends of its image-to-round path together.
-            systems = [
-                system.model_copy(update={"name": target_native})
-                if system.name == old_native
-                else system
-                for system in scene.coordinateSystems or ()
-            ]
-            transforms = list(scene.coordinateTransformations)
-            for index, transform in enumerate(transforms):
-                if transform.name == old_name:
-                    transforms[index] = transform.model_copy(
-                        update={
-                            "name": target_chromatic,
-                            "input": new_ref,
-                            "output": v06.CoordinateSystemRef(
-                                name=f"{tile_id}/{target_round}/moving"
-                            ),
-                        }
-                    )
-                elif transform.output == old_ref:
-                    transforms[index] = transform.model_copy(update={"output": new_ref})
-
-            for key in (
-                "transform_status",
-                "transform_versions",
-                "transform_provenance",
-            ):
-                values = dict(state.get(key, {}))
-                if old_name in values:
-                    values[target_chromatic] = values.pop(old_name)
-                    if key == "transform_versions":
-                        values[target_chromatic] += 1
-                state[key] = values
-            products = {
-                name: {**product, "frame": target_native}
-                if product.get("frame") == old_native
-                else product
-                for name, product in state["products"].items()
-            }
-            links[f"{tile_id}/{bit_id}"] = target_round
-            state.update(products=products, round_links=links)
-            return scene.model_copy(
+            scene.systems[target_native] = scene.systems.pop(old_native).model_copy(
+                update={"name": target_native}
+            )
+            scene.transforms[target_chromatic] = scene.transforms.pop(
+                old_name
+            ).model_copy(
                 update={
-                    "coordinateSystems": systems,
-                    "coordinateTransformations": transforms,
+                    "name": target_chromatic,
+                    "input": new_ref,
+                    "output": v06.CoordinateSystemRef(
+                        name=f"{tile_id}/{target_round}/moving"
+                    ),
                 }
             )
+            for name, transform in scene.transforms.items():
+                if transform.output == old_ref:
+                    scene.transforms[name] = transform.model_copy(
+                        update={"output": new_ref}
+                    )
+            for product in state["products"].values():
+                if product["frame"] == old_native:
+                    product["frame"] = target_native
+            links[f"{tile_id}/{bit_id}"] = target_round
 
         update_scene(self._tile_scene_path, update)
 

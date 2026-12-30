@@ -628,19 +628,9 @@ def test_chromatic_calibration_tracks_each_tile_and_late_wavelengths(image_datas
             transform = transforms[f"{tile}/{round_id}/{bit}/chromatic"]
             assert transform.input.name == f"{tile}/{round_id}/{bit}/native"
             assert transform.output.name == f"{tile}/{round_id}/moving"
-            assert group.attrs["ist3d"]["transform_status"][transform.name] == (
-                "calculated"
-            )
+            assert isinstance(transform, v06.AffineTransformation)
             expected = affine if emission == 0.67 else np.eye(4)
-            assert isinstance(
-                transform, (v06.IdentityTransformation, v06.AffineTransformation)
-            )
-            actual = (
-                np.eye(4)[:3]
-                if isinstance(transform, v06.IdentityTransformation)
-                else transform.affine
-            )
-            np.testing.assert_allclose(actual, expected[:3])
+            np.testing.assert_allclose(transform.affine, expected[:3])
 
 
 @pytest.mark.unit

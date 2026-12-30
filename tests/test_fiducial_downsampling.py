@@ -407,7 +407,6 @@ def test_two_tile_registration_fuses_directly_to_zarr(
             transform.name: transform
             for transform in scene_group.ome_metadata().scene.coordinateTransformations
         }
-        statuses = scene_group.attrs["ist3d"]["transform_status"]
         for tile, (z_start, x_start, _) in enumerate(
             [(0, 0, 30.0), (3, 96, 30.0 + 84 * 0.4)]
         ):
@@ -438,20 +437,6 @@ def test_two_tile_registration_fuses_directly_to_zarr(
             assert to_pixels.output == deformation.input
             assert deformation.output == to_physical.input
             assert to_physical.output == local.output
-            for name in (
-                stage.name,
-                camera_transform.name,
-                moving_stage.name,
-                moving_camera.name,
-                global_transform.name,
-                decoder_spacing.name,
-                decoder_origin.name,
-                reference_local.name,
-                local.name,
-                deformation.name,
-            ):
-                assert statuses[name] == "calculated"
-            assert statuses[chromatic.name] == "pending"
             np.testing.assert_allclose(reference_local.affine, np.eye(4)[:3])
             np.testing.assert_allclose(moving_camera.affine, camera[:3])
             global_affine, global_origin, global_spacing = (

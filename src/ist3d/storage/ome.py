@@ -13,7 +13,7 @@ from yaozarrs.write.v06 import write_image, write_scene
 
 from ist3d import __version__
 from ist3d.storage import FUSED_PRODUCT_KEYS
-from ist3d.storage._scene_update import read_scene, update_scene
+from ist3d.storage._scene_update import SceneState, read_scene, update_scene
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -63,108 +63,7 @@ def _image_revision_path(selection: str, revision: str) -> str:
     return f"image_{revision}.ome.zarr"
 
 
-def build_acquisition_scene(
-    tile_ids: Sequence[str], bits_by_round: Mapping[str, Sequence[str]]
-) -> tuple[v06.SceneDef, dict[str, str]]:
-    """Describe pending acquisition relationships with NGFF identity models.
-
-    The first round anchors each tile to world through stage, camera, and global
-    transforms. Other rounds retain their measured stage/camera relationships as
-    separate acquisition frames, avoiding a second registration path to world.
-    Chromatic edges point from a readout channel toward its round reference.
-    Each status records whether the corresponding transform has been fitted.
-
-    Parameters
-    ----------
-    tile_ids : Sequence[str]
-        Stored tile identifiers.
-    bits_by_round : Mapping[str, Sequence[str]]
-        Ordered mapping from round identifiers to their readout bit identifiers.
-
-    Returns
-    -------
-    tuple of (yaozarrs.v06.SceneDef, dict[str, str])
-        Acquisition Scene and pending status for each transform.
-    """
-    axes = [v06.SpaceAxis(name=axis, unit="micrometer") for axis in "zyx"]
-    systems = [v06.CoordinateSystem(name="world", axes=axes)]
-    transforms: list[v06.IdentityTransformation] = []
-    statuses: dict[str, str] = {}
-
-    def add_system(name: str) -> str:
-        """Add a shared frame for the acquisition transform graph.
-
-        Parameters
-        ----------
-        name : str
-            Unique coordinate system name within the acquisition Scene.
-        """
-        systems.append(v06.CoordinateSystem(name=name, axes=axes))
-        return name
-
-    def add_identity(name: str, source: str, target: str) -> None:
-        """Reserve a relationship until its registration is calculated.
-
-        Parameters
-        ----------
-        name : str
-            Unique transform name used to track calculation status.
-        source : str
-            Input coordinate system name.
-        target : str
-            Output coordinate system name.
-        """
-        transforms.append(
-            v06.IdentityTransformation(
-                name=name,
-                input=v06.CoordinateSystemRef(name=source),
-                output=v06.CoordinateSystemRef(name=target),
-            )
-        )
-        statuses[name] = "pending"
-
-    reference_round = next(iter(bits_by_round))
-    for tile in tile_ids:
-        reference = add_system(f"{tile}/reference")
-        stage = add_system(f"{tile}/{reference_round}/after_stage")
-        camera = add_system(f"{tile}/{reference_round}/after_camera")
-        add_identity(f"{tile}/{reference_round}/stage", reference, stage)
-        add_identity(f"{tile}/{reference_round}/camera", stage, camera)
-        add_identity(f"{tile}/global", camera, "world")
-        # The decoder starts at its own grid origin before camera rotation.
-        pixel_grid = f"{tile}/decoder_pixels"
-        systems.append(
-            v06.CoordinateSystem(
-                name=pixel_grid, axes=[v06.SpaceAxis(name=axis) for axis in "zyx"]
-            )
-        )
-        scaled_grid = add_system(f"{tile}/decoder_scaled")
-        add_identity(f"{tile}/decoder_spacing", pixel_grid, scaled_grid)
-        add_identity(f"{tile}/decoder_origin", scaled_grid, stage)
-
-        for round_id, bits in bits_by_round.items():
-            prefix = f"{tile}/{round_id}"
-            deformed = add_system(f"{prefix}/deformed")
-            moving = add_system(f"{prefix}/moving")
-            add_identity(f"{prefix}/deformable", reference, deformed)
-            add_identity(f"{prefix}/local", moving, deformed)
-            if round_id != reference_round:
-                measured_stage = add_system(f"{prefix}/after_stage")
-                measured_camera = add_system(f"{prefix}/after_camera")
-                add_identity(f"{prefix}/stage", moving, measured_stage)
-                add_identity(f"{prefix}/camera", measured_stage, measured_camera)
-            for bit in bits:
-                native = add_system(f"{prefix}/{bit}/native")
-                add_identity(f"{prefix}/{bit}/chromatic", native, moving)
-
-    scene = v06.SceneDef(
-        coordinateSystems=systems,
-        coordinateTransformations=transforms,
-    )
-    return scene, statuses
-
-
-def initialize_scene(path: str | Path) -> None:
+def initialize_scene(path: Path) -> None:
     """Create an empty Scene before acquisition coordinates are known.
 
     The world identity keeps the Scene valid until acquisition is configured.
@@ -172,7 +71,7 @@ def initialize_scene(path: str | Path) -> None:
 
     Parameters
     ----------
-    path : str or Path
+    path : Path
         Destination for the new Scene.
     """
     system = v06.CoordinateSystem(
@@ -192,32 +91,24 @@ def initialize_scene(path: str | Path) -> None:
         path,
         scene,
         {},
-        extra_attributes={
-            "ist3d": {
-                "schema_version": __version__,
-                "products": {},
-                "transform_status": {},
-                "transform_versions": {},
-                "transform_provenance": {},
-            }
-        },
+        extra_attributes={"ist3d": {"schema_version": __version__, "products": {}}},
         writer="tensorstore",
         overwrite=False,
     )
 
 
 def publish_acquisition_scene(
-    path: str | Path,
+    path: Path,
     tile_ids: Sequence[str],
     bit_ids: Sequence[str],
     experiment_order: Mapping[str, list[int]],
-    auxiliary_by_round: Mapping[str, Sequence[str]] | None = None,
+    auxiliary_by_round: Mapping[str, Sequence[str]],
 ) -> None:
     """Replace a newly initialized Scene with its pending acquisition graph.
 
     Parameters
     ----------
-    path : str or Path
+    path : Path
         Existing initialized Scene path.
     tile_ids : Sequence[str]
         Stored tile identifiers.
@@ -226,130 +117,143 @@ def publish_acquisition_scene(
     experiment_order : Mapping[str, list[int]]
         Round identifiers mapped to rows of one-based round and bit numbers.
         Zero marks a channel without a readout bit.
-    auxiliary_by_round : Mapping of str to sequence of str or None, default None
+    auxiliary_by_round : Mapping of str to sequence of str
         Nonbarcoded optical-channel identifiers with native round relationships.
     """
-    # Retain zero slots for channel lookup. Only acquired bits get readout frames.
-    bits_by_round = {
-        name: [bit_ids[bit - 1] for bit in row[1:] if bit > 0]
-        for name, row in experiment_order.items()
-    }
-    auxiliary = auxiliary_by_round or {}
-    scene, statuses = build_acquisition_scene(
-        tile_ids,
-        {
-            round_id: [*bits, *auxiliary.get(round_id, ())]
-            for round_id, bits in bits_by_round.items()
-        },
-    )
+    axes = [v06.SpaceAxis(name=axis, unit="micrometer") for axis in "zyx"]
+    systems: dict[str, v06.CoordinateSystem] = {}
+    transforms: dict[str, v06.IdentityTransformation] = {}
 
-    def update(current: v06.SceneDef, state: dict[str, Any]) -> v06.SceneDef:
-        """Initialize the tile graph once before the first image write.
+    def add_system(name: str) -> str:
+        """Add a shared frame for the acquisition transform graph.
 
         Parameters
         ----------
-        current : yaozarrs.v06.SceneDef
-            Current coordinate systems and transforms.
-        state : dict[str, Any]
-            Private copy of the ist3d attributes.
+        name : str
+            Unique coordinate system name within the acquisition Scene.
         """
-        if "bits_by_round" in state:
-            return current
-        entity_metadata = {
-            f"fiducial/{tile}/{round_id}": {"bit_linker": row[1:]}
-            for tile in tile_ids
-            for round_id, row in experiment_order.items()
-        }
-        round_links: dict[str, str] = {}
-        for tile in tile_ids:
-            for round_id, bits in bits_by_round.items():
-                for bit in bits:
-                    round_links.setdefault(f"{tile}/{bit}", round_id)
-        state.update(
-            transform_status=statuses,
-            transform_versions=dict.fromkeys(statuses, 0),
-            bits_by_round=bits_by_round,
-            entity_metadata=entity_metadata,
-            round_links=round_links,
+        systems[name] = v06.CoordinateSystem(name=name, axes=axes)
+        return name
+
+    def add_identity(name: str, source: str, target: str) -> None:
+        """Reserve a relationship until its registration is calculated.
+
+        Parameters
+        ----------
+        name : str
+            Registration step in the Scene.
+        source : str
+            Input coordinate system name.
+        target : str
+            Output coordinate system name.
+        """
+        transforms[name] = v06.IdentityTransformation(
+            name=name,
+            input=v06.CoordinateSystemRef(name=source),
+            output=v06.CoordinateSystemRef(name=target),
         )
-        return scene
+
+    reference_round = next(iter(experiment_order))
+    metadata = {}
+    round_links: dict[str, str] = {}
+    for tile in tile_ids:
+        reference = add_system(f"{tile}/reference")
+        stage = add_system(f"{tile}/{reference_round}/after_stage")
+        camera = add_system(f"{tile}/{reference_round}/after_camera")
+        add_identity(f"{tile}/{reference_round}/stage", reference, stage)
+        add_identity(f"{tile}/{reference_round}/camera", stage, camera)
+        add_identity(f"{tile}/global", camera, "world")
+        # The decoder starts at its own grid origin before camera rotation.
+        pixel_grid = f"{tile}/decoder_pixels"
+        systems[pixel_grid] = v06.CoordinateSystem(
+            name=pixel_grid, axes=[v06.SpaceAxis(name=axis) for axis in "zyx"]
+        )
+        scaled_grid = add_system(f"{tile}/decoder_scaled")
+        add_identity(f"{tile}/decoder_spacing", pixel_grid, scaled_grid)
+        add_identity(f"{tile}/decoder_origin", scaled_grid, stage)
+
+        for round_id, row in experiment_order.items():
+            # Keep zero slots for camera channel lookup, including auxiliary stains.
+            metadata[f"fiducial/{tile}/{round_id}"] = {"bit_linker": row[1:]}
+            bits = [bit_ids[n - 1] for n in row[1:] if n > 0]
+            for bit in bits:
+                round_links.setdefault(f"{tile}/{bit}", round_id)
+            prefix = f"{tile}/{round_id}"
+            deformed = add_system(f"{prefix}/deformed")
+            moving = add_system(f"{prefix}/moving")
+            add_identity(f"{prefix}/deformable", reference, deformed)
+            add_identity(f"{prefix}/local", moving, deformed)
+            if round_id != reference_round:
+                measured_stage = add_system(f"{prefix}/after_stage")
+                measured_camera = add_system(f"{prefix}/after_camera")
+                add_identity(f"{prefix}/stage", moving, measured_stage)
+                add_identity(f"{prefix}/camera", measured_stage, measured_camera)
+            for bit in [*bits, *auxiliary_by_round.get(round_id, ())]:
+                native = add_system(f"{prefix}/{bit}/native")
+                add_identity(f"{prefix}/{bit}/chromatic", native, moving)
+
+    def update(scene: SceneState) -> None:
+        """Set up the acquisition before writing the first image.
+
+        Parameters
+        ----------
+        scene : SceneState
+            Tile Scene with the world coordinate system.
+        """
+        attrs = scene.attrs["ist3d"]
+        if "round_links" not in attrs:
+            scene.systems.update(systems)
+            scene.transforms.update(transforms)
+            attrs.update(entity_metadata=metadata, round_links=round_links)
 
     update_scene(path, update)
 
 
-def _mark_calculated(state: dict[str, Any], expected: Mapping[str, int]) -> None:
-    """Advance transform revisions together, including repeated identical fits.
-
-    Parameters
-    ----------
-    state : dict
-        Private copy of the ist3d attributes.
-    expected : mapping of str to int
-        Revision of each named transform when the worker started its write.
-    """
-    versions = dict(state["transform_versions"])
-    statuses = dict(state["transform_status"])
-    for name, revision in expected.items():
-        if versions.get(name) != revision:
-            raise ConcurrentSceneUpdateError(f"Transform {name!r} has changed.")
-        versions[name] = revision + 1
-        statuses[name] = "calculated"
-    state.update(transform_versions=versions, transform_status=statuses)
-
-
 def publish_transforms(
-    path: str | Path, replacements: Mapping[str, v06.CoordinateTransformation]
+    path: Path, replacements: Mapping[str, v06.CoordinateTransformation]
 ) -> None:
     """Publish related registration transforms in their existing Scene frames.
 
     Parameters
     ----------
-    path : str or Path
+    path : Path
         Acquisition Scene path.
     replacements : mapping of str to yaozarrs.v06.CoordinateTransformation
         New transform values keyed by their names in the acquisition Scene.
     """
-    versions = read_scene(path).attrs["ist3d"]["transform_versions"]
-    expected = {name: versions[name] for name in replacements}
+    transforms = read_scene(path).transforms
+    previous = {name: transforms[name] for name in replacements}
 
-    def update(scene: v06.SceneDef, state: dict[str, Any]) -> v06.SceneDef:
-        """Retain the coordinate systems and the order of the Scene edges.
+    def update(scene: SceneState) -> None:
+        """Keep each transform's acquisition frames.
 
         Parameters
         ----------
-        scene : yaozarrs.v06.SceneDef
-            Current coordinate systems and transforms.
-        state : dict[str, Any]
-            Private copy of the ist3d attributes.
+        scene : SceneState
+            Tile Scene being edited.
         """
-        _mark_calculated(state, expected)
-        transforms = list(scene.coordinateTransformations)
-        for index, previous in enumerate(transforms):
-            name = previous.name
-            if name is not None and name in replacements:
-                transforms[index] = replacements[name].model_copy(
-                    update={
-                        "name": name,
-                        "input": previous.input,
-                        "output": previous.output,
-                    }
-                )
-        return scene.model_copy(update={"coordinateTransformations": transforms})
+        for name, transform in replacements.items():
+            old = previous[name]
+            if scene.transforms[name] != old:
+                raise ConcurrentSceneUpdateError(f"Transform {name!r} has changed.")
+            scene.transforms[name] = transform.model_copy(
+                update={"name": name, "input": old.input, "output": old.output}
+            )
 
     update_scene(path, update)
 
 
 def update_chromatic_metadata(
-    path: str | Path,
+    path: Path,
     *,
     calibration: Mapping[str, Any] | None = None,
     wavelength: tuple[str, str, tuple[float, float]] | None = None,
 ) -> None:
-    """Update wavelength links and optimizer transforms in one Scene revision.
+    """Update wavelength links and optimizer transforms together.
 
     Parameters
     ----------
-    path : str or Path
+    path : Path
         Acquisition Scene path.
     calibration : Mapping[str, Any] or None
         Updated optimizer chromatic calibration, if supplied.
@@ -363,19 +267,16 @@ def update_chromatic_metadata(
         validate_chromatic_affine,
     )
 
-    def update(scene: v06.SceneDef, state: dict[str, Any]) -> v06.SceneDef:
-        """Keep all channel relationships consistent with optimizer metadata.
+    def update(scene: SceneState) -> None:
+        """Apply the optimizer estimate to all affected readouts.
 
         Parameters
         ----------
-        scene : yaozarrs.v06.SceneDef
-            Current coordinate systems and transforms.
-        state : dict[str, Any]
-            Private copy of the ist3d attributes.
+        scene : SceneState
+            Tile Scene being edited.
         """
-        wavelengths: dict[str, list[float]] = dict(
-            state.get("readout_wavelengths_um", {})
-        )
+        state = scene.attrs["ist3d"]
+        wavelengths = state.setdefault("readout_wavelengths_um", {})
         if wavelength is not None:
             tile, bit, values = wavelength
             wavelengths[f"{tile}/{bit}"] = list(values)
@@ -383,13 +284,8 @@ def update_chromatic_metadata(
             state["chromatic_calibration"] = dict(calibration)
         current_calibration = state.get("chromatic_calibration", {})
         applicable = optimizer_calibration_is_applicable(current_calibration)
-        statuses = dict(state.get("transform_status", {}))
-        versions = dict(state.get("transform_versions", {}))
-        provenance = dict(state.get("transform_provenance", {}))
-        transforms = list(scene.coordinateTransformations)
-        for index, transform in enumerate(transforms):
-            name = transform.name
-            if not name or not name.endswith("/chromatic"):
+        for name, transform in scene.transforms.items():
+            if not name.endswith("/chromatic"):
                 continue
             tile, _, bit, _ = name.split("/")
             if (
@@ -411,39 +307,22 @@ def update_chromatic_metadata(
                     # A channel without a usable fit keeps its pending identity.
                     pass
             if matrix is None:
-                replacement = v06.IdentityTransformation(
+                scene.transforms[name] = v06.IdentityTransformation(
                     name=name, input=transform.input, output=transform.output
                 )
-                statuses[name] = "pending"
-                provenance.pop(name, None)
             else:
-                replacement = v06.AffineTransformation(
+                scene.transforms[name] = v06.AffineTransformation(
                     name=name,
                     input=transform.input,
                     output=transform.output,
                     affine=matrix[:3].tolist(),
                 )
-                statuses[name] = "calculated"
-                provenance[name] = {
-                    "estimator": current_calibration["estimator"],
-                    "wavelength_um": pair[1],
-                }
-            if replacement != transform:
-                versions[name] = int(versions.get(name, 0)) + 1
-            transforms[index] = replacement
-        state.update(
-            readout_wavelengths_um=wavelengths,
-            transform_status=statuses,
-            transform_versions=versions,
-            transform_provenance=provenance,
-        )
-        return scene.model_copy(update={"coordinateTransformations": transforms})
 
     update_scene(path, update)
 
 
 def publish_sofima_field(
-    path: str | Path,
+    path: Path,
     transform_name: str,
     field_xyz_px: ArrayLike,
     *,
@@ -456,7 +335,7 @@ def publish_sofima_field(
 
     Parameters
     ----------
-    path : str or Path
+    path : Path
         Acquisition Scene path.
     transform_name : str
         Name of the round's deformable transform in the Scene.
@@ -478,7 +357,6 @@ def publish_sofima_field(
 
     group = read_scene(path)
     previous = group.transforms[transform_name]
-    revision = group.attrs["ist3d"]["transform_versions"][transform_name]
     to_pixels_name = f"{transform_name}/to_pixels"
     to_physical_name = f"{transform_name}/to_physical"
     input_pixels = f"{transform_name}/input_xyz_px"
@@ -543,9 +421,9 @@ def publish_sofima_field(
 
     round_name = transform_name.removesuffix("/deformable").replace("/", "_")
     relative_path = f"coordinateTransformations/field_{round_name}_{uuid4().hex}"
-    _ensure_parent_groups(Path(path), relative_path)
+    _ensure_parent_groups(path, relative_path)
     write_image(
-        Path(path) / relative_path,
+        path / relative_path,
         image,
         field,
         writer="tensorstore",
@@ -577,44 +455,31 @@ def publish_sofima_field(
         ],
     )
 
-    def update(scene: v06.SceneDef, state: dict[str, Any]) -> v06.SceneDef:
-        """Publish the field and its pixel coordinate systems atomically.
+    def update(scene: SceneState) -> None:
+        """Connect the XYZ pixel lattice to the round's physical frames.
 
         Parameters
         ----------
-        scene : yaozarrs.v06.SceneDef
-            Current coordinate systems and transforms.
-        state : dict[str, Any]
-            Private copy of the ist3d attributes.
+        scene : SceneState
+            Tile Scene being edited.
         """
-        _mark_calculated(state, {transform_name: revision})
-        systems = list(scene.coordinateSystems or ())
-        existing_names = {system.name for system in systems}
+        if scene.transforms[transform_name] != previous:
+            raise ConcurrentSceneUpdateError(
+                f"Transform {transform_name!r} has changed."
+            )
         for name in (input_pixels, output_pixels):
-            if name not in existing_names:
-                systems.append(
-                    v06.CoordinateSystem(
-                        name=name, axes=[v06.SpaceAxis(name=axis) for axis in "xyz"]
-                    )
-                )
-        transforms = [
-            t
-            for t in scene.coordinateTransformations
-            if t.name not in {transform_name, to_pixels_name, to_physical_name}
-        ]
-        transforms.extend((to_pixels, deformation, to_physical))
-        return scene.model_copy(
-            update={
-                "coordinateSystems": systems,
-                "coordinateTransformations": transforms,
-            }
-        )
+            scene.systems[name] = v06.CoordinateSystem(
+                name=name, axes=[v06.SpaceAxis(name=axis) for axis in "xyz"]
+            )
+        scene.transforms[to_pixels_name] = to_pixels
+        scene.transforms[transform_name] = deformation
+        scene.transforms[to_physical_name] = to_physical
 
     update_scene(path, update)
 
 
 def publish_image(
-    path: str | Path,
+    path: Path,
     selection: str,
     frame: str,
     image: v06.Image,
@@ -631,7 +496,7 @@ def publish_image(
 
     Parameters
     ----------
-    path : str or Path
+    path : Path
         Destination Scene path.
     selection : str
         Logical product identifier in the Scene.
@@ -662,7 +527,7 @@ def publish_image(
     revision = uuid4().hex
     relative_path = _image_revision_path(selection, revision)
     write_image(
-        Path(path) / relative_path,
+        path / relative_path,
         image,
         pixels,
         writer="tensorstore",
@@ -685,7 +550,7 @@ def publish_image(
 
 
 def publish_completed_image(
-    path: str | Path,
+    path: Path,
     selection: str,
     frame: str,
     image: v06.Image,
@@ -702,7 +567,7 @@ def publish_completed_image(
 
     Parameters
     ----------
-    path : str or Path
+    path : Path
         Destination Scene path.
     selection : str
         Logical product identifier in the Scene.
@@ -722,17 +587,15 @@ def publish_completed_image(
     relative_path = _image_revision_path(selection, revision)
     edge_name = f"image/{revision}"
 
-    def update(scene: v06.SceneDef, state: dict[str, Any]) -> v06.SceneDef:
-        """Publish a completed image and its frame together under the Scene lock.
+    def update(scene: SceneState) -> None:
+        """Link a completed image to its coordinate frame.
 
         Parameters
         ----------
-        scene : yaozarrs.v06.SceneDef
-            Current coordinate systems and transforms.
-        state : dict[str, Any]
-            Private copy of the ist3d attributes.
+        scene : SceneState
+            Scene being edited.
         """
-        products = dict(state["products"])
+        products = scene.attrs["ist3d"]["products"]
         previous = products.get(selection, {})
         if previous.get("revision") != expected_revision:
             raise ConcurrentSceneUpdateError(f"Image {selection!r} has changed.")
@@ -744,9 +607,8 @@ def publish_completed_image(
             products.clear()
         else:
             replaced = {previous["edge"]} if previous else set()
-        transforms = [
-            t for t in scene.coordinateTransformations if t.name not in replaced
-        ]
+        for name in replaced:
+            del scene.transforms[name]
         source = v06.CoordinateSystemRef(name=intrinsic.name, path=relative_path)
         target = v06.CoordinateSystemRef(name=frame)
         axes = [axis.name for axis in intrinsic.axes]
@@ -782,16 +644,13 @@ def publish_completed_image(
             link = v06.SequenceTransformation(
                 name=edge_name, input=source, output=target, transformations=steps
             )
-        transforms.append(link)
-        candidate = scene.model_copy(update={"coordinateTransformations": transforms})
+        scene.transforms[edge_name] = link
         products[selection] = {
             "path": relative_path,
             "revision": revision,
             "edge": edge_name,
             "frame": frame,
         }
-        state["products"] = products
-        return candidate
 
     update_scene(path, update)
 
@@ -810,12 +669,12 @@ def projection_label_names(path: Path) -> list[str]:
     return labels.labels
 
 
-def publish_projection_labels(path: str | Path, labels: ArrayLike) -> None:
+def publish_projection_labels(path: Path, labels: ArrayLike) -> None:
     """Stage labels before publication because yaozarrs lists them before writing.
 
     Parameters
     ----------
-    path : str or Path
+    path : Path
         Fiducial projection Scene path.
     labels : ArrayLike
         Integer YX labels on the projection grid.
@@ -825,9 +684,8 @@ def publish_projection_labels(path: str | Path, labels: ArrayLike) -> None:
     from yaozarrs.write._common._groups import _update_zarr3_group
     from yaozarrs.write.v06 import LabelsBuilder
 
-    from ist3d.storage._scene_update import _scene_lock, _sync_path
+    from ist3d.storage._scene_update import _scene_lock
 
-    path = Path(path)
     root = read_scene(path)
     product = root.attrs["ist3d"]["products"]["projection/fiducial"]
     image_path = path / product["path"]
@@ -860,5 +718,3 @@ def publish_projection_labels(path: str | Path, labels: ArrayLike) -> None:
                 names.append(name)
                 (staged_labels / name).rename(target / name)
                 _update_zarr3_group(target, v06.LabelsGroup(labels=names))
-                _sync_path(target / "zarr.json")
-                _sync_path(target)

@@ -49,7 +49,7 @@ def test_auxiliary_images_share_round_coordinates_without_barcode_bits(
     assert metadata["shading_correction"]
     group = open_group(reopened.tile_scene_path).validate(strict=True)
     state = group.attrs["ist3d"]
-    assert state["bits_by_round"]["round003"] == []
+    assert not any(reopened.load_local_bit_linker(0, 2))
     product = state["products"]["tile0000/channel003_001/corrected_data"]
     assert product["frame"] == "tile0000/round003/channel003_001/native"
     scene = group.ome_metadata(strict=True)
@@ -382,8 +382,6 @@ def test_native_conversion_keeps_nonbarcoded_segmentation_channels(tmp_path) -> 
         assert datastore.load_image_metadata(path)["shading_correction"]
 
     scene = open_group(datastore.tile_scene_path).validate(strict=True)
-    assert scene.attrs["ist3d"]["bits_by_round"] == {
-        "round001": ["bit001"],
-        "round002": [],
-    }
+    assert datastore.load_local_round_linker(0, 0) == 1
+    assert not any(datastore.load_local_bit_linker(0, 1))
     assert len(scene.attrs["ist3d"]["products"]) == 5

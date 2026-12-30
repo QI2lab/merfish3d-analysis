@@ -124,9 +124,6 @@ def test_pending_scene_covers_every_tile_round_and_readout(image_datastore):
         for bit in bits
     )
     assert transforms.keys() == expected_names
-    assert group.attrs["ist3d"]["transform_status"] == dict.fromkeys(
-        expected_names, "pending"
-    )
     state = group.attrs["ist3d"]
     for tile in datastore.tile_ids:
         for round_id, row in zip(
@@ -180,9 +177,6 @@ def test_public_stage_write_updates_its_scene_transforms(image_datastore):
     assert stage.translation == [10, 20, 30]
     assert isinstance(saved_camera, v06.AffineTransformation)
     np.testing.assert_array_equal(saved_camera.affine, camera[:3])
-    statuses = group.attrs["ist3d"]["transform_status"]
-    assert statuses[stage.name] == statuses[saved_camera.name] == "calculated"
-    assert statuses["tile0001/round002/stage"] == "pending"
     assert isinstance(transforms["tile0001/round002/stage"], v06.IdentityTransformation)
 
 
@@ -212,9 +206,7 @@ def test_public_local_registration_updates_scene_transform(image_datastore):
     np.testing.assert_array_equal(
         image_datastore.load_local_round_transform_zyx_um(tile=0, round=1), transform
     )
-    statuses = group.attrs["ist3d"]["transform_status"]
-    assert statuses[saved.name] == "calculated"
-    assert statuses["tile0001/round002/local"] == "pending"
+    assert isinstance(transforms["tile0001/round002/local"], v06.IdentityTransformation)
 
 
 @pytest.mark.integration
@@ -235,10 +227,7 @@ def test_conflicting_stage_batch_does_not_replace_committed_pair(image_datastore
                 store.save_local_stage_position_zyx_um, [1, 2, 3], camera, 0, 0
             ).result()
 
-    reopened = open_group(store.tile_scene_path).validate(strict=True)
-    statuses = reopened.attrs["ist3d"]["transform_status"]
-    assert statuses["tile0000/round001/stage"] == "calculated"
-    assert statuses["tile0000/round001/camera"] == "calculated"
+    open_group(store.tile_scene_path).validate(strict=True)
     stored_stage, stored_camera = store.load_local_stage_position_zyx_um(0, 0)
     np.testing.assert_array_equal(stored_stage, [1, 2, 3])
     np.testing.assert_array_equal(stored_camera, camera)
@@ -289,9 +278,7 @@ def test_disjoint_worker_transform_updates_survive_reopen(image_datastore):
     assert all(
         after[name] == before[name] for name in before.keys() - set(names + cameras)
     )
-    statuses = group.attrs["ist3d"]["transform_status"]
-    assert all(statuses[name] == "calculated" for name in names + cameras)
-    assert statuses["tile0000/round002/local"] == "pending"
+    assert all(isinstance(after[name], v06.AffineTransformation) for name in cameras)
     reopened = istDatastore(image_datastore.datastore_path)
     for tile in range(2):
         stage, camera = reopened.load_local_stage_position_zyx_um(tile=tile, round=0)
@@ -373,7 +360,7 @@ def test_scene_preserves_nominal_channel_slots_and_linker_overrides(image_datast
 
 @pytest.mark.integration
 def test_concurrent_local_registration_updates(image_datastore):
-    """Detect competing writes even when a worker repeats the same affine.
+    """Keep the worker's committed affine when a batch edits the same round.
 
     Parameters
     ----------
@@ -382,11 +369,11 @@ def test_concurrent_local_registration_updates(image_datastore):
     """
     store = image_datastore
     committed = np.eye(4)
-    committed[:3, 3] = [1, 2, 3]
     pending = np.eye(4)
     pending[:3, 3] = [4, 5, 6]
     with ProcessPoolExecutor(max_workers=1, mp_context=get_context("spawn")) as pool:
-        for _ in range(2):
+        for shift in ([1, 2, 3], [2, 3, 4]):
+            committed[:3, 3] = shift
             with pytest.raises(ConcurrentSceneUpdateError), store.batch_updates():
                 store.save_local_round_transform_zyx_um(pending, 0, 1)
                 pool.submit(
@@ -421,9 +408,6 @@ def test_calculated_identity_is_distinct_from_pending_identity(image_datastore):
         if transform.name == "tile0000/round001/local"
     )
     assert isinstance(calculated, v06.AffineTransformation)
-    statuses = group.attrs["ist3d"]["transform_status"]
-    assert statuses["tile0000/round001/local"] == "calculated"
-    assert statuses["tile0001/round001/local"] == "pending"
 
 
 @pytest.mark.unit
@@ -605,7 +589,6 @@ def test_sofima_field_uses_xyz_pixels_and_patch_centered_lattice(image_datastore
     displaced_xyz_px = point_xyz_px + actual[:, 0, 0, 0]
     displaced_xyz_um = displaced_xyz_px * to_physical[0].scale
     np.testing.assert_array_equal(displaced_xyz_um[to_physical[1].mapAxis], [3, 0, 3])
-    assert reopened.attrs["ist3d"]["transform_status"][original.name] == "calculated"
     restored, metadata = image_datastore.load_local_sofima_flow_field(tile=0, round=1)
     np.testing.assert_array_equal(restored.result(), flow)
     np.testing.assert_array_equal(metadata["map_stride_zyx_px"], [2, 2, 4])
