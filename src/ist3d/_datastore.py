@@ -2154,7 +2154,7 @@ class istDatastore:
             Inner chunk and outer shard shapes; None uses default chunks or no sharding.
         """
         pixels = np.asarray(image)
-        self._validate_core_image_shape(root, name, pixels)
+        self._validate_core_image_shapes(root, name, pixels.shape)
         if pixels.dtype == np.float64:
             pixels = pixels.astype(np.float32)
         previous = self._image_product(root, name)
@@ -2170,45 +2170,33 @@ class istDatastore:
             extra_attributes=attributes,
         )
 
-    def _validate_core_image_shape(
-        self,
-        entity_root_path: Path | str,
-        image_name: str,
-        image: ArrayLike,
-    ) -> None:
-        """
-        Enforce corrected/deconvolved/feature image shape consistency.
+    def _validate_core_image_shapes(
+        self, root: Path, name: str, shape: tuple[int, ...] | None
+    ) -> set[str]:
+        """Compare native grids without loading pixels and return available products.
 
         Parameters
         ----------
-        entity_root_path : Path | str
-            Entity folder path.
-        image_name : str
-            Logical image name being validated.
-        image : ArrayLike
-            Image data to validate.
+        root : Path
+            Tile and channel entity in the acquisition Scene.
+        name : str
+            Product being written or already opened for validation.
+        shape : tuple of int or None
+            Stored axis lengths of that product, or None when missing.
         """
-        entity_root = Path(entity_root_path)
-        shape = tuple(int(v) for v in np.asarray(image).shape)
-        required_names = {
-            "corrected_data",
-            "decon_data",
-            self.feature_predictor_image_name,
-        }
-        for candidate_name in required_names:
-            if candidate_name == image_name:
-                continue
-            candidate_path = self._entity_image_path(entity_root, candidate_name)
-            candidate_shape = self.image_shape(candidate_path)
-            if candidate_shape is None:
-                continue
-            if tuple(candidate_shape) != shape:
-                raise ValueError(
-                    f"Image shape mismatch in {entity_root.name}: "
-                    f"{image_name}={shape} but {candidate_name}={candidate_shape}. "
-                    "corrected_data, optional decon_data, and "
-                    "feature_predictor_data must match."
-                )
+        names = {"corrected_data", "decon_data"}
+        if root.parent.parent == self._readouts_root_path:
+            names.add(self.feature_predictor_image_name)
+        shapes = {name: shape} if shape is not None else {}
+        for other in names - {name}:
+            other_shape = self.image_shape(self._entity_image_path(root, other))
+            if other_shape is not None:
+                shapes[other] = other_shape
+        if len(set(shapes.values())) > 1:
+            raise ValueError(
+                f"Image shape mismatch in {root.parent.name}/{root.name}: {shapes}"
+            )
+        return set(shapes)
 
     @staticmethod
     def _load_from_json(dictionary_path: Path | str) -> dict:
@@ -2348,14 +2336,63 @@ class istDatastore:
         )
         self._index_acquisition()
 
-    def _parse_datastore(self, validate: bool = True) -> None:
+    def _validate_native_images(self, root: Path) -> None:
+        """Check metadata, transforms, and image grids for one round or bit.
+
+        Parameters
+        ----------
+        root : Path
+            Logical fiducial or readout entity in the tile Scene.
         """
-        Parse datastore to discover available components.
+        tile, entity = root.parts[-2:]
+        fiducial = root.parent.parent == self._fiducial_root_path
+        path = self._entity_image_path(root, "corrected_data")
+        group = open_group(path) if path.is_dir() else None
+
+        if self._datastore_state["Corrected"]:
+            kind = "fiducial" if fiducial else "readout"
+            linker = "bit_linker" if fiducial else "round_linker"
+            # The Scene owns the linkers and wavelengths, and the image owns its PSF.
+            if group is None:
+                attributes = self._load_entity_attributes(root)
+            else:
+                attributes = dict(group.attrs)
+                attributes.update(self._load_entity_attributes(root, image_names=()))
+            required = {"excitation_um", "emission_um", "psf_idx", linker}
+            if missing := required.difference(attributes):
+                raise KeyError(
+                    f"Corrected {kind} attributes incomplete for {tile}/{entity}: {sorted(missing)}"
+                )
+            if fiducial and self.load_local_stage_position_zyx_um(tile, entity) is None:
+                raise KeyError("Corrected fiducial stage transforms incomplete")
+
+        shape = self._image_array(group).shape if group is not None else None
+        if shape is None and self._datastore_state["Corrected"]:
+            print(f"Corrected data missing for {tile}/{entity}.")
+        if not self._datastore_state["LocalRegistered"]:
+            return
+        available = self._validate_core_image_shapes(root, "corrected_data", shape)
+        if fiducial:
+            if (
+                entity != self._round_ids[0]
+                and self.load_local_round_transform_zyx_um(tile, entity) is None
+            ):
+                raise KeyError(f"{tile}/{entity} local round transform missing")
+        else:
+            if self.feature_predictor_image_name not in available:
+                print(f"Feature predictor prediction missing for {tile}/{entity}.")
+            if not self.local_feature_predictor_spots_path(tile, entity).exists():
+                raise FileNotFoundError(
+                    f"{tile} {entity} feature_predictor localization missing"
+                )
+
+    def _parse_datastore(self, validate: bool = True) -> None:
+        """Restore acquisition metadata and check completed processing stages.
 
         Parameters
         ----------
         validate : bool
-            Whether to validate existing zarr arrays while parsing.
+            Check stored image grids, transforms, and associated products.
         """
         if not self._tile_scene_path.is_dir():
             raise ValueError(
@@ -2372,7 +2409,6 @@ class istDatastore:
         if self._datastore_state["Calibrations"]:
             _ = self.channel_psfs
 
-        # validate fiducial and readout bits data
         if self._datastore_state["Corrected"]:
             bits_by_round = scene_state.get("bits_by_round", {})
             if (
@@ -2382,61 +2418,6 @@ class istDatastore:
                 != set(self._bit_ids)
             ):
                 raise ValueError("Datastore acquisition does not match the tile Scene.")
-
-            for tile_id, round_id in product(self._tile_ids, self._round_ids):
-                entity_root = self._fiducial_root_path / Path(tile_id) / Path(round_id)
-                attributes = self._load_entity_attributes(entity_root)
-
-                keys_to_check = [
-                    "excitation_um",
-                    "emission_um",
-                    "psf_idx",
-                ]
-
-                for key in keys_to_check:
-                    if key not in attributes.keys():
-                        print(tile_id, round_id, key)
-                        raise KeyError("Corrected fiducial attributes incomplete")
-                if self.load_local_stage_position_zyx_um(tile_id, round_id) is None:
-                    raise KeyError("Corrected fiducial stage transforms incomplete")
-                if "bit_linker" not in attributes:
-                    print(tile_id, round_id, "bit_linker")
-                    raise KeyError("Corrected fiducial attributes incomplete")
-
-                current_local_zarr_path = self.local_image_path(
-                    tile_id, "corrected_data", round=round_id
-                )
-
-                try:
-                    self._image_array(current_local_zarr_path)
-                except (OSError, ValueError):
-                    print(tile_id, round_id)
-                    print("Corrected fiducial data missing.")
-
-            for tile_id, bit_id in product(self._tile_ids, self._bit_ids):
-                entity_root = self._readouts_root_path / Path(tile_id) / Path(bit_id)
-                attributes = self._load_entity_attributes(entity_root)
-
-                keys_to_check = [
-                    "excitation_um",
-                    "emission_um",
-                    "psf_idx",
-                ]
-                for key in keys_to_check:
-                    if key not in attributes.keys():
-                        raise KeyError("Corrected readout attributes incomplete")
-                if "round_linker" not in attributes:
-                    raise KeyError("Corrected readout attributes incomplete")
-
-                current_local_zarr_path = self.local_image_path(
-                    tile_id, "corrected_data", bit=bit_id
-                )
-
-                try:
-                    self._image_array(current_local_zarr_path)
-                except (OSError, ValueError):
-                    print(tile_id, bit_id)
-                    print("Corrected readout data missing.")
 
             for tile_id, (round_idx, channel) in product(
                 self._tile_ids, self.auxiliary_channels
@@ -2462,126 +2443,56 @@ class istDatastore:
                         f"Auxiliary wavelengths missing for {tile_id}, round {round_idx}, channel {channel}."
                     )
 
-        # check and validate local transform and preprocessing data
-        if self._datastore_state["LocalRegistered"]:
-            for tile_id, round_id in product(self._tile_ids, self._round_ids):
-                if round_id != self._round_ids[0]:
-                    if (
-                        self.load_local_round_transform_zyx_um(tile_id, round_id)
-                        is None
-                    ):
-                        raise KeyError(
-                            f"{round_id, tile_id} local round transform missing"
-                        )
+        if (
+            self._datastore_state["Corrected"]
+            or self._datastore_state["LocalRegistered"]
+        ):
+            for base, ids in (
+                (self._fiducial_root_path, self._round_ids),
+                (self._readouts_root_path, self._bit_ids),
+            ):
+                for tile_id, entity_id in product(self._tile_ids, ids):
+                    self._validate_native_images(base / tile_id / entity_id)
 
-                corrected_shape = self.image_shape(
-                    self.local_image_path(tile_id, "corrected_data", round=round_id)
-                )
-                decon_shape = self.image_shape(
-                    self.local_image_path(tile_id, "decon_data", round=round_id)
-                )
-                if (
-                    corrected_shape is not None
-                    and decon_shape is not None
-                    and corrected_shape != decon_shape
-                ):
-                    raise ValueError(
-                        f"{tile_id} {round_id} corrected and decon shapes differ: "
-                        f"{corrected_shape} != {decon_shape}"
-                    )
-
-            for tile_id, bit_id in product(self._tile_ids, self._bit_ids):
-                current_local_zarr_path = self.local_image_path(
-                    tile_id, self.feature_predictor_image_name, bit=bit_id
-                )
-
-                feature_shape = self.image_shape(current_local_zarr_path)
-                if feature_shape is None:
-                    print(tile_id, bit_id)
-                    print("feature_predictor prediction missing.")
-                corrected_shape = self.image_shape(
-                    self.local_image_path(tile_id, "corrected_data", bit=bit_id)
-                )
-                decon_shape = self.image_shape(
-                    self.local_image_path(tile_id, "decon_data", bit=bit_id)
-                )
-                shapes = [
-                    shape
-                    for shape in (corrected_shape, decon_shape, feature_shape)
-                    if shape is not None
-                ]
-                if len(shapes) > 1 and any(shape != shapes[0] for shape in shapes[1:]):
-                    raise ValueError(
-                        f"{tile_id} {bit_id} corrected/decon/feature image shapes differ: "
-                        f"{corrected_shape}, {decon_shape}, {feature_shape}"
-                    )
-
-                if not self.local_feature_predictor_spots_path(
-                    tile_id, bit_id
-                ).exists():
-                    raise FileNotFoundError(
-                        f"{tile_id} {bit_id} feature_predictor localization missing"
-                    )
-
-        # check and validate global registered data
         if self._datastore_state["GlobalRegistered"]:
             for tile_id in self._tile_ids:
                 coordinates = self.load_global_coord_xforms_um(tile_id)
                 if coordinates is None or any(value is None for value in coordinates):
                     raise KeyError("Global registration missing")
 
-        # check and validate fused
         if self._datastore_state["Fused"]:
-            fused_image_path = self.fused_image_path()
-            attributes = self.load_image_metadata(fused_image_path)
-
-            keys_to_check = ["affine_zyx_um", "origin_zyx_um", "spacing_zyx_um"]
-
-            for key in keys_to_check:
-                if key not in attributes.keys():
-                    raise KeyError("Fused image metadata missing")
-
-            current_local_zarr_path = str(fused_image_path)
-
+            group = open_group(self.fused_image_path())
+            if not {"affine_zyx_um", "origin_zyx_um", "spacing_zyx_um"}.issubset(
+                group.attrs
+            ):
+                raise KeyError("Fused image metadata missing")
             try:
-                self._image_array(current_local_zarr_path)
+                self._image_array(group)
             except (OSError, ValueError) as exc:
                 raise FileNotFoundError("Fused data missing.") from exc
             if self.load_global_fiducial_projection(return_future=None) is None:
                 raise FileNotFoundError("Fiducial projection missing.")
 
-        # check and validate cellpose segmentation
         if self._datastore_state["SegmentedCells"]:
             if self.load_global_cellpose_segmentation_image(return_future=None) is None:
                 raise FileNotFoundError("Cellpose labels missing.")
-
-            cell_outlines_path = self.cellpose_global_rois_path()
-            if not (cell_outlines_path.exists()):
+            if not self.cellpose_global_rois_path().exists():
                 raise FileNotFoundError("Cellpose cell outlines missing.")
 
-        # check and validate decoded spots
         if self._datastore_state["DecodedSpots"]:
-            roots = [self._decoded_run_root()]
-            runs = self._decoded_root_path / "runs"
-            if runs.is_dir():
-                roots.extend(path for path in runs.iterdir() if path.is_dir())
+            base = self._decoded_run_root()
             if not any(
-                all(
-                    (root / f"{tile_id}.parquet").is_file()
-                    for tile_id in self._tile_ids
-                )
-                for root in roots
+                all((root / f"{tile}.parquet").is_file() for tile in self._tile_ids)
+                for root in (base, *(base / "runs").glob("*"))
             ):
                 raise FileNotFoundError("Decoded spots missing for a complete run.")
 
-        # check and validate filtered decoded spots
         if self._datastore_state["FilteredSpots"]:
-            root = self._global_filtered_decoded_root()
-            runs = root / "runs"
-            roots = [root]
-            if runs.is_dir():
-                roots.extend(path for path in runs.iterdir() if path.is_dir())
-            if not any((path / "decoded_features.parquet").is_file() for path in roots):
+            base = self._global_filtered_decoded_root()
+            if not any(
+                (root / "decoded_features.parquet").is_file()
+                for root in (base, *(base / "runs").glob("*"))
+            ):
                 raise FileNotFoundError("filtered decoded spots missing.")
 
     def load_codebook_parsed(

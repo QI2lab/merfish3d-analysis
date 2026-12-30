@@ -197,6 +197,31 @@ def test_failed_voxel_metadata_write_preserves_cached_calibration(image_datastor
 
 
 @pytest.mark.unit
+def test_native_products_cannot_replace_a_shared_grid(image_datastore):
+    """Reject a mismatched derived image or a change to its source grid.
+
+    Parameters
+    ----------
+    image_datastore : istDatastore
+        Synthetic acquisition with readout bits.
+    """
+    pixels = np.arange(24, dtype=np.uint16).reshape(2, 3, 4)
+    image_datastore.save_local_corrected_image(pixels, tile=0, bit=0)
+    with pytest.raises(ValueError, match="shape mismatch"):
+        image_datastore.save_local_deconvolved_image(pixels[0], tile=0, bit=0)
+    image_datastore.save_local_feature_predictor_image(
+        pixels.astype(np.float32), tile=0, bit=0
+    )
+    with pytest.raises(ValueError, match="shape mismatch"):
+        image_datastore.save_local_corrected_image(pixels[0], tile=0, bit=0)
+    reopened = istDatastore(image_datastore.datastore_path)
+    np.testing.assert_array_equal(
+        reopened.load_local_corrected_image(0, bit=0, return_future=False), pixels
+    )
+    assert reopened.load_local_deconvolved_image(0, bit=0) is None
+
+
+@pytest.mark.unit
 @pytest.mark.parametrize("metadata_file", ["zarr.json", "0/zarr.json"])
 def test_corrupt_image_metadata_is_not_reported_as_a_valid_shape(
     image_datastore, metadata_file
