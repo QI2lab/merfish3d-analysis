@@ -460,35 +460,23 @@ class istDatastore:
         from ist3d.storage.mvs import mvs_array
 
         root = self._local_entity_root(tile, round, bit, channel=channel)
-        fiducial = root.parent.parent == self._fiducial_root_path
-        if fiducial:
-            names = (
-                ("decon_data", "corrected_data")
-                if decon_fiducial
-                else ("corrected_data",)
-            )
-        elif decon_readout is None and root.parent.parent == self._readouts_root_path:
-            names = (self.local_readout_image_name(tile, root.name),)
+        name = "corrected_data"
+        if root.parent.parent == self._fiducial_root_path:
+            if decon_fiducial and self._deconvolution_is_current(root):
+                name = "decon_data"
         elif decon_readout:
             if not self._deconvolution_is_current(root, for_resume=True):
                 raise FileNotFoundError(
                     f"Current deconvolution missing: {root.name}, {tile}."
                 )
-            names = ("decon_data",)
-        else:
-            names = ("corrected_data",)
-        for name in names:
-            path = self._entity_image_path(root, name)
-            if path is None:
-                continue
-            if (
-                fiducial
-                and name == "decon_data"
-                and not self._deconvolution_is_current(root)
-            ):
-                continue
-            return mvs_array(self._image_array(path), chunks)
-        raise FileNotFoundError(f"Missing fusion input for {root}.")
+            name = "decon_data"
+        elif decon_readout is None and root.parent.parent == self._readouts_root_path:
+            name = self.local_readout_image_name(tile, root.name)
+
+        path = self._entity_image_path(root, name)
+        if path is None:
+            raise FileNotFoundError(f"Missing fusion input for {root}.")
+        return mvs_array(self._image_array(path), chunks)
 
     def local_readout_image_name(self, tile: int | str, bit: int | str) -> str:
         """Select the readout image used by U-FISH.
