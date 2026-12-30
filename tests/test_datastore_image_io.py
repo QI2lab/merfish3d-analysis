@@ -5,6 +5,7 @@ from typing import Literal
 import numpy as np
 import pytest
 from tensorstore import Future, TensorStore
+from tifffile import imread
 from yaozarrs import open_group, v06
 from zarr.core.sync import sync
 
@@ -62,7 +63,41 @@ def test_fused_image_writer_uses_caller_spacing_without_resampling(
     assert lazy is not None
     volume, _ = lazy
     assert isinstance(volume, TensorStore)
-    np.testing.assert_array_equal(volume[0].read().result(), pixels[0])
+    output = datastore.fused_tiff_path / "fiducial.ome.tiff"
+    datastore.save_calibrated_tiff(volume, output, pixel_size_um=spacing[-1])
+    np.testing.assert_array_equal(imread(output), pixels, strict=True)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("image_datastore", ["segmentation_fiducial"], indirect=True)
+def test_prepare_cell_fusion_on_the_fiducial_grid(
+    image_datastore: istDatastore,
+) -> None:
+    """Publish a cell image for MVS when the fiducial is the nuclear stain.
+
+    Parameters
+    ----------
+    image_datastore : istDatastore
+        Acquisition using the first fiducial and a dedicated cell stain.
+    """
+    store = image_datastore
+    assert store.load_global_fused_image("nucleus") is None
+    store.save_global_fused_image(
+        np.ones((3, 8, 8), dtype=np.uint16), np.eye(4), [1, 2, 3], [0.4, 0.2, 0.2]
+    )
+    fiducial = store.fused_image_path()
+    assert fiducial is not None
+    assert store.fused_image_path("nucleus") == fiducial
+    image = open_group(fiducial).ome_metadata(strict=True)
+    assert isinstance(image, v06.Image)
+    grid = store.load_image_metadata(fiducial)
+    path = store.add_fused_image(
+        "cell", image, scene_affine=np.eye(4), extra_attributes=grid
+    )
+    reopened = istDatastore(store.datastore_path)
+    assert reopened.fused_image_path("cell") == path != fiducial
+    assert open_group(path).ome_metadata(strict=True) == image
+    assert reopened.load_image_metadata(path) == grid
 
 
 @pytest.mark.unit
