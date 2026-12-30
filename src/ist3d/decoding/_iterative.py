@@ -885,14 +885,10 @@ class _IterativeDecoder(PixelDecoder):
             self._datastore.save_decode_normalization_vectors(
                 self._decode_run_key,
                 "global",
-                cp.asnumpy(normalization_vector).astype(np.float32),
-                cp.asnumpy(background_vector).astype(np.float32),
+                cp.asnumpy(normalization_vector),
+                cp.asnumpy(background_vector),
                 decode_mode=self._effective_decode_mode,
-                metadata={
-                    "normalization_features": getattr(
-                        self, "_normalization_features", "cells"
-                    )
-                },
+                metadata={"normalization_features": self._normalization_features},
             )
 
             self._global_background_vector = background_vector
@@ -994,11 +990,11 @@ class _IterativeDecoder(PixelDecoder):
                     1,
                 )
             else:
-                old_iterative_background_vector = np.asarray(
-                    cp.asnumpy(self._iterative_background_vector)
+                old_iterative_background_vector = cp.asnumpy(
+                    self._iterative_background_vector
                 )
-                old_iterative_normalization_vector = np.asarray(
-                    cp.asnumpy(self._iterative_normalization_vector)
+                old_iterative_normalization_vector = cp.asnumpy(
+                    self._iterative_normalization_vector
                 )
 
             bit_columns = [
@@ -1011,8 +1007,8 @@ class _IterativeDecoder(PixelDecoder):
                 self._datastore.save_decode_normalization_vectors(
                     self._decode_run_key,
                     "iterative",
-                    old_iterative_normalization_vector.astype(np.float32),
-                    old_iterative_background_vector.astype(np.float32),
+                    old_iterative_normalization_vector,
+                    old_iterative_background_vector,
                     decode_mode=self._effective_decode_mode,
                     metadata=self._iterative_normalization_metadata(),
                 )
@@ -1096,8 +1092,8 @@ class _IterativeDecoder(PixelDecoder):
             self._datastore.save_decode_normalization_vectors(
                 self._decode_run_key,
                 "iterative",
-                barcode_based_normalization_vector.astype(np.float32),
-                barcode_based_background_vector.astype(np.float32),
+                barcode_based_normalization_vector,
+                barcode_based_background_vector,
                 decode_mode=self._effective_decode_mode,
                 metadata=self._iterative_normalization_metadata(),
             )

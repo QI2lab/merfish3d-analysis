@@ -630,198 +630,108 @@ def test_replacing_readout_pixels_preserves_the_predictor_input_choice(
 
 
 @pytest.mark.unit
-def test_global_and_iterative_normalization_are_preserved_per_run(image_datastore):
-    """Global and iterative normalization are preserved per run.
+def test_normalizations_reopen_by_run_and_method(image_datastore: istDatastore) -> None:
+    """Keep decoder parameters separate across methods and named runs.
 
     Parameters
     ----------
     image_datastore : istDatastore
-        Synthetic acquisition datastore.
+        Synthetic four-bit acquisition.
     """
-
-    for run_index, run in enumerate((None, "run1", "run2")):
-        for kind_index, kind in enumerate(("global", "iterative")):
-            foreground = np.full(4, 1 + run_index * 2 + kind_index)
-            background = foreground / 10
-            image_datastore.save_decode_normalization_vectors(
-                run, kind, foreground, background, metadata={"source": f"{run}-{kind}"}
-            )
-
-    reopened = istDatastore(image_datastore.datastore_path)
-    for run_index, run in enumerate((None, "run1", "run2")):
-        for kind_index, kind in enumerate(("global", "iterative")):
-            expected = np.full(4, 1 + run_index * 2 + kind_index)
-            foreground, background, metadata = (
-                reopened.load_decode_normalization_vectors(run, kind)
-            )
-            np.testing.assert_array_equal(foreground, expected)
-            np.testing.assert_allclose(background, expected / 10)
-            assert metadata == {"source": f"{run}-{kind}"}
-
-
-@pytest.mark.unit
-@pytest.mark.parametrize("kind", ["global", "iterative"])
-def test_normalization_updates_are_visible_across_datastore_instances(
-    image_datastore, kind
-):
-    """Normalization updates are visible across datastore instances.
-
-    Parameters
-    ----------
-    image_datastore : istDatastore
-        Synthetic acquisition datastore.
-    kind : str
-        Global or iterative normalization vectors.
-    """
-
-    first = image_datastore
-    first.save_decode_normalization_vectors(
-        None, kind, np.ones(4), np.zeros(4), metadata={"iteration": 1}
-    )
-    second = istDatastore(first.datastore_path)
-    second.save_decode_normalization_vectors(
-        None, kind, np.full(4, 2), np.full(4, 0.5), metadata={"iteration": 2}
-    )
-
-    foreground, background, metadata = first.load_decode_normalization_vectors(
-        None, kind
-    )
-    np.testing.assert_array_equal(foreground, np.full(4, 2))
-    np.testing.assert_array_equal(background, np.full(4, 0.5))
-    assert metadata == {"iteration": 2}
-
-
-@pytest.mark.integration
-def test_concurrent_normalization_writers_preserve_both_updates(image_datastore):
-    """Concurrent normalization writers preserve both updates.
-
-    Parameters
-    ----------
-    image_datastore : istDatastore
-        Synthetic acquisition datastore.
-    """
-    from concurrent.futures import ThreadPoolExecutor
-
-    first = image_datastore
-    second = istDatastore(first.datastore_path)
-    with ThreadPoolExecutor(max_workers=2) as executor:
-        global_fit = executor.submit(
-            first.save_decode_normalization_vectors,
-            None,
-            "global",
-            np.full(4, 10),
-            np.ones(4),
-        )
-        iterative_fit = executor.submit(
-            second.save_decode_normalization_vectors,
-            None,
-            "iterative",
-            np.ones(4),
-            np.full(4, 10),
-        )
-        global_fit.result()
-        iterative_fit.result()
-
-    reopened = istDatastore(first.datastore_path)
-    foreground, background, _ = reopened.load_decode_normalization_vectors(
-        None, "global"
-    )
-    np.testing.assert_array_equal(foreground, np.full(4, 10))
-    np.testing.assert_array_equal(background, np.ones(4))
-    foreground, background, _ = reopened.load_decode_normalization_vectors(
-        None, "iterative"
-    )
-    np.testing.assert_array_equal(foreground, np.ones(4))
-    np.testing.assert_array_equal(background, np.full(4, 10))
-
-
-@pytest.mark.unit
-@pytest.mark.parametrize("run", [None, "named"])
-@pytest.mark.parametrize("kind", ["global", "iterative"])
-@pytest.mark.parametrize("metadata", [None, {"source": "test"}])
-def test_decode_normalization_preserves_decode_mode_and_other_vectors(
-    image_datastore, run, kind, metadata
-):
-    """Decode normalization preserves decode mode and other vectors.
-
-    Parameters
-    ----------
-    image_datastore : istDatastore
-        Synthetic acquisition datastore.
-    run : str or None
-        Optional named decoding run.
-    kind : str
-        Global or iterative normalization vectors.
-    metadata : dict or None
-        Normalization metadata to save with the vectors.
-    """
-
-    other_kind = "iterative" if kind == "global" else "global"
-    image_datastore.save_decode_normalization_vectors(
-        run,
-        other_kind,
-        np.full(4, 3),
-        np.full(4, 0.3),
-        decode_mode="3d",
-        metadata={"source": "previous"},
-    )
-    image_datastore.save_decode_normalization_vectors(
-        run,
-        kind,
-        np.full(4, 2),
-        np.full(4, 0.2),
-        decode_mode="2d",
-        metadata=metadata,
-    )
-    image_datastore.save_decode_normalization_vectors(
-        run, kind, np.full(4, 2), np.full(4, 0.2)
-    )
-
-    reopened = istDatastore(image_datastore.datastore_path)
-    normalization, background, loaded_metadata = (
-        reopened.load_decode_normalization_vectors(run, kind)
-    )
-    np.testing.assert_array_equal(normalization, np.full(4, 2))
-    np.testing.assert_allclose(background, np.full(4, 0.2))
-    other_normalization, other_background, other_metadata = (
-        reopened.load_decode_normalization_vectors(run, other_kind)
-    )
-    np.testing.assert_array_equal(other_normalization, np.full(4, 3))
-    np.testing.assert_allclose(other_background, np.full(4, 0.3))
-    assert loaded_metadata == metadata
-    assert other_metadata == {"source": "previous"}
-
-    root = reopened.datastore_path / "codewords" / "normalization"
-    path = root / "default.json" if run is None else root / "runs" / f"{run}.json"
-    assert json.loads(path.read_text())["decode_mode"] == "2d"
-
-
-@pytest.mark.unit
-def test_both_decoder_normalizations_can_share_a_datastore(image_datastore):
-    """Keep the two kinds of learned vectors without overwriting either.
-
-    Parameters
-    ----------
-    image_datastore : istDatastore
-        Synthetic acquisition datastore.
-    """
-
     profiles = {
         "global": (np.ones(4), np.zeros(4)),
         "iterative": (np.full(4, 2), np.full(4, 0.25)),
         "cosid": (np.arange(1, 5), np.full(4, 0.8)),
     }
-    for run in (None, "comparison"):
-        for kind, vectors in profiles.items():
+    runs = {None: 1, "comparison": 2}
+    for run, scale in runs.items():
+        for kind, (first, second) in profiles.items():
             image_datastore.save_decode_normalization_vectors(
-                run, kind, *vectors, metadata={"method": kind}
+                run, kind, first * scale, second * scale, metadata={"method": kind}
             )
+
     reopened = istDatastore(image_datastore.datastore_path)
-    for run in (None, "comparison"):
-        for kind, vectors in profiles.items():
-            first, second, metadata = reopened.load_decode_normalization_vectors(
-                run, kind
+    for run, scale in runs.items():
+        for kind, (first, second) in profiles.items():
+            foreground, background, metadata = (
+                reopened.load_decode_normalization_vectors(run, kind)
             )
-            np.testing.assert_array_equal(first, vectors[0])
-            np.testing.assert_array_equal(second, vectors[1])
+            np.testing.assert_array_equal(foreground, first * scale)
+            np.testing.assert_array_equal(background, second * scale)
             assert metadata == {"method": kind}
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("kind", ["global", "iterative"])
+def test_normalization_update_keeps_settings(
+    image_datastore: istDatastore, kind: str
+) -> None:
+    """A second handle can update fitted vectors without replacing the settings.
+
+    Parameters
+    ----------
+    image_datastore : istDatastore
+        Synthetic four-bit acquisition.
+    kind : str
+        Global or iterative normalization stage.
+    """
+    image_datastore.save_decode_normalization_vectors(
+        None,
+        kind,
+        np.ones(4),
+        np.zeros(4),
+        decode_mode="2d",
+        metadata={"source": "cells"},
+    )
+    second = istDatastore(image_datastore.datastore_path)
+    second.save_decode_normalization_vectors(None, kind, np.full(4, 2), np.full(4, 0.5))
+
+    foreground, background, metadata = (
+        image_datastore.load_decode_normalization_vectors(None, kind)
+    )
+    np.testing.assert_array_equal(foreground, np.full(4, 2))
+    np.testing.assert_array_equal(background, np.full(4, 0.5))
+    assert metadata == {"source": "cells"}
+    path = image_datastore.datastore_path / "codewords/normalization/default.json"
+    assert json.loads(path.read_text())["decode_mode"] == "2d"
+
+
+@pytest.mark.integration
+def test_concurrent_normalization_writers_preserve_both_updates(
+    image_datastore: istDatastore,
+) -> None:
+    """Two workers update different fits in the same normalization file.
+
+    Parameters
+    ----------
+    image_datastore : istDatastore
+        Synthetic four-bit acquisition.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
+    fits = {
+        "global": (np.full(4, 10), np.ones(4)),
+        "iterative": (np.ones(4), np.full(4, 10)),
+    }
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        writes = [
+            executor.submit(
+                istDatastore(
+                    image_datastore.datastore_path
+                ).save_decode_normalization_vectors,
+                None,
+                kind,
+                *vectors,
+            )
+            for kind, vectors in fits.items()
+        ]
+        for write in writes:
+            write.result()
+
+    for kind, expected in fits.items():
+        foreground, background, metadata = (
+            image_datastore.load_decode_normalization_vectors(None, kind)
+        )
+        np.testing.assert_array_equal(foreground, expected[0])
+        np.testing.assert_array_equal(background, expected[1])
+        assert metadata is None
