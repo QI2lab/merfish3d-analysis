@@ -198,19 +198,20 @@ def test_failed_voxel_metadata_write_preserves_cached_calibration(image_datastor
 @pytest.mark.unit
 @pytest.mark.parametrize("metadata_file", ["zarr.json", "0/zarr.json"])
 def test_corrupt_image_metadata_is_not_reported_as_a_valid_shape(
-    tmp_path, metadata_file
+    image_datastore, metadata_file
 ):
     """Corrupt image metadata is not reported as a valid shape.
 
     Parameters
     ----------
-    tmp_path : Path
-        Temporary directory for test data.
+    image_datastore : istDatastore
+        Acquisition with an initialized tile.
     metadata_file : str
         Relative metadata file path to corrupt.
     """
-    path = tmp_path / "image.ome.zarr"
-    istDatastore._save_to_zarr_array(np.ones((2, 3, 4), dtype=np.uint16), path)
+    pixels = np.ones((2, 3, 4), dtype=np.uint16)
+    image_datastore.save_local_corrected_image(pixels, tile=0, round=0)
+    path = image_datastore.local_image_path(0, "corrected_data", round=0)
     (path / metadata_file).write_text('{"broken":')
     with pytest.raises(ValueError):
         istDatastore.image_shape(path)

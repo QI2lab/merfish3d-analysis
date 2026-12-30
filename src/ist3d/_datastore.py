@@ -20,7 +20,7 @@ from yaozarrs.write.v06 import write_image
 from ist3d import __version__
 from ist3d.storage import DATASTORE_STATE_PATH, read_datastore_state
 from ist3d.storage._scene_update import batch_scene_updates, read_scene
-from ist3d.storage.ome import read_array
+from ist3d.storage.ome import publish_image, read_array
 from ist3d.utils.spacing import (
     round_pixel_size_um,
     round_spacing_um,
@@ -407,7 +407,7 @@ class istDatastore:
         product = self._image_product(entity_root, image_name)
         if product is not None:
             return self._tile_scene_path / product["path"]
-        return self._image_store_path(entity_root / image_name)
+        return entity_root / f"{image_name}.ome.zarr"
 
     def local_image_path(
         self,
@@ -1174,18 +1174,13 @@ class istDatastore:
         value : ArrayLike
             New camera noise image.
         """
-        current_local_zarr_path = self._datastore_path / "camera/camera_noise.ome.zarr"
-
-        self._save_to_zarr_array(
-            value,
-            current_local_zarr_path,
-            axes="cyx" if np.ndim(value) == 3 else "yx",
-            extra_attributes={
-                "calibration_type": "camera_noise",
-                "channel_indices": list(range(np.shape(value)[0]))
-                if np.ndim(value) == 3
-                else None,
-            },
+        pixels = np.asarray(value)
+        if pixels.dtype == np.float64:
+            pixels = pixels.astype(np.float32)
+        self._write_calibration_image(
+            self._datastore_path / "camera/camera_noise.ome.zarr",
+            pixels,
+            "camera_noise",
         )
         (self._datastore_path / "camera/camera_metadata").mkdir(exist_ok=True)
         self._noise_map = value
@@ -1221,16 +1216,10 @@ class istDatastore:
             raise ValueError(
                 f"Shading maps must be 2D or 3D, got shape {shading_maps.shape}"
             )
-        current_local_zarr_path = self._datastore_path / "shading/shading_maps.ome.zarr"
-
-        self._save_to_zarr_array(
+        self._write_calibration_image(
+            self._datastore_path / "shading/shading_maps.ome.zarr",
             shading_maps,
-            current_local_zarr_path,
-            axes="cyx",
-            extra_attributes={
-                "calibration_type": "channel_shading",
-                "channel_indices": list(range(shading_maps.shape[0])),
-            },
+            "channel_shading",
         )
         (self._datastore_path / "shading/shading_metadata").mkdir(exist_ok=True)
         self._shading_maps = shading_maps
@@ -1305,17 +1294,12 @@ class istDatastore:
             raise ValueError("channel_psfs cannot be empty.")
 
         psf_root_path = self._datastore_path / "psfs/images"
-        psf_root_path.mkdir(exist_ok=True, parents=True)
         psf_manifest: dict[str, Any] = {}
 
         for psf_idx, psf_array in enumerate(psf_list):
             psf_id = f"psf_{psf_idx:03d}"
-            current_psf_path = psf_root_path / Path(psf_id)
-            self._save_to_zarr_array(
-                psf_array,
-                current_psf_path,
-                ome_scale=self.voxel_size_zyx_um,
-                extra_attributes={"calibration_type": "psf", "psf_idx": psf_idx},
+            self._write_calibration_image(
+                psf_root_path / f"{psf_id}.ome.zarr", psf_array, "psf", psf_idx=psf_idx
             )
             psf_manifest[str(psf_idx)] = {"id": psf_id}
 
@@ -1874,92 +1858,64 @@ class istDatastore:
 
     @staticmethod
     def _default_chunks(
-        array: np.ndarray,
-        spatial_chunk_zyx: tuple[int, int, int] = (16, 512, 512),
-    ) -> list[int]:
-        """
-        Create sane default chunk sizes based on dimensionality.
+        shape: tuple[int, ...], *, fused: bool = False
+    ) -> tuple[int, ...]:
+        """Limit spatial chunks to the image extent and separate leading axes.
 
         Parameters
         ----------
-        array : np.ndarray
-            Array that will be written.
-        spatial_chunk_zyx : tuple[int, int, int], default=(16, 512, 512)
-            Desired Z, Y, X storage chunks for local fiducial and readout images.
-
-        Returns
-        -------
-        list[int]
-            Chunk shape matched to the array dimensionality.
+        shape : tuple of int
+            Image shape in stored axis order, ending in YX.
+        fused : bool, default False
+            Use 2048-pixel XY chunks for fused planes.
         """
-        z_chunk, y_chunk, x_chunk = (int(value) for value in spatial_chunk_zyx)
-        if array.ndim == 2:
-            return [
-                min(int(array.shape[0]), y_chunk),
-                min(int(array.shape[1]), x_chunk),
-            ]
-        if array.ndim == 3:
-            return [
-                min(int(array.shape[0]), z_chunk),
-                min(int(array.shape[1]), y_chunk),
-                min(int(array.shape[2]), x_chunk),
-            ]
-        if array.ndim == 4:
-            return [
-                1,
-                min(int(array.shape[1]), z_chunk),
-                min(int(array.shape[2]), y_chunk),
-                min(int(array.shape[3]), x_chunk),
-            ]
-        if array.ndim == 5:
-            return [
-                1,
-                1,
-                min(int(array.shape[2]), z_chunk),
-                min(int(array.shape[3]), y_chunk),
-                min(int(array.shape[4]), x_chunk),
-            ]
-        return list(array.shape)
+        limits = (2048, 2048) if fused and len(shape) == 2 else (1, 1, 16, 512, 512)
+        return tuple(map(min, shape, limits[-len(shape) :]))
 
     @staticmethod
-    def _fused_image_chunks(array: np.ndarray) -> list[int]:
-        """Create chunk sizes for fused image storage.
+    def _image_model(
+        shape: tuple[int, ...],
+        spacing: Sequence[float] | None = None,
+        origin: Sequence[float] | None = None,
+        *,
+        axes: str | None = None,
+    ) -> v06.Image:
+        """Describe a single resolution on the acquisition or fusion grid.
 
         Parameters
         ----------
-        array : np.ndarray
-            Fused image array that will be written.
+        shape : tuple of int
+            Pixel counts in stored axis order.
+        spacing : sequence of float or None
+            Spatial spacing in ZYX micrometers, or unit spacing if omitted.
+        origin : sequence of float or None
+            Spatial origin in ZYX micrometers, or zero if omitted.
+        axes : str or None
+            Camera axes YX or CYX. Other products use the trailing TCZYX axes.
         """
-        if array.ndim == 2:
-            return [min(int(dim), 2048) for dim in array.shape]
-        return [
-            min(int(dim), chunk)
-            for dim, chunk in zip(
-                array.shape, istDatastore._default_chunks(array), strict=True
+        ndim = len(shape)
+        if not 2 <= ndim <= 5:
+            raise ValueError(f"Unsupported array ndim for image write: {ndim}")
+        names = axes if axes is not None else "tczyx"[-ndim:]
+        scale = istDatastore._normalize_transform(spacing, ndim, 1.0)
+        translation = istDatastore._normalize_transform(origin, ndim, 0.0)
+        dims = [
+            DimSpec(
+                name=axis,
+                size=size,
+                scale=round_pixel_size_um(step) if axis in "zyx" else step,
+                translation=offset,
+                unit="micrometer"
+                if axis in "zyx"
+                else "second"
+                if axis == "t"
+                else None,
+            )
+            for axis, size, step, offset in zip(
+                names, shape, scale, translation, strict=True
             )
         ]
-
-    @staticmethod
-    def _image_store_path(image_path: Path | str) -> Path:
-        """Normalize a logical image name to an ``.ome.zarr`` path.
-
-        Parameters
-        ----------
-        image_path : Path | str
-            Logical image path or OME-Zarr path.
-        """
-        path = Path(image_path)
-        if path.name.endswith(".ome.zarr"):
-            return path
-        if path.name.endswith(".zarr"):
-            raise ValueError(
-                f"Invalid image store name '{path.name}'. Expected '.ome.zarr' suffix."
-            )
-        if path.suffixes:
-            raise ValueError(
-                f"Invalid image store name '{path.name}'. Use bare logical names or '.ome.zarr'."
-            )
-        return path.with_name(path.name + ".ome.zarr")
+        return v06.Image(multiscales=[v06.Multiscale.from_dims(dims)])
 
     @staticmethod
     def load_image_metadata(image_path: Path | str | ZarrGroup) -> dict[str, Any]:
@@ -2257,17 +2213,21 @@ class istDatastore:
         chunks, shards : sequence of int or None
             Inner chunk and outer shard shapes; None uses default chunks or no sharding.
         """
-        self._validate_core_image_shape(root, name, image)
-        self._save_to_zarr_array(
-            image,
-            root / name,
-            chunks=chunks,
+        pixels = np.asarray(image)
+        self._validate_core_image_shape(root, name, pixels)
+        if pixels.dtype == np.float64:
+            pixels = pixels.astype(np.float32)
+        previous = self._image_product(root, name)
+        publish_image(
+            self._tile_scene_path,
+            f"{root.parent.name}/{root.name}/{name}",
+            self._entity_frame(root),
+            self._image_model(pixels.shape, self.voxel_size_zyx_um),
+            pixels,
+            expected_revision=None if previous is None else previous["revision"],
+            chunks=self._default_chunks(pixels.shape) if chunks is None else chunks,
             shards=shards,
-            ome_scale=self.voxel_size_zyx_um,
             extra_attributes=attributes,
-            scene_path=self._tile_scene_path,
-            scene_selection=f"{root.parent.name}/{root.name}/{name}",
-            scene_frame=self._entity_frame(root),
         )
 
     def _validate_core_image_shape(
@@ -2366,142 +2326,41 @@ class istDatastore:
         dataset = group.ome_metadata(strict=True).multiscales[0].datasets[0]
         return group[dataset.path]
 
-    @staticmethod
-    def _save_to_zarr_array(
-        array: ArrayLike,
-        image_path: Path | str,
-        *,
-        chunks: Sequence[int] | None = None,
-        shards: Sequence[int] | None = None,
-        ome_scale: Sequence[float] | None = None,
-        ome_translation: Sequence[float] | None = None,
-        extra_attributes: Mapping[str, Any] | None = None,
-        axes: str | None = None,
-        scene_path: Path | None = None,
-        scene_selection: str | None = None,
-        scene_frame: str | None = None,
-        scene_affine: ArrayLike | None = None,
+    def _write_calibration_image(
+        self, path: Path, pixels: np.ndarray, kind: str, *, psf_idx: int | None = None
     ) -> None:
-        """Save image data using yaozarrs and its TensorStore backend.
+        """Write a standalone calibration with its optical channel association.
 
         Parameters
         ----------
-        array : ArrayLike
-            Array to save.
-        image_path : Path or str
-            Image store path.
-        chunks : Sequence[int] or None
-            Storage chunk shape. None selects the datastore default.
-        shards : Sequence[int] or None
-            Storage shard shape, passed to yaozarrs; None disables sharding.
-        ome_scale : Sequence[float] or None
-            Pixel spacing in microns, in image-axis order or ZYX order.
-        ome_translation : Sequence[float] or None
-            Image origin in microns, in image-axis order or ZYX order.
-        extra_attributes : Mapping or None
-            Additional image metadata.
-        axes : str or None
-            Array axes when the default spatial layout does not apply.
-        scene_path, scene_selection, scene_frame : Path or str or None
-            Publish a native image in the Scene, when all three are supplied.
-        scene_affine : ArrayLike or None
-            Optional physical ZYX affine from the image to its Scene frame.
-
-        Raises
-        ------
-        OSError, ValueError
-            Storage or metadata errors. Failed writes are not reported as success.
+        path : Path
+            Calibration image store.
+        pixels : numpy.ndarray
+            Camera map in YX or CYX order, or a spatial PSF.
+        kind : str
+            Calibration type stored with the image.
+        psf_idx : int or None
+            Zero-based PSF index. Camera maps use their channel order instead.
         """
-        image_path = istDatastore._image_store_path(image_path)
-
-        image_array = np.asarray(array)
-        if image_array.dtype == np.float64:
-            image_array = image_array.astype(np.float32)
-
-        if image_array.ndim < 2 or image_array.ndim > 5:
-            raise ValueError(
-                f"Unsupported array ndim for image write: {image_array.ndim}"
+        attrs = {"calibration_type": kind}
+        if psf_idx is None:
+            axes = "cyx" if pixels.ndim == 3 else "yx"
+            image = self._image_model(pixels.shape, axes=axes)
+            attrs["channel_indices"] = (
+                list(range(pixels.shape[0])) if pixels.ndim == 3 else None
             )
-
-        if chunks is None:
-            chunks = istDatastore._default_chunks(image_array)
-        scale = istDatastore._normalize_transform(ome_scale, image_array.ndim, 1.0)
-        translation = istDatastore._normalize_transform(
-            ome_translation, image_array.ndim, 0.0
-        )
-
-        axis_names = axes if axes is not None else "tczyx"[-image_array.ndim :]
-        if len(axis_names) != image_array.ndim:
-            raise ValueError("The number of axes must match the array dimensionality.")
-        image_metadata = v06.Image(
-            multiscales=[
-                v06.Multiscale.from_dims(
-                    [
-                        DimSpec(
-                            name=axis,
-                            size=size,
-                            scale=round_pixel_size_um(step) if axis in "zyx" else step,
-                            translation=offset,
-                            unit="micrometer"
-                            if axis in "zyx"
-                            else ("second" if axis == "t" else None),
-                        )
-                        for axis, size, step, offset in zip(
-                            axis_names,
-                            image_array.shape,
-                            scale,
-                            translation,
-                            strict=True,
-                        )
-                    ]
-                )
-            ]
-        )
-        if scene_path is not None:
-            from ist3d.storage.ome import publish_image
-
-            if not scene_selection or not scene_frame:
-                raise ValueError("A Scene image needs a selection and a frame.")
-            products = read_scene(scene_path).attrs["ist3d"]["products"]
-            previous = products.get(scene_selection)
-            publish_image(
-                scene_path,
-                scene_selection,
-                scene_frame,
-                image_metadata,
-                image_array,
-                expected_revision=None if previous is None else previous["revision"],
-                chunks=chunks,
-                shards=shards,
-                extra_attributes=extra_attributes,
-                affine_zyx_um=scene_affine,
-                missing_z_origin_um=(
-                    float(ome_translation[-3])
-                    if image_array.ndim == 2
-                    and ome_translation is not None
-                    and len(ome_translation) >= 3
-                    else 0
-                ),
-            )
-            return
-
-        image_path.parent.mkdir(parents=True, exist_ok=True)
-        chunk_spec = tuple(int(c) for c in chunks)
-        write_options = {
-            "extra_attributes": istDatastore._to_json_compatible(extra_attributes)
-            if extra_attributes
-            else None,
-            "writer": "tensorstore",
-            "overwrite": True,
-            "chunks": chunk_spec,
-            "shards": tuple(shards) if shards is not None else None,
-            "compression": "blosc-zstd",
-        }
+        else:
+            image = self._image_model(pixels.shape, self.voxel_size_zyx_um)
+            attrs["psf_idx"] = psf_idx
+        path.parent.mkdir(parents=True, exist_ok=True)
         write_image(
-            dest=str(image_path),
-            image=image_metadata,
-            datasets=image_array,
-            **write_options,
+            path,
+            image,
+            pixels,
+            writer="tensorstore",
+            overwrite=True,
+            chunks=self._default_chunks(pixels.shape),
+            extra_attributes=attrs,
         )
 
     def _parse_datastore(self, validate: bool = True) -> None:
@@ -4180,7 +4039,7 @@ class istDatastore:
         from tempfile import TemporaryDirectory
 
         from ist3d.storage._scene_update import _scene_lock
-        from ist3d.storage.ome import initialize_scene, publish_image
+        from ist3d.storage.ome import initialize_scene
 
         pixels = np.asarray(projection)
         affine = np.asarray(affine_zyx_um, dtype=np.float32)
@@ -4204,24 +4063,7 @@ class istDatastore:
             raise ValueError(
                 "Projection coordinates must be finite with positive spacing."
             )
-        image = v06.Image(
-            multiscales=[
-                v06.Multiscale.from_dims(
-                    [
-                        DimSpec(
-                            name=axis,
-                            size=size,
-                            unit="micrometer",
-                            scale=float(step),
-                            translation=float(start),
-                        )
-                        for axis, size, step, start in zip(
-                            "yx", pixels.shape, spacing[1:], origin[1:], strict=True
-                        )
-                    ]
-                )
-            ]
-        )
+        image = self._image_model(pixels.shape, spacing, origin)
         attrs = {
             "affine_zyx_um": affine.tolist(),
             "origin_zyx_um": origin.tolist(),
@@ -4474,30 +4316,29 @@ class istDatastore:
 
         """
         scene_path = self._ensure_fused_scene(fusion_type)
-        current_local_zarr_path = scene_path / "image"
-
-        metadata_attrs = {
-            "affine_zyx_um": np.asarray(affine_zyx_um, dtype=np.float32).tolist(),
-            "origin_zyx_um": np.asarray(origin_zyx_um, dtype=np.float32).tolist(),
-            "spacing_zyx_um": round_spacing_um(spacing_zyx_um).tolist(),
-        }
-        fused_array = np.asarray(fused_image)
-        try:
-            self._save_to_zarr_array(
-                fused_array.astype(np.uint16),
-                current_local_zarr_path,
-                ome_scale=metadata_attrs["spacing_zyx_um"],
-                ome_translation=metadata_attrs["origin_zyx_um"],
-                extra_attributes=metadata_attrs,
-                chunks=self._fused_image_chunks(fused_array),
-                scene_path=scene_path,
-                scene_selection=self._FUSED_SCENE_SELECTIONS[fusion_type],
-                scene_frame="world",
-                scene_affine=affine_zyx_um,
-            )
-        except (OSError, TimeoutError):
-            print("Error saving fused image.")
-            raise
+        selection = self._FUSED_SCENE_SELECTIONS[fusion_type]
+        previous = read_scene(scene_path).attrs["ist3d"]["products"].get(selection)
+        pixels = np.asarray(fused_image, dtype=np.uint16)
+        origin = np.asarray(origin_zyx_um, dtype=np.float32)
+        spacing = round_spacing_um(spacing_zyx_um)
+        publish_image(
+            scene_path,
+            selection,
+            "world",
+            self._image_model(pixels.shape, spacing, origin),
+            pixels,
+            expected_revision=None if previous is None else previous["revision"],
+            chunks=self._default_chunks(pixels.shape, fused=True),
+            extra_attributes={
+                "affine_zyx_um": np.asarray(affine_zyx_um, dtype=np.float32).tolist(),
+                "origin_zyx_um": origin.tolist(),
+                "spacing_zyx_um": spacing.tolist(),
+            },
+            affine_zyx_um=affine_zyx_um,
+            missing_z_origin_um=float(origin[-3])
+            if pixels.ndim == 2 and len(origin) >= 3
+            else 0,
+        )
 
     def load_local_decoded_spots(
         self,
