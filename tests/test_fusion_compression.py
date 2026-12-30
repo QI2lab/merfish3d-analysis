@@ -2,33 +2,9 @@
 
 import numpy as np
 import pytest
-from multiview_stitcher import misc_utils
 from yaozarrs import open_group, v06
 
 from ist3d.cli.qi2lab_microscopes.fuseall import fuse_all_channels
-from ist3d.DataRegistration import _direct_zarr_fusion_kwargs
-
-
-@pytest.mark.unit
-@pytest.mark.parametrize(
-    "kwargs",
-    [
-        {"compression": "none"},
-        {"compression": "unknown"},
-        {"compression_level": 0},
-        {"compression_level": 10},
-    ],
-)
-def test_fusion_rejects_disabled_or_invalid_compression(kwargs):
-    """Fusion rejects disabled or invalid compression.
-
-    Parameters
-    ----------
-    kwargs : dict
-        Invalid fusion compression settings.
-    """
-    with pytest.raises(ValueError):
-        _direct_zarr_fusion_kwargs(misc_utils=misc_utils, **kwargs)
 
 
 @pytest.mark.unit

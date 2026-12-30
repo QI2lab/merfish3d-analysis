@@ -43,8 +43,7 @@ import gc
 import multiprocessing as mp
 from joblib import Parallel, delayed
 from joblib.externals.loky import get_reusable_executor
-from multiview_stitcher import misc_utils
-from ist3d.DataRegistration import _direct_zarr_fusion_kwargs
+from ist3d.DataRegistration import _fusion_batch_options
 
 def work(remove_first):
     from multiprocessing.synchronize import sem_unlink
@@ -58,10 +57,8 @@ def work(remove_first):
     return remove_first
 
 if __name__ == "__main__":
-    options = _direct_zarr_fusion_kwargs(
-        misc_utils=misc_utils, fusion_workers=2
-    )
-    result = Parallel(**options["batch_options"]["batch_func_kwargs"])(
+    options = _fusion_batch_options(2)
+    result = Parallel(**options["batch_func_kwargs"])(
         delayed(work)(remove_first) for remove_first in [False, True, False, True]
     )
     assert result == [False, True, False, True]

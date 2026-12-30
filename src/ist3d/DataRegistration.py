@@ -149,67 +149,27 @@ def _configure_loky_fusion_worker() -> None:
         SemLock._cleanup = staticmethod(_cleanup_fusion_worker_semaphore)
 
 
-def _direct_zarr_fusion_kwargs(
-    *,
-    misc_utils: Any,
-    fusion_workers: int | None = None,
-    compression: str = "blosc-zstd",
-    compression_level: int = 1,
-) -> dict[str, Any]:
-    """Build direct-to-Zarr fusion and process-parallelization options.
+def _fusion_batch_options(fusion_workers: int | None = None) -> dict[str, Any]:
+    """Use the same joblib workers for fusion and pyramid levels.
 
     Parameters
     ----------
-    misc_utils : Any
-        Imported ``multiview_stitcher.misc_utils`` module.
-    fusion_workers : int or None, default=None
-        Number of Loky worker processes. The available CPU count is used when
-        omitted.
-    compression : str, default="blosc-zstd"
-        Lossless output codec : ``blosc-zstd``, ``blosc-lz4``, or ``zstd``.
-        Blosc codecs use bitshuffle with the array's element size. The codec
-        applies to both full-resolution fusion and the OME-Zarr pyramid.
-    compression_level : int, default=1
-        Compression effort from 1 through 9. Compression is always enabled.
-
-    Returns
-    -------
-    dict[str, Any]
-        Batch scheduling and compute backend options for multiview-stitcher.
-
-    Raises
-    ------
-    ValueError
-        If the worker count, codec, or compression level is invalid.
+    fusion_workers : int or None, default None
+        Number of processes. None uses the available CPUs.
     """
     from joblib._parallel_backends import LokyBackend
+    from multiview_stitcher.misc_utils import process_batch_using_joblib
 
-    if compression not in ("blosc-zstd", "blosc-lz4", "zstd"):
-        raise ValueError(
-            "Compression must be blosc-zstd, blosc-lz4, or zstd; "
-            "uncompressed fusion output is not supported."
-        )
-    if not 1 <= compression_level <= 9:
-        raise ValueError("Compression level must be between 1 and 9.")
-    if fusion_workers is None:
-        fusion_workers = max(1, os.cpu_count() or 1)
-    elif fusion_workers < 1:
-        raise ValueError("fusion_workers must be at least 1.")
-    fusion_backend = LokyBackend(
+    workers = fusion_workers or os.cpu_count() or 1
+    backend = LokyBackend(
         idle_worker_timeout=24 * 60 * 60,
         inner_max_num_threads=1,
         initializer=_configure_loky_fusion_worker,
     )
     return {
-        "batch_options": {
-            "batch_func": misc_utils.process_batch_using_joblib,
-            "n_batch": 4 * fusion_workers,
-            "batch_func_kwargs": {
-                "n_jobs": fusion_workers,
-                "backend": fusion_backend,
-            },
-        },
-        "backend": "numpy",
+        "batch_func": process_batch_using_joblib,
+        "n_batch": 4 * workers,
+        "batch_func_kwargs": {"n_jobs": workers, "backend": backend},
     }
 
 
@@ -218,16 +178,16 @@ def _fuse_views_to_scene(
     msims: list[Any],
     *,
     fusion_type: str,
-    output_spacing: dict[str, float],
-    output_chunksize: dict[str, int] | None,
     batch_options: dict[str, Any],
-    compression: str,
-    compression_level: int,
+    output_spacing: dict[str, float] | None = None,
+    output_chunksize: dict[str, int] | None = None,
+    compression: str = "blosc-zstd",
+    compression_level: int = 1,
     extra_attributes: dict[str, Any] | None = None,
     verbose: bool = False,
     output_stack_properties: dict[str, Any] | None = None,
-) -> None:
-    """Fuse directly into a Scene because MVS cannot write v0.6 metadata.
+) -> dict[str, Any]:
+    """Fuse directly into a Scene and return the MVS world grid.
 
     Parameters
     ----------
@@ -237,12 +197,12 @@ def _fuse_views_to_scene(
         Multiscale tile images with stored ``global_registered`` transforms.
     fusion_type : {'fiducial', 'nucleus', 'cell', 'all_channels'}
         Downsampled scalar volume or full-resolution multichannel product.
-    output_spacing : dict[str, float]
-        Output voxel spacing in micrometers, keyed by spatial axis name.
-    output_chunksize : dict[str, int] or None
-        Output chunk lengths in pixels by spatial axis; None uses MVS defaults.
     batch_options : dict
         MVS batch function, batch size, and worker scheduling options.
+    output_spacing : dict[str, float] or None
+        ZYX spacing in micrometers. None uses the supplied grid or native spacing.
+    output_chunksize : dict[str, int] or None
+        Chunk lengths in pixels by spatial axis. None uses MVS defaults.
     compression : {'blosc-zstd', 'blosc-lz4', 'zstd'}
         Lossless codec used for fused pixels and pyramid levels.
     compression_level : int
@@ -289,7 +249,7 @@ def _fuse_views_to_scene(
         + tuple(int(level[dim]) for dim in spatial_dims)
         for level in level_shapes
     ]
-    spacing = round_spacing_um([grid["spacing"][dim] for dim in spatial_dims])
+    spacing = [float(grid["spacing"][dim]) for dim in spatial_dims]
     origin = np.asarray([grid["origin"][dim] for dim in spatial_dims])
     affine = np.eye(4, dtype=np.float32)
     metadata_grid = grid
@@ -356,7 +316,7 @@ def _fuse_views_to_scene(
     previous_level: Any = None
 
     def write_mvs_level(
-        path: Path,
+        path: Path | str,
         shape: tuple[int, ...],
         dtype: Any,
         chunks: tuple[int, ...],
@@ -370,7 +330,7 @@ def _fuse_views_to_scene(
 
         Parameters
         ----------
-        path : pathlib.Path
+        path : pathlib.Path or str
             Destination array path for this pyramid level.
         shape : tuple of int
             Level shape supplied by the yaozarrs writer interface.
@@ -390,9 +350,7 @@ def _fuse_views_to_scene(
             dimensions prepared above.
         """
         nonlocal previous_level
-        if shards is not None:
-            raise ValueError("MVS fusion output must not be sharded.")
-        level = int(path.name)
+        level = int(Path(path).name)
         if level == 0:
             # The high-level MVS writer reconstructs a TCZYX return value.
             # Its block writer can write directly with the requested axes.
@@ -439,17 +397,17 @@ def _fuse_views_to_scene(
         [(shape, dtype) for shape in shapes],
         chunks=chunks,
         writer=write_mvs_level,
-        compression=compression,
         extra_attributes={
             **(extra_attributes or {}),
             "affine_zyx_um": affine.tolist(),
             "origin_zyx_um": origin.astype(np.float32).tolist(),
-            "spacing_zyx_um": spacing.tolist(),
+            "spacing_zyx_um": spacing,
         },
     )
     datastore.publish_global_fused_image(
         fusion_type, image, revision, expected_revision, scene_affine=scene_affine
     )
+    return grid
 
 
 def _restrict_worker_to_assigned_gpu(gpu_id: int) -> int:
@@ -1403,8 +1361,6 @@ class DataRegistration:
         fuse_segmentation : bool, default True
             Fuse configured segmentation sources on the same world grid.
         """
-        from multiview_stitcher import misc_utils
-
         # Downsample square camera pixels toward the Z step in tenths of a pixel.
         z_step, pixel_size, _ = self._datastore.voxel_size_zyx_um
         fused_pixel = round_pixel_size_um(pixel_size * np.round(z_step / pixel_size, 1))
@@ -1413,29 +1369,23 @@ class DataRegistration:
         if self._verbose >= 1:
             print(time_stamp(), "Starting global fiducial fusion.")
         fusion_start_time = timeit.default_timer()
-        options = _direct_zarr_fusion_kwargs(
-            misc_utils=misc_utils,
-            fusion_workers=self._global_registration_config.fusion_workers,
-        )["batch_options"]
+        options = _fusion_batch_options(self._global_registration_config.fusion_workers)
         with self._datastore.batch_updates(fusion_type="fiducial"):
-            _fuse_views_to_scene(
+            grid = _fuse_views_to_scene(
                 self._datastore,
                 msims,
                 fusion_type="fiducial",
                 output_spacing=output_spacing,
-                output_chunksize=None,
                 batch_options=options,
-                compression="blosc-zstd",
-                compression_level=1,
                 verbose=self._verbose >= 1,
             )
-            fused_array, metadata = cast(
-                "tuple[TensorStore, dict[str, Any]]",
-                self._datastore.load_global_fused_image(return_future=None),
-            )
-            if fuse_segmentation and self._datastore.segmentation_sources:
-                self._fuse_segmentation_sources(fused_array, metadata, options)
+            if fuse_segmentation:
+                self._fuse_segmentation_sources(grid, options)
 
+        fused_array, metadata = cast(
+            "tuple[TensorStore, dict[str, Any]]",
+            self._datastore.load_global_fused_image(return_future=None),
+        )
         if self._verbose >= 1:
             print(
                 time_stamp(),
@@ -1476,18 +1426,15 @@ class DataRegistration:
 
     def _fuse_segmentation_sources(
         self,
-        reference_array: "TensorStore",
-        reference_metadata: dict[str, Any],
+        grid: dict[str, Any],
         batch_options: dict[str, Any],
     ) -> None:
         """Fuse distinct segmentation volumes on the registered fiducial grid.
 
         Parameters
         ----------
-        reference_array : tensorstore.TensorStore
-            Fused reference volume defining the output shape.
-        reference_metadata : dict
-            Reference world origin and physical voxel spacing.
+        grid : dict
+            Fiducial shape in pixels and world origin and spacing in micrometers.
         batch_options : dict
             Existing MVS fusion worker options.
         """
@@ -1496,18 +1443,6 @@ class DataRegistration:
         from ist3d.utils.multiview_registration import round_to_world_affine_zyx_um
 
         datastore = self._datastore
-        axes = tuple(reference_array.domain.labels)
-        grid = {
-            "shape": {
-                dim: int(reference_array.shape[axes.index(dim)]) for dim in "zyx"
-            },
-            "origin": dict(
-                zip("zyx", reference_metadata["origin_zyx_um"], strict=True)
-            ),
-            "spacing": dict(
-                zip("zyx", reference_metadata["spacing_zyx_um"], strict=True)
-            ),
-        }
         scale = dict(zip("zyx", datastore.voxel_size_zyx_um, strict=True))
         fused = {"fiducial"}
         for role, (round_idx, channel) in datastore.segmentation_sources.items():
@@ -1547,12 +1482,8 @@ class DataRegistration:
                 datastore,
                 views,
                 fusion_type=product,
-                output_spacing=grid["spacing"],
-                output_chunksize=None,
                 output_stack_properties=grid,
                 batch_options=batch_options,
-                compression="blosc-zstd",
-                compression_level=1,
                 verbose=self._verbose >= 1,
             )
             fused.add(product)

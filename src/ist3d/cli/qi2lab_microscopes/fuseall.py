@@ -5,19 +5,19 @@ import json
 import multiprocessing as mp
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 import numpy as np
 import typer
 import xarray as xr
-from multiview_stitcher import misc_utils, msi_utils
+from multiview_stitcher import msi_utils
 from multiview_stitcher import spatial_image_utils as si_utils
 from tqdm import tqdm
 
 from ist3d import istDatastore
 from ist3d.DataRegistration import (
-    _direct_zarr_fusion_kwargs,
     _fuse_views_to_scene,
+    _fusion_batch_options,
     _read_fiducial_sim,
 )
 from ist3d.utils.dataio import resolve_datastore_path
@@ -337,7 +337,7 @@ def fuse_all_channels(
         ),
     ] = None,
     compression: Annotated[
-        str,
+        Literal["blosc-zstd", "blosc-lz4", "zstd"],
         typer.Option(
             "--compression",
             help=(
@@ -387,16 +387,6 @@ def fuse_all_channels(
         if output_chunk_zyx is not None
         else None
     )
-    try:
-        fusion_options = _direct_zarr_fusion_kwargs(
-            misc_utils=misc_utils,
-            fusion_workers=fusion_workers,
-            compression=compression,
-            compression_level=compression_level,
-        )
-    except ValueError as exc:
-        raise typer.BadParameter(str(exc)) from exc
-
     datastore = istDatastore(resolve_datastore_path(root_path))
     stage_transform_key = "stage_metadata"
     global_transform_key = "global_registered"
@@ -417,7 +407,7 @@ def fuse_all_channels(
         fusion_type="all_channels",
         output_spacing=output_spacing,
         output_chunksize=output_chunksize,
-        batch_options=fusion_options["batch_options"],
+        batch_options=_fusion_batch_options(fusion_workers),
         compression=compression,
         compression_level=compression_level,
         extra_attributes={
