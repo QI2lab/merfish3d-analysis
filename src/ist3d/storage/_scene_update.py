@@ -10,8 +10,6 @@ from filelock import FileLock
 from yaozarrs import open_group, v06
 from yaozarrs.write._common._groups import _write_group_json
 
-from ist3d import __version__
-
 if TYPE_CHECKING:
     from collections.abc import Generator
     from os import stat_result
@@ -82,11 +80,6 @@ def read_scene(path: Path) -> SceneState:
     scene = cast("v06.Scene", group.ome_metadata(strict=True)).scene
     attrs = dict(group.attrs)
     del attrs["ome"]
-    if attrs.get("ist3d", {}).get("schema_version") != __version__:
-        raise ValueError(
-            f"Expected ist3d Scene schema {__version__} at {path}. "
-            "Please regenerate the datastore from the acquisition data."
-        )
     if state is None and len(_scenes) >= 4:
         _scenes.pop(next(iter(_scenes)))
 

@@ -30,7 +30,6 @@ def test_new_scene_is_valid_and_has_no_measured_position(tmp_path):
     assert not (datastore.datastore_path / "zarr.json").exists()
     group = open_group(datastore.tile_scene_path).validate(strict=True)
     assert datastore.datastore_state["Version"] == __version__
-    assert group.attrs["ist3d"]["schema_version"] == __version__
     scene = group.ome_metadata(strict=True)
     assert isinstance(scene, v06.Scene)
     assert scene.version == "0.6"
@@ -322,6 +321,7 @@ def test_scene_preserves_nominal_channel_slots_and_linker_overrides(image_datast
     datastore.save_local_bit_linker([0, 1], tile=0, round=0)
 
     reopened = istDatastore(datastore.datastore_path)
+    assert reopened.datastore_state["Version"] == __version__
     pd.testing.assert_frame_equal(reopened.experiment_order, datastore.experiment_order)
     assert reopened.channels_in_data == datastore.channels_in_data
     assert reopened.num_rounds == 2

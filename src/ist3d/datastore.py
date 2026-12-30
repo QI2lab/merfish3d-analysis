@@ -57,8 +57,8 @@ def _acquisition_id(names: list[str], value: int | str) -> str:
 class istDatastore:
     """Create or open an ist3d datastore.
 
-    Opening an existing store reads its state, tile Scene and acquisition
-    metadata. Images, PSFs and processing results are loaded on demand.
+    Opening a store reads its state and acquisition metadata. Scenes, images,
+    PSFs and processing results are loaded on demand.
 
     Parameters
     ----------
@@ -117,8 +117,6 @@ class istDatastore:
                 f"Expected ist3d datastore version {__version__}. "
                 "Please regenerate the datastore from the acquisition data."
             )
-        # Check the tile Scene schema when opening the datastore.
-        read_scene(self._tile_scene_path)
         if self._datastore_state["Calibrations"]:
             self._calibration = self._load_from_json(self._acquisition_path)
             self._calibration.update(self._load_from_json(self._camera_path))
@@ -459,15 +457,15 @@ class istDatastore:
         return self._datastore_state.copy()
 
     @datastore_state.setter
-    def datastore_state(self, value: Mapping[str, str | bool]) -> None:
+    def datastore_state(self, value: Mapping[str, bool]) -> None:
         """Update processing flags while preserving the datastore version.
 
         Parameters
         ----------
-        value : Mapping[str, str or bool]
-            Processing flags to update. The library sets the version on write.
+        value : Mapping[str, bool]
+            Processing flags to update.
         """
-        state = {**self._datastore_state, **value, "Version": __version__}
+        state = {**self._datastore_state, **value}
         self._save_to_json(state, self._datastore_state_json_path)
         self._datastore_state = state
 

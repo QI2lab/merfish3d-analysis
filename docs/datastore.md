@@ -11,13 +11,13 @@ Regenerate earlier datastores from the original acquisition data. For qi2lab
 microscopes, run `uv run ist-datastore /path/to/experiment`. The command
 creates `/path/to/experiment/istdatastore/` by default.
 
-ist3d 0.16.0 writes `"0.16.0"` to `Version` in `datastore_state/state.json`
-and to `ist3d.schema_version` in each Scene's root attributes. Both values
-must match the installed package version. The OME-NGFF version remains `0.6`.
+ist3d records its version at creation in `datastore_state/state.json`.
+Opening the datastore checks `Version` against the installed package version
+and reads the processing flags and acquisition metadata. Each Scene declares
+OME-NGFF version `0.6`. yaozarrs reads its metadata on first use.
 
-Opening a datastore reads the processing flags, tile Scene and acquisition
-metadata. Images, PSFs and processing results are read on demand. Replacing
-an input leaves saved results available. Writes go directly to their
+Images, PSFs and processing results are read on demand. Replacing an
+input leaves saved results available. Writes go directly to their
 final paths. After an interrupted run or a change to input pixels or registration
 settings, rerun preprocessing with `overwrite_outputs=True` or
 `qi2lab-preprocess --overwrite`.

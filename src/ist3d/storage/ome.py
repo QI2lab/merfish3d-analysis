@@ -9,7 +9,6 @@ from tensorstore import Future, TensorStore
 from yaozarrs import DimSpec, v06
 from yaozarrs.write.v06 import write_image, write_scene
 
-from ist3d import __version__
 from ist3d.storage._scene_update import edit_scene, read_scene
 
 if TYPE_CHECKING:
@@ -65,14 +64,7 @@ def initialize_scene(path: Path) -> None:
             ],
         )
     )
-    write_scene(
-        path,
-        scene,
-        {},
-        extra_attributes={"ist3d": {"schema_version": __version__}},
-        writer="tensorstore",
-        overwrite=False,
-    )
+    write_scene(path, scene, {}, writer="tensorstore")
 
 
 def publish_acquisition_scene(
@@ -173,7 +165,7 @@ def publish_acquisition_scene(
     with edit_scene(path) as scene:
         scene.systems.update(systems)
         scene.transforms.update(transforms)
-        scene.attrs["ist3d"].update(entity_metadata=metadata, round_links=round_links)
+        scene.attrs["ist3d"] = {"entity_metadata": metadata, "round_links": round_links}
 
 
 def publish_transforms(
