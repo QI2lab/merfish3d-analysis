@@ -593,11 +593,7 @@ class _CoSiDDecoder(PixelDecoder):
                     n_pixels = sum(len(value) for value in assignments)
                     del traces, assignments
                     iterations.append(
-                        {
-                            "sampled_pixels": n_pixels,
-                            "cosine_divisors": self._cosine_divisors.tolist(),
-                            "converged": converged,
-                        }
+                        {"sampled_pixels": n_pixels, "converged": converged}
                     )
                     previous_signature = signature
                     if self._verbose:
