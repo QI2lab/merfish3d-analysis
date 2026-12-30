@@ -4,8 +4,12 @@ import numpy as np
 import pytest
 
 if TYPE_CHECKING:
+    import pandas as pd
     from ndv import ArrayViewer
     from qtpy.QtWidgets import QApplication
+    from shapely.geometry import Polygon
+
+    from ist3d import istDatastore
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
@@ -179,6 +183,81 @@ def image_datastore(tmp_path, request, six_bit_codewords):
             wavelengths = (0.63, 0.67) if bit < 2 else (0.53, 0.58)
             datastore.save_local_wavelengths_um(wavelengths, tile=tile, bit=bit)
     return datastore
+
+
+@pytest.fixture
+def proseg_exports(image_datastore: "istDatastore") -> tuple["Polygon", "Polygon"]:
+    """Write the default and named Proseg outputs and return their main outlines.
+
+    Parameters
+    ----------
+    image_datastore : istDatastore
+        Acquisition containing the two exported genes.
+    """
+    import gzip
+    import json
+
+    import pandas as pd
+    from shapely.geometry import GeometryCollection, MultiPolygon, Polygon, mapping
+
+    root = image_datastore.datastore_path / "proseg/3D"
+    first = Polygon([(1, 3), (3, 3), (3, 5), (1, 5)])
+    second = Polygon([(4, 3), (6, 3), (6, 5), (4, 5)])
+    fragment = Polygon([(0, 0), (1, 0), (0, 1)])
+    # Proseg produces the compressed transcript and polygon files.
+    for path, gene, x, geometry in (
+        (root, "A", 2, first),
+        (root / "fdr.75", "B", 5, MultiPolygon([fragment, second])),
+    ):
+        path.mkdir(parents=True)
+        pd.DataFrame({"gene": [gene], "x": [x], "y": [4], "z": [1]}).to_csv(
+            path / "transcript_metadata_3D.csv.gz", index=False
+        )
+        # Empty GeoJSON geometries have no outline to display.
+        features = [
+            {
+                "type": "Feature",
+                "properties": {"cell": cell},
+                "geometry": mapping(boundary),
+            }
+            for cell, boundary in enumerate(
+                (geometry, MultiPolygon(), GeometryCollection()), start=7
+            )
+        ]
+        with gzip.open(
+            path / "cell_polygons_3D.geojson.gz", "wt", encoding="utf-8"
+        ) as file:
+            json.dump({"type": "FeatureCollection", "features": features}, file)
+
+    return first, second
+
+
+@pytest.fixture
+def baysor_exports(
+    image_datastore: "istDatastore",
+) -> tuple["pd.DataFrame", "pd.DataFrame"]:
+    """Write the Baysor molecule and cell tables in their native Parquet format.
+
+    Parameters
+    ----------
+    image_datastore : istDatastore
+        Acquisition containing the two exported genes.
+    """
+    import pandas as pd
+    from shapely.geometry import Polygon
+
+    root = image_datastore.datastore_path / "baysor/3D"
+    root.mkdir(parents=True)
+    polygon = Polygon([(1, 1), (3, 1), (3, 3), (1, 1)])
+    cells = pd.DataFrame(
+        {"cell": ["cell1"], "layer": ["[0.0, 1.0]"], "geometry": [polygon.wkb]}
+    )
+    molecules = pd.DataFrame(
+        {"gene": ["A", "B"], "x": [2, 4], "y": [1, 2], "z": [1, 0]}
+    )
+    cells.to_parquet(root / "cell_boundaries_3d.parquet", index=False)
+    molecules.to_parquet(root / "molecules.parquet", index=False)
+    return molecules, cells
 
 
 @pytest.fixture

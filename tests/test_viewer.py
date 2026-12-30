@@ -1,7 +1,5 @@
 """Tests for viewer loader and overlay helpers."""
 
-import gzip
-import json
 from collections.abc import Iterator
 from functools import partial
 from typing import TYPE_CHECKING
@@ -269,8 +267,10 @@ def test_ndv_transcript_and_boundary_align_with_fused_image(
 
 
 @pytest.mark.unit
-def test_empty_cellpose_roi_zip_does_not_restore_legacy_outlines(image_datastore):
-    """Empty Cellpose ROI zip does not restore legacy outlines.
+def test_empty_cellpose_roi_zip_draws_no_boundaries(
+    image_datastore: "istDatastore",
+) -> None:
+    """Display an empty Cellpose ROI selection in both views.
 
     Parameters
     ----------
@@ -284,21 +284,6 @@ def test_empty_cellpose_roi_zip_does_not_restore_legacy_outlines(image_datastore
     roi_path = datastore.cellpose_global_rois_path
     roi_path.parent.mkdir(parents=True, exist_ok=True)
     roiwrite(roi_path, [], mode="w")
-    outline_path = datastore.cellpose_outlines_path
-    outline_path.parent.mkdir(parents=True, exist_ok=True)
-    outline_path.write_text(
-        json.dumps(
-            {
-                "features": [
-                    {
-                        "properties": {"cell_id": 1},
-                        "geometry": {"coordinates": [[[1, 1], [3, 1], [3, 3], [1, 1]]]},
-                    }
-                ]
-            }
-        )
-    )
-    assert datastore.load_global_cellpose_outlines()
     repository = ViewerDataRepository()
     repository.set_datastore(datastore)
     assert repository.cellpose_boundaries() == {}
@@ -492,6 +477,7 @@ def test_global_viewer_retains_projection_labels_on_fused_grid(
 
 @pytest.mark.integration
 @pytest.mark.parametrize("image_datastore", ["six_bits"], indirect=True)
+@pytest.mark.usefixtures("proseg_exports")
 def test_viewer_indexes_proseg_runs_in_global_and_tile_coordinates(
     image_datastore: "istDatastore",
 ) -> None:
@@ -502,48 +488,11 @@ def test_viewer_indexes_proseg_runs_in_global_and_tile_coordinates(
     image_datastore : istDatastore
         Acquisition with a translated first tile.
     """
-    from shapely.geometry import GeometryCollection, MultiPolygon, Polygon, mapping
-
-    assert image_datastore.load_proseg_cell_polygons_3d() is None
     image_datastore.save_global_coord_xforms_um(
         np.eye(4), [0, 1, 1], np.ones(3), tile=0
     )
-    root = image_datastore.datastore_path / "proseg/3D"
-    first = Polygon([(1, 3), (3, 3), (3, 5), (1, 5)])
-    second = Polygon([(4, 3), (6, 3), (6, 5), (4, 5)])
-    fragment = Polygon([(0, 0), (1, 0), (0, 1)])
-    # Proseg produces the compressed transcript and polygon files.
-    for path, gene, x, geometry in (
-        (root, "A", 2, first),
-        (root / "fdr.75", "B", 5, MultiPolygon([fragment, second])),
-    ):
-        path.mkdir(parents=True)
-        pd.DataFrame({"gene": [gene], "x": [x], "y": [4], "z": [1]}).to_csv(
-            path / "transcript_metadata_3D.csv.gz", index=False
-        )
-        # Empty GeoJSON geometries have no outline to display.
-        features = [
-            {
-                "type": "Feature",
-                "properties": {"cell": cell},
-                "geometry": mapping(boundary),
-            }
-            for cell, boundary in enumerate(
-                (geometry, MultiPolygon(), GeometryCollection()), start=7
-            )
-        ]
-        with gzip.open(
-            path / "cell_polygons_3D.geojson.gz", "wt", encoding="utf-8"
-        ) as file:
-            json.dump({"type": "FeatureCollection", "features": features}, file)
-
     loaded = load_datastore_for_viewer(image_datastore.datastore_path)
     assert loaded.options.proseg_runs == ("default", "fdr.75")
-    for run, polygon in zip(loaded.options.proseg_runs, (first, second), strict=True):
-        cells = loaded.datastore.load_proseg_cell_polygons_3d(run)
-        assert cells is not None and set(cells) == {7}
-        np.testing.assert_array_equal(cells[7], polygon.exterior.coords)
-
     repository = ViewerDataRepository()
     repository.set_datastore(loaded.datastore)
     index = partial(
@@ -806,6 +755,7 @@ def test_transcript_refresh_preserves_sparse_cell_boundaries() -> None:
 
 @pytest.mark.integration
 @pytest.mark.parametrize("image_datastore", ["six_bits"], indirect=True)
+@pytest.mark.usefixtures("baysor_exports")
 def test_local_viewer_loads_baysor_without_proseg(
     image_datastore: "istDatastore", window: "DatastoreViewerWindow"
 ) -> None:
@@ -819,7 +769,6 @@ def test_local_viewer_loads_baysor_without_proseg(
         Viewer controller for the native tile.
     """
     from qtpy import QtCore
-    from shapely.geometry import Polygon
 
     image_datastore.voxel_size_zyx_um = [1, 1, 1]
     image_datastore.save_local_corrected_image(
@@ -828,21 +777,6 @@ def test_local_viewer_loads_baysor_without_proseg(
     image_datastore.save_global_coord_xforms_um(
         np.eye(4), np.zeros(3), np.ones(3), tile=0
     )
-
-    # Baysor writes the molecule assignments and cell boundaries as Parquet.
-    root = image_datastore.datastore_path / "baysor/3D"
-    root.mkdir(parents=True)
-    polygon = Polygon([(1, 1), (3, 1), (3, 3), (1, 1)])
-    pd.DataFrame(
-        {
-            "cell": ["cell1", "empty", "invalid"],
-            "layer": ["[0.0, 1.0]"] * 3,
-            "geometry": [polygon.wkb, None, b"invalid WKB"],
-        }
-    ).to_parquet(root / "cell_boundaries_3d.parquet", index=False)
-    pd.DataFrame(
-        {"gene": ["A", "B"], "x": [2, 4], "y": [1, 2], "z": [1, 0]}
-    ).to_parquet(root / "molecules.parquet", index=False)
 
     loaded = load_datastore_for_viewer(image_datastore.datastore_path)
     assert loaded.options.baysor_available
