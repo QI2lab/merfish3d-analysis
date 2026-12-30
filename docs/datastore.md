@@ -268,19 +268,18 @@ sample is normally at half the patch size.
 ## Datastore structure
 
 The datastore root is a directory containing separate NGFF v0.6 Scenes and
-associated product folders. Each image directory includes a unique suffix.
-A lazy TensorStore reader can keep using the previous pixels while a writer
-finishes the next image. The datastore follows the current NGFF Scene link.
+associated product folders. Each image has a fixed path. Saving it again
+overwrites the same image. Reopen any lazy readers after a write.
 
 ```text
 /experiment
 ├── raw_data/
 └── istdatastore/
     ├── tiles.ome.zarr/                  # acquisition Scene, images and transforms
-    │   ├── image_tile0000_round001_corrected_data_<id>.ome.zarr/
-    │   ├── image_tile0000_bit001_decon_data_<id>.ome.zarr/
-    │   ├── image_tile0000_channel009_001_corrected_data_<id>.ome.zarr/
-    │   └── coordinateTransformations/field_tile0000_round002_<id>/
+    │   ├── image_tile0000_round001_corrected_data.ome.zarr/
+    │   ├── image_tile0000_bit001_decon_data.ome.zarr/
+    │   ├── image_tile0000_channel009_001_corrected_data.ome.zarr/
+    │   └── coordinateTransformations/field_tile0000_round002/
     ├── fiducial_fusion.ome.zarr/        # downsampled 3D fiducial and segmentation fusion Scene
     ├── fiducial_projection.ome.zarr/    # projection Scene and Cellpose labels
     ├── fused.ome.zarr/                  # optional full-resolution fusion Scene
@@ -314,8 +313,7 @@ finishes the next image. The datastore follows the current NGFF Scene link.
 ```
 
 The projection Scene is created during fiducial fusion and holds the Cellpose
-labels. Replacing a projection archives its outlines and ROIs under
-`cell_boundaries/archive/` using the previous image directory name.
+labels. Replacing the projection clears its labels, outlines and ROI files.
 ImageJ ROIs are stored under `cell_boundaries/` in global and pixel
 coordinates. Per-tile and filtered global codewords are stored under
 `codewords/`; named decode runs use `runs/<run>/` within those folders.
@@ -409,8 +407,7 @@ Image readers accept `return_future=True` for a TensorStore read future,
 `False` for a NumPy array, or `None` for a lazy TensorStore handle.
 Native image, calibration, label and displacement field writes use the
 yaozarrs TensorStore writer. Multiview-stitcher writes the unsharded fused
-images and pyramid levels directly to Zarr. The datastore publishes the
-Scene metadata after the pixels are written.
+images and pyramid levels directly to Zarr.
 
 For sharded inputs, the datastore exposes a lazy TensorStore view to
 multiview-stitcher. This lets it add singleton axes and combine channels

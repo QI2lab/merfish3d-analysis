@@ -19,17 +19,6 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 
-def _scene_lock(path: Path) -> FileLock:
-    """Serialize independent writers to the same Scene.
-
-    Parameters
-    ----------
-    path : Path
-        Resolved Scene directory.
-    """
-    return FileLock(str(path.parent / f".{path.name}.metadata.lock"))
-
-
 @dataclass
 class SceneState:
     """Index the NGFF models by name for lookup and replacement.
@@ -119,7 +108,8 @@ def edit_scene(path: Path) -> Generator[SceneState]:
         Scene directory shared by workers writing different tiles.
     """
     # SceneBuilder creates a new hierarchy. Workers need to update just the root.
-    with _scene_lock(path.resolve()):
+    path = path.resolve()
+    with FileLock(str(path.parent / f".{path.name}.metadata.lock")):
         current = read_scene(path)
         state = SceneState(
             path,

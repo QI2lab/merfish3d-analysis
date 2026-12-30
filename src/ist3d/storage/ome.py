@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
-from uuid import uuid4
 
 import numpy as np
 from tensorstore import Future, TensorStore
@@ -15,7 +13,7 @@ from ist3d import __version__
 from ist3d.storage._scene_update import edit_scene, read_scene
 
 if TYPE_CHECKING:
-    from collections.abc import Generator, Mapping, Sequence
+    from collections.abc import Mapping, Sequence
     from pathlib import Path
 
     from numpy.typing import ArrayLike
@@ -328,13 +326,14 @@ def publish_sofima_field(
     from yaozarrs.write._common._groups import _ensure_parent_groups
 
     round_name = transform_name.removesuffix("/deformable").replace("/", "_")
-    relative_path = f"coordinateTransformations/field_{round_name}_{uuid4().hex}"
+    relative_path = f"coordinateTransformations/field_{round_name}"
     _ensure_parent_groups(path, relative_path)
     write_image(
         path / relative_path,
         v06.Image(multiscales=[lattice]),
         field,
         writer="tensorstore",
+        overwrite=True,
         extra_attributes=extra_attributes,
     )
     spacing_xyz = spacing[::-1]
@@ -371,8 +370,7 @@ def publish_sofima_field(
         scene.transforms[to_physical_name] = to_physical
 
 
-@contextmanager
-def scene_image(
+def add_scene_image(
     path: Path,
     selection: str,
     frame: str,
@@ -380,8 +378,8 @@ def scene_image(
     *,
     affine_zyx_um: ArrayLike | None = None,
     missing_z_origin_um: float = 0,
-) -> Generator[Path]:
-    """Link a completed image to its frame in an existing Scene.
+) -> Path:
+    """Set an image's coordinate frame and return its path in the Scene.
 
     Parameters
     ----------
@@ -398,15 +396,14 @@ def scene_image(
     missing_z_origin_um : float, default 0
         Z coordinate in micrometers for a YX projection.
 
-    Yields
-    ------
+    Returns
+    -------
     Path
-        New image directory for yaozarrs or the MVS block writer.
+        Image directory used for both initial writes and replacements.
     """
-    # Lazy readers may still be using the previous pixels during a replacement.
-    relative_path = f"image_{selection.replace('/', '_')}_{uuid4().hex}.ome.zarr"
-    yield path / relative_path
-
+    if not path.exists():
+        initialize_scene(path)
+    relative_path = f"image_{selection.replace('/', '_')}.ome.zarr"
     intrinsic = image.multiscales[0].intrinsic_coordinate_system
     source = v06.CoordinateSystemRef(name=intrinsic.name, path=relative_path)
     target = v06.CoordinateSystemRef(name=frame)
@@ -446,3 +443,4 @@ def scene_image(
         if selection == "fused/fiducial":
             scene.transforms.clear()
         scene.transforms[selection] = link
+    return path / relative_path

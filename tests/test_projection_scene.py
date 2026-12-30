@@ -1,265 +1,11 @@
 """Projection and Cellpose labels share a separate NGFF 0.6 Scene."""
 
-import os
-from stat import S_IMODE
-
 import numpy as np
 import pytest
 from tensorstore import TensorStore
 from yaozarrs import open_group, v06
 
 from ist3d import istDatastore
-
-
-def _outline_files(datastore):
-    """Capture the original ROI and outline files for rollback assertions.
-
-    Parameters
-    ----------
-    datastore : istDatastore
-        Datastore containing the segmented projection.
-    """
-    paths = (
-        datastore.cellpose_pixel_rois_path(),
-        datastore.cellpose_global_rois_path(),
-        datastore.cellpose_outlines_path(),
-    )
-    return {path: path.read_bytes() for path in paths}
-
-
-@pytest.fixture
-def segmented_projection(image_datastore):
-    """Create a real projection, labels, and all Cellpose outline products.
-
-    Parameters
-    ----------
-    image_datastore : istDatastore
-        Synthetic acquisition datastore.
-    """
-    from roifile import ImagejRoi, roiwrite
-
-    datastore = image_datastore
-    projection = np.arange(80, dtype=np.uint16).reshape(8, 10)
-    datastore.save_global_fiducial_projection(
-        projection, np.eye(4), [10, 20, 30], datastore.voxel_size_zyx_um
-    )
-    labels = np.zeros(projection.shape, dtype=np.uint16)
-    labels[1:5, 2:7] = 1
-    datastore.save_global_cellpose_segmentation_image(labels)
-    roi = ImagejRoi.frompoints([[2, 1], [6, 1], [6, 4], [2, 4]])
-    for path in (
-        datastore.cellpose_pixel_rois_path(),
-        datastore.cellpose_global_rois_path(),
-    ):
-        path.parent.mkdir(parents=True, exist_ok=True)
-        roiwrite(path, [roi])
-    outline = datastore.cellpose_outlines_path()
-    outline.parent.mkdir(parents=True, exist_ok=True)
-    outline.write_text('{"type":"FeatureCollection","features":[]}')
-    datastore.datastore_state = {"SegmentedCells": True}
-    return datastore
-
-
-@pytest.mark.unit
-@pytest.mark.parametrize("state_recorded", [False, True])
-def test_replacing_projection_archives_existing_labels_and_outlines(
-    segmented_projection, state_recorded
-):
-    """Replacing projection archives existing labels and outlines.
-
-    Parameters
-    ----------
-    segmented_projection : istDatastore
-        Acquisition with a fused projection and saved labels.
-    state_recorded : bool
-        Record completion of cell segmentation.
-    """
-
-    datastore = segmented_projection
-    datastore.datastore_state = {"SegmentedCells": state_recorded}
-    previous = datastore.fiducial_projection_image_path()
-    old_labels = datastore.load_global_cellpose_segmentation_image(False)
-    original = _outline_files(datastore)
-    datastore.save_global_fiducial_projection(
-        np.full((8, 10), 42, dtype=np.uint16),
-        np.eye(4),
-        [10, 20, 30],
-        datastore.voxel_size_zyx_um,
-    )
-
-    reopened = istDatastore(datastore.datastore_path)
-    assert not reopened.datastore_state["SegmentedCells"]
-    assert reopened.load_global_cellpose_segmentation_image(False) is None
-    boundaries = datastore.datastore_path / "cell_boundaries"
-    for file, contents in original.items():
-        assert not file.exists()
-        assert (
-            boundaries / "archive" / previous.name / file.relative_to(boundaries)
-        ).read_bytes() == contents
-    old_group = open_group(previous)["labels"]
-    label = old_group[old_group.ome_metadata(strict=True).labels[0]]
-    array = label.ome_metadata(strict=True).multiscales[0].datasets[0].path
-    np.testing.assert_array_equal(
-        label[array].to_tensorstore().read().result(), old_labels
-    )
-
-
-@pytest.mark.unit
-@pytest.mark.parametrize(
-    "directory", ["datastore_state", "fiducial_projection.ome.zarr"]
-)
-def test_failed_projection_write_preserves_segmentation(
-    segmented_projection: istDatastore, directory: str
-) -> None:
-    """Keep the published projection and outlines if a write fails.
-
-    Parameters
-    ----------
-    segmented_projection : istDatastore
-        Acquisition with a fused projection and saved labels.
-    directory : str
-        State or image directory made read-only for the write.
-    """
-    datastore = segmented_projection
-    original = _outline_files(datastore)
-    projection = datastore.load_global_fiducial_projection(False)[0]
-    labels = datastore.load_global_cellpose_segmentation_image(False)
-    path = datastore.datastore_path / directory
-    mode = S_IMODE(path.stat().st_mode)
-    path.chmod(0o555)
-    try:
-        if os.access(path, os.W_OK):
-            pytest.skip("Read-only permissions are not enforced for this user")
-        with pytest.raises(PermissionError):
-            datastore.save_global_fiducial_projection(
-                projection + 1, np.eye(4), [10, 20, 30], datastore.voxel_size_zyx_um
-            )
-    finally:
-        path.chmod(mode)
-
-    reopened = istDatastore(datastore.datastore_path)
-    assert reopened.datastore_state["SegmentedCells"]
-    np.testing.assert_array_equal(
-        reopened.load_global_fiducial_projection(False)[0], projection
-    )
-    np.testing.assert_array_equal(
-        reopened.load_global_cellpose_segmentation_image(False), labels
-    )
-    assert _outline_files(reopened) == original
-
-
-@pytest.mark.unit
-def test_segmentation_archive_collision_preserves_both_copies(segmented_projection):
-    """Segmentation archive collision preserves both copies.
-
-    Parameters
-    ----------
-    segmented_projection : istDatastore
-        Acquisition with a fused projection and saved labels.
-    """
-
-    datastore = segmented_projection
-    previous = datastore.fiducial_projection_image_path()
-    pixel = datastore.cellpose_pixel_rois_path()
-    original = pixel.read_bytes()
-    collision = pixel.parent / "archive" / previous.name / pixel.name
-    collision.parent.mkdir(parents=True)
-    collision.write_bytes(b"existing archive")
-    with pytest.raises(FileExistsError, match="archive already contains"):
-        datastore.save_global_fiducial_projection(
-            np.zeros((8, 10), dtype=np.uint16),
-            np.eye(4),
-            [10, 20, 30],
-            datastore.voxel_size_zyx_um,
-        )
-    reopened = istDatastore(datastore.datastore_path)
-    assert reopened.datastore_state["SegmentedCells"]
-    assert reopened.load_global_cellpose_segmentation_image(False) is not None
-    assert pixel.read_bytes() == original
-    assert collision.read_bytes() == b"existing archive"
-
-
-@pytest.mark.integration
-def test_competing_projection_publishers_preserve_segmentation_archive(
-    segmented_projection,
-):
-    """Competing projection publishers preserve segmentation archive.
-
-    Parameters
-    ----------
-    segmented_projection : istDatastore
-        Acquisition with a fused projection and saved labels.
-    """
-    from concurrent.futures import ThreadPoolExecutor
-
-    datastore = segmented_projection
-    previous = datastore.fiducial_projection_image_path()
-    paths = (
-        datastore.cellpose_pixel_rois_path(),
-        datastore.cellpose_global_rois_path(),
-        datastore.cellpose_outlines_path(),
-    )
-    contents = [path.read_bytes() for path in paths]
-    writers = [istDatastore(datastore.datastore_path) for _ in range(2)]
-    with ThreadPoolExecutor(max_workers=2) as executor:
-        completions = [
-            executor.submit(
-                writer.save_global_fiducial_projection,
-                np.full((8, 10), value, dtype=np.uint16),
-                np.eye(4),
-                [10, 20, 30],
-                writer.voxel_size_zyx_um,
-            )
-            for writer, value in zip(writers, (1, 2), strict=True)
-        ]
-        for completion in completions:
-            completion.result()
-    reopened = istDatastore(datastore.datastore_path)
-    assert not reopened.datastore_state["SegmentedCells"]
-    assert reopened.load_global_cellpose_segmentation_image(False) is None
-    boundaries = datastore.datastore_path / "cell_boundaries"
-    for path, expected in zip(paths, contents, strict=True):
-        assert not path.exists()
-        assert (
-            boundaries / "archive" / previous.name / path.relative_to(boundaries)
-        ).read_bytes() == expected
-    assert np.unique(reopened.load_global_fiducial_projection(False)[0]).item() in (
-        1,
-        2,
-    )
-
-
-@pytest.mark.unit
-def test_replacing_projection_archives_standalone_rois_only(image_datastore):
-    """Replacing projection archives standalone ROIs only.
-
-    Parameters
-    ----------
-    image_datastore : istDatastore
-        Synthetic acquisition datastore.
-    """
-    from roifile import ImagejRoi, roiwrite
-
-    datastore = image_datastore
-    image = np.zeros((8, 10), dtype=np.uint16)
-    datastore.save_global_fiducial_projection(
-        image, np.eye(4), [10, 20, 30], datastore.voxel_size_zyx_um
-    )
-    path = datastore.cellpose_global_rois_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    roiwrite(path, [ImagejRoi.frompoints([[0, 0], [3, 0], [3, 3]])])
-    original = path.read_bytes()
-    unrelated = path.parent / "notes.txt"
-    unrelated.write_text("independent annotation")
-    previous = datastore.fiducial_projection_image_path()
-    datastore.save_global_fiducial_projection(
-        image + 1, np.eye(4), [10, 20, 30], datastore.voxel_size_zyx_um
-    )
-    assert not path.exists()
-    assert (
-        path.parent / "archive" / previous.name / path.name
-    ).read_bytes() == original
-    assert unrelated.read_text() == "independent annotation"
 
 
 @pytest.mark.unit
@@ -349,14 +95,13 @@ def test_projection_scene_reopens_with_cellpose_labels(image_datastore):
     replacement = masks.copy()
     replacement[0, 0] = 3
     reopened.save_global_cellpose_segmentation_image(replacement)
-    np.testing.assert_array_equal(lazy_masks.read().result(), masks)
     np.testing.assert_array_equal(
         reopened.load_global_cellpose_segmentation_image(return_future=False),
         replacement,
     )
     group = open_group(scene_path).validate(strict=True)
     label_list = group[image_path]["labels"].ome_metadata(strict=True).labels
-    assert len(label_list) == 1
+    assert label_list == ["cellpose"]
 
 
 @pytest.mark.integration
@@ -437,10 +182,8 @@ def test_real_cellpose_segments_fused_projection_scene(image_datastore):
             world_roi.coordinates(), expected_xy, rtol=0, atol=0.011
         )
 
-    previous = reopened.fiducial_projection_image_path()
     pixel_path = reopened.cellpose_pixel_rois_path()
     global_path = reopened.cellpose_global_rois_path()
-    original_pixel, original_global = pixel_path.read_bytes(), global_path.read_bytes()
     registration.fuse_global_registered(create_max_proj_tiff=False)
 
     reopened = istDatastore(datastore.datastore_path)
@@ -448,16 +191,6 @@ def test_real_cellpose_segments_fused_projection_scene(image_datastore):
     assert reopened.load_global_cellpose_segmentation_image(False) is None
     assert reopened.load_global_cellpose_roi_zip() is None
     assert not pixel_path.exists() and not global_path.exists()
-    archive = datastore.datastore_path / "cell_boundaries/archive" / previous.name
-    assert (archive / pixel_path.name).read_bytes() == original_pixel
-    assert (archive / global_path.name).read_bytes() == original_global
-    old_labels = open_group(previous)["labels"]
-    label = old_labels[old_labels.ome_metadata(strict=True).labels[0]]
-    dataset = label.ome_metadata(strict=True).multiscales[0].datasets[0].path
-    np.testing.assert_array_equal(
-        label[dataset].to_tensorstore().read().result(), masks
-    )
-
     run_cellpose(datastore.datastore_path, use_gpu=True, roi_multiprocessing=False)
     reopened = istDatastore(datastore.datastore_path)
     assert reopened.datastore_state["SegmentedCells"]
@@ -466,5 +199,3 @@ def test_real_cellpose_segments_fused_projection_scene(image_datastore):
     assert np.any(regenerated_masks)
     assert len(roiread(reopened.cellpose_pixel_rois_path())) > 0
     assert len(roiread(reopened.cellpose_global_rois_path())) > 0
-    assert (archive / pixel_path.name).read_bytes() == original_pixel
-    assert (archive / global_path.name).read_bytes() == original_global

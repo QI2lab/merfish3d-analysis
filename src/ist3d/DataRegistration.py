@@ -374,13 +374,13 @@ def _fuse_views_to_scene(
                 batch_options["batch_func"](
                     block_fusion["func"], batch, **batch_options["batch_func_kwargs"]
                 )
+        # MVS opens the fused level zero and builds each coarser level from it.
         previous_level = ngff_utils.write_and_return_downsampled_sim(
             previous_level,
             dims=dims,
             output_zarr_array_url=str(path),
             chunksizes=list(chunks),
             downscale_factors_per_spatial_dim=relative_factors[level],
-            overwrite=overwrite,
             zarr_array_creation_kwargs=creation_kwargs,
             res_level=level,
             show_progressbar=verbose,
@@ -388,22 +388,23 @@ def _fuse_views_to_scene(
         )
         return previous_level
 
-    with datastore.fused_image_writer(
+    output_zarr_path = datastore.add_fused_image(
         fusion_type, image, scene_affine=scene_affine
-    ) as output_zarr_path:
-        prepare_image(
-            output_zarr_path,
-            image,
-            [(shape, dtype) for shape in shapes],
-            chunks=chunks,
-            writer=write_mvs_level,
-            extra_attributes={
-                **(extra_attributes or {}),
-                "affine_zyx_um": affine.tolist(),
-                "origin_zyx_um": origin.astype(np.float32).tolist(),
-                "spacing_zyx_um": spacing,
-            },
-        )
+    )
+    prepare_image(
+        output_zarr_path,
+        image,
+        [(shape, dtype) for shape in shapes],
+        chunks=chunks,
+        writer=write_mvs_level,
+        overwrite=True,
+        extra_attributes={
+            **(extra_attributes or {}),
+            "affine_zyx_um": affine.tolist(),
+            "origin_zyx_um": origin.astype(np.float32).tolist(),
+            "spacing_zyx_um": spacing,
+        },
+    )
     return grid
 
 

@@ -4,7 +4,7 @@ import gzip
 import json
 import re
 from collections.abc import Collection, Generator, Mapping, Sequence
-from contextlib import AbstractContextManager, contextmanager
+from contextlib import contextmanager
 from copy import deepcopy
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
@@ -18,18 +18,17 @@ from yaozarrs.write.v06 import LabelsBuilder, write_image
 from ist3d import __version__
 from ist3d.storage import DATASTORE_STATE_PATH, PREDICTOR_IMAGE
 from ist3d.storage._scene_update import (
-    _scene_lock,
     edit_scene,
     read_scene,
 )
 from ist3d.storage.ome import (
     ImageRead,
+    add_scene_image,
     initialize_scene,
     publish_acquisition_scene,
     publish_sofima_field,
     publish_transforms,
     read_array,
-    scene_image,
     update_chromatic_metadata,
 )
 from ist3d.utils.spacing import round_spacing_um
@@ -183,21 +182,6 @@ class istDatastore:
         )
         return self._datastore_path / name
 
-    def _ensure_fused_scene(self, fusion_type: str) -> Path:
-        """Atomically create a product Scene because MVS writes its images later.
-
-        Parameters
-        ----------
-        fusion_type : str
-            Downsampled fiducial or segmentation role, or "all_channels".
-        """
-        path = self.fused_scene_path(fusion_type)
-        with _scene_lock(path.resolve()):
-            if not path.exists():
-                with _staged_path(path) as candidate:
-                    initialize_scene(candidate)
-        return path
-
     def fused_image_path(self, fusion_type: str = "fiducial") -> Path | None:
         """Return the OME-Zarr path for a fused image.
 
@@ -219,15 +203,15 @@ class istDatastore:
             return None
         return read_scene(scene_path).image_path(f"fused/{fusion_type}")
 
-    def fused_image_writer(
+    def add_fused_image(
         self,
         fusion_type: str,
         image: v06.Image,
         *,
         scene_affine: ArrayLike | None = None,
         missing_z_origin_um: float = 0,
-    ) -> AbstractContextManager[Path]:
-        """Publish a fused volume after the writer finishes all pyramid levels.
+    ) -> Path:
+        """Set the fused image grid and return the OME-Zarr output path.
 
         Parameters
         ----------
@@ -242,11 +226,11 @@ class istDatastore:
 
         Returns
         -------
-        context manager
-            Yields the destination image path for the block or array writer.
+        Path
+            Image directory for the MVS block writer or TensorStore.
         """
-        return scene_image(
-            self._ensure_fused_scene(fusion_type),
+        return add_scene_image(
+            self.fused_scene_path(fusion_type),
             f"fused/{fusion_type}",
             "world",
             image,
@@ -1395,20 +1379,21 @@ class istDatastore:
 
         key = f"{root.parent.name}/{root.name}/{name}"
         model = self._image_model(pixels.shape, self.voxel_size_zyx_um)
-        with scene_image(
+        path = add_scene_image(
             self._tile_scene_path, key, self._entity_frame(root), model
-        ) as path:
-            write_image(
-                path,
-                model,
-                pixels,
-                writer="tensorstore",
-                chunks=self._default_chunks(pixels.shape)
-                if chunks is None
-                else tuple(chunks),
-                shards=tuple(shards) if shards is not None else None,
-                extra_attributes=dict(attributes),
-            )
+        )
+        write_image(
+            path,
+            model,
+            pixels,
+            writer="tensorstore",
+            overwrite=True,
+            chunks=self._default_chunks(pixels.shape)
+            if chunks is None
+            else tuple(chunks),
+            shards=tuple(shards) if shards is not None else None,
+            extra_attributes=dict(attributes),
+        )
 
     @staticmethod
     def _load_from_json(path: Path) -> dict[str, Any]:
@@ -2420,14 +2405,12 @@ class istDatastore:
         origin_zyx_um: ArrayLike,
         spacing_zyx_um: ArrayLike,
     ) -> None:
-        """Publish the fused YX projection in its own NGFF 0.6 Scene.
+        """Write the fused YX projection in its own NGFF 0.6 Scene.
 
         The projection has no measured Z. Its world link uses pixel Z=10
         on the original 3D grid, matching the ROI coordinate calculation.
 
-        Replacing a segmented projection archives its active ROI files under
-        ``cell_boundaries/archive/<projection image>`` and clears the
-        segmentation state. Labels remain with the previous image.
+        Replacing the projection also clears the Cellpose labels and outlines.
 
         Parameters
         ----------
@@ -2440,8 +2423,6 @@ class istDatastore:
         spacing_zyx_um : ArrayLike
             Original fused-grid spacing in ZYX micrometers.
         """
-        from tempfile import TemporaryDirectory
-
         pixels = np.asarray(projection)
         affine = np.asarray(affine_zyx_um, dtype=np.float32)
         origin = np.asarray(origin_zyx_um, dtype=np.float32)
@@ -2452,84 +2433,27 @@ class istDatastore:
             "origin_zyx_um": origin.tolist(),
             "spacing_zyx_um": spacing.tolist(),
         }
-        path = self.fiducial_projection_path()
-
-        def publish(dest: Path) -> None:
-            """Write the YX image at the projection plane.
-
-            Parameters
-            ----------
-            dest : Path
-                New or existing projection Scene.
-            """
-            with scene_image(
-                dest,
-                "projection/fiducial",
-                "world",
-                image,
-                affine_zyx_um=affine,
-                missing_z_origin_um=float(origin[0] + 10 * spacing[0]),
-            ) as output:
-                write_image(
-                    output, image, pixels, writer="tensorstore", extra_attributes=attrs
-                )
-
-        # Scene updates take their own lock. A separate lock serializes the
-        # projection publication and associated segmentation-file changes.
-        with _scene_lock(path.with_name(path.name + ".publication").resolve()):
-            if not path.exists():
-                with _staged_path(path) as candidate:
-                    initialize_scene(candidate)
-                    publish(candidate)
-                return
-
-            # Labels stay under the old projection. Archive the ROIs by image name.
-            previous = self.fiducial_projection_image_path()
-            boundaries = self._datastore_path / "cell_boundaries"
-            archive = boundaries / "archive" / previous.name
-            files = [
-                (source, archive / source.relative_to(boundaries))
-                for source in (
-                    self.cellpose_pixel_rois_path(),
-                    self.cellpose_global_rois_path(),
-                    self.cellpose_outlines_path(),
-                )
-                if source.exists() or source.is_symlink()
-            ]
-            for _, target in files:
-                if target.exists() or target.is_symlink():
-                    raise FileExistsError(
-                        f"Segmentation archive already contains {target}"
-                    )
-
-            state_path = self._datastore_state_json_path
-            state = self._load_from_json(state_path)
-            self._datastore_state = state
-            with TemporaryDirectory(
-                prefix=".segmentation-state.", dir=state_path.parent
-            ) as temp:
-                backup = Path(temp) / state_path.name
-                moved: list[tuple[Path, Path]] = []
-                try:
-                    if state["SegmentedCells"]:
-                        # A hard link keeps the exact previous state for rollback.
-                        backup.hardlink_to(state_path)
-                        self.datastore_state = {"SegmentedCells": False}
-                    for source, target in files:
-                        target.parent.mkdir(parents=True, exist_ok=True)
-                        source.replace(target)
-                        moved.append((source, target))
-                    publish(path)
-                except Exception:
-                    # A failure after the root was replaced must leave the new
-                    # projection active, without reinstating the previous labels.
-                    if self.fiducial_projection_image_path() == previous:
-                        for source, target in reversed(moved):
-                            target.replace(source)
-                        if self._datastore_state != state:
-                            backup.replace(state_path)
-                            self._datastore_state = state
-                    raise
+        path = add_scene_image(
+            self.fiducial_projection_path(),
+            "projection/fiducial",
+            "world",
+            image,
+            affine_zyx_um=affine,
+            missing_z_origin_um=float(origin[0] + 10 * spacing[0]),
+        )
+        write_image(
+            path,
+            image,
+            pixels,
+            writer="tensorstore",
+            overwrite=True,
+            extra_attributes=attrs,
+        )
+        # Labels live under the projection. The associated ROIs live outside it.
+        self.cellpose_pixel_rois_path().unlink(missing_ok=True)
+        self.cellpose_global_rois_path().unlink(missing_ok=True)
+        self.cellpose_outlines_path().unlink(missing_ok=True)
+        self.datastore_state = {"SegmentedCells": False}
 
     def load_global_fiducial_projection(
         self, return_future: bool | None = True
@@ -2634,26 +2558,25 @@ class istDatastore:
         origin = np.asarray(origin_zyx_um, dtype=np.float32)
         spacing = round_spacing_um(spacing_zyx_um)
         model = self._image_model(pixels.shape, spacing, origin)
-        with self.fused_image_writer(
+        path = self.add_fused_image(
             fusion_type,
             model,
             scene_affine=affine_zyx_um,
             missing_z_origin_um=float(origin[0]),
-        ) as path:
-            write_image(
-                path,
-                model,
-                pixels,
-                writer="tensorstore",
-                chunks=self._default_chunks(pixels.shape, fused=True),
-                extra_attributes={
-                    "affine_zyx_um": np.asarray(
-                        affine_zyx_um, dtype=np.float32
-                    ).tolist(),
-                    "origin_zyx_um": origin.tolist(),
-                    "spacing_zyx_um": spacing.tolist(),
-                },
-            )
+        )
+        write_image(
+            path,
+            model,
+            pixels,
+            writer="tensorstore",
+            overwrite=True,
+            chunks=self._default_chunks(pixels.shape, fused=True),
+            extra_attributes={
+                "affine_zyx_um": np.asarray(affine_zyx_um, dtype=np.float32).tolist(),
+                "origin_zyx_um": origin.tolist(),
+                "spacing_zyx_um": spacing.tolist(),
+            },
+        )
 
     def load_local_decoded_spots(
         self,
@@ -2962,26 +2885,11 @@ class istDatastore:
         cellpose_image : ArrayLike
             Integer labels on the projection's YX pixel grid.
         """
-        from tempfile import TemporaryDirectory
-        from uuid import uuid4
-
-        path = self.fiducial_projection_path()
-        with _scene_lock(path.resolve()), TemporaryDirectory(dir=path.parent) as temp:
-            image = self.fiducial_projection_image_path()
-            projection = cast("v06.Image", open_group(image).ome_metadata(strict=True))
-            model = v06.LabelImage(
-                multiscales=projection.multiscales,
-                image_label=v06.ImageLabel(source=v06.LabelSource()),
-            )
-            # LabelsBuilder lists a label before writing its pixels. Publish the
-            # completed index last so lazy readers retain their original masks.
-            name = f"cellpose_{uuid4().hex}.ome.zarr"
-            staged = Path(temp) / "labels"
-            builder = LabelsBuilder(staged, writer="tensorstore")
-            builder.write_label(name, model, np.asarray(cellpose_image))
-            labels = image / "labels"
-            if labels.exists():
-                (staged / name).rename(labels / name)
-                (staged / "zarr.json").replace(labels / "zarr.json")
-            else:
-                staged.rename(labels)
+        image = self.fiducial_projection_image_path()
+        projection = cast("v06.Image", open_group(image).ome_metadata(strict=True))
+        model = v06.LabelImage(
+            multiscales=projection.multiscales,
+            image_label=v06.ImageLabel(source=v06.LabelSource()),
+        )
+        labels = LabelsBuilder(image / "labels", writer="tensorstore", overwrite=True)
+        labels.write_label("cellpose", model, np.asarray(cellpose_image))
