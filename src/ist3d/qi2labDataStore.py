@@ -64,6 +64,18 @@ class qi2labDataStore:
         self._datastore_path = Path(datastore_path)
         self._tile_scene_path = self._datastore_path / "tiles.ome.zarr"
         self._datastore_state_json_path = self._datastore_path / DATASTORE_STATE_PATH
+        self.fiducial_folder_name = "fiducial"
+        self.feature_predictor_folder_name = "feature_predictor"
+        self._fiducial_root_path = self._tile_scene_path / self.fiducial_folder_name
+        self._feature_predictor_localizations_root_path = (
+            self._datastore_path / "ufish" / "localizations"
+        )
+        self._acquisition_metadata_root = (
+            self._datastore_path / "acquisition" / "acquisition_metadata"
+        )
+        self._readouts_root_path = self._tile_scene_path / "readouts"
+        self._decoded_root_path = self._datastore_path / "codewords" / "tiles"
+
         if self._datastore_path.exists():
             self._parse_datastore(validate=validate)
         else:
@@ -700,13 +712,23 @@ class qi2labDataStore:
         revision = metadata.get(self._FEATURE_PREDICTOR_REVISION_KEY)
         if revision is None:
             return None
+        return revision == self._feature_predictor_revision(tile, bit)
+
+    def _feature_predictor_revision(self, tile: str, bit: str) -> bytes | None:
+        """Return the predictor image revision encoded for Parquet metadata.
+
+        Parameters
+        ----------
+        tile : str
+            Stored tile identifier.
+        bit : str
+            Stored readout bit identifier.
+        """
         products = read_scene(self._tile_scene_path).attrs["ist3d"]["products"]
         predictor = products.get(
             f"{tile}/{bit}/{self.feature_predictor_folder_name}_data"
         )
-        return predictor is not None and revision == predictor["revision"].encode(
-            "utf-8"
-        )
+        return None if predictor is None else predictor["revision"].encode("utf-8")
 
     def load_local_image_metadata(
         self,
@@ -1951,23 +1973,9 @@ class qi2labDataStore:
 
         self._datastore_path.mkdir(parents=True, exist_ok=False)
         initialize_scene(self._tile_scene_path)
-        self._acquisition_metadata_root = (
-            self._datastore_path / "acquisition" / "acquisition_metadata"
-        )
         self._acquisition_metadata_root.mkdir(parents=True)
         self._save_to_json({}, self._calibrations_attributes_path())
-        self.fiducial_folder_name = r"fiducial"
-        self._fiducial_root_path = self._tile_scene_path / Path(
-            self.fiducial_folder_name
-        )
-        self._readouts_root_path = self._tile_scene_path / Path(r"readouts")
-        self.feature_predictor_folder_name = r"feature_predictor"
-        self._feature_predictor_localizations_root_path = (
-            self._datastore_path / "ufish" / "localizations"
-        )
         self._feature_predictor_localizations_root_path.mkdir(parents=True)
-        self._decoded_root_path = self._datastore_path / "codewords" / "tiles"
-
         self._decoded_root_path.mkdir(parents=True)
         (self._datastore_path / "cell_boundaries").mkdir()
 
@@ -2782,20 +2790,6 @@ class qi2labDataStore:
         self._datastore_state = read_datastore_state(self._datastore_state_json_path)
         scene_state = read_scene(self._tile_scene_path).attrs["ist3d"]
 
-        self.fiducial_folder_name = "fiducial"
-        self.feature_predictor_folder_name = "feature_predictor"
-        self._fiducial_root_path = self._tile_scene_path / Path(
-            self.fiducial_folder_name
-        )
-        self._feature_predictor_localizations_root_path = (
-            self._datastore_path / "ufish" / "localizations"
-        )
-        self._acquisition_metadata_root = (
-            self._datastore_path / "acquisition" / "acquisition_metadata"
-        )
-        self._readouts_root_path = self._tile_scene_path / Path(r"readouts")
-        self._decoded_root_path = self._datastore_path / "codewords" / "tiles"
-
         order_path = (
             self._datastore_path
             / "acquisition/experiment_order/experiment_order.parquet"
@@ -3026,18 +3020,11 @@ class qi2labDataStore:
                         f"{corrected_shape}, {decon_shape}, {feature_shape}"
                     )
 
-            for tile_id, bit_id in product(self._tile_ids, self._bit_ids):
-                current_feature_predictor_path = (
-                    self._feature_predictor_localizations_root_path
-                    / Path(tile_id)
-                    / Path(bit_id + ".parquet")
-                )
-                if not (current_feature_predictor_path.exists()):
+                if not self.local_feature_predictor_spots_path(
+                    tile_id, bit_id
+                ).exists():
                     raise FileNotFoundError(
-                        tile_id
-                        + " "
-                        + bit_id
-                        + " feature_predictor localization missing"
+                        f"{tile_id} {bit_id} feature_predictor localization missing"
                     )
 
         # check and validate global registered data
@@ -3448,13 +3435,10 @@ class qi2labDataStore:
         affine_zyx_um: ArrayLike or None
             Affine transformation between stage and camera
         """
-        tile_id = self._resolve_id(tile, self._tile_ids, "tile")
-        if tile_id is None:
+        entity_root = self._local_entity_root(tile, round, None)
+        if entity_root is None:
             return None
-
-        round_id = self._resolve_id(round, self._round_ids, "round")
-        if round_id is None:
-            return None
+        tile_id, round_id = entity_root.parts[-2:]
 
         group = read_scene(self._tile_scene_path)
         names = [f"{tile_id}/{round_id}/stage", f"{tile_id}/{round_id}/camera"]
@@ -3492,13 +3476,10 @@ class qi2labDataStore:
         round : int or str
             Round index or round id.
         """
-        tile_id = self._resolve_id(tile, self._tile_ids, "tile")
-        if tile_id is None:
+        entity_root = self._local_entity_root(tile, round, None)
+        if entity_root is None:
             return None
-
-        round_id = self._resolve_id(round, self._round_ids, "round")
-        if round_id is None:
-            return None
+        tile_id, round_id = entity_root.parts[-2:]
 
         stage_zyx_um = self._normalize_stage_position_zyx_um(stage_zyx_um)
         camera = np.asarray(affine_zyx_px, dtype=np.float32)
@@ -3777,13 +3758,10 @@ class qi2labDataStore:
             the requested moving round. Returns None when the transform is not
             present.
         """
-        tile_id = self._resolve_id(tile, self._tile_ids, "tile")
-        if tile_id is None:
+        entity_root = self._local_entity_root(tile, round, None)
+        if entity_root is None:
             return None
-
-        round_id = self._resolve_id(round, self._round_ids, "round")
-        if round_id is None:
-            return None
+        tile_id, round_id = entity_root.parts[-2:]
         group = read_scene(self._tile_scene_path)
         name = f"{tile_id}/{round_id}/local"
         if group.attrs["ist3d"]["transform_status"][name] != "calculated":
@@ -3817,13 +3795,10 @@ class qi2labDataStore:
         round : int | str
             Fiducial round index or round identifier.
         """
-        tile_id = self._resolve_id(tile, self._tile_ids, "tile")
-        if tile_id is None:
+        entity_root = self._local_entity_root(tile, round, None)
+        if entity_root is None:
             return None
-
-        round_id = self._resolve_id(round, self._round_ids, "round")
-        if round_id is None:
-            return None
+        tile_id, round_id = entity_root.parts[-2:]
         matrix = np.asarray(transform_zyx_um, dtype=np.float32)
         if (
             matrix.shape != (4, 4)
@@ -3871,13 +3846,10 @@ class qi2labDataStore:
             sample. For fields produced by SOFIMA this is the patch center
             coordinate, not the image corner.
         """
-        tile_id = self._resolve_id(tile, self._tile_ids, "tile")
-        if tile_id is None:
+        entity_root = self._local_entity_root(tile, round, None)
+        if entity_root is None:
             return None
-
-        round_id = self._resolve_id(round, self._round_ids, "round")
-        if round_id is None:
-            return None
+        tile_id, round_id = entity_root.parts[-2:]
 
         from ist3d.storage.ome import load_sofima_field
 
@@ -3948,26 +3920,15 @@ class qi2labDataStore:
             Number of valid local vectors before missing-vector fill.
 
         """
-        tile_id = self._resolve_id(tile, self._tile_ids, "tile")
-        if tile_id is None:
+        entity_root = self._local_entity_root(tile, round, None)
+        if entity_root is None:
             return None
+        tile_id, round_id = entity_root.parts[-2:]
 
-        round_id = self._resolve_id(round, self._round_ids, "round")
-        if round_id is None:
-            return None
-
-        if isinstance(reference_round, int):
-            if reference_round < 0 or reference_round >= len(self._round_ids):
-                print("Set reference round index >=0 and <" + str(len(self._round_ids)))
-                return None
-            reference_round_id = self._round_ids[reference_round]
-        elif isinstance(reference_round, str):
-            if reference_round not in self._round_ids:
-                print("Set valid reference round id")
-                return None
-            reference_round_id = reference_round
-        else:
-            print("'reference_round' must be integer index or string identifier")
+        reference_round_id = self._resolve_id(
+            reference_round, self._round_ids, "reference round"
+        )
+        if reference_round_id is None:
             return None
         if reference_round_id != self._round_ids[0]:
             print("SOFIMA reference round must be the first round")
@@ -4305,16 +4266,11 @@ class qi2labDataStore:
         feature_predictor_image : numpy.ndarray or tensorstore.Future or tensorstore.TensorStore or None
             feature_predictor prediction image for one tile.
         """
-        tile_id = self._resolve_id(tile, self._tile_ids, "tile")
-        if tile_id is None:
+        entity_root = self._local_entity_root(tile, None, bit)
+        if entity_root is None:
             return None
-
-        bit_id = self._resolve_id(bit, self._bit_ids, "bit")
-        if bit_id is None:
-            return None
-
-        image_path = self.local_image_path(
-            tile_id, f"{self.feature_predictor_folder_name}_data", bit=bit_id
+        image_path = self._entity_image_path(
+            entity_root, f"{self.feature_predictor_folder_name}_data"
         )
         if not image_path.exists():
             print("feature_predictor prediction image not found.")
@@ -4358,14 +4314,10 @@ class qi2labDataStore:
             None leaves the input unspecified for manually supplied predictions.
 
         """
-        tile_id = self._resolve_id(tile, self._tile_ids, "tile")
-        if tile_id is None:
+        entity_root = self._local_entity_root(tile, None, bit)
+        if entity_root is None:
             return None
-
-        local_id = self._resolve_id(bit, self._bit_ids, "bit")
-        if local_id is None:
-            return None
-        entity_root = self._readouts_root_path / Path(tile_id) / Path(local_id)
+        tile_id, local_id = entity_root.parts[-2:]
 
         try:
             attributes = self._corrected_image_attributes(entity_root)
@@ -4419,42 +4371,22 @@ class qi2labDataStore:
         ValueError
             The predictor image or its input changed after the table was written.
         """
-        tile_id = self._resolve_id(tile, self._tile_ids, "tile")
-        if tile_id is None:
+        entity_root = self._local_entity_root(tile, None, bit)
+        if entity_root is None:
             return None
-
-        bit_id = self._resolve_id(bit, self._bit_ids, "bit")
-        if bit_id is None:
-            return None
-
-        current_feature_predictor_localizations_path = (
-            self._feature_predictor_localizations_root_path
-            / Path(tile_id)
-            / Path(bit_id + ".parquet")
-        )
-
-        if not current_feature_predictor_localizations_path.exists():
+        tile_id, bit_id = entity_root.parts[-2:]
+        path = self.local_feature_predictor_spots_path(tile_id, bit_id)
+        if not path.exists():
             print("feature_predictor localizations not found.")
             return None
-        else:
-            products = read_scene(self._tile_scene_path).attrs["ist3d"]["products"]
-            predictor = products.get(
-                f"{tile_id}/{bit_id}/{self.feature_predictor_folder_name}_data"
-            )
-            if predictor is not None:
-                self.local_readout_image_name(tile_id, bit_id)
-                if (
-                    self.local_feature_predictor_spots_are_current(tile_id, bit_id)
-                    is False
-                ):
-                    raise ValueError(
-                        f"Feature predictor image for {tile_id}/{bit_id} changed; "
-                        "rerun readout preprocessing."
-                    )
-            feature_predictor_localizations = self._load_from_parquet(
-                current_feature_predictor_localizations_path
-            )
-            return feature_predictor_localizations
+        if self._feature_predictor_revision(tile_id, bit_id) is not None:
+            self.local_readout_image_name(tile_id, bit_id)
+            if self.local_feature_predictor_spots_are_current(tile_id, bit_id) is False:
+                raise ValueError(
+                    f"Feature predictor image for {tile_id}/{bit_id} changed; "
+                    "rerun readout preprocessing."
+                )
+        return self._load_from_parquet(path)
 
     def save_local_feature_predictor_spots(
         self,
@@ -4477,22 +4409,12 @@ class qi2labDataStore:
         bit : int or str
             Bit index or bit id.
         """
-        tile_id = self._resolve_id(tile, self._tile_ids, "tile")
-        if tile_id is None:
+        entity_root = self._local_entity_root(tile, None, bit)
+        if entity_root is None:
             return None
-
-        bit_id = self._resolve_id(bit, self._bit_ids, "bit")
-        if bit_id is None:
-            return None
-
-        tile_localizations_path = (
-            self._feature_predictor_localizations_root_path / Path(tile_id)
-        )
-        tile_localizations_path.mkdir(parents=True, exist_ok=True)
-
-        current_feature_predictor_localizations_path = tile_localizations_path / Path(
-            bit_id + ".parquet"
-        )
+        tile_id, bit_id = entity_root.parts[-2:]
+        path = self.local_feature_predictor_spots_path(tile_id, bit_id)
+        path.parent.mkdir(parents=True, exist_ok=True)
 
         import os
         from tempfile import TemporaryDirectory
@@ -4501,22 +4423,15 @@ class qi2labDataStore:
         import pyarrow.parquet as pq
 
         table = pa.Table.from_pandas(spot_df, preserve_index=False)
-        products = read_scene(self._tile_scene_path).attrs["ist3d"]["products"]
-        predictor = products.get(
-            f"{tile_id}/{bit_id}/{self.feature_predictor_folder_name}_data"
-        )
-        if predictor is not None:
+        revision = self._feature_predictor_revision(tile_id, bit_id)
+        if revision is not None:
             metadata = dict(table.schema.metadata or {})
-            metadata[self._FEATURE_PREDICTOR_REVISION_KEY] = predictor[
-                "revision"
-            ].encode("utf-8")
+            metadata[self._FEATURE_PREDICTOR_REVISION_KEY] = revision
             table = table.replace_schema_metadata(metadata)
-        with TemporaryDirectory(
-            prefix=f".{bit_id}.", dir=tile_localizations_path
-        ) as temp:
-            candidate = Path(temp) / current_feature_predictor_localizations_path.name
+        with TemporaryDirectory(prefix=f".{bit_id}.", dir=path.parent) as temp:
+            candidate = Path(temp) / path.name
             pq.write_table(table, candidate)
-            os.replace(candidate, current_feature_predictor_localizations_path)
+            os.replace(candidate, path)
 
     def load_global_coord_xforms_um(
         self,
