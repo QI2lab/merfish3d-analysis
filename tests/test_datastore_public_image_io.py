@@ -134,13 +134,6 @@ def test_calibration_images_reopen_in_channel_order(
     reopened = istDatastore(datastore.datastore_path)
     assert reopened.datastore_state["Calibrations"]
     assert reopened.voxel_size_zyx_um == [0.316, 0.108, 0.108]
-    assert reopened.camera_model == "synthetic"
-    assert reopened.binning == 1
-    assert reopened.e_per_ADU == 1.0
-    assert reopened.tile_overlap == 0.1
-    assert reopened.microscope_type == "synthetic"
-    assert reopened.na == 1.4
-    assert reopened.ri == 1.5
     np.testing.assert_array_equal(reopened.noise_map, noise, strict=True)
     maps = reopened.channel_shading_maps
     assert maps is not None

@@ -1,31 +1,58 @@
 """Acquisition metadata used for decoding and flatfield estimation."""
 
+from pathlib import Path
+
 import numpy as np
+import pandas as pd
 import pytest
 
 from ist3d import istDatastore
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("image_datastore", ["six_bits"], indirect=True)
-def test_reopen_codebook_in_bit_order(
-    image_datastore: istDatastore,
-    six_bit_codewords: np.ndarray,
+def test_reopen_acquisition_metadata(
+    tmp_path: Path, six_bit_codewords: np.ndarray
 ) -> None:
-    """Keep gene IDs associated with the acquired bits across rounds.
+    """Preserve the microscope settings and codebook of a three-round acquisition.
 
     Parameters
     ----------
-    image_datastore : istDatastore
-        Two genes measured in three rounds.
+    tmp_path : pathlib.Path
+        Directory for the new acquisition.
     six_bit_codewords : numpy.ndarray
         Binary readouts in bit order before writing the acquisition.
     """
-    store = istDatastore(image_datastore.datastore_path)
+    acquisition = istDatastore(tmp_path / "istdatastore")
+    acquisition.microscope_type = "3D"
+    acquisition.camera_model = "orcav3"
+    acquisition.binning = 2
+    acquisition.e_per_ADU = 0.46
+    acquisition.na = 1.4
+    acquisition.ri = 1.51
+    acquisition.voxel_size_zyx_um = [0.4, 0.216, 0.216]
+    acquisition.tile_overlap = 0.15
+    acquisition.num_tiles = 2
+    acquisition.channels_in_data = ["alexa488", "atto565", "alexa647"]
+    acquisition.experiment_order = [[1, 1, 2], [2, 3, 4], [3, 5, 6]]
+    acquisition.segmentation_sources = {"nucleus": (0, 0)}
+    genes = ["A", "B", "C"]
+    acquisition.codebook = pd.DataFrame(six_bit_codewords, index=genes).reset_index()
+    acquisition.initialize_acquisition()
+
+    store = istDatastore(acquisition.datastore_path)
+    assert store.microscope_type == "3D"
+    assert store.camera_model == "orcav3"
+    assert store.binning == 2
+    assert store.e_per_ADU == 0.46
+    assert store.na == 1.4
+    assert store.ri == 1.51
+    assert store.tile_overlap == 0.15
+    assert store.channels_in_data == ["alexa488", "atto565", "alexa647"]
+    assert store.segmentation_sources == {"nucleus": (0, 0)}
     codebook = store.codebook
-    assert codebook is not None and codebook.equals(image_datastore.codebook)
-    assert codebook["gene_id"].tolist() == ["A", "B"]
-    np.testing.assert_array_equal(codebook.iloc[:, 1:], six_bit_codewords[:2])
+    assert codebook is not None and codebook.equals(acquisition.codebook)
+    assert codebook["gene_id"].tolist() == genes
+    np.testing.assert_array_equal(codebook.iloc[:, 1:], six_bit_codewords)
     assert store.bit_ids == ["bit001", "bit002", "bit003", "bit004", "bit005", "bit006"]
 
 
