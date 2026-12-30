@@ -19,7 +19,7 @@ def test_cosine_pixel_decoding_uses_distance_and_minimum_magnitude(
     ----------
     cuda : module
         CuPy module with CUDA available.
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Acquisition containing a six-bit codebook.
     minimum : float
         Inclusive minimum normalized magnitude.
@@ -101,7 +101,7 @@ def test_overlap_duplicates_require_same_gene_distinct_tile_and_physical_radius(
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     second_gene : str
         Gene identity of the second detection.
@@ -143,7 +143,7 @@ def test_within_tile_duplicates_follow_physical_clusters_and_preserve_identity(
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
     decoder = PixelDecoder(
@@ -212,7 +212,7 @@ def test_default_duplicate_radius_allows_lateral_drift_between_planes(
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition populated through the datastore API.
     radius_xy : float or None
         Explicit lateral radius in micrometers, or the sampling-based default.
@@ -279,7 +279,7 @@ def test_decode_and_refilter_collapse_shifted_adjacent_plane_copies(
     ----------
     cuda : module
         CuPy module after verifying CUDA availability.
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Single-tile acquisition populated with six synthetic readout bits.
     """
     datastore = image_datastore
@@ -355,7 +355,7 @@ def test_decode_and_extract_generated_transcripts_with_physical_coordinates(
     ----------
     cuda : module
         CuPy with an available CUDA device.
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     is_3d : bool
         Extract 3D rather than plane-wise components.
@@ -443,7 +443,7 @@ def test_load_bit_data_masks_then_warps_then_crops_generated_readouts(
     ----------
     cuda : module
         CuPy with an available CUDA device.
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     stored_global : bool
         Save a distinct global transform before loading bits.
@@ -524,7 +524,7 @@ def test_unit_codebook_excludes_single_bit_targets(image_datastore):
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Initialized six-bit datastore for two Hamming-distance-four codewords.
     """
     image_datastore.codebook = pd.DataFrame(
@@ -568,7 +568,7 @@ def test_blank_fraction_histogram_includes_upper_edges_and_matches_known_counts(
     ----------
     cuda : module
         CuPy module with CUDA available.
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Acquisition with one coding and one blank barcode.
     target : float
         Gross misidentification target.
@@ -627,7 +627,7 @@ def test_blank_fraction_groups_equal_bin_scores(
     ----------
     cuda : module
         CuPy module with CUDA available.
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Acquisition with one coding and one blank barcode.
     target : float
         Gross misidentification target.
@@ -676,7 +676,7 @@ def test_blank_fraction_handles_constant_features(cuda, image_datastore):
     ----------
     cuda : module
         CuPy module with CUDA available.
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Acquisition with one coding and one blank barcode.
     """
     image_datastore.codebook = pd.DataFrame(
@@ -715,14 +715,14 @@ def test_bits_decode_in_round_one_before_world_mapping(
     ----------
     cuda : module
         CuPy with an available CUDA device.
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     use_flow : bool
         Include a SOFIMA residual field in the readout warp.
     use_chromatic : bool
         Include a chromatic correction in the readout warp.
     """
-    from ist3d.qi2labDataStore import qi2labDataStore
+    from ist3d import istDatastore
 
     datastore = image_datastore
     datastore.voxel_size_zyx_um = [0.5, 0.25, 0.25]
@@ -795,7 +795,7 @@ def test_bits_decode_in_round_one_before_world_mapping(
     datastore.save_global_coord_xforms_um(
         global_affine, [10, 20, 30], [0.5, 0.25, 0.25], tile=0
     )
-    datastore = qi2labDataStore(datastore.datastore_path)
+    datastore = istDatastore(datastore.datastore_path)
     decoder = PixelDecoder(
         datastore,
         merfish_bits=6,
@@ -900,7 +900,7 @@ def test_bits_decode_in_round_one_before_world_mapping(
         magnitude_threshold=1.0,
         minimum_pixels=8,
     )
-    reopened = qi2labDataStore(datastore.datastore_path)
+    reopened = istDatastore(datastore.datastore_path)
     local = reopened.load_local_decoded_spots(0, decode_run_key="coordinate_check")
     filtered = reopened.load_global_filtered_decoded_spots(
         decode_run_key="coordinate_check"
@@ -926,7 +926,7 @@ def test_blank_fraction_uses_collapsed_transcript_population(
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Two-tile acquisition populated with local transcript tables.
     decoder_method : str
         Decoder selection: iterative or cosid.

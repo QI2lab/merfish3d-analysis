@@ -100,7 +100,7 @@ def test_simulation_f1_uses_voxel_centers_axis_order_and_physical_radius(
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition populated through the datastore API.
     tmp_path : pathlib.Path
         Experiment directory containing the ground-truth CSV files.

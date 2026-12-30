@@ -17,7 +17,7 @@ def test_codebook_single_bit_errors_are_normalized_per_codeword(cuda, image_data
     ----------
     cuda : module
         CuPy with an available CUDA device.
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
     image_datastore.codebook = pd.DataFrame(
@@ -52,7 +52,7 @@ def test_decode_pixels_matches_known_codewords_magnitudes_and_rejections(
     ----------
     cuda : module
         CuPy with an available CUDA device.
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     normalization : str
         Pixel normalization method.
@@ -142,7 +142,7 @@ def test_decode_and_refilter_collapse_shifted_adjacent_plane_copies(
     ----------
     cuda : module
         CuPy module after verifying CUDA availability.
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Single-tile acquisition populated with six synthetic readout bits.
     """
     datastore = image_datastore
@@ -214,7 +214,7 @@ def test_decode_and_extract_generated_transcripts_with_physical_coordinates(
     ----------
     cuda : module
         CuPy with an available CUDA device.
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     is_3d : bool
         Extract 3D rather than plane-wise components.
@@ -294,7 +294,7 @@ def test_load_bit_data_weights_then_warps_then_crops_generated_readouts(
     ----------
     cuda : module
         CuPy with an available CUDA device.
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     stored_global : bool
         Save a distinct global transform before loading bits.
@@ -370,7 +370,7 @@ def test_codebook_thresholds_follow_hw4_hd4_geometry(image_datastore):
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Initialized six-bit datastore for two Hamming-distance-four codewords.
     """
     image_datastore.codebook = pd.DataFrame(
@@ -412,7 +412,7 @@ def test_iterative_normalization_saves_and_keeps_memory_consistent(
     ----------
     cuda : module
         CuPy with an available CUDA device.
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     empty : bool
         Supply no valid decoded training features.
@@ -489,14 +489,14 @@ def test_bits_decode_in_round_one_before_world_mapping(
     ----------
     cuda : module
         CuPy module with CUDA available.
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Single-tile acquisition populated with generated readouts.
     use_flow : bool
         Apply the generated local SOFIMA displacement.
     use_chromatic : bool
         Apply the generated chromatic correction.
     """
-    from ist3d.qi2labDataStore import qi2labDataStore
+    from ist3d import istDatastore
 
     datastore = image_datastore
     datastore.voxel_size_zyx_um = [0.5, 0.25, 0.25]
@@ -569,7 +569,7 @@ def test_bits_decode_in_round_one_before_world_mapping(
     datastore.save_global_coord_xforms_um(
         global_affine, [10, 20, 30], [0.5, 0.25, 0.25], tile=0
     )
-    datastore = qi2labDataStore(datastore.datastore_path)
+    datastore = istDatastore(datastore.datastore_path)
     decoder = PixelDecoder(
         datastore, merfish_bits=6, num_gpus=1, verbose=0, decode_mode="3d"
     )
@@ -673,7 +673,7 @@ def test_bits_decode_in_round_one_before_world_mapping(
         minimum_pixels=8,
         normalization_method="none",
     )
-    reopened = qi2labDataStore(datastore.datastore_path)
+    reopened = istDatastore(datastore.datastore_path)
     local = reopened.load_local_decoded_spots(0, decode_run_key="coordinate_check")
     filtered = reopened.load_global_filtered_decoded_spots(
         decode_run_key="coordinate_check"

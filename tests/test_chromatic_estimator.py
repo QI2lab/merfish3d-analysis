@@ -140,7 +140,7 @@ def test_ufish_ransac_chromatic_fit_from_decoded_volume(
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Six-bit acquisition populated with shifted Gaussian spots.
     decoder_method : str
         Decoder used to identify RNA correspondences.

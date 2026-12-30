@@ -53,7 +53,7 @@ def test_persisted_stage_camera_and_global_coordinates(
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     tile : int
         Zero-based tile index.
@@ -64,7 +64,7 @@ def test_persisted_stage_camera_and_global_coordinates(
     expected : list[float]
         Expected physical position after all transforms, in ZYX micrometers.
     """
-    from ist3d.qi2labDataStore import qi2labDataStore
+    from ist3d import istDatastore
 
     datastore = image_datastore
     camera = np.array(
@@ -77,7 +77,7 @@ def test_persisted_stage_camera_and_global_coordinates(
     datastore.save_local_stage_position_zyx_um(origin, camera, tile=tile, round=0)
     datastore.save_global_coord_xforms_um(global_affine, origin, spacing, tile=tile)
 
-    reopened = qi2labDataStore(datastore.datastore_path, validate=False)
+    reopened = istDatastore(datastore.datastore_path, validate=False)
     loaded_origin, loaded_camera = reopened.load_local_stage_position_zyx_um(tile, 0)
     loaded_global, global_origin, global_spacing = reopened.load_global_coord_xforms_um(
         tile
@@ -100,14 +100,14 @@ def test_distinct_global_grid_and_stage_survive_reopen(image_datastore, global_f
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     global_first : bool
         Save the global grid before the native stage position.
     """
     from yaozarrs import open_group, v06
 
-    from ist3d.qi2labDataStore import qi2labDataStore
+    from ist3d import istDatastore
 
     datastore = image_datastore
     stage = np.array([10, 20, 30], dtype=np.float32)
@@ -131,7 +131,7 @@ def test_distinct_global_grid_and_stage_survive_reopen(image_datastore, global_f
             global_affine, global_origin, global_spacing, tile=0
         )
 
-    reopened = qi2labDataStore(datastore.datastore_path, validate=False)
+    reopened = istDatastore(datastore.datastore_path, validate=False)
     loaded_stage, loaded_camera = reopened.load_local_stage_position_zyx_um(0, 0)
     loaded_affine, loaded_origin, loaded_spacing = reopened.load_global_coord_xforms_um(
         0

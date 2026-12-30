@@ -144,7 +144,7 @@ def _populate_masked_acquisition(datastore, shape=(2, 32, 32)):
 
     Parameters
     ----------
-    datastore : qi2labDataStore
+    datastore : istDatastore
         Acquisition initialized by the shared datastore fixture.
     shape : tuple[int, int, int], default (2, 32, 32)
         Readout shape in ZYX order.
@@ -189,13 +189,13 @@ def test_cosine_fit_and_decode_masked_readout_acquisition(image_datastore, gpu_c
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Two-tile six-bit acquisition initialized through the datastore API.
     gpu_count : int
         Number of physical GPUs fitting and decoding the tiles.
     """
+    from ist3d import istDatastore
     from ist3d.PixelDecoder import PixelDecoder
-    from ist3d.qi2labDataStore import qi2labDataStore
 
     datastore = image_datastore
     gains, _ = _populate_masked_acquisition(datastore)
@@ -230,7 +230,7 @@ def test_cosine_fit_and_decode_masked_readout_acquisition(image_datastore, gpu_c
     assert np.all(divisors > 0)
     assert metadata["iterations"][0]["sampled_pixels"] == 27 * datastore.num_tiles
 
-    reopened = qi2labDataStore(datastore.datastore_path, validate=False)
+    reopened = istDatastore(datastore.datastore_path, validate=False)
     decoder = PixelDecoder(
         reopened, merfish_bits=6, verbose=0, decode_run_key=run, decoder="cosid"
     )
@@ -254,7 +254,7 @@ def test_training_pixel_selection_uses_area_magnitude_and_blank_codewords(
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Single-tile six-bit acquisition.
     cap : int or None
         Requested maximum number of sampled pixels per plane.
@@ -332,7 +332,7 @@ def test_cosine_releases_each_fov_before_loading_the_next(image_datastore):
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Real two-tile six-bit acquisition.
     """
     from weakref import ref
@@ -372,7 +372,7 @@ def test_cosine_falls_back_to_one_host_fov_under_existing_memory_budget(
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Real six-bit acquisition.
     """
     from ist3d.PixelDecoder import PixelDecoder

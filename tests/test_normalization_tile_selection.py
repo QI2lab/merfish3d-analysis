@@ -17,7 +17,7 @@ def decoder(image_datastore, request):
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Six-tile synthetic acquisition.
     request : pytest.FixtureRequest
         Selected decoder method.

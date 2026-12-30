@@ -6,6 +6,7 @@ import pandas as pd
 import pytest
 import typer
 
+from ist3d import istDatastore
 from ist3d.cli.qi2lab_microscopes.pixeldecode import (
     _load_optimization_exclusions_file,
     _optimization_exclusions_path,
@@ -13,7 +14,6 @@ from ist3d.cli.qi2lab_microscopes.pixeldecode import (
 )
 from ist3d.decoding._iterative import _IterativeDecoder
 from ist3d.PixelDecoder import PixelDecoder
-from ist3d.qi2labDataStore import qi2labDataStore
 
 
 @pytest.fixture
@@ -22,7 +22,7 @@ def decoder(image_datastore) -> PixelDecoder:
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
     image_datastore.codebook = pd.DataFrame(
@@ -195,7 +195,7 @@ def test_run_scoped_normalization_metadata_round_trips(image_datastore) -> None:
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
     datastore = image_datastore
@@ -214,7 +214,7 @@ def test_run_scoped_normalization_metadata_round_trips(image_datastore) -> None:
         metadata=metadata,
     )
 
-    reopened = qi2labDataStore(datastore.datastore_path, validate=False)
+    reopened = istDatastore(datastore.datastore_path, validate=False)
     assert reopened.load_decode_normalization_metadata("run1", "iterative") == metadata
     norm, background = reopened.load_decode_normalization_vectors("run1", "iterative")
     np.testing.assert_array_equal(norm, np.ones(4))

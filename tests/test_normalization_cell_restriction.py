@@ -22,7 +22,7 @@ def test_named_run_workers_share_one_normalization_cache(
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Two-tile acquisition populated with corrected readouts.
     normalization_method : str
         Global or iterative normalization source.
@@ -142,7 +142,7 @@ def test_decode_requires_iterative_normalization_for_new_run(image_datastore):
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
     datastore = image_datastore
@@ -179,7 +179,7 @@ def test_cell_mask_rasterizes_global_segmentation_into_tile_pixels(
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     reflected : bool
         Include a camera reflection in the tile transform.
@@ -231,7 +231,7 @@ def test_present_empty_segmentation_does_not_fall_back_to_all_pixels(
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
     roi_path = image_datastore.cellpose_global_rois_path()
@@ -284,7 +284,7 @@ def test_iterative_normalization_selects_requested_features(
     ----------
     tmp_path : Path
         Temporary directory for test data.
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     features : str
         Training feature selection: all or cells.
@@ -337,7 +337,7 @@ def test_all_features_bypasses_mask_loading_and_selects_all_voxels(image_datasto
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
     roi_path = image_datastore.cellpose_global_rois_path()
@@ -368,7 +368,7 @@ def test_cells_without_segmentation_uses_all_features(image_datastore):
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
     decoder = PixelDecoder(image_datastore, merfish_bits=4, num_gpus=0, verbose=0)
@@ -405,7 +405,7 @@ def normalization_cache(image_datastore):
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
     return PixelDecoder(image_datastore, merfish_bits=4, num_gpus=0, verbose=0)

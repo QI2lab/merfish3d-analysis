@@ -26,10 +26,10 @@ def test_decode_samples_persisted_round_chromatic_and_deformable_transforms(
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
-    from ist3d.qi2labDataStore import qi2labDataStore
+    from ist3d import istDatastore
 
     datastore = image_datastore
     datastore_path = datastore.datastore_path
@@ -80,7 +80,7 @@ def test_decode_samples_persisted_round_chromatic_and_deformable_transforms(
         sofima_status="ok",
     )
 
-    datastore = qi2labDataStore(datastore_path, validate=False)
+    datastore = istDatastore(datastore_path, validate=False)
     native = datastore.load_local_corrected_image(tile=0, bit=1, return_future=False)
     observed = warp_bit_image_to_reference(
         native,
