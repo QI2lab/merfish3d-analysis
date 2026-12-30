@@ -2,10 +2,12 @@
 
 import numpy as np
 import pytest
+from tensorstore import TensorStore
 from yaozarrs import open_group, v06
 
 from ist3d import istDatastore
 from ist3d.DataRegistration import DataRegistration, GlobalRegistrationConfig
+from ist3d.storage._scene_update import read_scene
 
 
 @pytest.mark.unit
@@ -33,25 +35,25 @@ def test_auxiliary_images_share_round_coordinates_without_barcode_bits(
     assert reopened.segmentation_sources == {"nucleus": (2, 1), "cell": (2, 2)}
     assert reopened.num_rounds == 3
     assert reopened.num_bits == 4
-    assert reopened.experiment_order.iloc[2].tolist() == [3, 0, 0]
+    order = reopened.experiment_order
+    assert order is not None and order.iloc[2].tolist() == [3, 0, 0]
     np.testing.assert_array_equal(
         reopened.load_local_corrected_image(0, round=2, channel=1, return_future=False),
         image,
     )
     assert reopened.load_local_wavelengths_um(0, round=2, channel=1) == (0.561, 0.590)
-    metadata = reopened.load_image_metadata(
-        reopened.local_image_path(0, "corrected_data", round=2, channel=1)
-    )
+    metadata = reopened.load_local_image_metadata(0, round=2, channel=1)
     assert metadata["psf_idx"] == 1
     assert metadata["shading_correction"]
-    group = open_group(reopened.tile_scene_path).validate(strict=True)
-    scene = group.ome_metadata(strict=True)
-    transforms = {t.name: t for t in scene.scene.coordinateTransformations}
+    open_group(reopened.tile_scene_path).validate(strict=True)
+    transforms = read_scene(reopened.tile_scene_path).transforms
     link = transforms["tile0000/channel003_001/corrected_data"]
-    assert link.output.name == "tile0000/round003/channel003_001/native"
+    assert link.output == v06.CoordinateSystemRef(
+        name="tile0000/round003/channel003_001/native"
+    )
     chromatic = transforms["tile0000/round003/channel003_001/chromatic"]
     assert isinstance(chromatic, v06.IdentityTransformation)
-    assert chromatic.output.name == "tile0000/round003/moving"
+    assert chromatic.output == v06.CoordinateSystemRef(name="tile0000/round003/moving")
 
     assert reopened.local_image_path(
         0, "corrected_data", round=0, channel=1
@@ -76,19 +78,20 @@ def test_auxiliary_images_share_round_coordinates_without_barcode_bits(
 
 @pytest.mark.integration
 @pytest.mark.parametrize(
-    "image_datastore",
+    "image_datastore, expected_stains",
     [
-        "segmentation",
-        "segmentation_fiducial",
-        "segmentation_shared",
-        "segmentation_readout",
-        "segmentation_nucleus_only",
-        "segmentation_cell_first_round",
+        ("segmentation", ("cell", "nucleus")),
+        ("segmentation_fiducial", ("cell", "fiducial")),
+        ("segmentation_shared", ("fiducial",)),
+        ("segmentation_readout", ("cell", "nucleus")),
+        ("segmentation_nucleus_only", ("nucleus",)),
+        ("segmentation_cell_first_round", ("cell",)),
     ],
-    indirect=True,
+    indirect=["image_datastore"],
 )
 def test_segmentation_volumes_and_cellpose_use_registered_world_grid(
     image_datastore: istDatastore,
+    expected_stains: tuple[str, ...],
 ) -> None:
     """Fuse anatomical channels with known rigid drift and camera orientation.
 
@@ -96,11 +99,13 @@ def test_segmentation_volumes_and_cellpose_use_registered_world_grid(
     ----------
     image_datastore : istDatastore
         Acquisition with dedicated or reused segmentation sources.
+    expected_stains : tuple of str
+        Fused products in Cellpose channel order.
     """
     from ist3d.cli.qi2lab_microscopes.segment_fiducial import _segmentation_image
+    from ist3d.viewer.fused import load_fused_channels
 
     datastore = image_datastore
-    datastore.voxel_size_zyx_um = [0.4, 0.4, 0.4]
     z, y, x = np.indices((7, 32, 40))
     image = np.rint(
         10000
@@ -121,11 +126,12 @@ def test_segmentation_volumes_and_cellpose_use_registered_world_grid(
         datastore.save_local_round_transform_zyx_um(
             drift if r == 2 else np.eye(4), 0, r
         )
+    # Give each stain a distinct intensity so channel swaps are visible.
     for bit in range(datastore.num_bits):
-        datastore.save_local_corrected_image(image, 0, bit=bit)
+        datastore.save_local_corrected_image(2 * image, 0, bit=bit)
     for r, c in datastore.auxiliary_channels:
         datastore.save_local_corrected_image(
-            shifted if r == 2 else image, 0, round=r, channel=c, psf_idx=c
+            (c + 1) * (shifted if r == 2 else image), 0, round=r, channel=c, psf_idx=c
         )
         datastore.save_local_wavelengths_um(
             (0.561, 0.59) if c == 1 else (0.647, 0.67), 0, round=r, channel=c
@@ -142,59 +148,43 @@ def test_segmentation_volumes_and_cellpose_use_registered_world_grid(
     )
     registration.global_register(create_max_proj_tiff=False)
     reopened = istDatastore(datastore.datastore_path)
-    fiducial, metadata = reopened.load_global_fused_image("fiducial", False)
+    product = reopened.load_global_fused_image("fiducial", False)
+    assert product is not None
+    fiducial, metadata = product
+    assert isinstance(fiducial, np.ndarray)
     expected_peak = np.unravel_index(fiducial.argmax(), fiducial.shape)
-    products = {"fiducial"}
-    for role in reopened.segmentation_sources:
-        volume, attributes = reopened.load_global_fused_image(role, False)
-        products.add(reopened.segmentation_fusion_type(role))
+    volumes = {"fiducial": fiducial}
+    for role, (_, channel) in reopened.segmentation_sources.items():
+        product = reopened.load_global_fused_image(role, False)
+        assert product is not None
+        volume, attributes = product
+        assert isinstance(volume, np.ndarray)
+        volumes[role] = volume
         assert volume.ndim == 3
         assert volume.shape == fiducial.shape
         assert attributes == metadata
         assert np.unravel_index(volume.argmax(), volume.shape) == expected_peak
-        assert volume.max() == pytest.approx(fiducial.max(), rel=0.02)
+        assert volume.max() == pytest.approx((channel + 1) * fiducial.max(), rel=0.02)
 
-    group = open_group(reopened.fused_scene_path()).validate(strict=True)
-    links = group.ome_metadata().scene.coordinateTransformations
-    assert {link.name for link in links} == {f"fused/{product}" for product in products}
-    from ist3d.viewer.fused import load_fused_channels
+    products = ("fiducial", *(name for name in expected_stains if name != "fiducial"))
+    scene_path = reopened.fused_scene_path()
+    open_group(scene_path).validate(strict=True)
+    assert set(read_scene(scene_path).transforms) == {
+        f"fused/{name}" for name in products
+    }
 
-    stacks = load_fused_channels(reopened.datastore_path)
-    assert len(stacks) == 1
-    assert len(stacks[0].coords["c"]) == len(products)
-    for index, product in enumerate(
-        dict.fromkeys(
-            (
-                "fiducial",
-                *(
-                    reopened.segmentation_fusion_type(role)
-                    for role in ("cell", "nucleus")
-                    if role in reopened.segmentation_sources
-                ),
-            )
-        )
-    ):
-        np.testing.assert_array_equal(
-            stacks[0][index], reopened.load_global_fused_image(product, False)[0]
-        )
+    (stack,) = load_fused_channels(reopened.datastore_path)
+    assert list(stack.coords["c"]) == [f"fused_{name}_zyx: 0" for name in products]
+    np.testing.assert_array_equal(
+        stack[:], np.stack([volumes[name] for name in products])
+    )
 
     projection = reopened.load_global_fiducial_projection(return_future=None)
+    assert projection is not None and isinstance(projection[0], TensorStore)
     cellpose_image = _segmentation_image(reopened, projection[0])
-    roles = list(
-        dict.fromkeys(
-            reopened.segmentation_fusion_type(role)
-            for role in ("cell", "nucleus")
-            if role in reopened.segmentation_sources
-        )
-    )
-    expected = np.stack(
-        [
-            reopened.load_global_fused_image(product, False)[0].max(axis=0)
-            for product in roles
-        ]
-    )
+    expected = [volumes[name].max(axis=0) for name in expected_stains]
     np.testing.assert_array_equal(
-        cellpose_image, expected[0] if len(expected) == 1 else expected
+        cellpose_image, expected[0] if len(expected) == 1 else np.stack(expected)
     )
 
     if len(products) == 3:
@@ -228,8 +218,6 @@ def test_auxiliary_rlgc_follows_readout_setting_without_ufish(
 
     from scipy.ndimage import convolve
 
-    from ist3d.DataRegistration import _SPAWN_CONTEXT, _apply_bits_on_gpu
-
     datastore = image_datastore
     datastore.voxel_size_zyx_um = [0.315, 0.081, 0.081]
     z, y, x = np.indices((5, 5, 5)) - 2
@@ -242,6 +230,8 @@ def test_auxiliary_rlgc_follows_readout_setting_without_ufish(
     center = (4, 10, 12)
     truth[center] = 10000
     native = np.rint(convolve(truth, psf, mode="constant")).astype(np.uint16)
+    for bit in datastore.bit_ids:
+        datastore.save_local_corrected_image(native, 0, bit=bit, psf_idx=1)
     for r, c in datastore.auxiliary_channels:
         datastore.save_local_corrected_image(native, 0, round=r, channel=c, psf_idx=c)
         datastore.save_local_wavelengths_um((0.561, 0.59), 0, round=r, channel=c)
@@ -253,15 +243,8 @@ def test_auxiliary_rlgc_follows_readout_setting_without_ufish(
             perform_deformable_registration=False,
             verbose=0,
         )
-        registration.tile_id = 0
         visible = os.environ.get("CUDA_VISIBLE_DEVICES")
-        worker = _SPAWN_CONTEXT.Process(
-            target=_apply_bits_on_gpu,
-            args=(registration, [], 0, datastore.auxiliary_channels),
-        )
-        worker.start()
-        worker.join()
-        assert worker.exitcode == 0
+        registration.apply_registration_to_one_tile(0)
         assert os.environ.get("CUDA_VISIBLE_DEVICES") == visible
         for r, c in datastore.auxiliary_channels:
             result = datastore.load_local_deconvolved_image(
@@ -270,6 +253,7 @@ def test_auxiliary_rlgc_follows_readout_setting_without_ufish(
             if not decon:
                 assert result is None
             else:
+                assert isinstance(result, np.ndarray)
                 assert result.shape == native.shape
                 assert np.unravel_index(result.argmax(), result.shape) == center
                 assert result[center] > 1.5 * native[center]
@@ -277,9 +261,15 @@ def test_auxiliary_rlgc_follows_readout_setting_without_ufish(
                     np.abs(result.astype(float) - truth).sum()
                     < np.abs(native - truth).sum()
                 )
+    for r, c in datastore.auxiliary_channels:
+        assert (
+            datastore.local_image_path(0, "feature_predictor_data", round=r, channel=c)
+            is None
+        )
     for bit in datastore.bit_ids:
-        assert datastore.local_image_path(0, "feature_predictor_data", bit=bit) is None
-    assert datastore.num_bits == 4
+        assert (
+            datastore.local_image_path(0, "feature_predictor_data", bit=bit) is not None
+        )
 
 
 @pytest.mark.integration
@@ -367,11 +357,12 @@ def test_native_conversion_keeps_nonbarcoded_segmentation_channels(tmp_path) -> 
             0, round=r, channel=c, return_future=False
         )
         np.testing.assert_array_equal(actual, expected)
-        path = datastore.local_image_path(0, "corrected_data", round=r, channel=c)
-        assert datastore.load_image_metadata(path)["shading_correction"]
+        metadata = datastore.load_local_image_metadata(0, round=r, channel=c)
+        assert metadata["shading_correction"]
 
-    scene = open_group(datastore.tile_scene_path).validate(strict=True)
+    open_group(datastore.tile_scene_path).validate(strict=True)
     assert datastore.channel_rounds["bit001"] == "round001"
-    assert datastore.experiment_order.iloc[1].tolist() == [2, 0, 0]
-    links = scene.ome_metadata().scene.coordinateTransformations
-    assert sum(link.input.path is not None for link in links) == 5
+    order = datastore.experiment_order
+    assert order is not None and order.iloc[1].tolist() == [2, 0, 0]
+    links = read_scene(datastore.tile_scene_path).transforms.values()
+    assert sum(link.input.path is not None for link in links if link.input) == 5
