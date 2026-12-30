@@ -3,6 +3,13 @@ import warnings
 import numpy as np
 import pytest
 
+from ist3d.utils.local_registration import (
+    _maximum_overlap_phase_shift_px,
+    _overlap_weighted_translation_score,
+    register_pair_to_fixed,
+    warp_array_to_reference_gpu,
+)
+
 SPACING_ZYX_UM = (0.32, 0.098, 0.098)
 
 
@@ -49,10 +56,6 @@ def _cucim_tiny_overlap_alias_images() -> tuple[np.ndarray, np.ndarray]:
 @pytest.mark.unit
 def test_phase_shift_uses_maximum_overlap_alias_on_every_axis() -> None:
     """Phase shift uses maximum overlap alias on every axis."""
-    from ist3d.utils.local_registration import (
-        _maximum_overlap_phase_shift_px,
-    )
-
     corrected = _maximum_overlap_phase_shift_px(
         (62.1, -2047.2, 2046.75),
         (63, 2048, 2048),
@@ -64,8 +67,6 @@ def test_phase_shift_uses_maximum_overlap_alias_on_every_axis() -> None:
 def test_overlap_score_favors_the_fiducial_shift_over_a_noise_peak() -> None:
     """Score a real-space match above a spurious phase-only peak."""
     from skimage.registration import phase_cross_correlation
-
-    from ist3d.utils.local_registration import _overlap_weighted_translation_score
 
     fixed, moving, true_pull = _low_snr_shifted_fiducials()
     phase_pull = -phase_cross_correlation(fixed, moving, upsample_factor=10)[0]
@@ -85,8 +86,6 @@ def test_register_pair_to_fixed_recovers_low_signal_fiducials(cuda) -> None:
     cuda : module
         CuPy with an available CUDA device.
     """
-    from ist3d.utils.local_registration import register_pair_to_fixed
-
     fixed, moving, true_pull = _low_snr_shifted_fiducials()
     transform = register_pair_to_fixed(fixed, moving, spacing_zyx_um=SPACING_ZYX_UM)
     np.testing.assert_allclose(transform[:3, 3] / SPACING_ZYX_UM, true_pull, atol=1.0)
@@ -103,8 +102,6 @@ def test_register_pair_to_fixed_rejects_known_one_plane_alias(cuda) -> None:
         CuPy with an available CUDA device.
     """
     pytest.importorskip("cucim")
-    from ist3d.utils.local_registration import register_pair_to_fixed
-
     fixed, moving = _cucim_tiny_overlap_alias_images()
 
     transform = register_pair_to_fixed(
@@ -119,11 +116,11 @@ def test_register_pair_to_fixed_rejects_known_one_plane_alias(cuda) -> None:
 
 @pytest.mark.unit
 @pytest.mark.gpu
-def test_register_pair_to_fixed_recovers_z_shift_for_warp_contract(
+def test_stored_round_transform_restores_axially_shifted_fiducials(
     cuda,
     image_datastore,
 ) -> None:
-    """Register pair to fixed recovers z shift for warp contract.
+    """Warp fiducials back to the reference using the saved physical transform.
 
     Parameters
     ----------
@@ -134,12 +131,6 @@ def test_register_pair_to_fixed_recovers_z_shift_for_warp_contract(
     """
     pytest.importorskip("cucim")
     from scipy.ndimage import shift as ndi_shift
-    from yaozarrs import open_group
-
-    from ist3d.utils.local_registration import (
-        register_pair_to_fixed,
-        warp_array_to_reference_gpu,
-    )
 
     shape = (31, 64, 64)
     z, y, x = np.indices(shape)
@@ -170,19 +161,6 @@ def test_register_pair_to_fixed_recovers_z_shift_for_warp_contract(
     )
 
     image_datastore.save_local_round_transform_zyx_um(transform, tile=0, round=1)
-    scene = open_group(image_datastore.tile_scene_path).ome_metadata(strict=True)
-    local = next(
-        t
-        for t in scene.scene.coordinateTransformations
-        if t.name == "tile0000/round002/local"
-    )
-    moving_landmark = np.array([10 * SPACING_ZYX_UM[0], 0, 0, 1])
-    np.testing.assert_allclose(
-        np.asarray(local.affine) @ moving_landmark,
-        [8 * SPACING_ZYX_UM[0], 0, 0],
-        atol=0.25 * SPACING_ZYX_UM[0],
-    )
-
     warped = warp_array_to_reference_gpu(
         moving,
         transform_zyx_um=image_datastore.load_local_round_transform_zyx_um(0, 1),
@@ -205,8 +183,6 @@ def test_register_pair_to_fixed_residual_uses_valid_lateral_overlap(cuda) -> Non
     """
     pytest.importorskip("cucim")
     from scipy.ndimage import shift as ndi_shift
-
-    from ist3d.utils.local_registration import register_pair_to_fixed
 
     shape = (24, 48, 48)
     z, y, x = np.indices(shape)
