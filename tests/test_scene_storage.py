@@ -2,6 +2,7 @@
 
 from concurrent.futures import ProcessPoolExecutor
 from multiprocessing import get_context
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -14,8 +15,8 @@ from ist3d.storage.ome import initialize_scene
 
 
 @pytest.mark.unit
-def test_new_scene_is_valid_and_has_no_measured_position(tmp_path):
-    """New scene is valid and has no measured position.
+def test_new_scene_is_valid_and_has_no_measured_position(tmp_path: Path) -> None:
+    """Open a new acquisition before camera and stage measurements are available.
 
     Parameters
     ----------
@@ -40,6 +41,15 @@ def test_new_scene_is_valid_and_has_no_measured_position(tmp_path):
     assert (
         transform.input == transform.output == v06.CoordinateSystemRef(name=system.name)
     )
+
+    datastore.num_tiles = 1
+    datastore.channels_in_data = ["fiducial", "readout"]
+    datastore.experiment_order = [[1, 1]]
+    datastore.initialize_acquisition()
+    reopened = istDatastore(datastore.datastore_path)
+    assert reopened.camera_model is None
+    assert reopened.e_per_ADU is None
+    assert reopened.load_local_stage_position_zyx_um(0, 0) is None
 
 
 @pytest.mark.unit
