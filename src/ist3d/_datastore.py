@@ -1667,26 +1667,6 @@ class istDatastore:
 
         update_scene(self._tile_scene_path, update)
 
-    @staticmethod
-    def _normalize_stage_position_zyx_um(stage_zyx_um: ArrayLike) -> np.ndarray:
-        """Return ZYX stage coordinates, padding YX positions with Z=0.
-
-        Parameters
-        ----------
-        stage_zyx_um : ArrayLike
-            Stage coordinates in Z, Y, X order, in micrometers. Two values are
-            interpreted as Y, X and receive a zero Z coordinate.
-        """
-        stage = np.asarray(stage_zyx_um, dtype=np.float32)
-        if stage.shape == (2,):
-            return np.asarray((0.0, stage[0], stage[1]), dtype=np.float32)
-        if stage.shape != (3,):
-            raise ValueError(
-                "Stage position must contain two (Y, X) or three (Z, Y, X) "
-                f"coordinates; got shape {stage.shape}."
-            )
-        return stage
-
     def _entity_frame(self, root: Path) -> str:
         """Return the native Scene frame of an acquisition image.
 
@@ -2306,7 +2286,7 @@ class istDatastore:
             return None
         stage, camera = (group.transforms[name] for name in names)
         affine = np.eye(4, dtype=np.float32)
-        affine[:3] = np.asarray(camera.affine, dtype=np.float32)
+        affine[:3] = camera.affine
         return np.asarray(stage.translation, dtype=np.float32), affine
 
     def save_local_stage_position_zyx_um(
@@ -2331,24 +2311,19 @@ class istDatastore:
         round : int or str
             Round index or round id.
         """
-        stage_zyx_um = self._normalize_stage_position_zyx_um(stage_zyx_um)
-        camera = np.asarray(affine_zyx_px, dtype=np.float32)
-        if (
-            camera.shape != (4, 4)
-            or not np.isfinite(stage_zyx_um).all()
-            or not np.isfinite(camera).all()
-            or not np.array_equal(camera[3], [0, 0, 0, 1])
-        ):
+        stage = np.asarray(stage_zyx_um, dtype=np.float32).tolist()
+        if len(stage) == 2:
+            stage.insert(0, 0.0)
+        elif len(stage) != 3:
             raise ValueError(
-                "Stage coordinates and the 4x4 camera affine must be valid."
+                "Stage position must contain two (Y, X) or three (Z, Y, X) coordinates."
             )
+        camera = np.asarray(affine_zyx_px, dtype=np.float32)
         prefix = self._round_key(tile, round)
         publish_transforms(
             self._tile_scene_path,
             {
-                f"{prefix}/stage": v06.TranslationTransformation(
-                    translation=stage_zyx_um.tolist()
-                ),
+                f"{prefix}/stage": v06.TranslationTransformation(translation=stage),
                 f"{prefix}/camera": v06.AffineTransformation(
                     affine=camera[:3].tolist()
                 ),
@@ -2422,10 +2397,6 @@ class istDatastore:
 
         from ist3d.storage.ome import update_chromatic_metadata
 
-        if root.parent.parent == self._tile_scene_path / "auxiliary" and (
-            not np.all(np.isfinite(wavelengths_um)) or min(excitation, emission) <= 0
-        ):
-            raise ValueError("Two positive finite wavelengths are required.")
         update_chromatic_metadata(
             self._tile_scene_path,
             wavelength=(root.parent.name, root.name, (excitation, emission)),
@@ -2527,15 +2498,11 @@ class istDatastore:
 
         """
         entity_root = self._local_entity_root(tile, round, bit, channel=channel)
-        auxiliary = entity_root.parent.parent == self._tile_scene_path / "auxiliary"
-        if auxiliary:
-            pixels = np.asarray(image)
+        if entity_root.parent.parent == self._tile_scene_path / "auxiliary":
             reference = self.image_shape(
                 self.local_image_path(tile, "corrected_data", round=round)
             )
-            if pixels.ndim != 3:
-                raise ValueError("Auxiliary images must have ZYX axes.")
-            if reference is not None and tuple(pixels.shape) != reference:
+            if reference is not None and np.shape(image) != reference:
                 raise ValueError(
                     "Auxiliary and same-round fiducial image shapes differ."
                 )
@@ -2582,11 +2549,8 @@ class istDatastore:
         name = f"{self._round_key(tile, round)}/local"
         if group.attrs["ist3d"]["transform_status"][name] != "calculated":
             return None
-        transform = group.transforms[name]
-        if isinstance(transform, v06.IdentityTransformation):
-            return np.eye(4, dtype=np.float32)
         forward = np.eye(4, dtype=np.float32)
-        forward[:3] = np.asarray(transform.affine, dtype=np.float32)
+        forward[:3] = group.transforms[name].affine
         return np.linalg.inv(forward)
 
     def save_local_round_transform_zyx_um(
@@ -2610,13 +2574,6 @@ class istDatastore:
             Fiducial round index or round identifier.
         """
         matrix = np.asarray(transform_zyx_um, dtype=np.float32)
-        if (
-            matrix.shape != (4, 4)
-            or not np.isfinite(matrix).all()
-            or not np.array_equal(matrix[3], [0, 0, 0, 1])
-            or abs(np.linalg.det(matrix[:3, :3])) < 1e-12
-        ):
-            raise ValueError("Local registration must be an invertible 4x4 affine.")
         publish_transforms(
             self._tile_scene_path,
             {
@@ -3081,7 +3038,7 @@ class istDatastore:
             return None, None, None
         affine, origin, spacing = (group.transforms[name] for name in names)
         matrix = np.eye(4, dtype=np.float32)
-        matrix[:3] = np.asarray(affine.affine, dtype=np.float32)
+        matrix[:3] = affine.affine
         return (
             matrix,
             np.asarray(origin.translation, dtype=np.float32),
@@ -3114,17 +3071,6 @@ class istDatastore:
         matrix = np.asarray(affine_zyx_um, dtype=np.float32)
         origin = np.asarray(origin_zyx_um, dtype=np.float32)
         spacing = round_spacing_um(spacing_zyx_um)
-        if (
-            matrix.shape != (4, 4)
-            or origin.shape != (3,)
-            or spacing.shape != (3,)
-            or not np.isfinite(matrix).all()
-            or not np.isfinite(origin).all()
-            or not np.isfinite(spacing).all()
-            or np.any(spacing <= 0)
-            or not np.array_equal(matrix[3], [0, 0, 0, 1])
-        ):
-            raise ValueError("Global affine, origin, and spacing must be valid.")
         publish_transforms(
             self._tile_scene_path,
             {
@@ -3179,24 +3125,6 @@ class istDatastore:
         affine = np.asarray(affine_zyx_um, dtype=np.float32)
         origin = np.asarray(origin_zyx_um, dtype=np.float32)
         spacing = round_spacing_um(spacing_zyx_um)
-        if (
-            pixels.ndim != 2
-            or affine.shape != (4, 4)
-            or origin.shape != (3,)
-            or spacing.shape != (3,)
-        ):
-            raise ValueError(
-                "Projection must be YX with a 3D affine, origin and spacing."
-            )
-        if (
-            not np.isfinite(affine).all()
-            or not np.isfinite(origin).all()
-            or not np.isfinite(spacing).all()
-            or np.any(spacing <= 0)
-        ):
-            raise ValueError(
-                "Projection coordinates must be finite with positive spacing."
-            )
         image = self._image_model(pixels.shape, spacing, origin)
         attrs = {
             "affine_zyx_um": affine.tolist(),

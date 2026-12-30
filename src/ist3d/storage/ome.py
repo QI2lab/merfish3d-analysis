@@ -79,7 +79,6 @@ def _check_revision(
         raise ConcurrentSceneUpdateError(f"Image {selection!r} has changed.")
 
 
-
 def build_acquisition_scene(
     tile_ids: Sequence[str], bits_by_round: Mapping[str, Sequence[str]]
 ) -> tuple[v06.SceneDef, dict[str, str]]:
@@ -523,17 +522,6 @@ def publish_sofima_field(
     spacing = np.asarray(spacing_zyx_um, dtype=np.float64)
     stride = np.asarray(stride_zyx_px, dtype=np.float64)
     start = np.asarray(start_xyz_px, dtype=np.float64)
-    if field.ndim != 4 or field.shape[0] != 3 or any(n == 0 for n in field.shape):
-        raise ValueError("A SOFIMA field must have shape (3, z, y, x).")
-    if any(
-        values.shape != (3,) or not np.isfinite(values).all()
-        for values in (spacing, stride, start)
-    ):
-        raise ValueError(
-            "Field spacing, stride and start must have three finite values."
-        )
-    if np.any(spacing <= 0) or np.any(stride <= 0):
-        raise ValueError("Field spacing and stride must be positive.")
 
     group = read_scene(path)
     previous = group.transforms[transform_name]
@@ -816,14 +804,6 @@ def publish_completed_image(
             )
         if affine_zyx_um is not None:
             affine = np.asarray(affine_zyx_um, dtype=np.float32)
-            if (
-                affine.shape != (4, 4)
-                or not np.isfinite(affine).all()
-                or not np.array_equal(affine[3], [0, 0, 0, 1])
-            ):
-                raise ValueError(
-                    "Image affine must be a finite 4x4 homogeneous matrix."
-                )
             steps.append(v06.AffineTransformation(affine=affine[:3].tolist()))
         if not steps:
             link = v06.IdentityTransformation(
