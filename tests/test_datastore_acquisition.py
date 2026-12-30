@@ -23,7 +23,7 @@ def test_reopen_codebook_in_bit_order(
     """
     store = istDatastore(image_datastore.datastore_path)
     codebook = store.codebook
-    assert codebook is not None
+    assert codebook is not None and codebook.equals(image_datastore.codebook)
     assert codebook["gene_id"].tolist() == ["A", "B"]
     np.testing.assert_array_equal(codebook.iloc[:, 1:], six_bit_codewords[:2])
     assert store.bit_ids == ["bit001", "bit002", "bit003", "bit004", "bit005", "bit006"]
