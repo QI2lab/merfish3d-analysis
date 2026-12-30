@@ -57,13 +57,9 @@ def load_fused_channels(root_path: Path) -> list[LazyGlobalChannelData]:
         spacing = metadata["spacing_zyx_um"]
         channel_names = metadata.get("channel_names", [])
         image_name = (
-            f"fused_{datastore.fiducial_folder_name}_zyx"
-            if fusion_type == "fiducial"
+            "full_dataset"
+            if fusion_type == "all_channels" and channel_names
             else f"fused_{fusion_type}_zyx"
-            if fusion_type in {"nucleus", "cell"}
-            else "full_dataset"
-            if channel_names
-            else "fused_all_channels_zyx"
         )
         labels = [
             f"{image_name}: {channel_names[index] if index < len(channel_names) else index}"

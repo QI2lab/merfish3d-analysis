@@ -64,7 +64,7 @@ def test_fuseall_writes_tiffs_in_fused_directory_after_fiducial_fusion(
         msim = fuseall._load_tile_multichannel_msim(
             datastore=datastore,
             tile_id=datastore.tile_ids[0],
-            bit_ids=datastore.bit_ids,
+            channel_ids=["fiducial", *datastore.bit_ids],
             spacing_zyx_um=dict(zip("zyx", datastore.voxel_size_zyx_um, strict=True)),
         )
         sim = fuseall.msi_utils.get_sim_from_msim(msim)

@@ -83,7 +83,6 @@ class istDatastore:
         Barcode names starting at bit001, excluding nonbarcoded channels.
     """
 
-    fiducial_folder_name: ClassVar[str] = "fiducial"
     feature_predictor_image_name: ClassVar[str] = "feature_predictor_data"
     _FUSED_SCENE_SELECTIONS: ClassVar[dict[str, str]] = {
         "fiducial": "fused/fiducial",
@@ -111,7 +110,7 @@ class istDatastore:
         self._datastore_path = Path(datastore_path)
         self._tile_scene_path = self._datastore_path / "tiles.ome.zarr"
         self._datastore_state_json_path = self._datastore_path / DATASTORE_STATE_PATH
-        self._fiducial_root_path = self._tile_scene_path / self.fiducial_folder_name
+        self._fiducial_root_path = self._tile_scene_path / "fiducial"
         self._feature_predictor_localizations_root_path = (
             self._datastore_path / "ufish" / "localizations"
         )

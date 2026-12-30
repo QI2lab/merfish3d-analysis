@@ -203,7 +203,7 @@ def _load_tile_multichannel_msim(
     *,
     datastore: istDatastore,
     tile_id: str,
-    bit_ids: list[str],
+    channel_ids: list[str],
     spacing_zyx_um: dict[str, float],
 ) -> Any:
     """
@@ -215,8 +215,8 @@ def _load_tile_multichannel_msim(
         Datastore providing image paths and registration metadata.
     tile_id : str
         Tile identifier.
-    bit_ids : list[str]
-        Readout bits in desired output-channel order.
+    channel_ids : list[str]
+        Fiducial followed by readout bits in output channel order.
     spacing_zyx_um : dict[str, float]
         Rounded physical voxel spacing keyed by Z, Y, and X.
 
@@ -238,7 +238,7 @@ def _load_tile_multichannel_msim(
         tile_id,
         reference_round,
     )
-    channel_ids = [datastore.fiducial_folder_name, *bit_ids]
+    bit_ids = channel_ids[1:]
     channel_arrays = [
         datastore.load_local_fusion_image(tile_id, round=reference_round),
         *[datastore.load_local_fusion_image(tile_id, bit=bit_id) for bit_id in bit_ids],
@@ -312,17 +312,6 @@ def _load_tile_multichannel_msim(
         transform_key="global_registered",
     )
     return msim
-
-
-def _bit_number(bit_id: str) -> int:
-    """Return the numeric suffix of a stored bit identifier.
-
-    Parameters
-    ----------
-    bit_id : str
-        Datastore bit identifier whose numeric suffix determines channel order.
-    """
-    return int(bit_id[3:])
 
 
 @app.command()
@@ -427,13 +416,12 @@ def fuse_all_channels(
             strict=True,
         )
     )
-    bit_ids = sorted(map(str, datastore.bit_ids), key=_bit_number)
-    channels = [datastore.fiducial_folder_name, *bit_ids]
+    channels = ["fiducial", *datastore.bit_ids]
     tile_msims = [
         _load_tile_multichannel_msim(
             datastore=datastore,
             tile_id=tile_id,
-            bit_ids=bit_ids,
+            channel_ids=channels,
             spacing_zyx_um=output_spacing,
         )
         for tile_id in tqdm(datastore.tile_ids, desc="tile")
