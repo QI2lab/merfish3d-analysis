@@ -689,18 +689,18 @@ class istDatastore:
         return self._load_entity_attributes(root, image_names=image_names)
 
     @property
-    def datastore_state(self) -> dict:
+    def datastore_state(self) -> dict[str, str | bool]:
         """Copy of the datastore version and processing completion flags."""
         return self._datastore_state.copy()
 
     @datastore_state.setter
-    def datastore_state(self, value: dict) -> None:
+    def datastore_state(self, value: Mapping[str, str | bool]) -> None:
         """Update processing flags while preserving the datastore version.
 
         Parameters
         ----------
-        value : dict
-            Processing state entries to update.
+        value : Mapping[str, str or bool]
+            Processing flags to update. The library sets the version on write.
         """
         state = {**self._datastore_state, **value, "Version": __version__}
         with _staged_file(self._datastore_state_json_path) as candidate:
@@ -731,15 +731,15 @@ class istDatastore:
         """Return the selected illumination-estimation tiles JSON path."""
         return self._datastore_path / "shading/shading_metadata/flatfield_tile_ids.json"
 
-    def _set_calibration_attribute(self, key: str, value: Any) -> None:
+    def _set_calibration_attribute(self, key: str, value: object) -> None:
         """Save a calibration field in its product's metadata file.
 
         Parameters
         ----------
         key : str
             Calibration metadata key.
-        value : Any
-            Value to store after JSON conversion.
+        value : object
+            Acquisition or camera setting to serialize, including NumPy values.
         """
         path = (
             self._camera_path
@@ -787,18 +787,9 @@ class istDatastore:
             Stored calibration metadata. Returns an empty dictionary when no
             chromatic calibration is present.
         """
-        try:
-            attributes = read_scene(self._tile_scene_path).attrs["ist3d"]
-        except (FileNotFoundError, json.JSONDecodeError, ValueError):
-            return {}
-        calibration = deepcopy(attributes.get("chromatic_calibration", {}))
-        if isinstance(calibration, dict):
-            if "voxel_size_zyx_um" in calibration:
-                calibration["voxel_size_zyx_um"] = round_spacing_um(
-                    calibration["voxel_size_zyx_um"]
-                ).tolist()
-            return calibration
-        return {}
+        state = read_scene(self._tile_scene_path).attrs["ist3d"]
+        # Return an editable calibration without exposing the cached Scene.
+        return deepcopy(state.get("chromatic_calibration", {}))
 
     def load_chromatic_affine_transform_zyx_um(
         self,
@@ -1445,7 +1436,6 @@ class istDatastore:
         self._decode_path("tiles").mkdir(parents=True)
         (self._datastore_path / "cell_boundaries").mkdir()
 
-        # initialize datastore state
         self._datastore_state_json_path.parent.mkdir()
         self._datastore_state = {
             "Version": __version__,
@@ -1541,13 +1531,13 @@ class istDatastore:
         return attrs
 
     @staticmethod
-    def _to_json_compatible(value: Any) -> Any:
+    def _to_json_compatible(value: object) -> Any:
         """Convert NumPy scalars and containers to JSON-compatible values.
 
         Parameters
         ----------
-        value : Any
-            Value to convert before JSON serialization.
+        value : object
+            Metadata scalar, array, or nested collection for a Scene or JSON file.
         """
         if isinstance(value, np.ndarray):
             return value.tolist()
@@ -1635,7 +1625,7 @@ class istDatastore:
     def _save_entity_attributes(
         self,
         entity_root_path: Path,
-        updates: Mapping[str, Any],
+        updates: Mapping[str, float | list[int]],
     ) -> None:
         """
         Update entity metadata in the Scene; yaozarrs cannot resume a Scene writer.
@@ -1644,12 +1634,10 @@ class istDatastore:
         ----------
         entity_root_path : Path
             Logical tile-and-round or tile-and-bit path.
-        updates : Mapping[str, Any]
-            Metadata updates to persist.
+        updates : Mapping[str, float or list of int]
+            Excitation and emission wavelengths in micrometers or one-based bit links.
         """
         key = entity_root_path.relative_to(self._tile_scene_path).as_posix()
-        payload = self._to_json_compatible(updates)
-
         from ist3d.storage._scene_update import update_scene
 
         def update(scene: v06.SceneDef, state: dict[str, Any]) -> v06.SceneDef:
@@ -1663,9 +1651,7 @@ class istDatastore:
                 Private copy of the ist3d attributes.
             """
             metadata = dict(state.get("entity_metadata", {}))
-            entity = dict(metadata.get(key, {}))
-            entity.update(payload)
-            metadata[key] = entity
+            metadata[key] = {**metadata.get(key, {}), **updates}
             state["entity_metadata"] = metadata
             return scene
 
@@ -1778,7 +1764,7 @@ class istDatastore:
         return set(shapes)
 
     @staticmethod
-    def _load_from_json(path: Path) -> dict:
+    def _load_from_json(path: Path) -> dict[str, Any]:
         """Read metadata, defaulting to an empty mapping before the first write.
 
         Parameters
@@ -1792,12 +1778,12 @@ class istDatastore:
             return {}
 
     @staticmethod
-    def _save_to_json(dictionary: dict, path: Path) -> None:
+    def _save_to_json(dictionary: dict[str, Any], path: Path) -> None:
         """Save datastore metadata.
 
         Parameters
         ----------
-        dictionary : dict
+        dictionary : dict[str, Any]
             Fields to serialize.
         path : Path
             Destination JSON file.
@@ -3311,7 +3297,7 @@ class istDatastore:
         """
         scene_path = self._ensure_fused_scene(fusion_type)
         selection = self._FUSED_SCENE_SELECTIONS[fusion_type]
-        previous = read_scene(scene_path).attrs["ist3d"]["products"].get(selection)
+        previous = read_scene(scene_path).attrs["ist3d"]["products"].get(selection, {})
         pixels = np.asarray(fused_image, dtype=np.uint16)
         origin = np.asarray(origin_zyx_um, dtype=np.float32)
         spacing = round_spacing_um(spacing_zyx_um)
@@ -3321,7 +3307,7 @@ class istDatastore:
             "world",
             self._image_model(pixels.shape, spacing, origin),
             pixels,
-            expected_revision=None if previous is None else previous["revision"],
+            expected_revision=previous.get("revision"),
             chunks=self._default_chunks(pixels.shape, fused=True),
             extra_attributes={
                 "affine_zyx_um": np.asarray(affine_zyx_um, dtype=np.float32).tolist(),
