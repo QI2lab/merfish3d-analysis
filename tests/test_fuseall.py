@@ -147,7 +147,9 @@ def test_fuseall_writes_tiffs_in_fused_directory_after_fiducial_fusion(
         assert codec["configuration"]["cname"] == "lz4"
         assert codec["configuration"]["clevel"] == 2
         assert codec["configuration"]["shuffle"] == "bitshuffle"
-    fused, _ = datastore.load_global_fused_image("all_channels", return_future=None)
+    fused, metadata = datastore.load_global_fused_image(
+        "all_channels", return_future=None
+    )
     peaks = [
         np.unravel_index(np.argmax(fused[0, channel].read().result()), fused.shape[-3:])
         for channel in range(5)
@@ -167,10 +169,18 @@ def test_fuseall_writes_tiffs_in_fused_directory_after_fiducial_fusion(
     ]
     np.testing.assert_array_equal(full[:], fused.read().result()[0])
     for channel, name in enumerate(["fiducial", *datastore.bit_ids]):
-        np.testing.assert_array_equal(
-            tifffile.imread(output / f"{name}.ome.tiff"),
-            fused[0, channel].read().result().squeeze(),
-        )
+        with tifffile.TiffFile(output / f"{name}.ome.tiff") as tiff:
+            np.testing.assert_array_equal(
+                tiff.asarray(), fused[0, channel].read().result()
+            )
+            pixels = tifffile.xml2dict(tiff.ome_metadata)["OME"]["Image"]["Pixels"]
+            assert pixels["Channel"]["Name"] == name
+            assert pixels["PhysicalSizeZ"] == metadata["spacing_zyx_um"][0]
+            np.testing.assert_allclose(
+                [plane["PositionZ"] for plane in pixels["Plane"]],
+                metadata["origin_zyx_um"][0]
+                + np.arange(fused.shape[2]) * pixels["PhysicalSizeZ"],
+            )
 
 
 @pytest.mark.unit

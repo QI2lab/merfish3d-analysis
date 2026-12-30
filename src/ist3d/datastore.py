@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 import numpy as np
 import pandas as pd
 from numpy.typing import ArrayLike
+from tensorstore import TensorStore
 from yaozarrs import DimSpec, ZarrGroup, open_group, v06
 from yaozarrs.write._common._groups import _write_group_json
 from yaozarrs.write.v06 import LabelsBuilder, write_image
@@ -449,24 +450,28 @@ class istDatastore:
 
     def save_calibrated_tiff(
         self,
-        image: np.ndarray,
+        image: np.ndarray | TensorStore,
         path: Path,
         pixel_size_um: float | None = None,
         *,
         tile_shape_yx: tuple[int, int] | None = None,
+        metadata: Mapping[str, Any] | None = None,
     ) -> None:
-        """Write a YX projection or CYX flatfields as calibrated OME-TIFF.
+        """Write a calibrated OME-TIFF, streaming fused channels one tile at a time.
 
         Parameters
         ----------
-        image : numpy.ndarray
-            Projection or optical-channel maps in acquisition order.
+        image : numpy.ndarray or tensorstore.TensorStore
+            YX projection, CYX flatfields or one lazy ZYX fusion channel.
         path : Path
             Output OME-TIFF path.
         pixel_size_um : float or None, default None
             Lateral pixel size in micrometers. None uses the native camera grid.
         tile_shape_yx : tuple of int or None, default None
-            TIFF tile dimensions in pixels, or None for strips.
+            Tile dimensions in pixels. Defaults to 1024 by 1024 for a lazy
+            volume and strips for an in-memory image.
+        metadata : mapping or None
+            Additional OME fields such as channel name and plane positions.
         """
         from tifffile import imwrite
 
@@ -474,9 +479,30 @@ class istDatastore:
             pixel_size_um = float(self.voxel_size_zyx_um[-1])
         path.parent.mkdir(parents=True, exist_ok=True)
         pixels_per_cm = 1e4 / pixel_size_um
+        if isinstance(image, TensorStore):
+            axes = "ZYX"
+            dtype = np.dtype(image.dtype.numpy_dtype)
+            depth, height, width = image.shape
+            tile_shape_yx = tile_shape_yx or (1024, 1024)
+            dy, dx = tile_shape_yx
+            # tifffile pads partial tiles at the image edges.
+            data = (
+                image[z, y : min(y + dy, height), x : min(x + dx, width)]
+                .read()
+                .result()
+                for z in range(depth)
+                for y in range(0, height, dy)
+                for x in range(0, width, dx)
+            )
+        else:
+            axes = "YX" if image.ndim == 2 else "CYX"
+            dtype = image.dtype
+            data = image
         imwrite(
             path,
-            image,
+            data,
+            shape=image.shape,
+            dtype=dtype,
             bigtiff=True,
             tile=tile_shape_yx,
             resolution=(pixels_per_cm, pixels_per_cm),
@@ -486,8 +512,9 @@ class istDatastore:
             photometric="minisblack",
             resolutionunit="CENTIMETER",
             metadata={
-                "axes": "YX" if image.ndim == 2 else "CYX",
-                "SignificantBits": int(image.dtype.itemsize * 8),
+                **(metadata or {}),
+                "axes": axes,
+                "SignificantBits": dtype.itemsize * 8,
                 "PhysicalSizeX": pixel_size_um,
                 "PhysicalSizeXUnit": "µm",
                 "PhysicalSizeY": pixel_size_um,

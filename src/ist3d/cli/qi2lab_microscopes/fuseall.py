@@ -3,9 +3,8 @@
 import gc
 import json
 import multiprocessing as mp
-from collections.abc import Iterator
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import TYPE_CHECKING, Annotated, Any, Literal, cast
 
 import numpy as np
 import typer
@@ -23,120 +22,60 @@ from ist3d.utils.dataio import resolve_datastore_path
 from ist3d.utils.decode_warping import load_bit_round_transform_zyx_um
 from ist3d.utils.local_registration import round_to_world_affine_zyx_um
 
+if TYPE_CHECKING:
+    from tensorstore import TensorStore
+
 app = typer.Typer()
 app.pretty_exceptions_enable = False
 
 
-def export_ome_tiffs(
-    datastore: istDatastore,
-    output_directory: Path,
-    channel_ids: list[str],
-) -> None:
-    """Export each full-resolution fused channel as a tiled OME-TIFF.
+def export_ome_tiffs(datastore: istDatastore) -> None:
+    """Export one calibrated ZYX OME-TIFF per fused channel.
 
     Parameters
     ----------
     datastore : istDatastore
-        Datastore containing the multichannel fused image.
-    output_directory : pathlib.Path
-        Directory in which to write the channel OME-TIFF files.
-    channel_ids : list[str]
-        Ordered channel names matching the OME-Zarr channel axis.
-
+        Datastore containing the full TCZYX fusion.
     """
-    from tifffile import TiffWriter
-
-    fused_image = datastore.load_global_fused_image("all_channels", return_future=None)
-    if fused_image is None:
-        raise RuntimeError("The multichannel fused image was not published.")
-    array, fused_metadata = fused_image
-    dims = tuple(array.domain.labels)
-    axes = {dim: dims.index(dim) for dim in dims}
-    shape_zyx = tuple(int(array.shape[axes[dim]]) for dim in "zyx")
-    dtype = np.dtype(array.dtype.numpy_dtype)
-    origin = tuple(map(float, fused_metadata["origin_zyx_um"]))
-    z_step, pixel_size, _ = fused_metadata["spacing_zyx_um"]
-    pixels_per_cm = 1e4 / pixel_size
-    stage_transform_key = "stage_metadata"
-    global_transform_key = "global_registered"
-
-    def tiles(channel_index: int) -> Iterator[np.ndarray]:
-        """Yield padded TIFF tiles for one channel in Z, Y, X page order.
-
-        Parameters
-        ----------
-        channel_index : int
-            Index of the channel to read from the fused OME-Zarr.
-
-        Yields
-        ------
-        numpy.ndarray
-            One 1024-by-1024 image tile. Edge tiles are zero-padded.
-        """
-        tile_y = tile_x = 1024
-        for z_index in range(shape_zyx[0]):
-            for y_start in range(0, shape_zyx[1], tile_y):
-                for x_start in range(0, shape_zyx[2], tile_x):
-                    y_stop = min(y_start + tile_y, shape_zyx[1])
-                    x_stop = min(x_start + tile_x, shape_zyx[2])
-                    selection: list[int | slice] = [0] * array.ndim
-                    selection[axes["c"]] = channel_index
-                    selection[axes["z"]] = z_index
-                    selection[axes["y"]] = slice(y_start, y_stop)
-                    selection[axes["x"]] = slice(x_start, x_stop)
-                    source = array[tuple(selection)].read().result()
-                    tile = np.zeros((tile_y, tile_x), dtype=dtype)
-                    tile[: source.shape[0], : source.shape[1]] = source
-                    yield tile
-
-    for channel_index, name in enumerate(tqdm(channel_ids, desc="ome-tiff")):
-        chain = [stage_transform_key]
-        if channel_index:
-            chain.append("local_round_transform_zyx_um")
-        chain.append(global_transform_key)
-        with TiffWriter(
-            output_directory / f"{name}.ome.tiff", bigtiff=True, ome=True
-        ) as tif:
-            tif.write(
-                data=tiles(channel_index),
-                shape=shape_zyx,
-                dtype=dtype,
-                tile=(1024, 1024),
-                resolution=(pixels_per_cm, pixels_per_cm),
-                compression="zlib",
-                compressionargs={"level": 8},
-                predictor=True,
-                photometric="minisblack",
-                resolutionunit="CENTIMETER",
-                metadata={
-                    "axes": "ZYX",
-                    "SignificantBits": int(dtype.itemsize * 8),
-                    "PhysicalSizeX": pixel_size,
-                    "PhysicalSizeXUnit": "\N{MICRO SIGN}m",
-                    "PhysicalSizeY": pixel_size,
-                    "PhysicalSizeYUnit": "\N{MICRO SIGN}m",
-                    "PhysicalSizeZ": z_step,
-                    "PhysicalSizeZUnit": "\N{MICRO SIGN}m",
-                    "Channel": {"Name": [name]},
-                    "Plane": {
-                        "PositionX": [origin[2]] * shape_zyx[0],
-                        "PositionXUnit": ["\N{MICRO SIGN}m"] * shape_zyx[0],
-                        "PositionY": [origin[1]] * shape_zyx[0],
-                        "PositionYUnit": ["\N{MICRO SIGN}m"] * shape_zyx[0],
-                        "PositionZ": [
-                            origin[0] + z * z_step for z in range(shape_zyx[0])
-                        ],
-                        "PositionZUnit": ["\N{MICRO SIGN}m"] * shape_zyx[0],
+    array, metadata = cast(
+        "tuple[TensorStore, dict[str, Any]]",
+        datastore.load_global_fused_image("all_channels", return_future=None),
+    )
+    z0, y0, x0 = metadata["origin_zyx_um"]
+    z_step, pixel_size, _ = metadata["spacing_zyx_um"]
+    registration = metadata["registration_provenance"]
+    depth = array.shape[-3]
+    planes = {
+        "PositionX": [x0] * depth,
+        "PositionXUnit": ["µm"] * depth,
+        "PositionY": [y0] * depth,
+        "PositionYUnit": ["µm"] * depth,
+        "PositionZ": [z0 + z * z_step for z in range(depth)],
+        "PositionZUnit": ["µm"] * depth,
+    }
+    for channel, name in enumerate(tqdm(metadata["channel_names"], desc="ome-tiff")):
+        chain = [registration["stage_transform_key"]]
+        if channel:
+            chain.append(registration["local_transform"])
+        chain.append(registration["global_transform_key"])
+        datastore.save_calibrated_tiff(
+            array[0, channel],
+            datastore.fused_tiff_path() / f"{name}.ome.tiff",
+            pixel_size_um=pixel_size,
+            metadata={
+                "PhysicalSizeZ": z_step,
+                "PhysicalSizeZUnit": "µm",
+                "Channel": {"Name": [name]},
+                "Plane": planes,
+                "Description": json.dumps(
+                    {
+                        "affine_zyx_um": metadata["affine_zyx_um"],
+                        "registration_chain": chain,
                     },
-                    "Description": json.dumps(
-                        {
-                            "affine_zyx_um": fused_metadata["affine_zyx_um"],
-                            "registration_chain": chain,
-                        },
-                        separators=(",", ":"),
-                    ),
-                },
-            )
+                    separators=(",", ":"),
+                ),
+            },
+        )
 
 
 def _channel_global_transforms_zyx_um(
@@ -352,8 +291,6 @@ def fuse_all_channels(
         else None
     )
     datastore = istDatastore(resolve_datastore_path(root_path))
-    stage_transform_key = "stage_metadata"
-    global_transform_key = "global_registered"
     output_spacing = dict(zip("zyx", datastore.voxel_size_zyx_um, strict=True))
     channels = ["fiducial", *datastore.bit_ids]
     tile_msims = [
@@ -377,22 +314,16 @@ def fuse_all_channels(
         extra_attributes={
             "channel_names": channels,
             "registration_provenance": {
-                "stage_transform_key": stage_transform_key,
+                "stage_transform_key": "stage_metadata",
                 "local_transform": "local_round_transform_zyx_um",
-                "global_transform_key": global_transform_key,
+                "global_transform_key": "global_registered",
                 "sofima_applied": False,
             },
         },
     )
 
     if write_ome_tiffs:
-        output_directory = datastore.fused_tiff_path()
-        output_directory.mkdir(parents=True, exist_ok=True)
-        export_ome_tiffs(
-            datastore,
-            output_directory,
-            channels,
-        )
+        export_ome_tiffs(datastore)
 
     del tile_msims
     gc.collect()
