@@ -533,8 +533,9 @@ class istDatastore:
             attributes, path = self._camera, self._camera_path
         else:
             attributes, path = self._calibration, self._acquisition_path
-        attributes[key] = self._to_json_compatible(value)
-        self._save_to_json(attributes, path)
+        value = self._to_json_compatible(value)
+        self._save_to_json({**attributes, key: value}, path)
+        attributes[key] = value
 
     def save_chromatic_affine_transforms_zyx_um(
         self,
@@ -1005,8 +1006,9 @@ class istDatastore:
         """
         self._codebook_path.parent.mkdir(parents=True, exist_ok=True)
         columns = ["gene_id", *(f"bit{i:02d}" for i in range(1, value.shape[1]))]
-        self._codebook = value.set_axis(columns, axis="columns")
-        self._codebook.to_parquet(self._codebook_path, engine="pyarrow", index=False)
+        codebook = value.set_axis(columns, axis="columns")
+        codebook.to_parquet(self._codebook_path, engine="pyarrow", index=False)
+        self._codebook = codebook
 
     @property
     def voxel_size_zyx_um(self) -> list[float]:
