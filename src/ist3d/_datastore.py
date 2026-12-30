@@ -14,12 +14,13 @@ from typing import TYPE_CHECKING, Any, ClassVar, Literal
 import numpy as np
 import pandas as pd
 from numpy.typing import ArrayLike
-from yaozarrs import DimSpec, open_group, v06
+from yaozarrs import DimSpec, ZarrGroup, open_group, v06
 from yaozarrs.write.v06 import write_image
 
 from ist3d import __version__
 from ist3d.storage import DATASTORE_STATE_PATH, read_datastore_state
 from ist3d.storage._scene_update import batch_scene_updates, read_scene
+from ist3d.storage.ome import read_array
 from ist3d.utils.spacing import (
     round_pixel_size_um,
     round_spacing_um,
@@ -1161,7 +1162,7 @@ class istDatastore:
         if not hasattr(self, "_noise_map"):
             path = self._datastore_path / "camera/camera_noise.ome.zarr"
             if path.exists():
-                self._noise_map = self._load_from_zarr_array(path, return_future=False)
+                self._noise_map = read_array(self._image_array(path), False)
         return getattr(self, "_noise_map", None)
 
     @noise_map.setter
@@ -1201,9 +1202,7 @@ class istDatastore:
         if not hasattr(self, "_shading_maps"):
             path = self._datastore_path / "shading/shading_maps.ome.zarr"
             if path.exists():
-                self._shading_maps = self._load_from_zarr_array(
-                    path, return_future=False
-                )
+                self._shading_maps = read_array(self._image_array(path), False)
         return getattr(self, "_shading_maps", None)
 
     @channel_shading_maps.setter
@@ -1256,9 +1255,11 @@ class istDatastore:
                 if manifest:
                     psfs = [
                         np.asarray(
-                            self._load_from_zarr_array(
-                                self._image_store_path(psf_root / manifest[key]["id"]),
-                                return_future=False,
+                            read_array(
+                                self._image_array(
+                                    psf_root / f"{manifest[key]['id']}.ome.zarr"
+                                ),
+                                False,
                             ),
                             dtype=np.float32,
                         )
@@ -1961,22 +1962,20 @@ class istDatastore:
         return path.with_name(path.name + ".ome.zarr")
 
     @staticmethod
-    def load_image_metadata(image_path: Path | str) -> dict[str, Any]:
-        """
-        Load extra attributes through yaozarrs.
+    def load_image_metadata(image_path: Path | str | ZarrGroup) -> dict[str, Any]:
+        """Load extra attributes through yaozarrs.
 
         Parameters
         ----------
-        image_path : Path | str
-            Image store path.
+        image_path : Path, str or yaozarrs.ZarrGroup
+            Image store path or open image group.
 
         Returns
         -------
         dict[str, Any]
             Extra attributes stored on the image root.
         """
-        image_root = istDatastore._image_store_path(image_path)
-        attrs = dict(open_group(str(image_root)).attrs)
+        attrs = dict(open_group(image_path).attrs)
         attrs.pop("ome", None)
         for key in ("spacing_zyx_um", "voxel_size_zyx_um"):
             if key in attrs:
@@ -2350,46 +2349,22 @@ class istDatastore:
             file.write(serialized)
 
     @staticmethod
-    def _image_array(image_path: Path | str) -> "ZarrArray":
+    def _image_array(image_path: Path | str | ZarrGroup) -> "ZarrArray":
         """Open the full-resolution array named by the NGFF image metadata.
 
         Parameters
         ----------
-        image_path : Path or str
-            Image store path.
+        image_path : Path, str or yaozarrs.ZarrGroup
+            Image store path or open image group.
 
         Returns
         -------
         yaozarrs._zarr.ZarrArray
             Array metadata and lazy access to the stored pixels.
         """
-        group = open_group(istDatastore._image_store_path(image_path))
+        group = open_group(image_path)
         dataset = group.ome_metadata(strict=True).multiscales[0].datasets[0]
         return group[dataset.path]
-
-    @staticmethod
-    def _load_from_zarr_array(
-        image_path: Path | str, return_future: bool | None = True
-    ) -> "np.ndarray | Future | TensorStore":
-        """Read image data via yaozarrs.
-
-        Parameters
-        ----------
-        image_path : Path or str
-            Image store path.
-        return_future : bool or None
-            Return read future (True), immediately read (False), or return the
-            TensorStore array without issuing a read (None).
-
-        Returns
-        -------
-        array : tensorstore.Future or numpy.ndarray or tensorstore.TensorStore
-            Read future, immediate array, or lazy TensorStore handle obtained
-            through yaozarrs.
-        """
-        from ist3d.storage.ome import read_array
-
-        return read_array(istDatastore._image_array(image_path), return_future)
 
     @staticmethod
     def _save_to_zarr_array(
@@ -3367,6 +3342,31 @@ class istDatastore:
             print("Error writing wavelength attributes.")
             return None
 
+    def _read_native_image(
+        self, root: Path | None, name: str, return_future: bool | None
+    ) -> "np.ndarray | Future | TensorStore | None":
+        """Read the published tile image if its acquisition and pixels exist.
+
+        Parameters
+        ----------
+        root : Path or None
+            Resolved acquisition entity, or None for an invalid selection.
+        name : str
+            Corrected, deconvolved, or feature predictor product name.
+        return_future : bool or None
+            True for a future, False for pixels, or None for a TensorStore handle.
+        """
+        if root is None:
+            return None
+        path = self._entity_image_path(root, name)
+        try:
+            return read_array(self._image_array(path), return_future)
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError) as error:
+            print(f"Error loading {path}: {error}")
+            return None
+
     def load_local_corrected_image(
         self,
         tile: int | str,
@@ -3398,20 +3398,8 @@ class istDatastore:
         corrected_image : numpy.ndarray or tensorstore.Future or tensorstore.TensorStore or None
             Corrected native ZYX image.
         """
-        entity_root = self._local_entity_root(tile, round, bit, channel=channel)
-        if entity_root is None:
-            return None
-        image_path = self._entity_image_path(entity_root, "corrected_data")
-        if not image_path.exists():
-            print("Corrected image not found.")
-            return None
-
-        try:
-            corrected_image = self._load_from_zarr_array(image_path, return_future)
-            return corrected_image
-        except (OSError, ValueError):
-            print("Error loading corrected image.")
-            return None
+        root = self._local_entity_root(tile, round, bit, channel=channel)
+        return self._read_native_image(root, "corrected_data", return_future)
 
     def save_local_corrected_image(
         self,
@@ -3767,22 +3755,13 @@ class istDatastore:
             True returns a read future, False pixels, None a lazy TensorStore.
         """
         root = self._local_entity_root(tile, round, bit, channel=channel)
-        if root is None:
-            return None
         if (
-            root.parent.parent == self._tile_scene_path / "auxiliary"
+            root is not None
+            and root.parent.parent == self._tile_scene_path / "auxiliary"
             and not self._deconvolution_is_current(root)
         ):
             return None
-        path = self._entity_image_path(root, "decon_data")
-        if not path.exists():
-            return None
-        try:
-            return self._load_from_zarr_array(path, return_future)
-        except (OSError, ValueError) as error:
-            print(error)
-            print("Error loading deconvolved image.")
-            return None
+        return self._read_native_image(root, "decon_data", return_future)
 
     def save_local_deconvolved_image(
         self,
@@ -3864,18 +3843,10 @@ class istDatastore:
         """
         root = self._local_entity_root(tile, round, None, strict=True)
         if self._deconvolution_source_is_current(root) is not False:
-            image = self.load_local_deconvolved_image(
-                tile=tile,
-                round=round,
-                return_future=return_future,
-            )
+            image = self._read_native_image(root, "decon_data", return_future)
             if image is not None:
                 return image
-        return self.load_local_corrected_image(
-            tile=tile,
-            round=round,
-            return_future=return_future,
-        )
+        return self._read_native_image(root, "corrected_data", return_future)
 
     def load_local_readout_image(
         self,
@@ -3903,13 +3874,9 @@ class istDatastore:
         numpy.ndarray or tensorstore.Future or tensorstore.TensorStore or None
             The feature predictor input, or the best available readout image.
         """
-        if self.local_readout_image_name(tile, bit) == "decon_data":
-            return self.load_local_deconvolved_image(
-                tile=tile, bit=bit, return_future=return_future
-            )
-        return self.load_local_corrected_image(
-            tile=tile, bit=bit, return_future=return_future
-        )
+        name = self.local_readout_image_name(tile, bit)
+        root = self._local_entity_root(tile, None, bit, strict=True)
+        return self._read_native_image(root, name, return_future)
 
     def load_local_feature_predictor_image(
         self,
@@ -3934,25 +3901,10 @@ class istDatastore:
         feature_predictor_image : numpy.ndarray or tensorstore.Future or tensorstore.TensorStore or None
             feature_predictor prediction image for one tile.
         """
-        entity_root = self._local_entity_root(tile, None, bit)
-        if entity_root is None:
-            return None
-        image_path = self._entity_image_path(
-            entity_root, self.feature_predictor_image_name
+        root = self._local_entity_root(tile, None, bit)
+        return self._read_native_image(
+            root, self.feature_predictor_image_name, return_future
         )
-        if not image_path.exists():
-            print("feature_predictor prediction image not found.")
-            return None
-
-        try:
-            feature_predictor_image = self._load_from_zarr_array(
-                image_path, return_future
-            )
-            return feature_predictor_image
-        except (OSError, ValueError) as e:
-            print(e)
-            print("Error loading feature_predictor image.")
-            return None
 
     def save_local_feature_predictor_image(
         self,
@@ -4401,10 +4353,10 @@ class istDatastore:
         product = scene.attrs["ist3d"]["products"].get("projection/fiducial")
         if product is None:
             return None
-        image_path = path / product["path"]
-        attrs = self.load_image_metadata(image_path)
+        group = open_group(path / product["path"])
+        attrs = self.load_image_metadata(group)
         return (
-            self._load_from_zarr_array(image_path, return_future),
+            read_array(self._image_array(group), return_future),
             np.asarray(attrs["affine_zyx_um"], dtype=np.float32),
             np.asarray(attrs["origin_zyx_um"], dtype=np.float32),
             round_spacing_um(attrs["spacing_zyx_um"]),
@@ -4451,9 +4403,10 @@ class istDatastore:
         image_path = self.fused_image_path(fusion_type)
         if not image_path.exists():
             return None
+        group = open_group(image_path)
         return (
-            self._load_from_zarr_array(image_path, return_future),
-            self.load_image_metadata(image_path),
+            read_array(self._image_array(group), return_future),
+            self.load_image_metadata(group),
         )
 
     def load_global_fiducial_image(
@@ -4924,7 +4877,7 @@ class istDatastore:
             name = next((item for item in labels if item.startswith("cellpose_")), None)
             if name is None:
                 return None
-            return self._load_from_zarr_array(labels_path / name, return_future)
+            return read_array(self._image_array(labels_path / name), return_future)
         except (OSError, ValueError, KeyError):
             print("Error loading Cellpose image.")
             return None

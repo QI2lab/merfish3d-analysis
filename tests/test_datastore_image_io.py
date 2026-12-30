@@ -78,21 +78,22 @@ def test_failed_image_write_propagates_before_success_metadata(image_datastore):
 
 @pytest.mark.unit
 @pytest.mark.parametrize("spacing", [[0.315, 0.081, 0.081], [0.4, 0.2, 0.3]])
-def test_ome_zarr_v3_write_and_all_read_modes(tmp_path, spacing):
+def test_ome_zarr_v3_write_and_all_read_modes(image_datastore, spacing):
     """Preserve OME-Zarr v3 pixels and calibration in every read mode.
 
     Parameters
     ----------
-    tmp_path : Path
-        Temporary directory for test data.
+    image_datastore : istDatastore
+        Acquisition with an initialized tile.
     spacing : list[float]
         ZYX voxel spacing in micrometers.
     """
-    path = tmp_path / "image.ome.zarr"
     pixels = np.arange(60, dtype=np.uint16).reshape(3, 4, 5)
-    istDatastore._save_to_zarr_array(pixels, path, ome_scale=spacing)
+    image_datastore.voxel_size_zyx_um = spacing
+    image_datastore.save_local_corrected_image(pixels, tile=0, round=0)
+    path = image_datastore.local_image_path(0, "corrected_data", round=0)
     group = open_group(path)
-    assert json.loads((path / "zarr.json").read_text())["zarr_format"] == 3
+    assert group.zarr_format == 3
     model = group.ome_metadata(strict=True)
     assert model.version == "0.6"
     multiscale = model.multiscales[0]
@@ -101,7 +102,9 @@ def test_ome_zarr_v3_write_and_all_read_modes(tmp_path, spacing):
     assert multiscale.datasets[0].transform.scale == spacing
     assert not (path / ".zattrs").exists()
     for mode in (False, True, None):
-        loaded = istDatastore._load_from_zarr_array(path, mode)
+        loaded = image_datastore.load_local_corrected_image(
+            0, round=0, return_future=mode
+        )
         if mode is True:
             loaded = loaded.result()
         elif mode is None:
@@ -170,8 +173,8 @@ def test_fused_image_writer_uses_caller_spacing_without_resampling(tmp_path, spa
 
     Parameters
     ----------
-    tmp_path : Path
-        Temporary directory for test data.
+    image_datastore : istDatastore
+        Acquisition with an initialized tile.
     spacing : list[float]
         ZYX voxel spacing in micrometers.
     """
