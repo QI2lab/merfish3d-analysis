@@ -305,7 +305,6 @@ def add_scene_image(
     image: v06.Image,
     *,
     target: v06.CoordinateSystemRef | None = None,
-    existing_link: v06.CoordinateTransformation | None = None,
     affine_zyx_um: ArrayLike | None = None,
     missing_z_origin_um: float = 0,
 ) -> Path:
@@ -321,8 +320,6 @@ def add_scene_image(
         Intrinsic coordinates of the image being written.
     target : yaozarrs.v06.CoordinateSystemRef or None
         Existing native frame. Fused images and projections default to world.
-    existing_link : yaozarrs.v06.CoordinateTransformation or None
-        Current native image link, reused when only the pixels change.
     affine_zyx_um : ArrayLike or None, default None
         Homogeneous 4x4 image-to-Scene affine in ZYX micrometers.
     missing_z_origin_um : float, default 0
@@ -368,9 +365,6 @@ def add_scene_image(
     link.name = selection
     link.input = source
     link.output = target or v06.CoordinateSystemRef(name="world")
-
-    if existing_link == link:
-        return path / relative_path
 
     with edit_scene(path) as scene:
         # A new fiducial grid replaces the stains in this downsampled Scene.

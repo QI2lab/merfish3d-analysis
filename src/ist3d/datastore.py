@@ -1285,7 +1285,7 @@ class istDatastore:
         image: ArrayLike,
         key: str,
         name: str,
-        attributes: Mapping[str, Any],
+        attributes: dict[str, Any],
         *,
         chunks: Sequence[int] | None = None,
         shards: Sequence[int] | None = None,
@@ -1295,12 +1295,12 @@ class istDatastore:
         Parameters
         ----------
         image : ArrayLike
-            Native ZYX image.
+            Native YX or ZYX image.
         key : str
             Tile and acquisition channel in the Scene.
         name : str
             Image product name.
-        attributes : mapping
+        attributes : dict
             Image-specific metadata.
         chunks, shards : sequence of int or None
             Inner chunk and outer shard shapes. By default images are unsharded.
@@ -1315,23 +1315,30 @@ class istDatastore:
             if corrected is not None:
                 attributes = {**self.load_image_metadata(corrected), **attributes}
 
-        # The stage and chromatic inputs already identify the native NGFF frames.
-        metadata = scene.attrs["ist3d"]["entity_metadata"][key]
-        if "round_linker" in metadata:
-            tile_id, channel_id = key.split("/")
-            round_id = self.round_ids[metadata["round_linker"] - 1]
-            transform = scene.transforms[f"{tile_id}/{round_id}/{channel_id}/chromatic"]
-        else:
-            transform = scene.transforms[f"{key}/stage"]
         model = self._image_model(pixels.shape, self.voxel_size_zyx_um)
         selection = f"{key}/{name}"
-        path = add_scene_image(
-            self._tile_scene_path,
-            selection,
-            model,
-            target=transform.input,
-            existing_link=scene.transforms.get(selection),
+        # YX images add a Z axis. Replacing pixels on the same axes needs no Scene edit.
+        link_type = (
+            v06.ProjectAxisTransformation
+            if pixels.ndim == 2
+            else v06.IdentityTransformation
         )
+        if isinstance(scene.transforms.get(selection), link_type):
+            path = cast("Path", scene.image_path(selection))
+        else:
+            metadata = scene.attrs["ist3d"]["entity_metadata"][key]
+            if "round_linker" in metadata:
+                tile, channel = key.split("/")
+                round_id = self.round_ids[metadata["round_linker"] - 1]
+                frame = f"{tile}/{round_id}/{channel}/chromatic"
+            else:
+                frame = f"{key}/stage"
+            path = add_scene_image(
+                self._tile_scene_path,
+                selection,
+                model,
+                target=scene.transforms[frame].input,
+            )
         write_image(
             path,
             model,
@@ -1342,7 +1349,7 @@ class istDatastore:
             if chunks is None
             else tuple(chunks),
             shards=tuple(shards) if shards is not None else None,
-            extra_attributes=dict(attributes),
+            extra_attributes=attributes,
         )
 
     @staticmethod
