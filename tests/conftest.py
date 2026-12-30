@@ -112,6 +112,7 @@ def image_datastore(tmp_path, request):
         order.append([3, 0, 0])
     # Each row lists the round followed by one bit per optical channel.
     tiles, order = {
+        "single_readout": (1, [[1, 1]]),
         "one_tile": (1, order),
         "six_tiles": (6, order),
         "shading_16": (16, order),

@@ -3,9 +3,12 @@
 import json
 
 import numpy as np
+import pandas as pd
 import pytest
 from tensorstore import Future, TensorStore
-from yaozarrs import open_group
+from yaozarrs import open_group, v06
+
+from ist3d import istDatastore
 
 
 @pytest.mark.unit
@@ -17,10 +20,6 @@ def test_decoded_codewords_and_normalization_remain_isolated_by_run(image_datast
     image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
-    import pandas as pd
-
-    from ist3d import istDatastore
-
     datastore = image_datastore
     for run, gene in ((None, "default"), ("run1", "named")):
         frame = pd.DataFrame({"gene_id": [gene], "global_x": [1.0]})
@@ -69,7 +68,6 @@ def test_decoded_run_name_cannot_escape_its_product_folder(image_datastore, run)
     run : str
         Invalid decoding-run name.
     """
-    import pandas as pd
 
     with pytest.raises(ValueError, match="single run name"):
         image_datastore.save_local_decoded_spots(
@@ -91,10 +89,6 @@ def test_named_decoding_run_preserves_spot_columns_on_reopen(
     string_dtype : str or None
         Pandas dtype for gene identifiers.
     """
-    import pandas as pd
-
-    from ist3d import istDatastore
-
     features = pd.DataFrame(
         {
             "gene_id": pd.Series(["gene", "gene2"], dtype=string_dtype),
@@ -124,36 +118,18 @@ def test_named_decoding_run_preserves_spot_columns_on_reopen(
 
 
 @pytest.mark.unit
-def test_calibration_images_written_before_tiles_reopen_with_channel_order(tmp_path):
-    """Camera maps and per-channel PSFs retain their values and NGFF axes.
+@pytest.mark.parametrize("image_datastore", ["single_readout"], indirect=True)
+def test_calibration_images_reopen_in_channel_order(
+    image_datastore: istDatastore,
+) -> None:
+    """Camera maps and PSFs retain their values, axes and channel assignments.
 
     Parameters
     ----------
-    tmp_path : Path
-        Temporary directory for test data.
+    image_datastore : istDatastore
+        Acquisition with a fiducial channel and one readout.
     """
-    import pandas as pd
-    from yaozarrs import v06
-
-    from ist3d import istDatastore
-
-    datastore = istDatastore(tmp_path / "istdatastore")
-    datastore.channels_in_data = ["fiducial", "readout"]
-    datastore.voxel_size_zyx_um = [0.4, 0.4, 0.4]
-    datastore.num_tiles = 1
-    datastore.experiment_order = np.array([[1, 1]])
-    datastore.tile_overlap = 0.1
-    datastore.binning = 1
-    datastore.e_per_ADU = 1.0
-    datastore.na = 1.4
-    datastore.ri = 1.5
-    datastore.microscope_type = "synthetic"
-    datastore.camera_model = "synthetic"
-    codebook = pd.DataFrame(
-        {"gene_id": ["gene"], "bit01": np.array([1], dtype=np.uint8)}
-    )
-    datastore.codebook = codebook
-
+    datastore = image_datastore
     noise = np.arange(24, dtype=np.uint16).reshape(2, 3, 4)
     shading = np.arange(24, dtype=np.float32).reshape(2, 3, 4) / 10 + 1
     psfs = [
@@ -163,54 +139,22 @@ def test_calibration_images_written_before_tiles_reopen_with_channel_order(tmp_p
     datastore.noise_map = noise
     datastore.channel_shading_maps = shading
     datastore.channel_psfs = psfs
-    datastore.initialize_acquisition()
-    assert (datastore.datastore_path / "camera/camera_noise.ome.zarr").is_dir()
-    assert (datastore.datastore_path / "shading/shading_maps.ome.zarr").is_dir()
-    assert (datastore.datastore_path / "psfs/images/psf_000.ome.zarr").is_dir()
-    assert (datastore.datastore_path / "psfs/images/psf_001.ome.zarr").is_dir()
-    assert (datastore.datastore_path / "psfs/psf_metadata/manifest.json").is_file()
-    assert (
-        datastore.datastore_path / "acquisition/codebook/codebook.parquet"
-    ).is_file()
-    assert (
-        datastore.datastore_path
-        / "acquisition/experiment_order/experiment_order.parquet"
-    ).is_file()
     datastore.save_local_corrected_image(
         np.ones((3, 3, 4), dtype=np.uint16), tile=0, bit=0, psf_idx=1
     )
 
-    images = []
-    for metadata_path in datastore.datastore_path.rglob("zarr.json"):
-        try:
-            group = open_group(metadata_path.parent)
-            model = group.ome_metadata(strict=True)
-        except (KeyError, TypeError, ValueError):
-            continue
-        if isinstance(model, v06.Image):
-            multiscale = model.multiscales[0]
-            array = group[multiscale.datasets[0].path].to_tensorstore()
-            images.append((multiscale, array.read().result(), group.attrs))
-
-    for expected, axes, psf_index in (
-        (noise, "cyx", None),
-        (shading, "cyx", None),
-        (psfs[0], "zyx", 0),
-        (psfs[1], "zyx", 1),
-    ):
-        matching = [
-            (model, attrs)
-            for model, actual, attrs in images
-            if actual.dtype == expected.dtype and np.array_equal(actual, expected)
-        ]
-        assert len(matching) == 1
-        model, attrs = matching[0]
-        assert [axis.name for axis in model.axes] == list(axes)
-        if axes == "cyx":
-            assert attrs["channel_indices"] == [0, 1]
-        else:
-            assert attrs["psf_idx"] == psf_index
-            assert model.datasets[0].transform.scale == datastore.voxel_size_zyx_um
+    for path in ("camera/camera_noise.ome.zarr", "shading/shading_maps.ome.zarr"):
+        group = open_group(datastore.datastore_path / path).validate(strict=True)
+        model = group.ome_metadata().multiscales[0]
+        assert [axis.name for axis in model.axes] == list("cyx")
+        assert group.attrs["channel_indices"] == [0, 1]
+    for index in range(len(psfs)):
+        path = datastore.datastore_path / f"psfs/images/psf_{index:03d}.ome.zarr"
+        group = open_group(path).validate(strict=True)
+        model = group.ome_metadata().multiscales[0]
+        assert [axis.name for axis in model.axes] == list("zyx")
+        assert group.attrs["psf_idx"] == index
+        assert model.datasets[0].scale_transform.scale == datastore.voxel_size_zyx_um
 
     reopened = istDatastore(datastore.datastore_path)
     assert reopened.datastore_state["Calibrations"]
@@ -218,14 +162,14 @@ def test_calibration_images_written_before_tiles_reopen_with_channel_order(tmp_p
     assert reopened.e_per_ADU == 1.0
     assert reopened.microscope_type == "synthetic"
     assert reopened.na == 1.4
-    pd.testing.assert_frame_equal(reopened.codebook, codebook)
+    pd.testing.assert_frame_equal(reopened.codebook, datastore.codebook)
     pd.testing.assert_frame_equal(reopened.experiment_order, datastore.experiment_order)
-    np.testing.assert_array_equal(reopened.noise_map, noise)
-    np.testing.assert_array_equal(reopened.channel_shading_maps, shading)
+    np.testing.assert_array_equal(reopened.noise_map, noise, strict=True)
+    np.testing.assert_array_equal(reopened.channel_shading_maps, shading, strict=True)
     assert reopened.load_local_image_metadata(tile=0, bit=0)["psf_idx"] == 1
     assert len(reopened.channel_psfs) == len(psfs)
     for actual, expected in zip(reopened.channel_psfs, psfs, strict=True):
-        np.testing.assert_array_equal(actual, expected)
+        np.testing.assert_array_equal(actual, expected, strict=True)
     reopened.channel_psfs = psfs[:1]
     reopened = istDatastore(datastore.datastore_path)
     assert len(reopened.channel_psfs) == 1
@@ -266,10 +210,6 @@ def test_native_images_are_published_in_the_acquisition_scene(
     sharded : bool
         Whether to use sharded array storage.
     """
-    from yaozarrs import v06
-
-    from ist3d import istDatastore
-
     datastore = image_datastore
     datastore.save_local_stage_position_zyx_um(
         [10, 20, 30], np.diag([1, -1, 1, 1]), tile=0, round=0
@@ -355,7 +295,6 @@ def test_readout_product_metadata(image_datastore) -> None:
     image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
-    from ist3d import istDatastore
 
     datastore = image_datastore
     wavelengths = (0.561, 0.59)
@@ -394,7 +333,6 @@ def test_corrected_and_deconvolved_images_reopen_independently(
     kind : str
         Fiducial round or barcode bit selector.
     """
-    from ist3d import istDatastore
 
     selection = {kind: 0}
     corrected = np.ones((2, 3, 4), dtype=np.uint16)
@@ -453,10 +391,6 @@ def test_chromatic_calibration_tracks_each_tile_and_late_wavelengths(image_datas
     image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
-    from yaozarrs import v06
-
-    from ist3d import istDatastore
-
     datastore = image_datastore
     datastore.save_local_wavelengths_um((0.53, 0.58), tile=1, bit=0)
     affine = np.eye(4)
@@ -547,7 +481,6 @@ def test_chromatic_scene_and_decoder_select_the_same_affine(image_datastore, cas
     case : str
         Chromatic calibration metadata variant.
     """
-    from yaozarrs import v06
 
     from ist3d.utils.decode_warping import load_optimizer_chromatic_affine
 
@@ -727,7 +660,6 @@ def test_global_and_iterative_normalization_are_preserved_per_run(image_datastor
     image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
-    from ist3d import istDatastore
 
     for run_index, run in enumerate((None, "run1", "run2")):
         for kind_index, kind in enumerate(("global", "iterative")):
@@ -763,7 +695,6 @@ def test_normalization_updates_are_visible_across_datastore_instances(
     kind : str
         Global or iterative normalization vectors.
     """
-    from ist3d import istDatastore
 
     first = image_datastore
     first.save_decode_normalization_vectors(
@@ -792,8 +723,6 @@ def test_concurrent_normalization_writers_preserve_both_updates(image_datastore)
         Synthetic acquisition datastore.
     """
     from concurrent.futures import ThreadPoolExecutor
-
-    from ist3d import istDatastore
 
     first = image_datastore
     second = istDatastore(first.datastore_path)
@@ -848,7 +777,6 @@ def test_decode_normalization_preserves_decode_mode_and_other_vectors(
     metadata : dict or None
         Normalization metadata to save with the vectors.
     """
-    from ist3d import istDatastore
 
     other_kind = "iterative" if kind == "global" else "global"
     image_datastore.save_decode_normalization_vectors(
@@ -899,7 +827,6 @@ def test_both_decoder_normalizations_can_share_a_datastore(image_datastore):
     image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
-    from ist3d import istDatastore
 
     profiles = {
         "global": (np.ones(4), np.zeros(4)),
