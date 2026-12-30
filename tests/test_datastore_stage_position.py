@@ -52,3 +52,31 @@ def test_stage_and_camera_roundtrip_through_scene(
     np.testing.assert_array_equal(camera_link.affine, camera[:3])
     assert isinstance(transforms["tile0000/round002/stage"], v06.IdentityTransformation)
     assert isinstance(transforms["tile0001/round001/stage"], v06.IdentityTransformation)
+
+
+@pytest.mark.unit
+def test_global_transform_metadata_rounds_spacing_only(
+    image_datastore: istDatastore,
+) -> None:
+    """Global transform metadata rounds spacing only.
+
+    Parameters
+    ----------
+    image_datastore : istDatastore
+        Synthetic acquisition datastore.
+    """
+    datastore = image_datastore
+    spacing = np.array([0.31561, 0.107999995, 0.107999995], dtype=np.float32)
+    affine = np.eye(4, dtype=np.float32)
+    affine[1, 2] = 0.123456
+    origin = np.array([1.23456, -2.34567, 3.45678], dtype=np.float32)
+    datastore.save_global_coord_xforms_um(affine, origin, spacing, tile=0)
+    reopened = istDatastore(datastore.datastore_path)
+    assert reopened.load_global_coord_xforms_um(1) == (None, None, None)
+    loaded_affine, loaded_origin, loaded_spacing = reopened.load_global_coord_xforms_um(
+        0
+    )
+    assert loaded_spacing is not None
+    assert loaded_spacing.tolist() == [0.316, 0.108, 0.108]
+    np.testing.assert_array_equal(loaded_affine, affine)
+    np.testing.assert_array_equal(loaded_origin, origin)

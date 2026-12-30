@@ -5,7 +5,6 @@ import json
 import numpy as np
 import pytest
 
-from ist3d import istDatastore
 from ist3d.DataRegistration import (
     DataRegistration,
     GlobalRegistrationConfig,
@@ -29,47 +28,6 @@ def test_spacing_rounding_and_serialization_do_not_leak_float32_digits(dtype):
     assert json.dumps(rounded.tolist()) == "[0.316, 0.108, 0.108]"
     assert round_pixel_size_um(spacing[1]) == 0.108
     np.testing.assert_array_equal(round_spacing_um(rounded), rounded)
-
-
-@pytest.mark.unit
-def test_chromatic_calibration_preserves_rounded_spacing(image_datastore):
-    """Read the stored chromatic calibration after reopening the datastore.
-
-    Parameters
-    ----------
-    image_datastore : istDatastore
-        Synthetic acquisition datastore.
-    """
-    datastore = image_datastore
-    calibration = {"voxel_size_zyx_um": [0.31561, 0.107999995, 0.107999995]}
-    datastore.save_chromatic_affine_transforms_zyx_um(calibration)
-    reopened = istDatastore(datastore.datastore_path)
-    assert reopened.load_chromatic_affine_transforms_zyx_um() == {
-        "voxel_size_zyx_um": [0.316, 0.108, 0.108]
-    }
-
-
-@pytest.mark.unit
-def test_global_transform_metadata_rounds_spacing_only(image_datastore):
-    """Global transform metadata rounds spacing only.
-
-    Parameters
-    ----------
-    image_datastore : istDatastore
-        Synthetic acquisition datastore.
-    """
-    datastore = image_datastore
-    spacing = np.array([0.31561, 0.107999995, 0.107999995], dtype=np.float32)
-    affine = np.eye(4, dtype=np.float32)
-    affine[1, 2] = 0.123456
-    origin = np.array([1.23456, -2.34567, 3.45678], dtype=np.float32)
-    datastore.save_global_coord_xforms_um(affine, origin, spacing, tile=0)
-    loaded_affine, loaded_origin, loaded_spacing = (
-        datastore.load_global_coord_xforms_um(0)
-    )
-    assert loaded_spacing.tolist() == [0.316, 0.108, 0.108]
-    np.testing.assert_array_equal(loaded_affine, affine)
-    np.testing.assert_array_equal(loaded_origin, origin)
 
 
 @pytest.mark.integration

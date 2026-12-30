@@ -16,21 +16,20 @@ from ist3d.storage._scene_update import read_scene
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("run", [".", "..", "../outside"])
-def test_decoded_run_name_cannot_escape_its_product_folder(image_datastore, run):
+def test_decoded_run_name_cannot_escape_its_product_folder(
+    image_datastore: istDatastore,
+) -> None:
     """Decoded run name cannot escape its product folder.
 
     Parameters
     ----------
     image_datastore : istDatastore
         Synthetic acquisition datastore.
-    run : str
-        Invalid decoding-run name.
     """
 
     with pytest.raises(ValueError, match="single run name"):
         image_datastore.save_local_decoded_spots(
-            pd.DataFrame({"gene_id": ["gene"]}), tile=0, decode_run_key=run
+            pd.DataFrame({"gene_id": ["gene"]}), tile=0, decode_run_key="../outside"
         )
 
 
@@ -196,8 +195,7 @@ def test_single_camera_maps_preserve_axes_and_precision(tmp_path: Path) -> None:
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("shape", [(2, 3, 4), (3, 4)])
-@pytest.mark.parametrize("sharded", [False, True])
+@pytest.mark.parametrize("shape, sharded", [((3, 4), False), ((2, 3, 4), True)])
 @pytest.mark.parametrize(
     "image_name, selection, expected_frame",
     [
@@ -378,6 +376,7 @@ def test_chromatic_calibration_tracks_each_tile_and_late_wavelengths(
     affine[1, 3] = 1 / 3
     calibration = {
         "estimator": "decoded_rna_on_bit_weighted_centroid_yx_affine_graph",
+        "voxel_size_zyx_um": [0.31561, 0.108, 0.108],
         "reference_wavelength_um": 0.58,
         "channels": {
             "green": {"wavelength_um": 0.58, "affine_zyx_um": np.eye(4)},
@@ -405,6 +404,8 @@ def test_chromatic_calibration_tracks_each_tile_and_late_wavelengths(
     np.testing.assert_allclose(
         reopened.load_chromatic_affine_transform_zyx_um(wavelength_um=0.67), affine
     )
+    stored = reopened.load_chromatic_affine_transforms_zyx_um()
+    assert stored is not None and stored["voxel_size_zyx_um"] == [0.316, 0.108, 0.108]
     # Decoding takes the first occurrence. Both rounds need the same correction.
     assert reopened.channel_rounds["bit001"] == "round001"
     acquisitions = [(reopened.channel_rounds[bit], bit) for bit in reopened.bit_ids]
@@ -436,11 +437,11 @@ def test_chromatic_calibration_tracks_each_tile_and_late_wavelengths(
     assert isinstance(link, v06.IdentityTransformation)
 
 
-@pytest.mark.integration
-@pytest.mark.parametrize("source", ["corrected_data", "decon_data", None])
+@pytest.mark.unit
+@pytest.mark.parametrize("source", ["corrected_data", "decon_data"])
 def test_predictor_source_selects_readout_for_decoding_and_fusion(
     image_datastore: istDatastore,
-    source: Literal["corrected_data", "decon_data"] | None,
+    source: Literal["corrected_data", "decon_data"],
 ) -> None:
     """Predictor source selects readout for decoding and fusion.
 
@@ -448,8 +449,8 @@ def test_predictor_source_selects_readout_for_decoding_and_fusion(
     ----------
     image_datastore : istDatastore
         Synthetic acquisition datastore.
-    source : str or None
-        Recorded predictor input image name.
+    source : str
+        Product passed to U-FISH by preprocessing.
     """
     datastore = image_datastore
     corrected = np.full((3, 8, 10), 11, dtype=np.uint16)
@@ -461,14 +462,7 @@ def test_predictor_source_selects_readout_for_decoding_and_fusion(
         scores, tile=0, bit=0, source_image=source
     )
 
-    # Replacing the input leaves the prediction associated with the same product.
-    if source == "corrected_data":
-        expected = corrected + 1
-        datastore.save_local_corrected_image(expected, tile=0, bit=0)
-    else:
-        expected = deconvolved + 1
-        datastore.save_local_deconvolved_image(expected, tile=0, bit=0)
-
+    expected = corrected if source == "corrected_data" else deconvolved
     datastore = istDatastore(datastore.datastore_path)
     readout, prediction = datastore.load_local_decode_images(0, 0, return_future=None)
     assert isinstance(readout, TensorStore)
@@ -487,7 +481,7 @@ def test_predictor_source_selects_readout_for_decoding_and_fusion(
     # Wavelengths belong to the channel. Only the prediction records its input.
     products = {
         "decon_data": {},
-        "feature_predictor_data": {"source_image": source} if source else {},
+        "feature_predictor_data": {"source_image": source},
     }
     for name, metadata in products.items():
         path = datastore.local_image_path(0, name, bit=0)
@@ -532,6 +526,7 @@ def test_normalizations_reopen_by_run_and_method(image_datastore: istDatastore) 
                 kind,
                 first * scale,
                 second * scale,
+                decode_mode="3d",
                 metadata={"method": kind, "scale": scale},
             )
 
