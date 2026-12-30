@@ -221,28 +221,6 @@ def _camera_corrected_counts(
     return corrected.astype(np.uint16)
 
 
-def _correct_channel_image(
-    raw_image: np.ndarray,
-    channel_idx: int,
-    illuminations: np.ndarray | None,
-) -> np.ndarray:
-    """Return one corrected channel image as uint16.
-
-    Parameters
-    ----------
-    raw_image : numpy.ndarray
-        Camera-corrected acquisition array with a leading channel axis.
-    channel_idx : int
-        Zero-based channel index to extract.
-    illuminations : numpy.ndarray | None
-        Channel illumination maps, or None to skip shading correction.
-    """
-    return _apply_illumination(
-        np.squeeze(raw_image[channel_idx, :]),
-        None if illuminations is None else illuminations[channel_idx, :],
-    )
-
-
 def _stage_position_zyx_um(
     position_list: np.ndarray,
     tile_idx: int,
@@ -423,7 +401,6 @@ def convert_data(
     try:
         z_pixel_um = round_pixel_size_um(metadata["z_step_um"])
         yx_pixel_um = round_pixel_size_um(metadata["yx_pixel_um"])
-        voxel_size_zyx_um = [z_pixel_um, yx_pixel_um, yx_pixel_um]
     except (KeyError, TypeError, ValueError):
         yx_pixel_um = round_pixel_size_um(ndtiff_metadata["PixelSizeUm"])
         next_ndtiff_metadata = dataset.read_metadata(channel=channel_to_test, z=1)
@@ -433,9 +410,8 @@ def convert_data(
                 - float(ndtiff_metadata["ZPosition_um_Intended"])
             ),
         )
-        voxel_size_zyx_um = [z_pixel_um, yx_pixel_um, yx_pixel_um]
 
-        del next_ndtiff_metadata
+    voxel_size_zyx_um = (z_pixel_um, yx_pixel_um, yx_pixel_um)
 
     # this entry was not contained in pre-v8 metadata csv, it was instead stored
     # in the imaging data itself. We added it to > v8 qi2lab-scope metadata csv to make the
@@ -504,7 +480,7 @@ def convert_data(
     for channel_id in channels_in_data:
         psf = generate_qi2lab_psf(
             z_depth=psf_z,
-            voxel_size_zyx_um=tuple(voxel_size_zyx_um),
+            voxel_size_zyx_um=voxel_size_zyx_um,
             emission_wavelength_um=em_wavelengths_um[channel_id],
             na=na,
             immersion_ri=ri,
@@ -568,6 +544,7 @@ def convert_data(
             datastore.channel_shading_maps = illuminations
 
         datastore.initialize_acquisition()
+        auxiliary = datastore.auxiliary_channels
         for round_idx in tqdm(range(num_rounds), desc="rounds"):
             # Get all stage positions for this round
             position_list = []
@@ -627,7 +604,6 @@ def convert_data(
 
                     # Correct for known camera gain and offset
                     raw_image = _camera_corrected_counts(raw_image, offset, e_per_ADU)
-                    gain_corrected = True
 
                     # Correct for known hot pixel map
                     if camera == "flir":
@@ -637,9 +613,6 @@ def convert_data(
                             raw_image,
                             threshold=hot_pixel_threshold,
                         )
-                        hot_pixel_corrected = True
-                    else:
-                        hot_pixel_corrected = False
 
                     stage_pos_zyx_um = _stage_position_zyx_um(
                         position_list, tile_idx, ndtiff_metadata
@@ -651,32 +624,28 @@ def convert_data(
 
                     for channel_idx in range(num_ch):
                         slot = (round_idx, channel_idx)
-                        bit_number = int(experiment_order[slot])
-                        if (
-                            channel_idx
-                            and bit_number == 0
-                            and slot not in datastore.auxiliary_channels
-                        ):
+                        if slot in auxiliary:
+                            # Dedicated stains keep Z even for a single plane.
+                            image = raw_image[channel_idx]
+                        elif channel_idx and int(experiment_order[slot]) == 0:
                             continue
-                        data_camera_corrected = _correct_channel_image(
-                            raw_image, channel_idx, illuminations
-                        )
+                        else:
+                            image = np.squeeze(raw_image[channel_idx])
+                        if illuminations is not None:
+                            image = _apply_illumination(
+                                image, illuminations[channel_idx]
+                            )
                         wavelengths_um = (
                             ex_wavelengths_um[channel_idx],
                             em_wavelengths_um[channel_idx],
                         )
-                        if slot in datastore.auxiliary_channels:
-                            data_camera_corrected = data_camera_corrected.reshape(
-                                raw_image[channel_idx].shape
-                            )
                         datastore.save_local_corrected_image(
-                            data_camera_corrected,
+                            image,
                             tile=tile_idx,
                             round=round_idx,
                             channel=channel_idx,
                             psf_idx=channel_idx,
-                            gain_correction=gain_corrected,
-                            hotpixel_correction=hot_pixel_corrected,
+                            hotpixel_correction=camera == "flir",
                             shading_correction=illuminations is not None,
                         )
                         datastore.save_local_wavelengths_um(

@@ -24,7 +24,7 @@ if TYPE_CHECKING:
 
 def replace_hot_pixels(
     noise_map: ArrayLike, data: ArrayLike, threshold: float = 375.0
-) -> ArrayLike:
+) -> np.ndarray:
     """Replace hot pixels with median values surrounding them.
 
     Parameters
@@ -39,8 +39,8 @@ def replace_hot_pixels(
 
     Returns
     -------
-    data : ArrayLike
-        hotpixel corrected data
+    numpy.ndarray
+        Hot-pixel corrected ZYX counts as uint16.
     """
     # GPU
     import cupy as cp
@@ -189,21 +189,17 @@ def estimate_shading(images: "Iterable[Future]") -> np.ndarray:
     return shading_correction
 
 
-def _apply_illumination(
-    image: np.ndarray, illumination: np.ndarray | None
-) -> np.ndarray:
+def _apply_illumination(image: np.ndarray, illumination: np.ndarray) -> np.ndarray:
     """Apply a YX flatfield to camera-corrected pixels and return uint16.
 
     Parameters
     ----------
     image : numpy.ndarray
         YX or ZYX camera-corrected image.
-    illumination : numpy.ndarray or None
-        Relative YX illumination map; None skips division.
+    illumination : numpy.ndarray
+        Relative YX illumination map for the optical channel.
     """
-    corrected = image.astype(np.float32)
-    if illumination is not None:
-        corrected = corrected / illumination
+    corrected = image.astype(np.float32) / illumination
     return corrected.clip(0, 2**16 - 1).astype(np.uint16)
 
 
