@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 from uuid import uuid4
@@ -12,11 +13,10 @@ from yaozarrs import open_group, v06
 from yaozarrs.write.v06 import write_image, write_scene
 
 from ist3d import __version__
-from ist3d.storage import FUSED_PRODUCT_KEYS
 from ist3d.storage._scene_update import SceneState, read_scene, update_scene
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Generator, Mapping, Sequence
 
     from numpy.typing import ArrayLike
     from yaozarrs._zarr import ZarrArray
@@ -48,21 +48,6 @@ def read_array(array: ZarrArray, return_future: bool | None) -> ImageRead:
     return future if return_future else future.result()
 
 
-def _image_revision_path(selection: str, revision: str) -> str:
-    """Include the tile and acquisition identifiers in native image paths.
-
-    Parameters
-    ----------
-    selection : str
-        Logical Scene product identifier such as tile0000/round001/corrected_data.
-    revision : str
-        Unique revision identifier for the immutable image.
-    """
-    if selection.startswith("tile"):
-        return f"image_{selection.replace('/', '_')}_{revision}.ome.zarr"
-    return f"image_{revision}.ome.zarr"
-
-
 def initialize_scene(path: Path) -> None:
     """Create an empty Scene before acquisition coordinates are known.
 
@@ -91,7 +76,7 @@ def initialize_scene(path: Path) -> None:
         path,
         scene,
         {},
-        extra_attributes={"ist3d": {"schema_version": __version__, "products": {}}},
+        extra_attributes={"ist3d": {"schema_version": __version__}},
         writer="tensorstore",
         overwrite=False,
     )
@@ -467,179 +452,91 @@ def publish_sofima_field(
     update_scene(path, update)
 
 
-def publish_image(
+@contextmanager
+def scene_image(
     path: Path,
     selection: str,
     frame: str,
     image: v06.Image,
-    pixels: np.ndarray,
     *,
-    expected_revision: str | None = None,
-    chunks: Sequence[int] | None = None,
-    shards: Sequence[int] | None = None,
-    extra_attributes: Mapping[str, Any] | None = None,
     affine_zyx_um: ArrayLike | None = None,
     missing_z_origin_um: float = 0,
-) -> str:
-    """Publish an image only after its TensorStore write has completed.
+) -> Generator[Path]:
+    """Link a completed image to its frame in an existing Scene.
 
     Parameters
     ----------
     path : Path
-        Destination Scene path.
+        Scene directory.
     selection : str
-        Logical product identifier in the Scene.
+        Image name in the Scene, such as tile0000/bit001/corrected_data.
     frame : str
-        Scene coordinate system to which the image is linked.
+        Target coordinate system in the Scene.
     image : yaozarrs.v06.Image
-        Image metadata model.
-    pixels : numpy.ndarray
-        Image pixel data passed to the TensorStore writer.
-    expected_revision : str or None
-        Previously published product revision, used to detect concurrent writes.
-    chunks : Sequence[int] or None
-        Inner chunk shape, or None to use the writer default.
-    shards : Sequence[int] or None
-        Shard shape, or None for unsharded storage.
-    extra_attributes : Mapping[str, Any] or None
-        Additional image metadata.
-    affine_zyx_um : ArrayLike or None
-        Optional 3D affine from the image coordinates to its Scene frame.
+        Intrinsic coordinates of the image being written.
+    affine_zyx_um : ArrayLike or None, default None
+        Homogeneous 4x4 image-to-Scene affine in ZYX micrometers.
     missing_z_origin_um : float, default 0
-        Z coordinate in micrometers for a 2D image in a 3D frame.
+        Z coordinate in micrometers for a YX projection.
 
-    Returns
-    -------
-    str
-        Published revision.
+    Yields
+    ------
+    Path
+        New image directory for yaozarrs or the MVS block writer.
     """
-    revision = uuid4().hex
-    relative_path = _image_revision_path(selection, revision)
-    write_image(
-        path / relative_path,
-        image,
-        pixels,
-        writer="tensorstore",
-        chunks=tuple(chunks) if chunks is not None else "auto",
-        shards=tuple(shards) if shards is not None else None,
-        extra_attributes=dict(extra_attributes) if extra_attributes else None,
+    previous = read_scene(path).transforms.get(selection)
+    # Lazy readers may still be using the previous pixels during a replacement.
+    relative_path = f"image_{selection.replace('/', '_')}_{uuid4().hex}.ome.zarr"
+    yield path / relative_path
+
+    intrinsic = image.multiscales[0].intrinsic_coordinate_system
+    source = v06.CoordinateSystemRef(name=intrinsic.name, path=relative_path)
+    target = v06.CoordinateSystemRef(name=frame)
+    axes = [axis.name for axis in intrinsic.axes]
+    dropped = [index for index, axis in enumerate(axes) if axis in ("t", "c")]
+    # All acquisition and world frames are ZYX, including for YX projections.
+    created = [0] if "z" not in axes else None
+    steps: list[v06.CoordinateTransformation] = []
+    if dropped or created:
+        steps.append(
+            v06.ProjectAxisTransformation(
+                droppedInputs=dropped or None, createdOutputs=created
+            )
+        )
+    if created and missing_z_origin_um:
+        steps.append(
+            v06.TranslationTransformation(
+                translation=[float(missing_z_origin_um), 0, 0]
+            )
+        )
+    if affine_zyx_um is not None:
+        affine = np.asarray(affine_zyx_um, dtype=np.float32)
+        # NGFF omits the homogeneous row of the stored 4x4 affine.
+        steps.append(v06.AffineTransformation(affine=affine[:3].tolist()))
+    if not steps:
+        link = v06.IdentityTransformation()
+    elif len(steps) == 1:
+        link = steps[0]
+    else:
+        link = v06.SequenceTransformation(transformations=steps)
+    link = link.model_copy(
+        update={"name": selection, "input": source, "output": target}
     )
-
-    publish_completed_image(
-        path,
-        selection,
-        frame,
-        image,
-        revision,
-        expected_revision=expected_revision,
-        affine_zyx_um=affine_zyx_um,
-        missing_z_origin_um=missing_z_origin_um,
-    )
-    return revision
-
-
-def publish_completed_image(
-    path: Path,
-    selection: str,
-    frame: str,
-    image: v06.Image,
-    revision: str,
-    *,
-    expected_revision: str | None = None,
-    affine_zyx_um: ArrayLike | None = None,
-    missing_z_origin_um: float = 0,
-) -> None:
-    """Publish completed pixels in an existing Scene.
-
-    A local metadata update links the image because yaozarrs creates new Scenes
-    and cannot append to a published one.
-
-    Parameters
-    ----------
-    path : Path
-        Destination Scene path.
-    selection : str
-        Logical product identifier in the Scene.
-    frame : str
-        Scene coordinate system to which the image is linked.
-    image : yaozarrs.v06.Image
-        Metadata for the completed image.
-    revision : str
-        Revision used in the completed image path.
-    expected_revision : str or None
-        Previously published product revision, used to detect concurrent writes.
-    affine_zyx_um : ArrayLike or None
-        Optional 3D affine from the image coordinates to its Scene frame.
-    missing_z_origin_um : float, default 0
-        Z coordinate in micrometers for a 2D image in a 3D frame.
-    """
-    relative_path = _image_revision_path(selection, revision)
-    edge_name = f"image/{revision}"
 
     def update(scene: SceneState) -> None:
-        """Link a completed image to its coordinate frame.
+        """Switch the link after all image levels have been written.
 
         Parameters
         ----------
         scene : SceneState
-            Scene being edited.
+            Destination Scene being edited.
         """
-        products = scene.attrs["ist3d"]["products"]
-        previous = products.get(selection, {})
-        if previous.get("revision") != expected_revision:
+        if scene.transforms.get(selection) != previous:
             raise ConcurrentSceneUpdateError(f"Image {selection!r} has changed.")
-        intrinsic = image.multiscales[0].intrinsic_coordinate_system
-        # The downsampled Scene contains one fiducial grid and its stains.
-        # A new grid replaces all the links together, leaving old pixels intact.
-        if selection == FUSED_PRODUCT_KEYS["fiducial"]:
-            replaced = {product["edge"] for product in products.values()}
-            products.clear()
-        else:
-            replaced = {previous["edge"]} if previous else set()
-        for name in replaced:
-            del scene.transforms[name]
-        source = v06.CoordinateSystemRef(name=intrinsic.name, path=relative_path)
-        target = v06.CoordinateSystemRef(name=frame)
-        axes = [axis.name for axis in intrinsic.axes]
-        dropped = [index for index, axis in enumerate(axes) if axis in ("t", "c")]
-        # All acquisition and world frames are ZYX, including for YX projections.
-        created = [0] if "z" not in axes else None
-        steps: list[v06.CoordinateTransformation] = []
-        if dropped or created:
-            steps.append(
-                v06.ProjectAxisTransformation(
-                    droppedInputs=dropped or None, createdOutputs=created
-                )
-            )
-        if created and missing_z_origin_um:
-            steps.append(
-                v06.TranslationTransformation(
-                    translation=[float(missing_z_origin_um), 0, 0]
-                )
-            )
-        if affine_zyx_um is not None:
-            affine = np.asarray(affine_zyx_um, dtype=np.float32)
-            # NGFF omits the homogeneous row of the stored 4x4 affine.
-            steps.append(v06.AffineTransformation(affine=affine[:3].tolist()))
-        if not steps:
-            link = v06.IdentityTransformation(
-                name=edge_name, input=source, output=target
-            )
-        elif len(steps) == 1:
-            link = steps[0].model_copy(
-                update={"name": edge_name, "input": source, "output": target}
-            )
-        else:
-            link = v06.SequenceTransformation(
-                name=edge_name, input=source, output=target, transformations=steps
-            )
-        scene.transforms[edge_name] = link
-        products[selection] = {
-            "path": relative_path,
-            "revision": revision,
-            "edge": edge_name,
-            "frame": frame,
-        }
+        # A new fiducial grid replaces the stains in this downsampled Scene.
+        if selection == "fused/fiducial":
+            scene.transforms.clear()
+        scene.transforms[selection] = link
 
     update_scene(path, update)
 
@@ -675,9 +572,7 @@ def publish_projection_labels(path: Path, labels: ArrayLike) -> None:
 
     from ist3d.storage._scene_update import _scene_lock
 
-    root = read_scene(path)
-    product = root.attrs["ist3d"]["products"]["projection/fiducial"]
-    image_path = path / product["path"]
+    image_path = cast("Path", read_scene(path).image_path("projection/fiducial"))
     target = image_path / "labels"
     previous_labels = projection_label_names(target)
     projection = cast("v06.Image", open_group(image_path).ome_metadata(strict=True))
@@ -692,8 +587,7 @@ def publish_projection_labels(path: Path, labels: ArrayLike) -> None:
         builder.write_label(name, label_model, np.asarray(labels))
 
         with _scene_lock(path.resolve()):
-            current = read_scene(path).attrs["ist3d"]["products"]["projection/fiducial"]
-            if current["revision"] != product["revision"]:
+            if read_scene(path).image_path("projection/fiducial") != image_path:
                 raise ConcurrentSceneUpdateError("The fiducial projection has changed.")
             current_labels = projection_label_names(target)
             if current_labels != previous_labels:

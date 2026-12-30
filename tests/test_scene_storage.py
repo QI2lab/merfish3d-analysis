@@ -11,7 +11,6 @@ from ist3d import __version__
 from ist3d.storage.ome import (
     ConcurrentSceneUpdateError,
     initialize_scene,
-    publish_image,
 )
 
 
@@ -457,57 +456,9 @@ def test_published_image_supports_native_reads_reopen_and_replacement(image_data
         image_datastore.load_local_corrected_image(tile=0, bit=1, return_future=False),
         pixels + 1,
     )
-    # A reader opened before publication retains its immutable image revision.
+    # A reader opened before publication continues to see the original pixels.
     np.testing.assert_array_equal(reopened.read().result(), pixels)
     open_group(image_datastore.tile_scene_path).validate(strict=True)
-
-
-@pytest.mark.unit
-def test_concurrent_image_writers_cannot_replace_each_other(image_datastore):
-    """Test publication conflicts using the same revision in both workers.
-
-    Parameters
-    ----------
-    image_datastore : istDatastore
-        Synthetic acquisition datastore.
-    """
-    pixels = np.ones((2, 3, 4), dtype=np.uint16)
-    image_datastore.save_local_corrected_image(pixels * 3, tile=1, bit=0)
-    image = open_group(
-        image_datastore.local_image_path(1, "corrected_data", bit=0)
-    ).ome_metadata(strict=True)
-    selection = "tile0001/bit001/corrected_data"
-    path = image_datastore.tile_scene_path
-    product = open_group(path).attrs["ist3d"]["products"][selection]
-    frame, revision = product["frame"], product["revision"]
-    candidates = (pixels, pixels * 2)
-    with ProcessPoolExecutor(max_workers=2, mp_context=get_context("spawn")) as pool:
-        futures = [
-            pool.submit(
-                publish_image,
-                path,
-                selection,
-                frame,
-                image,
-                data,
-                expected_revision=revision,
-            )
-            for data in candidates
-        ]
-        committed = []
-        conflicts = 0
-        for data, future in zip(candidates, futures, strict=True):
-            try:
-                future.result()
-                committed.append(data)
-            except ConcurrentSceneUpdateError:
-                conflicts += 1
-    assert len(committed) == conflicts == 1
-    np.testing.assert_array_equal(
-        image_datastore.load_local_corrected_image(tile=1, bit=0, return_future=False),
-        committed[0],
-    )
-    open_group(path).validate(strict=True)
 
 
 @pytest.mark.unit
@@ -719,16 +670,23 @@ def test_batch_preserves_concurrent_disjoint_products(image_datastore):
 
 
 @pytest.mark.integration
-def test_batch_conflict_preserves_other_workers_committed_image(image_datastore):
-    """An overlapping image revision invalidates the whole pending batch.
+@pytest.mark.parametrize("replace_image", [False, True])
+def test_batch_conflict_preserves_other_workers_committed_image(
+    image_datastore, replace_image
+):
+    """Overlapping image writes invalidate the whole pending batch.
 
     Parameters
     ----------
     image_datastore : istDatastore
         Synthetic acquisition initialized through the datastore API.
+    replace_image : bool
+        Whether the two workers are replacing an existing image.
     """
     datastore = image_datastore
     pixels = np.ones((2, 3, 4), dtype=np.uint16)
+    if replace_image:
+        datastore.save_local_corrected_image(pixels * 3, tile=0, bit=0)
     with ProcessPoolExecutor(max_workers=1, mp_context=get_context("spawn")) as pool:
         with pytest.raises(ConcurrentSceneUpdateError), datastore.batch_updates():
             datastore.save_local_corrected_image(pixels, tile=0, bit=0)

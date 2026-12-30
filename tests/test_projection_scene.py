@@ -77,9 +77,7 @@ def test_replacing_projection_archives_existing_labels_and_outlines(
 
     datastore = segmented_projection
     datastore.datastore_state = {"SegmentedCells": state_recorded}
-    path = datastore.fiducial_projection_path()
-    old_product = open_group(path).attrs["ist3d"]["products"]["projection/fiducial"]
-    old_revision = old_product["revision"]
+    previous = datastore.fiducial_projection_image_path()
     old_labels = datastore.load_global_cellpose_segmentation_image(False)
     original = _outline_files(datastore)
     datastore.save_global_fiducial_projection(
@@ -96,9 +94,9 @@ def test_replacing_projection_archives_existing_labels_and_outlines(
     for file, contents in original.items():
         assert not file.exists()
         assert (
-            boundaries / "archive" / old_revision / file.relative_to(boundaries)
+            boundaries / "archive" / previous.name / file.relative_to(boundaries)
         ).read_bytes() == contents
-    old_group = open_group(path)[old_product["path"]]["labels"]
+    old_group = open_group(previous)["labels"]
     label = old_group[old_group.ome_metadata(strict=True).labels[0]]
     array = label.ome_metadata(strict=True).multiscales[0].datasets[0].path
     np.testing.assert_array_equal(
@@ -161,13 +159,10 @@ def test_segmentation_archive_collision_preserves_both_copies(segmented_projecti
     """
 
     datastore = segmented_projection
-    products = open_group(datastore.fiducial_projection_path()).attrs["ist3d"][
-        "products"
-    ]
-    revision = products["projection/fiducial"]["revision"]
+    previous = datastore.fiducial_projection_image_path()
     pixel = datastore.cellpose_pixel_rois_path()
     original = pixel.read_bytes()
-    collision = pixel.parent / "archive" / revision / pixel.name
+    collision = pixel.parent / "archive" / previous.name / pixel.name
     collision.parent.mkdir(parents=True)
     collision.write_bytes(b"existing archive")
     with pytest.raises(FileExistsError, match="archive already contains"):
@@ -198,10 +193,7 @@ def test_competing_projection_publishers_preserve_segmentation_archive(
     from concurrent.futures import ThreadPoolExecutor
 
     datastore = segmented_projection
-    scene = datastore.fiducial_projection_path()
-    revision = open_group(scene).attrs["ist3d"]["products"]["projection/fiducial"][
-        "revision"
-    ]
+    previous = datastore.fiducial_projection_image_path()
     paths = (
         datastore.cellpose_pixel_rois_path(),
         datastore.cellpose_global_rois_path(),
@@ -229,7 +221,7 @@ def test_competing_projection_publishers_preserve_segmentation_archive(
     for path, expected in zip(paths, contents, strict=True):
         assert not path.exists()
         assert (
-            boundaries / "archive" / revision / path.relative_to(boundaries)
+            boundaries / "archive" / previous.name / path.relative_to(boundaries)
         ).read_bytes() == expected
     assert np.unique(reopened.load_global_fiducial_projection(False)[0]).item() in (
         1,
@@ -259,14 +251,14 @@ def test_replacing_projection_archives_standalone_rois_only(image_datastore):
     original = path.read_bytes()
     unrelated = path.parent / "notes.txt"
     unrelated.write_text("independent annotation")
-    revision = open_group(datastore.fiducial_projection_path()).attrs["ist3d"][
-        "products"
-    ]["projection/fiducial"]["revision"]
+    previous = datastore.fiducial_projection_image_path()
     datastore.save_global_fiducial_projection(
         image + 1, np.eye(4), [10, 20, 30], datastore.voxel_size_zyx_um
     )
     assert not path.exists()
-    assert (path.parent / "archive" / revision / path.name).read_bytes() == original
+    assert (
+        path.parent / "archive" / previous.name / path.name
+    ).read_bytes() == original
     assert unrelated.read_text() == "independent annotation"
 
 
@@ -445,10 +437,7 @@ def test_real_cellpose_segments_fused_projection_scene(image_datastore):
             world_roi.coordinates(), expected_xy, rtol=0, atol=0.011
         )
 
-    projection_scene = reopened.fiducial_projection_path()
-    old_product = open_group(projection_scene).attrs["ist3d"]["products"][
-        "projection/fiducial"
-    ]
+    previous = reopened.fiducial_projection_image_path()
     pixel_path = reopened.cellpose_pixel_rois_path()
     global_path = reopened.cellpose_global_rois_path()
     original_pixel, original_global = pixel_path.read_bytes(), global_path.read_bytes()
@@ -459,12 +448,10 @@ def test_real_cellpose_segments_fused_projection_scene(image_datastore):
     assert reopened.load_global_cellpose_segmentation_image(False) is None
     assert reopened.load_global_cellpose_roi_zip() is None
     assert not pixel_path.exists() and not global_path.exists()
-    archive = (
-        datastore.datastore_path / "cell_boundaries/archive" / old_product["revision"]
-    )
+    archive = datastore.datastore_path / "cell_boundaries/archive" / previous.name
     assert (archive / pixel_path.name).read_bytes() == original_pixel
     assert (archive / global_path.name).read_bytes() == original_global
-    old_labels = open_group(projection_scene)[old_product["path"]]["labels"]
+    old_labels = open_group(previous)["labels"]
     label = old_labels[old_labels.ome_metadata(strict=True).labels[0]]
     dataset = label.ome_metadata(strict=True).multiscales[0].datasets[0].path
     np.testing.assert_array_equal(

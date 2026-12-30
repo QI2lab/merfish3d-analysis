@@ -37,6 +37,8 @@ class SceneState:
 
     Parameters
     ----------
+    path : Path
+        Directory containing the Scene and its images.
     systems : dict
         Scene coordinate systems, with world first.
     transforms : dict
@@ -45,14 +47,28 @@ class SceneState:
         Root attributes outside the OME metadata.
     """
 
+    path: Path
     systems: dict[str, v06.CoordinateSystem]
     transforms: dict[str, v06.CoordinateTransformation]
     attrs: dict[str, Any]
 
+    def image_path(self, name: str) -> Path | None:
+        """Resolve the image referenced by a named Scene transform.
+
+        Parameters
+        ----------
+        name : str
+            Product name, such as tile0000/bit001/corrected_data.
+        """
+        link = self.transforms.get(name)
+        if link and link.input and link.input.path:
+            return self.path / link.input.path
+        return None
+
     def copy(self) -> SceneState:
         """Share immutable NGFF models and isolate edits to acquisition metadata."""
         return SceneState(
-            self.systems.copy(), self.transforms.copy(), deepcopy(self.attrs)
+            self.path, self.systems.copy(), self.transforms.copy(), deepcopy(self.attrs)
         )
 
 
@@ -86,6 +102,7 @@ def _load_scene(path: Path, inode: int, modified: int) -> SceneState:
         )
     # Only a new, empty Scene has an unnamed world identity.
     return SceneState(
+        path,
         {s.name: s for s in scene.coordinateSystems or ()},
         {t.name: t for t in scene.coordinateTransformations if t.name is not None},
         attrs,

@@ -37,12 +37,12 @@ def test_fused_product_rejects_stale_publication(image_datastore, fusion_type):
     if fusion_type == "fiducial":
         assert image_path == datastore.fused_image_path()
     image = open_group(image_path).ome_metadata(strict=True)
-    staged_path, revision, expected = datastore.prepare_global_fused_image(fusion_type)
-    write_image(staged_path, image, pixels, writer="tensorstore")
-
-    datastore.save_global_fused_image(pixels + 1, **kwargs)
-    with pytest.raises(ConcurrentSceneUpdateError):
-        datastore.publish_global_fused_image(fusion_type, image, revision, expected)
+    with (
+        pytest.raises(ConcurrentSceneUpdateError),
+        datastore.fused_image_writer(fusion_type, image) as staged_path,
+    ):
+        write_image(staged_path, image, pixels, writer="tensorstore")
+        datastore.save_global_fused_image(pixels + 1, **kwargs)
 
     assert staged_path.parent == scene_path
     actual, _ = datastore.load_global_fused_image(fusion_type, return_future=False)

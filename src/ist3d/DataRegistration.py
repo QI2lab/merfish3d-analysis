@@ -295,9 +295,6 @@ def _fuse_views_to_scene(
     image = v06.Image(
         multiscales=[multiscale.model_copy(update={"datasets": datasets})]
     )
-    output_zarr_path, revision, expected_revision = (
-        datastore.prepare_global_fused_image(fusion_type)
-    )
     dtype = np.dtype(sims[0].dtype)
     if compression == "zstd":
         codec = ZstdCodec(level=compression_level)
@@ -391,22 +388,22 @@ def _fuse_views_to_scene(
         )
         return previous_level
 
-    prepare_image(
-        output_zarr_path,
-        image,
-        [(shape, dtype) for shape in shapes],
-        chunks=chunks,
-        writer=write_mvs_level,
-        extra_attributes={
-            **(extra_attributes or {}),
-            "affine_zyx_um": affine.tolist(),
-            "origin_zyx_um": origin.astype(np.float32).tolist(),
-            "spacing_zyx_um": spacing,
-        },
-    )
-    datastore.publish_global_fused_image(
-        fusion_type, image, revision, expected_revision, scene_affine=scene_affine
-    )
+    with datastore.fused_image_writer(
+        fusion_type, image, scene_affine=scene_affine
+    ) as output_zarr_path:
+        prepare_image(
+            output_zarr_path,
+            image,
+            [(shape, dtype) for shape in shapes],
+            chunks=chunks,
+            writer=write_mvs_level,
+            extra_attributes={
+                **(extra_attributes or {}),
+                "affine_zyx_um": affine.tolist(),
+                "origin_zyx_um": origin.astype(np.float32).tolist(),
+                "spacing_zyx_um": spacing,
+            },
+        )
     return grid
 
 

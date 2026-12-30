@@ -3,11 +3,27 @@ import sys
 
 import numpy as np
 import pytest
+from yaozarrs import open_group
 
+from ist3d import istDatastore
 from ist3d.DataRegistration import (
     DataRegistration,
     GlobalRegistrationConfig,
 )
+
+
+def _tile_images(datastore: istDatastore) -> dict[str, str]:
+    """Collect the published image paths before or after resuming registration.
+
+    Parameters
+    ----------
+    datastore : istDatastore
+        Acquisition with native images and registration transforms.
+    """
+    scene = open_group(datastore.tile_scene_path).ome_metadata().scene
+    return {
+        t.name: t.input.path for t in scene.coordinateTransformations if t.input.path
+    }
 
 
 @pytest.mark.unit
@@ -139,9 +155,7 @@ def test_readout_processing_switches_from_deconvolved_to_corrected_images(
     from scipy.signal import fftconvolve
     from typer.testing import CliRunner
     from ufish.api import UFish
-    from yaozarrs import open_group
 
-    from ist3d import istDatastore
     from ist3d.cli.qi2lab_microscopes import preprocess
     from ist3d.DataRegistration import _sum_pixels_in_roi
     from ist3d.utils.psf import generate_qi2lab_psf
@@ -194,12 +208,10 @@ def test_readout_processing_switches_from_deconvolved_to_corrected_images(
     assert old_deconvolved is not None
     assert not np.array_equal(old_deconvolved, image)
 
-    products = open_group(datastore.tile_scene_path).attrs["ist3d"]["products"]
-    decon_revision = products["tile0000/bit001/decon_data"]["revision"]
-    decon_revisions = {
-        key: product["revision"]
-        for key, product in products.items()
-        if key.endswith("/decon_data")
+    decon_paths = {
+        name: path
+        for name, path in _tile_images(datastore).items()
+        if name.endswith("/decon_data")
     }
     transforms = [
         datastore.load_local_round_transform_zyx_um(0, round_id)
@@ -247,12 +259,11 @@ def test_readout_processing_switches_from_deconvolved_to_corrected_images(
         deconvolved_prediction,
         atol=1e-5,
     )
-    products = open_group(datastore.tile_scene_path).attrs["ist3d"]["products"]
     assert {
-        key: product["revision"]
-        for key, product in products.items()
-        if key.endswith("/decon_data")
-    } == decon_revisions
+        name: path
+        for name, path in _tile_images(datastore).items()
+        if name.endswith("/decon_data")
+    } == decon_paths
     for round_id, transform in zip(datastore.round_ids, transforms, strict=True):
         np.testing.assert_array_equal(
             datastore.load_local_round_transform_zyx_um(0, round_id), transform
@@ -269,8 +280,10 @@ def test_readout_processing_switches_from_deconvolved_to_corrected_images(
     datastore.save_local_feature_predictor_spots(corrected_spots, tile=0, bit=0)
     registration.overwrite_outputs = False
     registration.register_all_tiles()
-    products = open_group(datastore.tile_scene_path).attrs["ist3d"]["products"]
-    assert products["tile0000/bit001/decon_data"]["revision"] == decon_revision
+    assert (
+        datastore.local_image_path(0, "decon_data", bit=0).name
+        == decon_paths["tile0000/bit001/decon_data"]
+    )
     assert (
         datastore.load_local_image_metadata(
             0, bit=0, image_names=("feature_predictor_data",)
@@ -331,9 +344,7 @@ def test_readout_processing_switches_from_deconvolved_to_corrected_images(
             )[:],
             image,
         )
-    products_before = dict(
-        open_group(datastore.tile_scene_path).attrs["ist3d"]["products"]
-    )
+    products_before = _tile_images(datastore)
     registration = DataRegistration(
         datastore,
         decon_fiducial=True,
@@ -344,10 +355,7 @@ def test_readout_processing_switches_from_deconvolved_to_corrected_images(
         verbose=0,
     )
     registration.register_all_tiles()
-    assert (
-        open_group(datastore.tile_scene_path).attrs["ist3d"]["products"]
-        == products_before
-    )
+    assert _tile_images(datastore) == products_before
 
 
 @pytest.fixture
@@ -403,7 +411,6 @@ def test_resume_complete_local_tiles_with_optional_global_fusion(
         Whether readout preprocessing is required.
     """
     import pandas as pd
-    from yaozarrs import open_group
 
     datastore = image_datastore
     datastore.voxel_size_zyx_um = [1.0, 1.0, 1.0]
@@ -423,7 +430,7 @@ def test_resume_complete_local_tiles_with_optional_global_fusion(
             datastore.save_local_feature_predictor_spots(
                 pd.DataFrame({"z": [0], "y": [0], "x": [0]}), 0, bit
             )
-    before = open_group(datastore.tile_scene_path).attrs["ist3d"]["products"]
+    before = _tile_images(datastore)
     registration = DataRegistration(
         datastore,
         decon_fiducial=True,
@@ -435,7 +442,7 @@ def test_resume_complete_local_tiles_with_optional_global_fusion(
         global_registration_config=GlobalRegistrationConfig(fusion_workers=1),
     )
     registration.register_all_tiles(process_readouts=process_readouts)
-    assert open_group(datastore.tile_scene_path).attrs["ist3d"]["products"] == before
+    assert _tile_images(datastore) == before
     assert datastore.datastore_state["GlobalRegistered"] == global_registration
     assert datastore.datastore_state["Fused"] == global_registration
     fused = datastore.load_global_fused_image(return_future=False)
@@ -454,7 +461,6 @@ def test_failed_local_registration_does_not_publish_results(image_datastore):
     image_datastore : istDatastore
         Unprocessed synthetic acquisition.
     """
-    from yaozarrs import open_group
 
     datastore = image_datastore
     registration = DataRegistration(
@@ -469,7 +475,7 @@ def test_failed_local_registration_does_not_publish_results(image_datastore):
     assert not datastore.datastore_state["LocalRegistered"]
     assert not datastore.datastore_state["GlobalRegistered"]
     assert not datastore.datastore_state["Fused"]
-    assert not open_group(datastore.tile_scene_path).attrs["ist3d"]["products"]
+    assert not _tile_images(datastore)
 
 
 @pytest.mark.integration

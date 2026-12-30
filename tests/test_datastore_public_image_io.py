@@ -346,16 +346,12 @@ def test_native_images_are_published_in_the_acquisition_scene(
         if "round" in selection
         else reopened.bit_ids[selection["bit"]]
     )
-    product = scene.attrs["ist3d"]["products"][f"tile0000/{acquisition}/{image_name}"]
-    assert relative_path == (
-        f"image_tile0000_{acquisition}_{image_name}_{product['revision']}.ome.zarr"
-    )
-    assert product["path"] == relative_path
     link = next(
         transform
         for transform in scene.ome_metadata().scene.coordinateTransformations
         if transform.input.path == relative_path
     )
+    assert link.name == f"tile0000/{acquisition}/{image_name}"
     assert link.output.name == expected_frame
     if len(shape) == 2:
         assert isinstance(link, v06.ProjectAxisTransformation)

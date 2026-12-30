@@ -81,8 +81,8 @@ def test_fiducial_fusion_tiff_and_rois_share_downsampled_grid(
         datastore.load_global_cellpose_segmentation_image(False), masks
     )
     scene = open_group(datastore.fiducial_projection_path()).validate(strict=True)
-    product = scene.attrs["ist3d"]["products"]["projection/fiducial"]
-    projection_group = scene[product["path"]]
+    previous_projection = datastore.fiducial_projection_image_path()
+    projection_group = scene[previous_projection.name]
     labels = projection_group["labels"]
     label_name = labels.ome_metadata(strict=True).labels[0]
     mask_grid = labels[label_name].ome_metadata(strict=True).multiscales[0]
@@ -114,8 +114,6 @@ def test_fiducial_fusion_tiff_and_rois_share_downsampled_grid(
         outline_path,
     ]
     previous_contents = [path.read_bytes() for path in active_paths]
-    previous_projection = product["path"]
-    previous_revision = product["revision"]
     registration.fuse_global_registered(create_max_proj_tiff=False)
 
     reopened = istDatastore(datastore.datastore_path)
@@ -124,13 +122,13 @@ def test_fiducial_fusion_tiff_and_rois_share_downsampled_grid(
     assert reopened.load_global_cellpose_roi_zip() is None
     assert reopened.load_global_cellpose_outlines() is None
     assert all(not path.exists() for path in active_paths)
-    archive = datastore.datastore_path / "cell_boundaries/archive" / previous_revision
+    archive = (
+        datastore.datastore_path / "cell_boundaries/archive" / previous_projection.name
+    )
     for path, contents in zip(active_paths, previous_contents, strict=True):
         relative = path.relative_to(datastore.datastore_path / "cell_boundaries")
         assert (archive / relative).read_bytes() == contents
-    old_labels = open_group(datastore.fiducial_projection_path())[previous_projection][
-        "labels"
-    ]
+    old_labels = open_group(previous_projection)["labels"]
     old_label = old_labels.ome_metadata(strict=True).labels[0]
     old_group = old_labels[old_label]
     dataset = old_group.ome_metadata(strict=True).multiscales[0].datasets[0].path

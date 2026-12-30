@@ -18,7 +18,6 @@ from yaozarrs.write.v06 import write_image
 from ist3d import __version__
 from ist3d.storage import (
     DATASTORE_STATE_PATH,
-    FUSED_PRODUCT_KEYS,
     PREDICTOR_IMAGE,
 )
 from ist3d.storage._scene_update import (
@@ -27,7 +26,7 @@ from ist3d.storage._scene_update import (
     read_scene,
     update_scene,
 )
-from ist3d.storage.ome import ImageRead, publish_image, publish_transforms, read_array
+from ist3d.storage.ome import ImageRead, publish_transforms, read_array, scene_image
 from ist3d.utils.spacing import round_spacing_um
 
 if TYPE_CHECKING:
@@ -128,7 +127,7 @@ class istDatastore:
                 f"Expected ist3d datastore version {__version__}. "
                 "Please regenerate the datastore from the acquisition data."
             )
-        # The tile Scene has its own schema version, checked once per revision.
+        # Check the tile Scene schema when opening the datastore.
         read_scene(self._tile_scene_path)
         if self._datastore_state["Calibrations"]:
             self._calibration = self._load_from_json(self._acquisition_path)
@@ -152,6 +151,11 @@ class istDatastore:
     def fiducial_projection_path(self) -> Path:
         """Return the Scene containing the fiducial projection and labels."""
         return self._datastore_path / "fiducial_projection.ome.zarr"
+
+    def fiducial_projection_image_path(self) -> Path:
+        """Return the current projection image directory within its Scene."""
+        scene = read_scene(self.fiducial_projection_path())
+        return cast("Path", scene.image_path("projection/fiducial"))
 
     def batch_updates(
         self, *, fusion_type: str | None = None
@@ -232,75 +236,41 @@ class istDatastore:
         scene_path = self.fused_scene_path(fusion_type)
         if not scene_path.exists():
             return None
-        products = read_scene(scene_path).attrs["ist3d"]["products"]
-        product = products.get(FUSED_PRODUCT_KEYS[fusion_type])
-        return scene_path / product["path"] if product else None
+        return read_scene(scene_path).image_path(f"fused/{fusion_type}")
 
-    def prepare_global_fused_image(
-        self, fusion_type: str
-    ) -> tuple[Path, str, str | None]:
-        """Stage an MVS fusion and capture the revision needed for safe publication.
-
-        MVS writes blocks directly, so the Scene must reference the output only
-        after all blocks are complete. Concurrent writers use unique image paths.
-
-        Parameters
-        ----------
-        fusion_type : str
-            "fiducial", "nucleus", "cell", or "all_channels".
-
-        Returns
-        -------
-        tuple of (Path, str, str or None)
-            New image path, new revision, and the previous published revision.
-        """
-        from uuid import uuid4
-
-        scene_path = self._ensure_fused_scene(fusion_type)
-        products = read_scene(scene_path).attrs["ist3d"]["products"]
-        previous = products.get(FUSED_PRODUCT_KEYS[fusion_type])
-        revision = uuid4().hex
-        return (
-            scene_path / f"image_{revision}.ome.zarr",
-            revision,
-            None if previous is None else previous["revision"],
-        )
-
-    def publish_global_fused_image(
+    def fused_image_writer(
         self,
         fusion_type: str,
         image: v06.Image,
-        revision: str,
-        expected_revision: str | None,
         *,
         scene_affine: ArrayLike | None = None,
-    ) -> None:
-        """Link completed MVS blocks to the world frame in one Scene revision.
+        missing_z_origin_um: float = 0,
+    ) -> AbstractContextManager[Path]:
+        """Publish a fused volume after the writer finishes all pyramid levels.
 
         Parameters
         ----------
         fusion_type : str
             "fiducial", "nucleus", "cell", or "all_channels".
         image : yaozarrs.v06.Image
-            Metadata for the completed image.
-        revision : str
-            Revision returned when the image was staged.
-        expected_revision : str or None
-            Previously published revision, used to detect concurrent updates.
+            Fused image metadata including the output grid.
         scene_affine : array-like or None, default None
-            Homogeneous 4x4 affine from the image's physical ZYX coordinates
-            to the Scene's world coordinates, in micrometers.
-        """
-        from ist3d.storage.ome import publish_completed_image
+            Homogeneous 4x4 image-to-world affine in ZYX micrometers.
+        missing_z_origin_um : float, default 0
+            World Z coordinate in micrometers for YX images.
 
-        publish_completed_image(
-            self.fused_scene_path(fusion_type),
-            FUSED_PRODUCT_KEYS[fusion_type],
+        Returns
+        -------
+        context manager
+            Yields the destination image path for the block or array writer.
+        """
+        return scene_image(
+            self._ensure_fused_scene(fusion_type),
+            f"fused/{fusion_type}",
             "world",
             image,
-            revision,
-            expected_revision=expected_revision,
             affine_zyx_um=scene_affine,
+            missing_z_origin_um=missing_z_origin_um,
         )
 
     def _local_entity_root(
@@ -359,16 +329,18 @@ class istDatastore:
             Product name. None selects the U-FISH input when recorded,
             otherwise the deconvolution or the corrected image.
         """
-        products = read_scene(self._tile_scene_path).attrs["ist3d"]["products"]
+        scene = read_scene(self._tile_scene_path)
         key = f"{root.parent.name}/{root.name}"
         if name is None:
-            name = "decon_data" if f"{key}/decon_data" in products else "corrected_data"
-            predictor = products.get(f"{key}/{PREDICTOR_IMAGE}")
+            name = (
+                "decon_data"
+                if f"{key}/decon_data" in scene.transforms
+                else "corrected_data"
+            )
+            predictor = scene.image_path(f"{key}/{PREDICTOR_IMAGE}")
             if predictor:
-                group = open_group(self._tile_scene_path / predictor["path"])
-                name = group.attrs.get("source_image", name)
-        product = products.get(f"{key}/{name}")
-        return self._tile_scene_path / product["path"] if product else None
+                name = open_group(predictor).attrs.get("source_image", name)
+        return scene.image_path(f"{key}/{name}")
 
     def local_image_path(
         self,
@@ -1454,18 +1426,21 @@ class istDatastore:
                 attributes = {**self.load_image_metadata(corrected), **attributes}
 
         key = f"{root.parent.name}/{root.name}/{name}"
-        products = read_scene(self._tile_scene_path).attrs["ist3d"]["products"]
-        publish_image(
-            self._tile_scene_path,
-            key,
-            self._entity_frame(root),
-            self._image_model(pixels.shape, self.voxel_size_zyx_um),
-            pixels,
-            expected_revision=products.get(key, {}).get("revision"),
-            chunks=self._default_chunks(pixels.shape) if chunks is None else chunks,
-            shards=shards,
-            extra_attributes=attributes,
-        )
+        model = self._image_model(pixels.shape, self.voxel_size_zyx_um)
+        with scene_image(
+            self._tile_scene_path, key, self._entity_frame(root), model
+        ) as path:
+            write_image(
+                path,
+                model,
+                pixels,
+                writer="tensorstore",
+                chunks=self._default_chunks(pixels.shape)
+                if chunks is None
+                else tuple(chunks),
+                shards=tuple(shards) if shards is not None else None,
+                extra_attributes=dict(attributes),
+            )
 
     @staticmethod
     def _load_from_json(path: Path) -> dict[str, Any]:
@@ -1700,9 +1675,6 @@ class istDatastore:
                     scene.transforms[name] = transform.model_copy(
                         update={"output": new_ref}
                     )
-            for product in state["products"].values():
-                if product["frame"] == old_native:
-                    product["frame"] = target_native
             links[f"{tile_id}/{bit_id}"] = target_round
 
         update_scene(self._tile_scene_path, update)
@@ -2498,8 +2470,8 @@ class istDatastore:
         on the original 3D grid, matching the ROI coordinate calculation.
 
         Replacing a segmented projection archives its active ROI files under
-        ``cell_boundaries/archive/<projection revision>`` and clears the
-        segmentation state. Labels remain with the previous image revision.
+        ``cell_boundaries/archive/<projection image>`` and clears the
+        segmentation state. Labels remain with the previous image.
 
         Parameters
         ----------
@@ -2529,27 +2501,25 @@ class istDatastore:
         }
         path = self.fiducial_projection_path()
 
-        def publish(dest: Path, expected_revision: str | None) -> None:
-            """Publish the completed projection in its Scene.
+        def publish(dest: Path) -> None:
+            """Write the YX image at the projection plane.
 
             Parameters
             ----------
-            dest : pathlib.Path
-                Projection Scene directory to receive the completed image.
-            expected_revision : str or None
-                Previously published projection revision, or None for a new projection.
+            dest : Path
+                New or existing projection Scene.
             """
-            publish_image(
+            with scene_image(
                 dest,
                 "projection/fiducial",
                 "world",
                 image,
-                pixels,
-                expected_revision=expected_revision,
-                extra_attributes=attrs,
                 affine_zyx_um=affine,
                 missing_z_origin_um=float(origin[0] + 10 * spacing[0]),
-            )
+            ) as output:
+                write_image(
+                    output, image, pixels, writer="tensorstore", extra_attributes=attrs
+                )
 
         # Scene updates take their own lock. A separate lock serializes the
         # projection publication and associated segmentation-file changes.
@@ -2557,15 +2527,13 @@ class istDatastore:
             if not path.exists():
                 with _staged_path(path) as candidate:
                     initialize_scene(candidate)
-                    publish(candidate, None)
+                    publish(candidate)
                 return
 
-            # Labels stay with their immutable projection. Only the sidecar files
-            # and the active segmentation flag need to move with a new revision.
-            products = read_scene(path).attrs["ist3d"]["products"]
-            revision = products["projection/fiducial"]["revision"]
+            # Labels stay under the old projection. Archive the ROIs by image name.
+            previous = self.fiducial_projection_image_path()
             boundaries = self._datastore_path / "cell_boundaries"
-            archive = boundaries / "archive" / revision
+            archive = boundaries / "archive" / previous.name
             files = [
                 (source, archive / source.relative_to(boundaries))
                 for source in (
@@ -2598,12 +2566,11 @@ class istDatastore:
                         target.parent.mkdir(parents=True, exist_ok=True)
                         source.replace(target)
                         moved.append((source, target))
-                    publish(path, revision)
+                    publish(path)
                 except Exception:
                     # A failure after the root was replaced must leave the new
                     # projection active, without reinstating the previous labels.
-                    current = read_scene(path).attrs["ist3d"]["products"]
-                    if current["projection/fiducial"]["revision"] == revision:
+                    if self.fiducial_projection_image_path() == previous:
                         for source, target in reversed(moved):
                             target.replace(source)
                         if self._datastore_state != state:
@@ -2631,8 +2598,7 @@ class istDatastore:
         path = self.fiducial_projection_path()
         if not path.exists():
             return None
-        product = read_scene(path).attrs["ist3d"]["products"]["projection/fiducial"]
-        group = open_group(path / product["path"])
+        group = open_group(self.fiducial_projection_image_path())
         attrs = self.load_image_metadata(group)
         return (
             read_array(self._image_array(group), return_future),
@@ -2711,28 +2677,30 @@ class istDatastore:
             "fiducial", "nucleus", "cell", or "all_channels".
 
         """
-        scene_path = self._ensure_fused_scene(fusion_type)
-        selection = FUSED_PRODUCT_KEYS[fusion_type]
-        previous = read_scene(scene_path).attrs["ist3d"]["products"].get(selection, {})
         pixels = np.asarray(fused_image, dtype=np.uint16)
         origin = np.asarray(origin_zyx_um, dtype=np.float32)
         spacing = round_spacing_um(spacing_zyx_um)
-        publish_image(
-            scene_path,
-            selection,
-            "world",
-            self._image_model(pixels.shape, spacing, origin),
-            pixels,
-            expected_revision=previous.get("revision"),
-            chunks=self._default_chunks(pixels.shape, fused=True),
-            extra_attributes={
-                "affine_zyx_um": np.asarray(affine_zyx_um, dtype=np.float32).tolist(),
-                "origin_zyx_um": origin.tolist(),
-                "spacing_zyx_um": spacing.tolist(),
-            },
-            affine_zyx_um=affine_zyx_um,
+        model = self._image_model(pixels.shape, spacing, origin)
+        with self.fused_image_writer(
+            fusion_type,
+            model,
+            scene_affine=affine_zyx_um,
             missing_z_origin_um=float(origin[0]),
-        )
+        ) as path:
+            write_image(
+                path,
+                model,
+                pixels,
+                writer="tensorstore",
+                chunks=self._default_chunks(pixels.shape, fused=True),
+                extra_attributes={
+                    "affine_zyx_um": np.asarray(
+                        affine_zyx_um, dtype=np.float32
+                    ).tolist(),
+                    "origin_zyx_um": origin.tolist(),
+                    "spacing_zyx_um": spacing.tolist(),
+                },
+            )
 
     def load_local_decoded_spots(
         self,
@@ -3028,8 +2996,7 @@ class istDatastore:
         path = self.fiducial_projection_path()
         if not path.exists():
             return None
-        product = read_scene(path).attrs["ist3d"]["products"]["projection/fiducial"]
-        labels = path / product["path"] / "labels"
+        labels = self.fiducial_projection_image_path() / "labels"
         for name in projection_label_names(labels):
             if name.startswith("cellpose_"):
                 return read_array(self._image_array(labels / name), return_future)
