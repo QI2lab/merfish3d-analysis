@@ -1277,10 +1277,8 @@ class istDatastore:
         image_path : Path, str or yaozarrs.ZarrGroup
             Image store path or open image group.
         """
-        group = open_group(image_path)
-        image = cast("v06.Image", group.ome_metadata(strict=True))
-        dataset = image.multiscales[0].datasets[0]
-        return cast("ZarrArray", group[dataset.path])
+        # Both Multiscale.from_dims and the MVS pyramid writer start at level 0.
+        return cast("ZarrArray", open_group(image_path)["0"])
 
     def _write_calibration_image(
         self, path: Path, pixels: np.ndarray, kind: str, *, psf_idx: int | None = None
@@ -1424,9 +1422,9 @@ class istDatastore:
         channel : int or None
             Zero-based optical channel in the round. None selects the fiducial.
         """
-        key = self._local_key(tile, round, bit, channel=channel)
-        scene = read_scene(self.tile_scene_path)
-        metadata = scene.attrs["ist3d"]["entity_metadata"].get(key, {})
+        metadata = self.load_local_image_metadata(
+            tile, round=round, bit=bit, channel=channel, image_name=None
+        )
         if "emission_um" not in metadata:
             return None
         return metadata["excitation_um"], metadata["emission_um"]
@@ -1485,11 +1483,9 @@ class istDatastore:
         return_future : bool or None
             True for a future, False for pixels, or None for a lazy TensorStore.
         """
-        return (
-            None
-            if image is None
-            else read_array(self._image_array(image), return_future)
-        )
+        if image is None:
+            return None
+        return read_array(self._image_array(image), return_future)
 
     def load_local_corrected_image(
         self,

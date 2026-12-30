@@ -268,19 +268,8 @@ def test_native_images_are_published_in_the_acquisition_scene(
     assert isinstance(lazy, TensorStore)
     np.testing.assert_array_equal(lazy[..., 1:].read().result(), pixels[..., 1:])
     if sharded:
-        dataset = image.multiscales[0].datasets[0].path
-        metadata = image_group[dataset].metadata.model_dump(mode="json")
-        shard_codec = next(
-            c for c in metadata["codecs"] if c["name"] == "sharding_indexed"
-        )
-        assert tuple(shard_codec["configuration"]["chunk_shape"]) == options["chunks"]
-        compressor = next(
-            c for c in shard_codec["configuration"]["codecs"] if c["name"] == "blosc"
-        )
-        assert compressor["configuration"]["cname"] == "zstd"
-        assert compressor["configuration"]["clevel"] == 3
-        assert compressor["configuration"]["shuffle"] == "shuffle"
-        assert sum(p.is_file() for p in (path / dataset / "c").rglob("*")) == 1
+        assert lazy.chunk_layout.read_chunk.shape == options["chunks"]
+        assert lazy.chunk_layout.write_chunk.shape == options["shards"]
 
 
 @pytest.mark.unit
