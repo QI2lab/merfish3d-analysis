@@ -750,11 +750,9 @@ class istDatastore:
             Camera noise pixels in YX or CYX order. Float64 is stored as float32.
         """
         pixels = np.asarray(value)
-        self._write_calibration_image(
-            self._noise_map_path,
-            pixels.astype(np.float32) if pixels.dtype == np.float64 else pixels,
-            "camera_noise",
-        )
+        if pixels.dtype == np.float64:
+            pixels = pixels.astype(np.float32)
+        self._write_calibration_image(self._noise_map_path, pixels, "camera_noise")
         self._noise_map = pixels
 
     @property

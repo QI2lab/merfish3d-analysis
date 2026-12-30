@@ -163,8 +163,8 @@ def test_calibration_images_reopen_in_channel_order(
 
 
 @pytest.mark.unit
-def test_single_flatfield_reopens_with_a_channel_axis(tmp_path: Path) -> None:
-    """Store one YX flatfield in the same CYX layout as a channel stack.
+def test_single_camera_maps_preserve_axes_and_precision(tmp_path: Path) -> None:
+    """Keep the YX camera offset and CYX flatfield consistent across reads.
 
     Parameters
     ----------
@@ -172,12 +172,17 @@ def test_single_flatfield_reopens_with_a_channel_axis(tmp_path: Path) -> None:
         Directory for the camera calibration.
     """
     datastore = istDatastore(tmp_path / "istdatastore")
+    offset = np.full((3, 4), 99.7)
     flatfield = np.linspace(0.5, 1, 12, dtype=np.float32).reshape(3, 4)
+    datastore.noise_map = offset
     datastore.channel_shading_maps = flatfield
-    reopened = istDatastore(datastore.datastore_path)
-    np.testing.assert_array_equal(
-        reopened.channel_shading_maps, flatfield[None], strict=True
-    )
+    for store in (datastore, istDatastore(datastore.datastore_path)):
+        np.testing.assert_array_equal(
+            store.noise_map, offset.astype(np.float32), strict=True
+        )
+        np.testing.assert_array_equal(
+            store.channel_shading_maps, flatfield[None], strict=True
+        )
 
 
 @pytest.mark.unit
