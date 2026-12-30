@@ -12,7 +12,6 @@ from ist3d.storage.ome import (
     ConcurrentSceneUpdateError,
     initialize_scene,
     publish_image,
-    publish_transform,
     publish_transforms,
 )
 
@@ -612,7 +611,14 @@ def test_stale_update_does_not_replace_a_completed_transform(pending_scene):
     )
     with ProcessPoolExecutor(max_workers=2, mp_context=get_context("spawn")) as pool:
         futures = [
-            pool.submit(publish_transform, pending_scene, original, replacement)
+            pool.submit(
+                publish_transforms,
+                pending_scene,
+                [original],
+                [replacement],
+                expected_statuses={original.name: "pending"},
+                expected_revisions={original.name: 0},
+            )
             for replacement in (first, second)
         ]
         committed = []
@@ -653,7 +659,13 @@ def test_calculated_identity_is_distinct_from_pending_identity(image_datastore):
     )
     image_datastore.save_local_round_transform_zyx_um(np.eye(4), tile=0, round=0)
     with pytest.raises(ConcurrentSceneUpdateError):
-        publish_transform(path, original, original)
+        publish_transforms(
+            path,
+            [original],
+            [original],
+            expected_statuses={original.name: "pending"},
+            expected_revisions={original.name: 0},
+        )
     calculated = next(
         transform
         for transform in open_group(path).ome_metadata().scene.coordinateTransformations
@@ -663,12 +675,12 @@ def test_calculated_identity_is_distinct_from_pending_identity(image_datastore):
     np.testing.assert_array_equal(calculated.affine, np.eye(4)[:3])
     image_datastore.save_local_round_transform_zyx_um(np.eye(4), tile=0, round=0)
     with pytest.raises(ConcurrentSceneUpdateError):
-        publish_transform(
+        publish_transforms(
             path,
-            calculated,
-            calculated,
-            expected_status="calculated",
-            expected_revision=1,
+            [calculated],
+            [calculated],
+            expected_statuses={calculated.name: "calculated"},
+            expected_revisions={calculated.name: 1},
         )
 
     reopened = open_group(path).validate(strict=True)

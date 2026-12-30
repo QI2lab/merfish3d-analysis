@@ -417,42 +417,6 @@ def publish_acquisition_scene(
     update_scene(path, update)
 
 
-def publish_transform(
-    path: str | Path,
-    expected: v06.CoordinateTransformation,
-    replacement: v06.CoordinateTransformation,
-    *,
-    expected_status: str = "pending",
-    expected_revision: int = 0,
-    provenance: Mapping[str, Any] | None = None,
-) -> None:
-    """Publish one completed transform without overwriting concurrent updates.
-
-    Parameters
-    ----------
-    path : str or Path
-        Acquisition Scene path.
-    expected : yaozarrs.v06.CoordinateTransformation
-        Previously read transform, used to detect concurrent updates.
-    replacement : yaozarrs.v06.CoordinateTransformation
-        New transform with the same name and coordinate frames.
-    expected_status : str
-        Previously read transform status.
-    expected_revision : int
-        Previously read transform revision.
-    provenance : Mapping[str, Any] or None
-        Optional provenance stored with the replacement.
-    """
-    publish_transforms(
-        path,
-        [expected],
-        [replacement],
-        expected_statuses={expected.name: expected_status},
-        expected_revisions={expected.name: expected_revision},
-        provenance=provenance,
-    )
-
-
 def publish_transforms(
     path: str | Path,
     expected: Sequence[v06.CoordinateTransformation],
