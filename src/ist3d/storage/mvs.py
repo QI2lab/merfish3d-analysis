@@ -2,7 +2,7 @@
 
 import json
 from collections.abc import AsyncIterator, Iterable, Sequence
-from typing import Any
+from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 import zarr
@@ -15,6 +15,9 @@ from zarr.abc.store import (
     SuffixByteRequest,
 )
 from zarr.core.buffer import Buffer, BufferPrototype, default_buffer_prototype
+
+if TYPE_CHECKING:
+    from yaozarrs._zarr import ZarrArray
 
 
 class _TensorStoreChunkView(Store):
@@ -34,6 +37,9 @@ class _TensorStoreChunkView(Store):
     supports_writes = False
     supports_deletes = False
     supports_listing = False
+
+    # Zarr compares stores when combining views. Each view owns its chunk layout.
+    __hash__ = object.__hash__
 
     def __init__(
         self,
@@ -56,9 +62,15 @@ class _TensorStoreChunkView(Store):
         super().__init__(read_only=True)
         self.source = source
         self.shape = tuple(metadata["shape"])
-        self.chunks = tuple(chunks or source.chunk_layout.read_chunk.shape)
-        self.dtype = np.dtype(source.dtype.numpy_dtype)
+        # Native Zarr arrays have a fixed inner read grid even when sharded.
+        self.chunks = (
+            tuple(chunks)
+            if chunks is not None
+            else cast("tuple[int, ...]", source.chunk_layout.read_chunk.shape)
+        )
+        self.dtype = np.dtype(source.dtype.numpy_dtype).newbyteorder("<")
         self.fill_value = metadata["fill_value"]
+        # Describe only the view. TensorStore still reads the original shards.
         metadata = dict(metadata)
         metadata["chunk_grid"] = {
             "name": "regular",
@@ -71,19 +83,15 @@ class _TensorStoreChunkView(Store):
         metadata["codecs"] = [{"name": "bytes", "configuration": {"endian": "little"}}]
         self.metadata = json.dumps(metadata).encode()
 
-    def __eq__(self, other: object) -> bool:
-        """Compare views by object identity.
+    def __eq__(self, value: object) -> bool:
+        """Compare views by identity.
 
         Parameters
         ----------
-        other : object
-            Store to compare with this view by object identity.
+        value : object
+            Store being compared with this view.
         """
-        return self is other
-
-    def __hash__(self) -> int:
-        """Return an identity-based hash for the chunk view."""
-        return id(self)
+        return self is value
 
     async def get(
         self,
@@ -124,14 +132,11 @@ class _TensorStoreChunkView(Store):
             )
             pixels = await self.source[slices].read()
             if pixels.shape != self.chunks:
-                padded = np.full(
-                    self.chunks, self.fill_value, dtype=self.dtype.newbyteorder("<")
-                )
+                # Zarr decodes full chunks, including those at the image edge.
+                padded = np.full(self.chunks, self.fill_value, dtype=self.dtype)
                 padded[tuple(slice(0, size) for size in pixels.shape)] = pixels
                 pixels = padded
-            data = pixels.astype(self.dtype.newbyteorder("<"), copy=False).tobytes(
-                order="C"
-            )
+            data = pixels.astype(self.dtype, copy=False).tobytes()
         else:
             return None
         if isinstance(byte_range, RangeByteRequest):
@@ -192,10 +197,9 @@ class _TensorStoreChunkView(Store):
         """
         raise NotImplementedError("MVS input view is read-only")
 
-    async def list(self) -> AsyncIterator[str]:
+    def list(self) -> AsyncIterator[str]:
         """Reject key listing, which the MVS input view does not support."""
         raise NotImplementedError("MVS input view does not support listing")
-        yield
 
     def list_prefix(self, prefix: str) -> AsyncIterator[str]:
         """Reject key-prefix listing for the MVS input view.
@@ -218,13 +222,13 @@ class _TensorStoreChunkView(Store):
         return self.list()
 
 
-def mvs_array(array: Any, chunks: Sequence[int] | None = None) -> zarr.Array:
+def mvs_array(array: "ZarrArray", chunks: Sequence[int] | None = None) -> zarr.Array:
     """Adapt sharded yaozarrs arrays for MVS singleton-axis and channel views.
 
     Parameters
     ----------
-    array : Any
-        Open yaozarrs array.
+    array : yaozarrs._zarr.ZarrArray
+        Native image dataset in acquisition axis order.
     chunks : Sequence[int] or None
         Requested view chunk shape, or None to use the native layout.
 
