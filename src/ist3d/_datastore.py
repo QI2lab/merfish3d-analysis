@@ -8,7 +8,7 @@ from contextlib import AbstractContextManager, contextmanager
 from copy import deepcopy
 from itertools import product
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, ClassVar, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 import numpy as np
 import pandas as pd
@@ -17,7 +17,12 @@ from yaozarrs import DimSpec, ZarrGroup, open_group, v06
 from yaozarrs.write.v06 import write_image
 
 from ist3d import __version__
-from ist3d.storage import DATASTORE_STATE_PATH
+from ist3d.storage import (
+    DATASTORE_STATE_PATH,
+    FUSED_PRODUCT_KEYS,
+    PREDICTOR_IMAGE,
+    PREDICTOR_REVISION_KEY,
+)
 from ist3d.storage._scene_update import batch_scene_updates, read_scene
 from ist3d.storage.ome import ImageRead, publish_image, publish_transforms, read_array
 from ist3d.utils.spacing import (
@@ -82,17 +87,6 @@ class istDatastore:
     bit_ids : list of str
         Barcode names starting at bit001, excluding nonbarcoded channels.
     """
-
-    feature_predictor_image_name: ClassVar[str] = "feature_predictor_data"
-    _FUSED_SCENE_SELECTIONS: ClassVar[dict[str, str]] = {
-        "fiducial": "fused/fiducial",
-        "nucleus": "fused/nucleus",
-        "cell": "fused/cell",
-        "all_channels": "fused/full_dataset",
-    }
-    _FEATURE_PREDICTOR_REVISION_KEY: ClassVar[bytes] = (
-        b"ist3d.feature_predictor_revision"
-    )
 
     def __init__(self, datastore_path: str | Path, validate: bool = True) -> None:
         """Initialize an ist3d datastore handle.
@@ -216,10 +210,10 @@ class istDatastore:
         if scene_path.exists():
             state = read_scene(scene_path).attrs["ist3d"]
             products = state["products"]
-            product = products.get(self._FUSED_SCENE_SELECTIONS[fusion_type])
+            product = products.get(FUSED_PRODUCT_KEYS[fusion_type])
             if fusion_type in ("nucleus", "cell") and (
                 state.get("segmentation_grid_revision")
-                != products.get("fused/fiducial", {}).get("revision")
+                != products.get(FUSED_PRODUCT_KEYS["fiducial"], {}).get("revision")
             ):
                 product = None
             if product is not None:
@@ -253,7 +247,7 @@ class istDatastore:
 
         scene_path = self._ensure_fused_scene(fusion_type)
         products = read_scene(scene_path).attrs["ist3d"]["products"]
-        previous = products.get(self._FUSED_SCENE_SELECTIONS[fusion_type])
+        previous = products.get(FUSED_PRODUCT_KEYS[fusion_type])
         revision = uuid4().hex
         return (
             scene_path / f"image_{revision}.ome.zarr",
@@ -290,7 +284,7 @@ class istDatastore:
 
         publish_completed_image(
             self.fused_scene_path(fusion_type),
-            self._FUSED_SCENE_SELECTIONS[fusion_type],
+            FUSED_PRODUCT_KEYS[fusion_type],
             "world",
             image,
             revision,
@@ -321,12 +315,12 @@ class istDatastore:
             state : dict
                 Private copy of the ist3d attributes.
             """
-            reference = state["products"]["fused/fiducial"]
+            reference = state["products"][FUSED_PRODUCT_KEYS["fiducial"]]
             if path / reference["path"] != reference_path:
                 raise ConcurrentSceneUpdateError("The fiducial fusion grid changed.")
             for role in self.segmentation_sources:
                 product = self.segmentation_fusion_type(role)
-                if self._FUSED_SCENE_SELECTIONS[product] not in state["products"]:
+                if FUSED_PRODUCT_KEYS[product] not in state["products"]:
                     raise ValueError(f"Missing fused {role} volume.")
             state["segmentation_grid_revision"] = reference["revision"]
             return scene
@@ -523,7 +517,7 @@ class istDatastore:
             The predictor input changed after preprocessing.
         """
         root = self._local_entity_root(tile, None, bit)
-        predictor = self._entity_image_path(root, self.feature_predictor_image_name)
+        predictor = self._entity_image_path(root, PREDICTOR_IMAGE)
         if predictor is not None:
             attributes = self.load_image_metadata(predictor)
             source = attributes.get("source_image")
@@ -635,7 +629,7 @@ class istDatastore:
             metadata = pq.read_metadata(path).metadata or {}
         except (OSError, pa.ArrowException):
             return False
-        revision = metadata.get(self._FEATURE_PREDICTOR_REVISION_KEY)
+        revision = metadata.get(PREDICTOR_REVISION_KEY)
         if revision is None:
             return None
         root = self._local_entity_root(tile, None, bit)
@@ -649,7 +643,7 @@ class istDatastore:
         root : Path
             Logical readout entity path.
         """
-        predictor = self._image_product(root, self.feature_predictor_image_name)
+        predictor = self._image_product(root, PREDICTOR_IMAGE)
         return predictor["revision"].encode() if predictor else None
 
     def load_local_image_metadata(
@@ -1593,7 +1587,7 @@ class istDatastore:
         merged: dict[str, Any] = {}
 
         default_images = (
-            self.feature_predictor_image_name,
+            PREDICTOR_IMAGE,
             "decon_data",
             "corrected_data",
         )
@@ -1747,7 +1741,7 @@ class istDatastore:
         """
         names = {"corrected_data", "decon_data"}
         if root.parent.parent == self._readouts_root_path:
-            names.add(self.feature_predictor_image_name)
+            names.add(PREDICTOR_IMAGE)
         shapes = {name: shape} if shape is not None else {}
         for other in names - {name}:
             path = self._entity_image_path(root, other)
@@ -1909,7 +1903,7 @@ class istDatastore:
             ):
                 raise KeyError(f"{tile}/{entity} local round transform missing")
         else:
-            if self.feature_predictor_image_name not in available:
+            if PREDICTOR_IMAGE not in available:
                 print(f"Feature predictor prediction missing for {tile}/{entity}.")
             if not self.local_feature_predictor_spots_path(tile, entity).exists():
                 raise FileNotFoundError(
@@ -2844,9 +2838,7 @@ class istDatastore:
             Prediction image on the native readout grid.
         """
         root = self._local_entity_root(tile, None, bit)
-        return self._read_native_image(
-            root, self.feature_predictor_image_name, return_future
-        )
+        return self._read_native_image(root, PREDICTOR_IMAGE, return_future)
 
     def save_local_feature_predictor_image(
         self,
@@ -2886,7 +2878,7 @@ class istDatastore:
         self._save_core_image(
             feature_predictor_image,
             entity_root,
-            self.feature_predictor_image_name,
+            PREDICTOR_IMAGE,
             attributes,
             chunks=chunks,
             shards=shards,
@@ -2964,7 +2956,7 @@ class istDatastore:
         revision = self._feature_predictor_revision(entity_root)
         if revision is not None:
             metadata = dict(table.schema.metadata or {})
-            metadata[self._FEATURE_PREDICTOR_REVISION_KEY] = revision
+            metadata[PREDICTOR_REVISION_KEY] = revision
             table = table.replace_schema_metadata(metadata)
         with _staged_file(path) as candidate:
             pq.write_table(table, candidate)
@@ -3290,7 +3282,7 @@ class istDatastore:
 
         """
         scene_path = self._ensure_fused_scene(fusion_type)
-        selection = self._FUSED_SCENE_SELECTIONS[fusion_type]
+        selection = FUSED_PRODUCT_KEYS[fusion_type]
         previous = read_scene(scene_path).attrs["ist3d"]["products"].get(selection, {})
         pixels = np.asarray(fused_image, dtype=np.uint16)
         origin = np.asarray(origin_zyx_um, dtype=np.float32)

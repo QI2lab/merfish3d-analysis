@@ -38,6 +38,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from ist3d import istDatastore
+from ist3d.storage import PREDICTOR_IMAGE
 from ist3d.utils.multiview_registration import _clear_cupy_memory
 from ist3d.utils.sofima_registration import SofimaRegistrationConfig
 from ist3d.utils.spacing import round_pixel_size_um, round_spacing_um
@@ -1421,9 +1422,7 @@ class DataRegistration:
             self._datastore.local_image_path(tile_id, "corrected_data", bit=bit_id)
         )
         feature_path = self._datastore.local_image_path(
-            tile_id,
-            self._datastore.feature_predictor_image_name,
-            bit=bit_id,
+            tile_id, PREDICTOR_IMAGE, bit=bit_id
         )
         feature_shape = self._datastore.image_shape(feature_path)
         if (

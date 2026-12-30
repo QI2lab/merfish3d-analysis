@@ -356,6 +356,12 @@ Reading `datastore.datastore_state` returns a copy. Assign a dictionary such
 as `datastore.datastore_state = {"Corrected": True}` to update the specified
 flags. The datastore version is fixed at creation.
 
+Each Scene's `zarr.json` records the path and current revision of each image
+under `attributes.ist3d.products`. For example, `fusion_type="all_channels"`
+selects `fused/full_dataset` in `fused.ome.zarr`. Each U-FISH spot table records
+the prediction image revision in its Parquet metadata so preprocessing can
+detect stale localizations.
+
 Group related tile writes in `with datastore.batch_updates():`. Each image
 has an immutable revision. On successful exit the datastore validates and
 publishes the combined Scene metadata once. The writing worker can read
