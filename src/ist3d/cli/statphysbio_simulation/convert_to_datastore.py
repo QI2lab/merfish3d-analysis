@@ -360,7 +360,7 @@ def convert_data(
     # Update datastore state to note that calibrations are done
     datastore.datastore_state = {"Calibrations": True}
 
-    # Loop over data and create datastore.
+    datastore.initialize_acquisition()
     for round_idx in tqdm(range(num_rounds), desc="rounds"):
         # Get all stage positions for this round
         position_list = []
@@ -382,11 +382,6 @@ def convert_data(
         position_list = np.asarray(position_list)
 
         for tile_idx in tqdm(range(num_tiles), desc="tile", leave=False):
-            # initialize datastore tile
-            # this creates the directory structure and links fiducial rounds <-> readout bits
-            if round_idx == 0:
-                datastore.initialize_tile(tile_idx)
-
             # load raw image
             image_path = (
                 root_path

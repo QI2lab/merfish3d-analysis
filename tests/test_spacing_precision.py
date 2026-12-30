@@ -164,7 +164,7 @@ def test_global_fusion_receives_rounded_downsampled_spacing(
     datastore.voxel_size_zyx_um = [0.31561, 0.107999995, 0.09831]
     datastore.num_tiles = 1
     datastore.experiment_order = np.array([[1, 1]])
-    datastore.initialize_tile(0)
+    datastore.initialize_acquisition()
     datastore.save_local_stage_position_zyx_um([0, 0, 0], np.eye(4), tile=0, round=0)
     datastore.save_local_corrected_image(
         np.arange(4 * 24 * 24, dtype=np.uint16).reshape(4, 24, 24),

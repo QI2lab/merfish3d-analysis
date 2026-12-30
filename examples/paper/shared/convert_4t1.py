@@ -129,12 +129,12 @@ def convert(source: Path, output: Path, tissue: bool) -> None:
         for _, em in wavelengths
     ]
     ds.datastore_state = {"Calibrations": True}
+    ds.initialize_acquisition()
     # The camera affine follows the native stage translation. Keep the TIFF axes.
     camera = np.diag([1.0, -xy / spacing[1], -xy / spacing[2], 1.0])
     camera[1:3, 3] = (np.array([height, width]) - 1) * xy
     for tile, (x, y) in enumerate(tqdm(positions, desc="4T1 FOVs")):
         origin = np.linalg.solve(camera[:3, :3], [0, y, x])
-        ds.initialize_tile(tile)
         with ds.batch_updates():
             for r, channels in enumerate(pages):
                 raw = memmap(

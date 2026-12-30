@@ -212,7 +212,7 @@ def test_single_tile_fusion_reopens_with_reflected_pixels_and_stage_origin(
     datastore.num_tiles = 1
     datastore.channels_in_data = ["fiducial", "readout"]
     datastore.experiment_order = np.array([[1, 1]])
-    datastore.initialize_tile(0)
+    datastore.initialize_acquisition()
     datastore.voxel_size_zyx_um = [1, 1, 1]
     camera = np.diag([1, -1, 1, 1])
     stage = np.array([10.004, 20.004, 30.004], dtype=np.float32)

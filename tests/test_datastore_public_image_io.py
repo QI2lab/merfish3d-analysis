@@ -207,7 +207,7 @@ def test_calibration_images_written_before_tiles_reopen_with_channel_order(tmp_p
     datastore.channel_shading_maps = shading
     datastore.channel_psfs = psfs
     datastore.datastore_state = {"Calibrations": True}
-    datastore.initialize_tile(0)
+    datastore.initialize_acquisition()
     assert (datastore.datastore_path / "camera/camera_noise.ome.zarr").is_dir()
     assert (datastore.datastore_path / "shading/shading_maps.ome.zarr").is_dir()
     assert (datastore.datastore_path / "psfs/images/psf_000.ome.zarr").is_dir()

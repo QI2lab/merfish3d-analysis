@@ -149,8 +149,8 @@ def image_datastore(tmp_path, request):
         }
     )
     with datastore.batch_updates():
+        datastore.initialize_acquisition()
         for tile in range(datastore.num_tiles):
-            datastore.initialize_tile(tile)
             for bit in range(datastore.num_bits):
                 wavelengths = (0.63, 0.67) if bit < 2 else (0.53, 0.58)
                 datastore.save_local_wavelengths_um(wavelengths, tile=tile, bit=bit)

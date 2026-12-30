@@ -168,24 +168,6 @@ def build_acquisition_scene(
     tuple of (yaozarrs.v06.Scene, dict[str, str])
         Acquisition Scene and pending status for each transform.
     """
-    tiles = list(tile_ids)
-    rounds = list(bits_by_round)
-    identifiers = [
-        *tiles,
-        *rounds,
-        *(bit for bits in bits_by_round.values() for bit in bits),
-    ]
-    if not tiles or not rounds:
-        raise ValueError("At least one tile and round are required.")
-    if len(set(tiles)) != len(tiles):
-        raise ValueError("Tile identifiers must be unique.")
-    if any(
-        not isinstance(value, str) or not value or "/" in value for value in identifiers
-    ):
-        raise ValueError("Identifiers must be nonempty strings without '/'.")
-    if any(len(set(bits)) != len(bits) for bits in bits_by_round.values()):
-        raise ValueError("Readout identifiers must be unique within a round.")
-
     axes = [v06.SpaceAxis(name=axis, unit="micrometer") for axis in "zyx"]
     systems = [v06.CoordinateSystem(name="world", axes=axes)]
     transforms: list[v06.IdentityTransformation] = []
@@ -223,8 +205,8 @@ def build_acquisition_scene(
         )
         statuses[name] = "pending"
 
-    reference_round = rounds[0]
-    for tile in tiles:
+    reference_round = next(iter(bits_by_round))
+    for tile in tile_ids:
         reference = add_system(f"{tile}/reference")
         stage = add_system(f"{tile}/{reference_round}/after_stage")
         camera = add_system(f"{tile}/{reference_round}/after_camera")
@@ -363,10 +345,15 @@ def publish_acquisition_scene(
             Non-OME root attributes, including the ist3d processing state.
         """
         state = dict(attributes["ist3d"])
-        if state.get("tile_ids") or state.get("transform_status"):
-            raise ConcurrentSceneUpdateError(
-                "The acquisition Scene is already initialized."
-            )
+        if state.get("tile_ids"):
+            # A second worker may have published this acquisition first.
+            if (
+                state["tile_ids"] == tile_ids
+                and state["experiment_order"] == experiment_order
+                and state["channels_in_data"] == channels_in_data
+            ):
+                return current, attributes
+            raise ConcurrentSceneUpdateError("The acquisition Scene has changed.")
         products = state.get("products", {})
         if any(product.get("frame") != "world" for product in products.values()):
             raise ConcurrentSceneUpdateError(

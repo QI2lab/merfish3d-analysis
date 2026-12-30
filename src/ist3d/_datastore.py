@@ -2354,70 +2354,37 @@ class istDatastore:
             ):
                 raise FileNotFoundError("filtered decoded spots missing.")
 
-    def initialize_tile(
-        self,
-        tile: int | str,
-    ) -> None:
-        """Initialize a tile's acquisition relationships in the Scene.
+    def initialize_acquisition(self) -> None:
+        """Connect all tiles, rounds, and channels in the acquisition Scene.
 
-        Parameters
-        ----------
-        tile : int or str
-            Tile index or tile id.
+        Call once after setting the experiment order, tile count, and optional
+        segmentation sources, before writing the first image.
         """
-        if getattr(self, "_experiment_order", None) is None:
-            print("Assign experimental order before creating tiles.")
-            return None
+        from ist3d.storage.ome import publish_acquisition_scene
 
-        if getattr(self, "_num_tiles", None) is None:
-            print("Assign number of tiles before creating tiles.")
-            return None
-
-        if not getattr(self, "_scene_acquisition_initialized", False):
-            from ist3d.storage.ome import (
-                ConcurrentSceneUpdateError,
-                publish_acquisition_scene,
+        order = self._experiment_order.to_numpy().tolist()
+        linkers = {
+            name: list(map(int, row[1:]))
+            for name, row in zip(self._round_ids, order, strict=True)
+        }
+        bits_by_round = {
+            name: [self._bit_ids[bit - 1] for bit in bits if bit > 0]
+            for name, bits in linkers.items()
+        }
+        auxiliary = {}
+        for r, c in self.auxiliary_channels:
+            auxiliary.setdefault(self._round_ids[r], []).append(
+                self._auxiliary_id(r, c)
             )
-
-            order = self._experiment_order.to_numpy().tolist()
-            bit_linkers_by_round = {
-                round_id: list(map(int, row[1:]))
-                for round_id, row in zip(self._round_ids, order, strict=True)
-            }
-            bits_by_round = {
-                round_id: [self._bit_ids[bit - 1] for bit in bits if bit > 0]
-                for round_id, bits in bit_linkers_by_round.items()
-            }
-            state = read_scene(self._tile_scene_path).attrs["ist3d"]
-            if not state.get("tile_ids"):
-                try:
-                    publish_acquisition_scene(
-                        self._tile_scene_path,
-                        self._tile_ids,
-                        bits_by_round,
-                        bit_linkers_by_round,
-                        order,
-                        self._channels_in_data,
-                        auxiliary_by_round={
-                            round_id: [
-                                self._auxiliary_id(r, c)
-                                for r, c in self.auxiliary_channels
-                                if self._round_ids[r] == round_id
-                            ]
-                            for round_id in self._round_ids
-                        },
-                    )
-                except ConcurrentSceneUpdateError:
-                    pass
-                state = read_scene(self._tile_scene_path).attrs["ist3d"]
-            if (
-                state["tile_ids"] != self._tile_ids
-                or state["bits_by_round"] != bits_by_round
-                or state.get("experiment_order") != order
-                or state.get("channels_in_data") != self._channels_in_data
-            ):
-                raise ValueError("Datastore acquisition does not match the Scene.")
-            self._scene_acquisition_initialized = True
+        publish_acquisition_scene(
+            self._tile_scene_path,
+            self._tile_ids,
+            bits_by_round,
+            linkers,
+            order,
+            self._channels_in_data,
+            auxiliary_by_round=auxiliary,
+        )
 
     def load_local_bit_linker(
         self,

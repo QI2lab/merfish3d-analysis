@@ -80,7 +80,7 @@ For a 16-bit codebook, where we acquire the bits in sequential order within roun
 
 Nuclear and cell stains may reuse existing fiducials or readouts, or be acquired
 as separate nonbarcoded channels. Define their source pairs after the experiment
-order and before initializing tiles. Both indices are zero-based; optical
+order and before calling `initialize_acquisition()`. Both indices are zero-based; optical
 channel 0 is the fiducial.
 
 For an eight-round, 16-bit acquisition with both stains in an additional round,
@@ -162,9 +162,9 @@ datastore.voxel_size_zyx_um = [0.31, 0.098, 0.098]
 # Mark calibrations complete
 datastore.datastore_state = {"Calibrations": True}
 
-# initialize the tile
+# Connect all tiles, rounds, and channels before writing images.
+datastore.initialize_acquisition()
 tile_idx = 0
-datastore.initialize_tile(tile_idx)
 
 # code to read image tile here
 # Assume the images are of shape [n_channels, nz, ny, nx]

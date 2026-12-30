@@ -172,6 +172,7 @@ def convert_data(
 
     # Update datastore state to note that calibrations are done
     datastore.datastore_state = {"Calibrations": True, "Corrected": False}
+    datastore.initialize_acquisition()
 
     # generate natural sorted list of raw data files
     raw_images_files_path = root_path / Path("mouse1_sample1_raw")
@@ -199,7 +200,6 @@ def convert_data(
             raw = imread(path).swapaxes(-1, -2)
             origin = stage_positions[tile]
 
-        datastore.initialize_tile(tile)
         with datastore.batch_updates():
             for i, volume in enumerate(raw):
                 fiducial = i == len(rs_columns)
