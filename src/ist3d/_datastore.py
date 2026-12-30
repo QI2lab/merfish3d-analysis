@@ -19,7 +19,7 @@ from yaozarrs.write.v06 import write_image
 from ist3d import __version__
 from ist3d.storage import DATASTORE_STATE_PATH
 from ist3d.storage._scene_update import batch_scene_updates, read_scene
-from ist3d.storage.ome import publish_image, read_array
+from ist3d.storage.ome import publish_image, publish_transforms, read_array
 from ist3d.utils.spacing import (
     round_pixel_size_um,
     round_spacing_um,
@@ -1667,45 +1667,6 @@ class istDatastore:
 
         update_scene(self._tile_scene_path, update)
 
-    def _publish_transform_values(
-        self, updates: Mapping[str, tuple[type, dict[str, Any]]]
-    ) -> None:
-        """Publish related coordinate transforms from the same Scene snapshot.
-
-        Parameters
-        ----------
-        updates : mapping
-            Transform names mapped to yaozarrs model classes and parameter values.
-            Existing input and output coordinate frames are retained.
-        """
-        from ist3d.storage.ome import publish_transforms
-
-        group = read_scene(self._tile_scene_path)
-        expected = [group.transforms[name] for name in updates]
-        replacements = [
-            model(
-                name=previous.name,
-                input=previous.input,
-                output=previous.output,
-                **values,
-            )
-            for previous, (model, values) in zip(
-                expected, updates.values(), strict=True
-            )
-        ]
-        state = group.attrs["ist3d"]
-        publish_transforms(
-            self._tile_scene_path,
-            expected,
-            replacements,
-            expected_statuses={
-                name: state["transform_status"][name] for name in updates
-            },
-            expected_revisions={
-                name: state["transform_versions"][name] for name in updates
-            },
-        )
-
     @staticmethod
     def _normalize_stage_position_zyx_um(stage_zyx_um: ArrayLike) -> np.ndarray:
         """Return ZYX stage coordinates, padding YX positions with Z=0.
@@ -2382,17 +2343,16 @@ class istDatastore:
                 "Stage coordinates and the 4x4 camera affine must be valid."
             )
         prefix = self._round_key(tile, round)
-        self._publish_transform_values(
+        publish_transforms(
+            self._tile_scene_path,
             {
-                f"{prefix}/stage": (
-                    v06.TranslationTransformation,
-                    {"translation": stage_zyx_um.tolist()},
+                f"{prefix}/stage": v06.TranslationTransformation(
+                    translation=stage_zyx_um.tolist()
                 ),
-                f"{prefix}/camera": (
-                    v06.AffineTransformation,
-                    {"affine": camera[:3].tolist()},
+                f"{prefix}/camera": v06.AffineTransformation(
+                    affine=camera[:3].tolist()
                 ),
-            }
+            },
         )
 
     def load_local_wavelengths_um(
@@ -2657,13 +2617,13 @@ class istDatastore:
             or abs(np.linalg.det(matrix[:3, :3])) < 1e-12
         ):
             raise ValueError("Local registration must be an invertible 4x4 affine.")
-        self._publish_transform_values(
+        publish_transforms(
+            self._tile_scene_path,
             {
-                f"{self._round_key(tile, round)}/local": (
-                    v06.AffineTransformation,
-                    {"affine": np.linalg.inv(matrix)[:3].tolist()},
+                f"{self._round_key(tile, round)}/local": v06.AffineTransformation(
+                    affine=np.linalg.inv(matrix)[:3].tolist()
                 ),
-            }
+            },
         )
 
     def load_local_sofima_flow_field(
@@ -3171,21 +3131,19 @@ class istDatastore:
             or not np.array_equal(matrix[3], [0, 0, 0, 1])
         ):
             raise ValueError("Global affine, origin, and spacing must be valid.")
-        self._publish_transform_values(
+        publish_transforms(
+            self._tile_scene_path,
             {
-                f"{tile_id}/global": (
-                    v06.AffineTransformation,
-                    {"affine": matrix[:3].tolist()},
+                f"{tile_id}/global": v06.AffineTransformation(
+                    affine=matrix[:3].tolist()
                 ),
-                f"{tile_id}/decoder_origin": (
-                    v06.TranslationTransformation,
-                    {"translation": origin.tolist()},
+                f"{tile_id}/decoder_origin": v06.TranslationTransformation(
+                    translation=origin.tolist()
                 ),
-                f"{tile_id}/decoder_spacing": (
-                    v06.ScaleTransformation,
-                    {"scale": spacing.tolist()},
+                f"{tile_id}/decoder_spacing": v06.ScaleTransformation(
+                    scale=spacing.tolist()
                 ),
-            }
+            },
         )
 
     def save_global_fiducial_projection(

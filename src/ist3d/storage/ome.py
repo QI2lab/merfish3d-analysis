@@ -392,35 +392,43 @@ def publish_acquisition_scene(
     update_scene(path, update)
 
 
+def _mark_calculated(state: dict[str, Any], expected: Mapping[str, int]) -> None:
+    """Advance transform revisions together, including repeated identical fits.
+
+    Parameters
+    ----------
+    state : dict
+        Private copy of the ist3d attributes.
+    expected : mapping of str to int
+        Revision of each named transform when the worker started its write.
+    """
+    versions = dict(state["transform_versions"])
+    statuses = dict(state["transform_status"])
+    for name, revision in expected.items():
+        if versions.get(name) != revision:
+            raise ConcurrentSceneUpdateError(f"Transform {name!r} has changed.")
+        versions[name] = revision + 1
+        statuses[name] = "calculated"
+    state.update(transform_versions=versions, transform_status=statuses)
+
+
 def publish_transforms(
-    path: str | Path,
-    expected: Sequence[v06.CoordinateTransformation],
-    replacements: Sequence[v06.CoordinateTransformation],
-    *,
-    expected_statuses: Mapping[str, str],
-    expected_revisions: Mapping[str, int],
-    provenance: Mapping[str, Any] | None = None,
+    path: str | Path, replacements: Mapping[str, v06.CoordinateTransformation]
 ) -> None:
-    """Publish related transforms atomically because yaozarrs cannot update a Scene.
+    """Publish related registration transforms in their existing Scene frames.
 
     Parameters
     ----------
     path : str or Path
         Acquisition Scene path.
-    expected : Sequence[yaozarrs.v06.CoordinateTransformation]
-        Previously read transforms, used to detect concurrent updates.
-    replacements : Sequence[yaozarrs.v06.CoordinateTransformation]
-        New transforms in the same order, preserving names and frames.
-    expected_statuses : Mapping[str, str]
-        Previously read status for each transform name.
-    expected_revisions : Mapping[str, int]
-        Previously read revision for each transform name.
-    provenance : Mapping[str, Any] or None
-        Optional provenance stored with each replacement.
+    replacements : mapping of str to yaozarrs.v06.CoordinateTransformation
+        New transform values keyed by their names in the acquisition Scene.
     """
+    versions = read_scene(path).attrs["ist3d"]["transform_versions"]
+    expected = {name: versions[name] for name in replacements}
 
     def update(scene: v06.SceneDef, state: dict[str, Any]) -> v06.SceneDef:
-        """Replace transforms only when their expected revisions still match.
+        """Retain the coordinate systems and the order of the Scene edges.
 
         Parameters
         ----------
@@ -429,38 +437,19 @@ def publish_transforms(
         state : dict[str, Any]
             Private copy of the ist3d attributes.
         """
-        statuses = dict(state["transform_status"])
-        versions = dict(state["transform_versions"])
-        provenance_by_transform = dict(state.get("transform_provenance", {}))
+        _mark_calculated(state, expected)
         transforms = list(scene.coordinateTransformations)
-        indices = [
-            _expected_transform_index(
-                scene,
-                statuses,
-                versions,
-                original,
-                expected_statuses[original.name],
-                expected_revisions[original.name],
-            )
-            for original in expected
-        ]
-        for index, original, replacement in zip(
-            indices, expected, replacements, strict=True
-        ):
-            transforms[index] = replacement
-            statuses[original.name] = "calculated"
-            versions[original.name] = expected_revisions[original.name] + 1
-            if provenance is None:
-                provenance_by_transform.pop(original.name, None)
-            else:
-                provenance_by_transform[original.name] = dict(provenance)
-        candidate = scene.model_copy(update={"coordinateTransformations": transforms})
-        state.update(
-            transform_status=statuses,
-            transform_versions=versions,
-            transform_provenance=provenance_by_transform,
-        )
-        return candidate
+        for index, previous in enumerate(transforms):
+            name = previous.name
+            if name in replacements:
+                transforms[index] = replacements[name].model_copy(
+                    update={
+                        "name": name,
+                        "input": previous.input,
+                        "output": previous.output,
+                    }
+                )
+        return scene.model_copy(update={"coordinateTransformations": transforms})
 
     update_scene(path, update)
 
