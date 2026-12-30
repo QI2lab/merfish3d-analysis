@@ -5,7 +5,7 @@ from pathlib import Path
 
 import numpy as np
 
-from ist3d.qi2labDataStore import qi2labDataStore
+from ist3d import istDatastore
 from ist3d.utils.dataio import resolve_datastore_path
 
 
@@ -48,24 +48,24 @@ class ViewerDatastoreLoadResult:
     ----------
     datastore_path : Path
         Resolved datastore directory.
-    datastore : qi2labDataStore
+    datastore : istDatastore
         Opened datastore used by the viewer.
     options : ViewerDatastoreOptions
         Selector options derived from the opened datastore.
     """
 
     datastore_path: Path
-    datastore: qi2labDataStore
+    datastore: istDatastore
     options: ViewerDatastoreOptions
 
 
-def component_summary(datastore: qi2labDataStore) -> dict[str, bool]:
+def component_summary(datastore: istDatastore) -> dict[str, bool]:
     """
     Return datastore component availability from existing datastore state.
 
     Parameters
     ----------
-    datastore : qi2labDataStore
+    datastore : istDatastore
         Source datastore.
 
     Returns
@@ -86,13 +86,13 @@ def component_summary(datastore: qi2labDataStore) -> dict[str, bool]:
     }
 
 
-def codebook_gene_bits(datastore: qi2labDataStore) -> dict[str, list[str]]:
+def codebook_gene_bits(datastore: istDatastore) -> dict[str, list[str]]:
     """
     Map codebook genes to existing datastore bit IDs.
 
     Parameters
     ----------
-    datastore : qi2labDataStore
+    datastore : istDatastore
         Source datastore.
 
     Returns
@@ -119,13 +119,13 @@ def codebook_gene_bits(datastore: qi2labDataStore) -> dict[str, list[str]]:
     return transcript_gene_to_bits
 
 
-def viewer_datastore_options(datastore: qi2labDataStore) -> ViewerDatastoreOptions:
+def viewer_datastore_options(datastore: istDatastore) -> ViewerDatastoreOptions:
     """
     Return datastore-derived selector options for the viewer controller.
 
     Parameters
     ----------
-    datastore : qi2labDataStore
+    datastore : istDatastore
         Source datastore.
 
     Returns
@@ -159,7 +159,7 @@ def load_datastore_for_viewer(path: Path) -> ViewerDatastoreLoadResult:
         Open datastore and controller selector metadata.
     """
     datastore_path = resolve_datastore_path(path)
-    datastore = qi2labDataStore(datastore_path, validate=False)
+    datastore = istDatastore(datastore_path, validate=False)
     return ViewerDatastoreLoadResult(
         datastore_path=datastore_path,
         datastore=datastore,

@@ -8,6 +8,7 @@ from typing import Literal
 
 import typer
 
+from ist3d import istDatastore
 from ist3d.cli.qi2lab_microscopes.pixeldecode import (
     _default_qi2lab_magnitude_threshold,
 )
@@ -18,7 +19,6 @@ from ist3d.PixelDecoder import (
     DEFAULT_DECODE_LOWPASS_SIGMA,
     DecoderMethod,
 )
-from ist3d.qi2labDataStore import qi2labDataStore
 from ist3d.utils.cosine import (
     DEFAULT_DECODE_DISTANCE_THRESHOLD,
     DEFAULT_UFISH_THRESHOLD,
@@ -52,14 +52,14 @@ def default_cosid_magnitude_threshold(axial_spacing_um: float) -> float:
 
 
 def _default_simulation_magnitude_threshold(
-    datastore: qi2labDataStore,
+    datastore: istDatastore,
 ) -> tuple[float, float]:
     """
     Return the sampling-aware default magnitude threshold for simulations.
 
     Parameters
     ----------
-    datastore : qi2labDataStore
+    datastore : istDatastore
         Datastore supplying microscope type and native ZYX voxel spacing in microns.
 
     Returns
@@ -180,17 +180,13 @@ def decode_pixels(
     """
     if decoder == "iterative":
         if magnitude_threshold is None:
-            datastore = qi2labDataStore(
-                resolve_datastore_path(root_path), validate=False
-            )
+            datastore = istDatastore(resolve_datastore_path(root_path), validate=False)
             magnitude_threshold = _default_simulation_magnitude_threshold(datastore)
         if normalization_iterations is None:
             normalization_iterations = 3
     if cosid_magnitude_threshold is None:
         if decoder == "cosid":
-            datastore = qi2labDataStore(
-                resolve_datastore_path(root_path), validate=False
-            )
+            datastore = istDatastore(resolve_datastore_path(root_path), validate=False)
             cosid_magnitude_threshold = default_cosid_magnitude_threshold(
                 datastore.voxel_size_zyx_um[0]
             )

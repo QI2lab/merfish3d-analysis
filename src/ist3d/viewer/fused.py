@@ -5,7 +5,7 @@ from pathlib import Path
 import numpy as np
 import tensorstore as ts
 
-from ist3d.qi2labDataStore import qi2labDataStore
+from ist3d import istDatastore
 from ist3d.utils.dataio import resolve_datastore_path
 from ist3d.viewer.models import LazyGlobalChannelData
 
@@ -32,7 +32,7 @@ def load_fused_channels(root_path: Path) -> list[LazyGlobalChannelData]:
         No datastore or fused image is found at the supplied path.
     """
     datastore_path = resolve_datastore_path(root_path)
-    datastore = qi2labDataStore(datastore_path, validate=False)
+    datastore = istDatastore(datastore_path, validate=False)
     stacks = []
     sources = datastore.segmentation_sources
     segmentation_products = [

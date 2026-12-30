@@ -9,8 +9,8 @@ from pathlib import Path
 import numpy as np
 import typer
 
+from ist3d import istDatastore
 from ist3d.DataRegistration import DataRegistration
-from ist3d.qi2labDataStore import qi2labDataStore
 from ist3d.utils.dataio import resolve_datastore_path, write_fiducial_projection_tiff
 
 app = typer.Typer()
@@ -41,7 +41,7 @@ def local_register_data(root_path: Path) -> None:
     """
     # initialize datastore
     datastore_path = resolve_datastore_path(root_path)
-    datastore = qi2labDataStore(datastore_path)
+    datastore = istDatastore(datastore_path)
 
     # initialize registration class
     registration_factory = DataRegistration(
@@ -77,7 +77,7 @@ def global_register_data(
     """
     # initialize datastore
     datastore_path = resolve_datastore_path(root_path)
-    datastore = qi2labDataStore(datastore_path)
+    datastore = istDatastore(datastore_path)
 
     affine_zyx_px = np.array(
         [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]], dtype=np.float32

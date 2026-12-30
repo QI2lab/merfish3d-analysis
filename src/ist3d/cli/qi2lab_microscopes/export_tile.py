@@ -9,7 +9,7 @@ import pandas as pd
 import tifffile
 import typer
 
-from ist3d.qi2labDataStore import qi2labDataStore
+from ist3d import istDatastore
 from ist3d.utils.dataio import resolve_datastore_path
 from ist3d.utils.decode_warping import (
     warp_bit_image_to_reference,
@@ -79,13 +79,13 @@ def annotate_local_spots(
 
 
 def _corrected_image(
-    datastore: qi2labDataStore, tile: str, image_id: str, *, fiducial: bool
+    datastore: istDatastore, tile: str, image_id: str, *, fiducial: bool
 ) -> np.ndarray:
     """Load only corrected data and retain singleton spatial dimensions.
 
     Parameters
     ----------
-    datastore : qi2labDataStore
+    datastore : istDatastore
         Source datastore.
     tile : str
         Tile identifier.
@@ -165,7 +165,7 @@ def export_tile(
         Progress verbosity; zero suppresses routine output.
     """
     datastore_path = resolve_datastore_path(root_path)
-    datastore = qi2labDataStore(datastore_path, validate=False)
+    datastore = istDatastore(datastore_path, validate=False)
     tile_ids = list(datastore.tile_ids)
     if tile_id not in tile_ids:
         raise typer.BadParameter(f"Unknown tile ID: {tile_id}", param_hint="--tile-id")

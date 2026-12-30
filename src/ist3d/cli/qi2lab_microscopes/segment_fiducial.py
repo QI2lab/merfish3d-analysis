@@ -15,8 +15,8 @@ import typer
 from cellpose import models
 from roifile import ImagejRoi, roiread, roiwrite
 
+from ist3d import istDatastore
 from ist3d.DataRegistration import max_projection_from_fused_array
-from ist3d.qi2labDataStore import qi2labDataStore
 from ist3d.utils.cellpose_rois import extract_pixel_rois, global_rois
 from ist3d.utils.dataio import resolve_datastore_path
 from ist3d.utils.spacing import round_spacing_um
@@ -116,7 +116,7 @@ def run_cellpose(
 
     # initialize datastore
     datastore_path = resolve_datastore_path(root_path)
-    datastore = qi2labDataStore(datastore_path)
+    datastore = istDatastore(datastore_path)
     print(f"Using datastore at {datastore_path}")
 
     projection = datastore.load_global_fiducial_projection(return_future=None)
@@ -292,14 +292,14 @@ def run_cellpose(
 
 
 def _segmentation_image(
-    datastore: qi2labDataStore,
+    datastore: istDatastore,
     projection: "tuple[TensorStore, np.ndarray, np.ndarray, np.ndarray]",
 ) -> np.ndarray:
     """Return the registered YX or CYX maximum projections for Cellpose.
 
     Parameters
     ----------
-    datastore : qi2labDataStore
+    datastore : istDatastore
         Datastore containing the configured segmentation volumes.
     projection : tuple
         Lazy fiducial maximum projection and its affine, origin, and ZYX

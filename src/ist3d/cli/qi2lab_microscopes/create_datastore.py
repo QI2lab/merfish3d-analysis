@@ -22,7 +22,7 @@ import typer
 from tifffile import imread
 from tqdm import tqdm
 
-from ist3d.qi2labDataStore import qi2labDataStore
+from ist3d import istDatastore
 from ist3d.utils.dataio import read_metadatafile, resolve_datastore_path
 from ist3d.utils.imageprocessing import (
     _apply_illumination,
@@ -540,7 +540,7 @@ def convert_data(
     else:
         datastore_path = output_path
     existing_store = datastore_path.exists()
-    datastore = qi2labDataStore(datastore_path)
+    datastore = istDatastore(datastore_path)
 
     sources = {
         role: source
@@ -715,7 +715,7 @@ def convert_data(
         datastore.datastore_state = datastore_state
 
     if not use_illuminations:
-        datastore = qi2labDataStore(datastore_path)
+        datastore = istDatastore(datastore_path)
         estimate_and_apply_illumination(
             datastore,
             max_flatfield_images,

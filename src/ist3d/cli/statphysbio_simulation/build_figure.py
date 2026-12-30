@@ -8,7 +8,7 @@ import pandas as pd
 import typer
 from tifffile import imread
 
-from ist3d.qi2labDataStore import qi2labDataStore
+from ist3d import istDatastore
 from ist3d.utils.metrics import calculate_F1_with_radius
 from ist3d.utils.spacing import round_pixel_size_um
 
@@ -75,7 +75,7 @@ def build_figure(root_path: Path, sim_path: Path = "example_16bit_cells") -> Non
         datastore_path = top_path / str(z) / "sim_acquisition" / "qi2labdatastore"
         if not datastore_path.exists():
             raise FileNotFoundError(f"Datastore not found: {datastore_path}")
-        datastore = qi2labDataStore(datastore_path, validate=False)
+        datastore = istDatastore(datastore_path, validate=False)
         decoded_spots = datastore.load_global_filtered_decoded_spots()
         if decoded_spots is None:
             raise FileNotFoundError(

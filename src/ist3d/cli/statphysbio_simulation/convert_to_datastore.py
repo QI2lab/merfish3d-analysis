@@ -19,11 +19,11 @@ from psfmodels import make_psf
 from tifffile import imread
 from tqdm.auto import tqdm
 
+from ist3d import istDatastore
 from ist3d.cli.qi2lab_microscopes.create_datastore import (
     _camera_corrected_counts,
     _match_acquisition_shape,
 )
-from ist3d.qi2labDataStore import qi2labDataStore
 from ist3d.utils.dataio import read_metadatafile
 from ist3d.utils.spacing import round_spacing_um
 
@@ -312,9 +312,9 @@ def convert_data(
     # initialize datastore
     if output_path is None:
         datastore_path = root_path / Path(r"qi2labdatastore")
-        datastore = qi2labDataStore(datastore_path)
+        datastore = istDatastore(datastore_path)
     else:
-        datastore = qi2labDataStore(output_path)
+        datastore = istDatastore(output_path)
 
     # required user parameters
     datastore.channels_in_data = channel_names

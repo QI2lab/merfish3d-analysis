@@ -14,12 +14,12 @@ from multiview_stitcher import misc_utils, msi_utils
 from multiview_stitcher import spatial_image_utils as si_utils
 from tqdm import tqdm
 
+from ist3d import istDatastore
 from ist3d.DataRegistration import (
     _direct_zarr_fusion_kwargs,
     _fuse_views_to_scene,
     _read_fiducial_sim,
 )
-from ist3d.qi2labDataStore import qi2labDataStore
 from ist3d.utils.dataio import resolve_datastore_path
 from ist3d.utils.decode_warping import load_bit_round_transform_zyx_um
 from ist3d.utils.multiview_registration import round_to_world_affine_zyx_um
@@ -30,7 +30,7 @@ app.pretty_exceptions_enable = False
 
 
 def export_ome_tiffs(
-    datastore: qi2labDataStore,
+    datastore: istDatastore,
     output_directory: Path,
     channel_ids: list[str],
 ) -> None:
@@ -38,7 +38,7 @@ def export_ome_tiffs(
 
     Parameters
     ----------
-    datastore : qi2labDataStore
+    datastore : istDatastore
         Datastore containing the multichannel fused image.
     output_directory : pathlib.Path
         Directory in which to write the channel OME-TIFF files.
@@ -142,7 +142,7 @@ def export_ome_tiffs(
 
 def _channel_global_transforms_zyx_um(
     *,
-    datastore: qi2labDataStore,
+    datastore: istDatastore,
     tile_id: str,
     bit_ids: list[str],
     tile_position_zyx_um: Any,
@@ -158,7 +158,7 @@ def _channel_global_transforms_zyx_um(
 
     Parameters
     ----------
-    datastore : qi2labDataStore
+    datastore : istDatastore
         Datastore containing local transform metadata.
     tile_id : str
         Tile identifier.
@@ -201,7 +201,7 @@ def _channel_global_transforms_zyx_um(
 
 def _load_tile_multichannel_msim(
     *,
-    datastore: qi2labDataStore,
+    datastore: istDatastore,
     tile_id: str,
     bit_ids: list[str],
     spacing_zyx_um: dict[str, float],
@@ -211,7 +211,7 @@ def _load_tile_multichannel_msim(
 
     Parameters
     ----------
-    datastore : qi2labDataStore
+    datastore : istDatastore
         Datastore providing image paths and registration metadata.
     tile_id : str
         Tile identifier.
@@ -417,7 +417,7 @@ def fuse_all_channels(
     except ValueError as exc:
         raise typer.BadParameter(str(exc)) from exc
 
-    datastore = qi2labDataStore(resolve_datastore_path(root_path))
+    datastore = istDatastore(resolve_datastore_path(root_path))
     stage_transform_key = "stage_metadata"
     global_transform_key = "global_registered"
     output_spacing = dict(

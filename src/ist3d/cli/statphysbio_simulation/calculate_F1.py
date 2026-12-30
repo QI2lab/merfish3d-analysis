@@ -10,7 +10,7 @@ import numpy as np
 import pandas as pd
 import typer
 
-from ist3d.qi2labDataStore import qi2labDataStore
+from ist3d import istDatastore
 from ist3d.utils.dataio import resolve_datastore_path
 from ist3d.utils.metrics import calculate_F1_with_radius
 
@@ -48,7 +48,7 @@ def calculate_F1(
     """
     # initialize datastore
     datastore_path = resolve_datastore_path(root_path / "sim_acquisition")
-    datastore = qi2labDataStore(datastore_path)
+    datastore = istDatastore(datastore_path)
     gene_ids, _ = datastore.load_codebook_parsed()
     decoded_spots = datastore.load_global_filtered_decoded_spots(
         decode_run_key=decode_run_key

@@ -9,7 +9,7 @@ from typing import Annotated
 
 import typer
 
-from ist3d.qi2labDataStore import qi2labDataStore
+from ist3d import istDatastore
 from ist3d.utils.dataio import resolve_datastore_path
 
 app = typer.Typer()
@@ -80,7 +80,7 @@ def local_register_data(
         raise typer.BadParameter("--fiducial-decon-only conflicts with --no-decon.")
     # initialize datastore
     datastore_path = resolve_datastore_path(root_path)
-    datastore = qi2labDataStore(datastore_path)
+    datastore = istDatastore(datastore_path)
     print(f"Using datastore at {datastore_path}")
 
     # initialize registration class
