@@ -13,15 +13,13 @@ import numpy as np
 import pandas as pd
 from numpy.typing import ArrayLike
 from yaozarrs import DimSpec, ZarrGroup, open_group, v06
-from yaozarrs.write.v06 import write_image
+from yaozarrs.write.v06 import LabelsBuilder, write_image
 
 from ist3d import __version__
-from ist3d.storage import (
-    DATASTORE_STATE_PATH,
-    PREDICTOR_IMAGE,
-)
+from ist3d.storage import DATASTORE_STATE_PATH, PREDICTOR_IMAGE
 from ist3d.storage._scene_update import (
     SceneState,
+    _scene_lock,
     batch_scene_updates,
     read_scene,
     update_scene,
@@ -207,7 +205,6 @@ class istDatastore:
         fusion_type : str
             Downsampled fiducial or segmentation role, or "all_channels".
         """
-        from ist3d.storage._scene_update import _scene_lock
         from ist3d.storage.ome import initialize_scene
 
         path = self.fused_scene_path(fusion_type)
@@ -2486,7 +2483,6 @@ class istDatastore:
         """
         from tempfile import TemporaryDirectory
 
-        from ist3d.storage._scene_update import _scene_lock
         from ist3d.storage.ome import initialize_scene
 
         pixels = np.asarray(projection)
@@ -2991,16 +2987,13 @@ class istDatastore:
         numpy.ndarray or tensorstore.Future or tensorstore.TensorStore or None
             Integer YX labels, or None before segmentation.
         """
-        from ist3d.storage.ome import projection_label_names
-
-        path = self.fiducial_projection_path()
-        if not path.exists():
+        if not self.fiducial_projection_path().exists():
             return None
         labels = self.fiducial_projection_image_path() / "labels"
-        for name in projection_label_names(labels):
-            if name.startswith("cellpose_"):
-                return read_array(self._image_array(labels / name), return_future)
-        return None
+        if not labels.exists():
+            return None
+        group = cast("v06.LabelsGroup", open_group(labels).ome_metadata(strict=True))
+        return read_array(self._image_array(labels / group.labels[0]), return_future)
 
     def save_global_cellpose_segmentation_image(
         self, cellpose_image: ArrayLike
@@ -3012,6 +3005,26 @@ class istDatastore:
         cellpose_image : ArrayLike
             Integer labels on the projection's YX pixel grid.
         """
-        from ist3d.storage.ome import publish_projection_labels
+        from tempfile import TemporaryDirectory
+        from uuid import uuid4
 
-        publish_projection_labels(self.fiducial_projection_path(), cellpose_image)
+        path = self.fiducial_projection_path()
+        with _scene_lock(path.resolve()), TemporaryDirectory(dir=path.parent) as temp:
+            image = self.fiducial_projection_image_path()
+            projection = cast("v06.Image", open_group(image).ome_metadata(strict=True))
+            model = v06.LabelImage(
+                multiscales=projection.multiscales,
+                image_label=v06.ImageLabel(source=v06.LabelSource()),
+            )
+            # LabelsBuilder lists a label before writing its pixels. Publish the
+            # completed index last so lazy readers retain their original masks.
+            name = f"cellpose_{uuid4().hex}.ome.zarr"
+            staged = Path(temp) / "labels"
+            builder = LabelsBuilder(staged, writer="tensorstore")
+            builder.write_label(name, model, np.asarray(cellpose_image))
+            labels = image / "labels"
+            if labels.exists():
+                (staged / name).rename(labels / name)
+                (staged / "zarr.json").replace(labels / "zarr.json")
+            else:
+                staged.rename(labels)

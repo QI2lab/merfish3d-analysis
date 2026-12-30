@@ -3,13 +3,12 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
-from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 import numpy as np
 from tensorstore import Future, TensorStore
-from yaozarrs import open_group, v06
+from yaozarrs import v06
 from yaozarrs.write.v06 import write_image, write_scene
 
 from ist3d import __version__
@@ -17,6 +16,7 @@ from ist3d.storage._scene_update import SceneState, read_scene, update_scene
 
 if TYPE_CHECKING:
     from collections.abc import Generator, Mapping, Sequence
+    from pathlib import Path
 
     from numpy.typing import ArrayLike
     from yaozarrs._zarr import ZarrArray
@@ -539,65 +539,3 @@ def scene_image(
         scene.transforms[selection] = link
 
     update_scene(path, update)
-
-
-def projection_label_names(path: Path) -> list[str]:
-    """Read published label names, or an empty list before the first segmentation.
-
-    Parameters
-    ----------
-    path : Path
-        Labels group of the fiducial projection image.
-    """
-    if not path.exists():
-        return []
-    labels = cast("v06.LabelsGroup", open_group(path).ome_metadata(strict=True))
-    return labels.labels
-
-
-def publish_projection_labels(path: Path, labels: ArrayLike) -> None:
-    """Stage labels before publication because yaozarrs lists them before writing.
-
-    Parameters
-    ----------
-    path : Path
-        Fiducial projection Scene path.
-    labels : ArrayLike
-        Integer YX labels on the projection grid.
-    """
-    from tempfile import TemporaryDirectory
-
-    from yaozarrs.write._common._groups import _update_zarr3_group
-    from yaozarrs.write.v06 import LabelsBuilder
-
-    from ist3d.storage._scene_update import _scene_lock
-
-    image_path = cast("Path", read_scene(path).image_path("projection/fiducial"))
-    target = image_path / "labels"
-    previous_labels = projection_label_names(target)
-    projection = cast("v06.Image", open_group(image_path).ome_metadata(strict=True))
-    label_model = v06.LabelImage(
-        multiscales=projection.multiscales,
-        image_label=v06.ImageLabel(source=v06.LabelSource()),
-    )
-    name = f"cellpose_{uuid4().hex}.ome.zarr"
-    with TemporaryDirectory(prefix=f".{path.name}.labels-", dir=path.parent) as temp:
-        staged_labels = Path(temp) / "labels"
-        builder = LabelsBuilder(staged_labels, writer="tensorstore")
-        builder.write_label(name, label_model, np.asarray(labels))
-
-        with _scene_lock(path.resolve()):
-            if read_scene(path).image_path("projection/fiducial") != image_path:
-                raise ConcurrentSceneUpdateError("The fiducial projection has changed.")
-            current_labels = projection_label_names(target)
-            if current_labels != previous_labels:
-                raise ConcurrentSceneUpdateError("The projection labels have changed.")
-            if not target.exists():
-                staged_labels.rename(target)
-            else:
-                names = [
-                    item for item in current_labels if not item.startswith("cellpose_")
-                ]
-                names.append(name)
-                (staged_labels / name).rename(target / name)
-                _update_zarr3_group(target, v06.LabelsGroup(labels=names))
