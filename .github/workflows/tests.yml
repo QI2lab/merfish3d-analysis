@@ -70,7 +70,7 @@ jobs:
             tests/test_bulkseq_correlation.py \
             tests/test_chromatic_calibration.py \
             tests/test_global_fusion_mode.py \
-            tests/test_multiview_registration.py \
+            tests/test_local_registration.py \
             tests/test_spacing_precision.py \
             tests/test_fiducial_projection.py \
             tests/test_projection_scene.py \

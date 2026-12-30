@@ -2,7 +2,7 @@
 
 These helpers keep the transform composition used by pixel decoding in one
 place. The actual interpolation remains in
-``ist3d.utils.multiview_registration`` so registration and decoding
+``ist3d.utils.local_registration`` so registration and decoding
 share the same GPU warp convention.
 """
 
@@ -477,7 +477,7 @@ def warp_image_to_reference_frame(
                 return cp.asarray(image, dtype=cp.float32)
         return cp.asnumpy(image).astype(np.float32, copy=False)
 
-    from ist3d.utils.multiview_registration import (
+    from ist3d.utils.local_registration import (
         warp_array_to_reference_gpu,
     )
 
@@ -627,7 +627,7 @@ def warp_image_with_sofima_metadata(
     numpy.ndarray or cupy.ndarray
         Image sampled in the reference frame as float32.
     """
-    from ist3d.utils.multiview_registration import (
+    from ist3d.utils.local_registration import (
         warp_array_to_reference_with_affine_and_sofima_flow_gpu,
     )
 

@@ -408,7 +408,7 @@ def test_fiducial_worker_saves_physical_transform_that_restores_generated_image(
     """
     from scipy.ndimage import gaussian_filter, shift
 
-    from ist3d.utils.multiview_registration import (
+    from ist3d.utils.local_registration import (
         warp_array_to_reference_gpu,
     )
 

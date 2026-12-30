@@ -41,7 +41,7 @@ import numpy as np
 from ist3d import istDatastore
 from ist3d.storage import PREDICTOR_IMAGE
 from ist3d.storage.ome import edit_scene
-from ist3d.utils.multiview_registration import _clear_cupy_memory
+from ist3d.utils.local_registration import _clear_cupy_memory
 from ist3d.utils.sofima_registration import SofimaRegistrationConfig
 from ist3d.utils.spacing import round_pixel_size_um, round_spacing_um
 
@@ -470,7 +470,7 @@ def _process_fiducial_rounds_on_gpu(
     torch.cuda.set_device(local_gpu_id)
     cp.cuda.Device(local_gpu_id).use()
 
-    from ist3d.utils.multiview_registration import (
+    from ist3d.utils.local_registration import (
         register_pair_to_fixed,
     )
     from ist3d.utils.rlgc import clear_rlgc_caches
@@ -548,7 +548,7 @@ def _process_sofima_rounds_on_gpu(
     tile_id = cast("str", dr._tile_id)
     cp.cuda.Device(local_gpu_id).use()
 
-    from ist3d.utils.multiview_registration import (
+    from ist3d.utils.local_registration import (
         warp_array_to_reference_gpu,
     )
     from ist3d.utils.rlgc import clear_rlgc_caches
@@ -1344,7 +1344,7 @@ class DataRegistration:
         """
         from multiview_stitcher import msi_utils
 
-        from ist3d.utils.multiview_registration import round_to_world_affine_zyx_um
+        from ist3d.utils.local_registration import round_to_world_affine_zyx_um
 
         datastore = self._datastore
         scale = dict(zip("zyx", datastore.voxel_size_zyx_um, strict=True))

@@ -676,11 +676,11 @@ def _estimate_sofima_flow_field_xyz_px_impl(
     residual displacement from reference pixels into affine-initialized moving
     pixels. The local measurements are then relaxed with SOFIMA's 3D elastic
     mesh solver to produce the smooth float-valued field expected by
-    :func:`ist3d.utils.multiview_registration.warp_array_to_reference_with_affine_and_sofima_flow_gpu`.
+    :func:`ist3d.utils.local_registration.warp_array_to_reference_with_affine_and_sofima_flow_gpu`.
     """
     residual_iterations = 1 if single_residual_pass else int(config.residual_iterations)
     if residual_iterations > 1:
-        from ist3d.utils.multiview_registration import (
+        from ist3d.utils.local_registration import (
             warp_array_to_reference_with_affine_and_sofima_flow_gpu,
         )
 

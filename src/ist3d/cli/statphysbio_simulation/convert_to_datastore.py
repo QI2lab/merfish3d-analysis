@@ -140,7 +140,7 @@ def _apply_synthetic_chromatic_aberration(
     numpy.ndarray
         Chromatically shifted image with the same shape and dtype as input.
     """
-    from ist3d.utils.multiview_registration import (
+    from ist3d.utils.local_registration import (
         warp_array_to_reference_gpu,
     )
 

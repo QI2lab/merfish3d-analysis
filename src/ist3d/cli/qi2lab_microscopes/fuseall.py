@@ -22,7 +22,7 @@ from ist3d.DataRegistration import (
 )
 from ist3d.utils.dataio import resolve_datastore_path
 from ist3d.utils.decode_warping import load_bit_round_transform_zyx_um
-from ist3d.utils.multiview_registration import round_to_world_affine_zyx_um
+from ist3d.utils.local_registration import round_to_world_affine_zyx_um
 
 app = typer.Typer()
 app.pretty_exceptions_enable = False

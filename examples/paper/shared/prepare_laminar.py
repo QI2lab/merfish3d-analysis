@@ -12,7 +12,7 @@ from sweep import WORLD, components, registered, retained
 from ist3d import istDatastore
 from ist3d.PixelDecoder import PixelDecoder
 from ist3d.utils.dataio import resolve_datastore_path
-from ist3d.utils.multiview_registration import round_to_world_affine_zyx_um
+from ist3d.utils.local_registration import round_to_world_affine_zyx_um
 
 SAMPLES = {
     "culture": "4T1-cell-culture",

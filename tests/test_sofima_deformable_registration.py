@@ -133,7 +133,7 @@ def test_sofima_estimator_recovers_object_model_warp_field(
     pytest.importorskip("jax")
     from scipy.ndimage import gaussian_filter, map_coordinates
 
-    from ist3d.utils.multiview_registration import (
+    from ist3d.utils.local_registration import (
         warp_array_to_reference_with_affine_and_sofima_flow_gpu,
     )
     from ist3d.utils.sofima_registration import (
@@ -520,7 +520,7 @@ def test_sofima_flow_field_datastore_roundtrip_preserves_warp(
     from tensorstore import Future, TensorStore
     from yaozarrs import open_group, v06
 
-    from ist3d.utils.multiview_registration import (
+    from ist3d.utils.local_registration import (
         warp_array_to_reference_with_affine_and_sofima_flow_gpu,
     )
 

@@ -1,4 +1,4 @@
-"""Small multiview-stitcher adapters for MERFISH registration."""
+"""Register acquisition rounds within a tile and resample images on the GPU."""
 
 import gc
 import timeit
@@ -14,7 +14,7 @@ if TYPE_CHECKING:
 
 
 def _diag(message: str, *, enabled: bool) -> None:
-    """Print a multiview registration diagnostic when enabled.
+    """Print a local registration diagnostic when enabled.
 
     Parameters
     ----------
@@ -24,7 +24,7 @@ def _diag(message: str, *, enabled: bool) -> None:
         If True, print the diagnostic message.
     """
     if enabled:
-        print(f"[multiview-registration] {message}", flush=True)
+        print(f"[local-registration] {message}", flush=True)
 
 
 def _clear_cupy_memory(cp: Any, *, collect: bool = True) -> None:
