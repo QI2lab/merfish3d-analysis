@@ -30,7 +30,7 @@ if TYPE_CHECKING:
     from yaozarrs._zarr import ZarrArray
 
 
-class qi2labDataStore:
+class istDatastore:
     """Create or open an ist3d datastore.
 
     Parameters
@@ -2092,7 +2092,7 @@ class qi2labDataStore:
         return [
             min(int(dim), chunk)
             for dim, chunk in zip(
-                array.shape, qi2labDataStore._default_chunks(array), strict=True
+                array.shape, istDatastore._default_chunks(array), strict=True
             )
         ]
 
@@ -2133,7 +2133,7 @@ class qi2labDataStore:
         dict[str, Any]
             Extra attributes stored on the image root.
         """
-        image_root = qi2labDataStore._image_store_path(image_path)
+        image_root = istDatastore._image_store_path(image_path)
         attrs = dict(open_group(str(image_root)).attrs)
         attrs.pop("ome", None)
         for key in ("spacing_zyx_um", "voxel_size_zyx_um"):
@@ -2156,12 +2156,12 @@ class qi2labDataStore:
             return value.item()
         if isinstance(value, Mapping):
             return {
-                str(k): qi2labDataStore._to_json_compatible(v) for k, v in value.items()
+                str(k): istDatastore._to_json_compatible(v) for k, v in value.items()
             }
         if isinstance(value, tuple):
-            return [qi2labDataStore._to_json_compatible(v) for v in value]
+            return [istDatastore._to_json_compatible(v) for v in value]
         if isinstance(value, list):
-            return [qi2labDataStore._to_json_compatible(v) for v in value]
+            return [istDatastore._to_json_compatible(v) for v in value]
         return value
 
     @staticmethod
@@ -2180,7 +2180,7 @@ class qi2labDataStore:
             Image array shape, or ``None`` when the image is unavailable.
         """
         try:
-            return qi2labDataStore._image_array(image_path).shape
+            return istDatastore._image_array(image_path).shape
         except (FileNotFoundError, KeyError):
             return None
 
@@ -2565,7 +2565,7 @@ class qi2labDataStore:
         yaozarrs._zarr.ZarrArray
             Array metadata and lazy access to the stored pixels.
         """
-        group = open_group(qi2labDataStore._image_store_path(image_path))
+        group = open_group(istDatastore._image_store_path(image_path))
         dataset = group.ome_metadata(strict=True).multiscales[0].datasets[0]
         return group[dataset.path]
 
@@ -2591,7 +2591,7 @@ class qi2labDataStore:
         """
         from ist3d.storage.ome import read_array
 
-        return read_array(qi2labDataStore._image_array(image_path), return_future)
+        return read_array(istDatastore._image_array(image_path), return_future)
 
     @staticmethod
     def _save_to_zarr_array(
@@ -2639,7 +2639,7 @@ class qi2labDataStore:
         OSError, ValueError
             Storage or metadata errors. Failed writes are not reported as success.
         """
-        image_path = qi2labDataStore._image_store_path(image_path)
+        image_path = istDatastore._image_store_path(image_path)
 
         image_array = np.asarray(array)
         if image_array.dtype == np.float64:
@@ -2651,9 +2651,9 @@ class qi2labDataStore:
             )
 
         if chunks is None:
-            chunks = qi2labDataStore._default_chunks(image_array)
-        scale = qi2labDataStore._normalize_transform(ome_scale, image_array.ndim, 1.0)
-        translation = qi2labDataStore._normalize_transform(
+            chunks = istDatastore._default_chunks(image_array)
+        scale = istDatastore._normalize_transform(ome_scale, image_array.ndim, 1.0)
+        translation = istDatastore._normalize_transform(
             ome_translation, image_array.ndim, 0.0
         )
 
@@ -2715,7 +2715,7 @@ class qi2labDataStore:
         image_path.parent.mkdir(parents=True, exist_ok=True)
         chunk_spec = tuple(int(c) for c in chunks)
         write_options = {
-            "extra_attributes": qi2labDataStore._to_json_compatible(extra_attributes)
+            "extra_attributes": istDatastore._to_json_compatible(extra_attributes)
             if extra_attributes
             else None,
             "writer": "tensorstore",
