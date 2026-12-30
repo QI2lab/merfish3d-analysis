@@ -1852,7 +1852,6 @@ class istDatastore:
             self.tile_ids,
             self.bit_ids,
             order,
-            self._channels_in_data,
             auxiliary_by_round=auxiliary,
         )
         self.datastore_state = {"Calibrations": True}

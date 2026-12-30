@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 from uuid import uuid4
@@ -58,27 +57,9 @@ def _image_revision_path(selection: str, revision: str) -> str:
     revision : str
         Unique revision identifier for the immutable image.
     """
-    if re.fullmatch(r"tile[0-9]+/(?:round|bit)[0-9]+/[A-Za-z0-9_.-]+", selection):
+    if selection.startswith("tile"):
         return f"image_{selection.replace('/', '_')}_{revision}.ome.zarr"
     return f"image_{revision}.ome.zarr"
-
-
-def _check_revision(
-    products: Mapping[str, Mapping[str, str]], selection: str, expected: str | None
-) -> None:
-    """Prevent a worker from replacing an image published by another worker.
-
-    Parameters
-    ----------
-    products : Mapping[str, Mapping[str, str]]
-        Published Scene products indexed by logical selection.
-    selection : str
-        Logical product identifier whose revision is checked.
-    expected : str or None
-        Revision read by the worker, or None when no product was published.
-    """
-    if products.get(selection, {}).get("revision") != expected:
-        raise ConcurrentSceneUpdateError(f"Image {selection!r} has changed.")
 
 
 def build_acquisition_scene(
@@ -213,7 +194,6 @@ def initialize_scene(path: str | Path) -> None:
         extra_attributes={
             "ist3d": {
                 "schema_version": __version__,
-                "dataset_id": uuid4().hex,
                 "products": {},
                 "transform_status": {},
                 "transform_versions": {},
@@ -230,7 +210,6 @@ def publish_acquisition_scene(
     tile_ids: Sequence[str],
     bit_ids: Sequence[str],
     experiment_order: Mapping[str, list[int]],
-    channels_in_data: Sequence[str | int],
     auxiliary_by_round: Mapping[str, Sequence[str]] | None = None,
 ) -> None:
     """Replace a newly initialized Scene with its pending acquisition graph.
@@ -246,8 +225,6 @@ def publish_acquisition_scene(
     experiment_order : Mapping[str, list[int]]
         Round identifiers mapped to rows of one-based round and bit numbers.
         Zero marks a channel without a readout bit.
-    channels_in_data : Sequence[str | int]
-        Acquisition channel identifiers in order.
     auxiliary_by_round : Mapping of str to sequence of str or None, default None
         Nonbarcoded optical-channel identifiers with native round relationships.
     """
@@ -256,7 +233,6 @@ def publish_acquisition_scene(
         name: [bit_ids[bit - 1] for bit in row[1:] if bit > 0]
         for name, row in experiment_order.items()
     }
-    order = list(experiment_order.values())
     auxiliary = auxiliary_by_round or {}
     scene, statuses = build_acquisition_scene(
         tile_ids,
@@ -267,7 +243,7 @@ def publish_acquisition_scene(
     )
 
     def update(current: v06.SceneDef, state: dict[str, Any]) -> v06.SceneDef:
-        """Publish the graph without discarding concurrently created products.
+        """Initialize the tile graph once before the first image write.
 
         Parameters
         ----------
@@ -276,32 +252,8 @@ def publish_acquisition_scene(
         state : dict[str, Any]
             Private copy of the ist3d attributes.
         """
-        if state.get("tile_ids"):
-            # A second worker may have published this acquisition first.
-            if (
-                state["tile_ids"] == tile_ids
-                and state["experiment_order"] == order
-                and state["channels_in_data"] == channels_in_data
-            ):
-                return current
-            raise ConcurrentSceneUpdateError("The acquisition Scene has changed.")
-        products = state.get("products", {})
-        if any(product.get("frame") != "world" for product in products.values()):
-            raise ConcurrentSceneUpdateError(
-                "Existing products must be in world coordinates."
-            )
-        product_edges = {product["edge"] for product in products.values()}
-        retained = [
-            t for t in current.coordinateTransformations if t.name in product_edges
-        ]
-        candidate = scene.model_copy(
-            update={
-                "coordinateTransformations": [
-                    *scene.coordinateTransformations,
-                    *retained,
-                ]
-            }
-        )
+        if "bits_by_round" in state:
+            return current
         entity_metadata = {
             f"fiducial/{tile}/{round_id}": {"bit_linker": row[1:]}
             for tile in tile_ids
@@ -315,15 +267,11 @@ def publish_acquisition_scene(
         state.update(
             transform_status=statuses,
             transform_versions=dict.fromkeys(statuses, 0),
-            reference_round=next(iter(bits_by_round)),
-            tile_ids=list(tile_ids),
             bits_by_round=bits_by_round,
-            experiment_order=order,
-            channels_in_data=list(channels_in_data),
             entity_metadata=entity_metadata,
             round_links=round_links,
         )
-        return candidate
+        return scene
 
     update_scene(path, update)
 
@@ -710,8 +658,6 @@ def publish_image(
     str
         Published revision.
     """
-    current = read_scene(path)
-    _check_revision(current.attrs["ist3d"]["products"], selection, expected_revision)
     revision = uuid4().hex
     relative_path = _image_revision_path(selection, revision)
     write_image(
@@ -786,11 +732,12 @@ def publish_completed_image(
             Private copy of the ist3d attributes.
         """
         products = dict(state["products"])
-        previous = products.get(selection)
-        _check_revision(products, selection, expected_revision)
+        previous = products.get(selection, {})
+        if previous.get("revision") != expected_revision:
+            raise ConcurrentSceneUpdateError(f"Image {selection!r} has changed.")
         intrinsic = image.multiscales[0].intrinsic_coordinate_system
         transforms = list(scene.coordinateTransformations)
-        if previous is not None:
+        if previous:
             transforms = [t for t in transforms if t.name != previous["edge"]]
         source = v06.CoordinateSystemRef(name=intrinsic.name, path=relative_path)
         target = v06.CoordinateSystemRef(name=frame)
