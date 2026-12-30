@@ -400,6 +400,52 @@ def warp_array_to_reference_gpu(
     return warped
 
 
+def sample_sofima_displacement_zyx_px(
+    coordinates_zyx_px: "cp.ndarray",
+    flow_xyz_px: "cp.ndarray",
+    stride_zyx_px: "cp.ndarray",
+    box_start_xyz_px: "cp.ndarray",
+    *,
+    mode: str = "constant",
+    cval: float = 0.0,
+) -> "cp.ndarray":
+    """Interpolate SOFIMA displacement in ZYX pixels for image grids or spots.
+
+    Parameters
+    ----------
+    coordinates_zyx_px : cupy.ndarray
+        Reference pixels with shape (3, Z, Y, X) or (3, N).
+    flow_xyz_px : cupy.ndarray
+        Relative XYZ displacements on the (3, Z, Y, X) SOFIMA lattice.
+    stride_zyx_px : cupy.ndarray
+        Lattice spacing in ZYX reference pixels.
+    box_start_xyz_px : cupy.ndarray
+        First patch center in XYZ reference pixels.
+    mode : str, default "constant"
+        Boundary mode for linear interpolation.
+    cval : float, default 0
+        Displacement outside the lattice in constant mode.
+    """
+    import cupy as cp
+    from cupyx.scipy.ndimage import map_coordinates
+
+    # SOFIMA stores vector components and the patch origin in XYZ order.
+    lattice = (
+        coordinates_zyx_px.reshape(3, -1) - box_start_xyz_px[::-1, None]
+    ) / stride_zyx_px[:, None]
+    displacement = cp.empty(lattice.shape, dtype=flow_xyz_px.dtype)
+    for axis in range(3):
+        map_coordinates(
+            flow_xyz_px[2 - axis],
+            lattice,
+            output=displacement[axis],
+            order=1,
+            mode=mode,
+            cval=cval,
+        )
+    return displacement.reshape(coordinates_zyx_px.shape)
+
+
 def warp_array_to_reference_with_affine_and_sofima_flow_gpu(
     image: "np.ndarray | cp.ndarray",
     *,
@@ -481,11 +527,6 @@ def warp_array_to_reference_with_affine_and_sofima_flow_gpu(
     import cupy as cp
     from cupyx.scipy import ndimage
 
-    if image.ndim != 3:
-        raise ValueError(f"Expected a 3D image, got shape {image.shape!r}.")
-    if len(reference_shape) != 3:
-        raise ValueError("reference_shape must have three ZYX elements.")
-
     cp.cuda.Device(gpu_id).use()
 
     ref_shape = tuple(int(v) for v in reference_shape)
@@ -493,16 +534,8 @@ def warp_array_to_reference_with_affine_and_sofima_flow_gpu(
     origin = cp.asarray(reference_origin_zyx_um, dtype=cp.float32)
     transform = cp.asarray(transform_zyx_um, dtype=cp.float32)
     flow_field = cp.asarray(sofima_flow_field_xyz_px, dtype=cp.float32)
-    if flow_field.ndim != 4:
-        raise ValueError("sofima_flow_field_xyz_px must have channel plus ZYX axes.")
-    if flow_field.shape[0] != 3 and flow_field.shape[-1] == 3:
-        flow_field = cp.moveaxis(flow_field, -1, 0)
-    if flow_field.shape[0] != 3:
-        raise ValueError("SOFIMA flow field must have three XYZ channels.")
-
     stride_zyx = cp.asarray(flow_field_stride_zyx_px, dtype=cp.float32)
     box_start_xyz = cp.asarray(flow_field_box_start_xyz_px, dtype=cp.float32)
-    box_start_zyx = box_start_xyz[[2, 1, 0]]
 
     _diag(
         "warp_array_to_reference_with_affine_and_sofima_flow_gpu_start "
@@ -520,108 +553,33 @@ def warp_array_to_reference_with_affine_and_sofima_flow_gpu(
 
     image_gpu = cp.asarray(image)
     warped = (cp if return_gpu else np).empty(ref_shape, dtype=image.dtype)
-    z_batch_size = max(1, int(z_batch_size))
-    y_indices = cp.arange(ref_shape[1], dtype=cp.float32)
-    x_indices = cp.arange(ref_shape[2], dtype=cp.float32)
-    grid_y, grid_x = cp.meshgrid(y_indices, x_indices, indexing="ij")
-
     for z_start in range(0, ref_shape[0], z_batch_size):
         z_stop = min(z_start + z_batch_size, ref_shape[0])
-        z_indices = cp.arange(z_start, z_stop, dtype=cp.float32)
-        grid_z = cp.broadcast_to(
-            z_indices[:, cp.newaxis, cp.newaxis],
-            (z_stop - z_start, ref_shape[1], ref_shape[2]),
-        )
-        batch_grid_y = cp.broadcast_to(
-            grid_y[cp.newaxis, :, :],
-            (z_stop - z_start, ref_shape[1], ref_shape[2]),
-        )
-        batch_grid_x = cp.broadcast_to(
-            grid_x[cp.newaxis, :, :],
-            (z_stop - z_start, ref_shape[1], ref_shape[2]),
-        )
-        flow_coords = cp.stack(
-            [
-                (grid_z - box_start_zyx[0]) / stride_zyx[0],
-                (batch_grid_y - box_start_zyx[1]) / stride_zyx[1],
-                (batch_grid_x - box_start_zyx[2]) / stride_zyx[2],
-            ],
-            axis=0,
+        grid = cp.indices((z_stop - z_start, *ref_shape[1:]), dtype=cp.float32)
+        grid[0] += z_start
+        grid += sample_sofima_displacement_zyx_px(
+            grid, flow_field, stride_zyx, box_start_xyz, mode=mode, cval=cval
         )
 
-        affine_initialized_xyz = []
-        for channel_index, identity_channel in enumerate(
-            (batch_grid_x, batch_grid_y, grid_z)
-        ):
-            flow_component = ndimage.map_coordinates(
-                flow_field[channel_index],
-                flow_coords,
-                order=1,
-                mode=mode,
-                cval=float(cval),
-            )
-            affine_initialized_xyz.append(identity_channel + flow_component)
+        # Apply the pull affine in physical units before sampling the image once.
+        grid *= spacing[:, None, None, None]
+        grid += origin[:, None, None, None]
+        source = cp.empty_like(grid)
+        for axis, row in enumerate(transform[:3]):
+            source[axis] = (
+                row[0] * grid[0]
+                + row[1] * grid[1]
+                + row[2] * grid[2]
+                + row[3]
+                - origin[axis]
+            ) / spacing[axis]
+        batch = ndimage.map_coordinates(
+            image_gpu, source, order=order, mode=mode, cval=cval
+        )
+        warped[z_start:z_stop] = batch if return_gpu else cp.asnumpy(batch)
+        del grid, source, batch
 
-        physical_z = affine_initialized_xyz[2] * spacing[0] + origin[0]
-        physical_y = affine_initialized_xyz[1] * spacing[1] + origin[1]
-        physical_x = affine_initialized_xyz[0] * spacing[2] + origin[2]
-
-        moving_z = (
-            transform[0, 0] * physical_z
-            + transform[0, 1] * physical_y
-            + transform[0, 2] * physical_x
-            + transform[0, 3]
-        )
-        moving_y = (
-            transform[1, 0] * physical_z
-            + transform[1, 1] * physical_y
-            + transform[1, 2] * physical_x
-            + transform[1, 3]
-        )
-        moving_x = (
-            transform[2, 0] * physical_z
-            + transform[2, 1] * physical_y
-            + transform[2, 2] * physical_x
-            + transform[2, 3]
-        )
-        source_coords = cp.stack(
-            [
-                (moving_z - origin[0]) / spacing[0],
-                (moving_y - origin[1]) / spacing[1],
-                (moving_x - origin[2]) / spacing[2],
-            ],
-            axis=0,
-        )
-        warped_batch = ndimage.map_coordinates(
-            image_gpu,
-            source_coords,
-            order=order,
-            mode=mode,
-            cval=float(cval),
-        )
-        warped[z_start:z_stop] = (
-            warped_batch if return_gpu else cp.asnumpy(warped_batch)
-        )
-        del (
-            grid_z,
-            flow_coords,
-            affine_initialized_xyz,
-            physical_z,
-            physical_y,
-            physical_x,
-            moving_z,
-            moving_y,
-            moving_x,
-            source_coords,
-            warped_batch,
-        )
-
-    del (
-        image_gpu,
-        flow_field,
-        grid_y,
-        grid_x,
-    )
+    del image_gpu, flow_field
     cp.cuda.Stream.null.synchronize()
     if not return_gpu:
         cp.get_default_memory_pool().free_all_blocks()
