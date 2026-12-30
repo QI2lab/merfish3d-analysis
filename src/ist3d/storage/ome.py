@@ -222,6 +222,9 @@ def update_chromatic_metadata(
         if wavelength is not None:
             tile, bit, values = wavelength
             wavelengths[f"{tile}/{bit}"] = list(values)
+            # The acquisition already has identity transforms before the first fit.
+            if calibration is None and "chromatic_calibration" not in state:
+                return
         if calibration is not None:
             state["chromatic_calibration"] = dict(calibration)
         current_calibration = state.get("chromatic_calibration", {})
@@ -434,6 +437,10 @@ def add_scene_image(
     link = link.model_copy(
         update={"name": selection, "input": source, "output": target}
     )
+
+    # A pixel overwrite can reuse the native image link.
+    if frame != "world" and read_scene(path).transforms.get(selection) == link:
+        return path / relative_path
 
     with edit_scene(path) as scene:
         # A new fiducial grid replaces the stains in this downsampled Scene.

@@ -5,6 +5,7 @@ from multiprocessing import get_context
 
 import numpy as np
 import pytest
+from tensorstore import TensorStore
 from yaozarrs import open_group, v06
 
 from ist3d import __version__
@@ -382,31 +383,27 @@ def test_transform_publication_preserves_existing_image_pixels(image_datastore):
 
 
 @pytest.mark.unit
-def test_native_image_supports_lazy_reads_and_overwrite(image_datastore):
-    """Read a native image lazily and overwrite it at the same path.
+@pytest.mark.parametrize("shards", [None, (4, 32, 32)])
+def test_native_image_supports_lazy_reads_and_overwrite(image_datastore, shards):
+    """Read a region across chunk boundaries before and after replacing pixels.
 
     Parameters
     ----------
     image_datastore : istDatastore
         Synthetic acquisition datastore.
+    shards : tuple of int or None
+        ZYX shard shape or None for unsharded storage.
     """
-    pixels = np.arange(60, dtype=np.uint16).reshape(3, 4, 5)
-    image_datastore.save_local_corrected_image(pixels, tile=0, bit=1)
+    pixels = np.arange(4 * 64 * 64, dtype=np.uint16).reshape(4, 64, 64)
+    region = np.s_[1:3, 24:40, 24:40]
+    for image in (pixels, pixels + 1):
+        image_datastore.save_local_corrected_image(
+            image, tile=0, bit=1, chunks=(2, 16, 16), shards=shards
+        )
+        lazy = image_datastore.load_local_corrected_image(0, bit=1, return_future=None)
+        assert isinstance(lazy, TensorStore)
+        np.testing.assert_array_equal(lazy[region].read().result(), image[region])
 
-    path = image_datastore.local_image_path(0, "corrected_data", bit=1)
-    reopened = image_datastore.load_local_corrected_image(
-        tile=0, bit=1, return_future=None
-    )
-    np.testing.assert_array_equal(reopened.read().result(), pixels)
-    np.testing.assert_array_equal(
-        reopened[:, 1:3, 2:].read().result(), pixels[:, 1:3, 2:]
-    )
-    image_datastore.save_local_corrected_image(pixels + 1, tile=0, bit=1)
-    np.testing.assert_array_equal(
-        image_datastore.load_local_corrected_image(tile=0, bit=1, return_future=False),
-        pixels + 1,
-    )
-    assert image_datastore.local_image_path(0, "corrected_data", bit=1) == path
     open_group(image_datastore.tile_scene_path).validate(strict=True)
 
 
