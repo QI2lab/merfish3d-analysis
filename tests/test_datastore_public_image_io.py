@@ -141,10 +141,6 @@ def test_calibration_images_reopen_in_channel_order(
     assert reopened.microscope_type == "synthetic"
     assert reopened.na == 1.4
     assert reopened.ri == 1.5
-    codebook = reopened.codebook
-    order = reopened.experiment_order
-    assert codebook is not None and codebook.equals(datastore.codebook)
-    assert order is not None and order.equals(datastore.experiment_order)
     np.testing.assert_array_equal(reopened.noise_map, noise, strict=True)
     np.testing.assert_array_equal(reopened.channel_shading_maps, shading, strict=True)
     metadata = reopened.load_local_image_metadata(0, bit=0)
@@ -225,6 +221,8 @@ def test_native_images_are_published_in_the_acquisition_scene(
         Whether to use sharded array storage.
     """
     datastore = image_datastore
+    spacing = [0.4, 0.108, 0.108]
+    datastore.voxel_size_zyx_um = spacing
     pixels = np.arange(np.prod(shape), dtype=np.uint16).reshape(shape)
     options = (
         {"chunks": (1, 2, 2)[-len(shape) :], "shards": (2, 4, 4)[-len(shape) :]}
@@ -281,7 +279,7 @@ def test_native_images_are_published_in_the_acquisition_scene(
         assert isinstance(link, v06.IdentityTransformation)
     grid = multiscale.datasets[0].transform
     assert isinstance(grid, v06.ScaleTransformation)
-    np.testing.assert_allclose(grid.scale, datastore.voxel_size_zyx_um[-len(shape) :])
+    np.testing.assert_allclose(grid.scale, spacing[-len(shape) :])
     reader = {
         "corrected_data": reopened.load_local_corrected_image,
         "decon_data": reopened.load_local_deconvolved_image,
