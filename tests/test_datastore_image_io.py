@@ -24,29 +24,81 @@ def test_fused_image_writer_uses_caller_spacing_without_resampling(
     datastore = image_datastore
     assert datastore.fused_image_path() is None
     spacing = [0.316, 0.313, 0.313]
+    origin = [10.0, -3.5, 24.0]
     pixels = np.arange(60, dtype=np.uint16).reshape(3, 4, 5)
     datastore.save_global_fused_image(
         pixels,
         affine_zyx_um=np.eye(4),
-        origin_zyx_um=np.zeros(3),
+        origin_zyx_um=np.array(origin),
         spacing_zyx_um=np.array([0.31561, 0.3132, 0.3132], dtype=np.float32),
     )
-    group = open_group(datastore.fused_image_path())
-    image = group.ome_metadata(strict=True)
+    datastore = istDatastore(datastore.datastore_path)
+    scene = (
+        open_group(datastore.fused_scene_path()).validate(strict=True).ome_metadata()
+    )
+    assert isinstance(scene, v06.Scene)
+    (link,) = scene.scene.coordinateTransformations
+    assert link.name == "fused/fiducial"
+    assert link.output == v06.CoordinateSystemRef(name="world")
+    assert link.input is not None and link.input.path is not None
+    path = datastore.fused_scene_path() / link.input.path
+    assert path == datastore.fused_image_path()
+    image = open_group(path).ome_metadata(strict=True)
     assert isinstance(image, v06.Image)
-    scale = image.multiscales[0].datasets[0].scale_transform
-    assert scale is not None and scale.scale == spacing
+    grid = image.multiscales[0].datasets[0]
+    assert grid.scale_transform == v06.ScaleTransformation(scale=spacing)
+    assert grid.translation_transform == v06.TranslationTransformation(
+        translation=origin
+    )
     loaded = datastore.load_global_fused_image()
     assert loaded is not None
     future, attrs = loaded
     assert isinstance(future, Future)
     np.testing.assert_array_equal(future.result(), pixels)
     np.testing.assert_array_equal(attrs["spacing_zyx_um"], spacing)
+    np.testing.assert_array_equal(attrs["origin_zyx_um"], origin)
     lazy = datastore.load_global_fused_image(return_future=None)
     assert lazy is not None
     volume, _ = lazy
     assert isinstance(volume, TensorStore)
     np.testing.assert_array_equal(volume[0].read().result(), pixels[0])
+
+
+@pytest.mark.unit
+def test_fusion_reads_mixed_layouts_lazily_in_bit_order(
+    image_datastore: istDatastore,
+) -> None:
+    """Read a sharded fiducial and unsharded readouts through the MVS views.
+
+    Parameters
+    ----------
+    image_datastore : istDatastore
+        Two rounds with interleaved readouts in acquisition order.
+    """
+    pixels = np.arange(5 * 3 * 7 * 9, dtype=np.uint16).reshape(5, 3, 7, 9)
+    image_datastore.save_local_corrected_image(
+        pixels[0], tile=0, round=0, chunks=(2, 4, 4), shards=(4, 8, 8)
+    )
+    for round_index, bits in enumerate(((1, 3), (2, 4))):
+        for channel, bit in enumerate(bits, start=1):
+            image_datastore.save_local_corrected_image(
+                pixels[bit],
+                tile=0,
+                round=round_index,
+                channel=channel,
+                chunks=(1, 4, 6),
+            )
+
+    store = istDatastore(image_datastore.datastore_path)
+    fiducial = store.load_local_fusion_image(0, round=0)
+    stack = store.load_local_fusion_image(0)
+    # Both views must read the corrected pixels on demand, including edge chunks.
+    pixels[0] += 1
+    store.save_local_shaded_image(pixels[0], tile=0, round=0, channel=0)
+    np.testing.assert_array_equal(fiducial[1:], pixels[0, 1:], strict=True)
+    np.testing.assert_array_equal(
+        stack[:, 1:, 2:, 2:], pixels[:, 1:, 2:, 2:], strict=True
+    )
 
 
 @pytest.mark.unit
