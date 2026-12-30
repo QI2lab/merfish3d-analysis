@@ -114,9 +114,9 @@ def test_simulation_f1_uses_voxel_centers_axis_order_and_physical_radius(
     command = importlib.import_module("ist3d.cli.statphysbio_simulation.calculate_F1")
     # The 3x8x10 image has Z centers 1, 3, 5 um and voxel support [0, 6] um.
     # Centered ground-truth X,Y columns correspond to image Y,X, with offsets
-    # 1.75 and 1.125 um.
+    # 1.75 and 2.25 um.
     datastore = image_datastore
-    datastore.voxel_size_zyx_um = [2.0, 0.5, 0.25]
+    datastore.voxel_size_zyx_um = [2.0, 0.5, 0.5]
     datastore.codebook = pd.DataFrame(
         {
             "gene_id": ["A", "B"],
@@ -154,12 +154,14 @@ def test_simulation_f1_uses_voxel_centers_axis_order_and_physical_radius(
         ]
     datastore.save_global_filtered_decoded_spots(spots)
     datastore.save_local_stage_position_zyx_um(origin, camera, tile=0, round=0)
-    datastore.save_global_coord_xforms_um(affine, origin, [2, 0.5, 0.25], tile=0)
+    datastore.save_global_coord_xforms_um(
+        affine, origin, datastore.voxel_size_zyx_um, tile=0
+    )
     truth = pd.DataFrame(
         {
             "Z": [1.0, 3.0, 5.0, 0.5, 5.5, -0.5, 6.5],
             "X": [-0.25, 0.25, 1.25, -0.25, 1.25, -0.25, 1.25],
-            "Y": [-0.125, 0.375, 0.875, -0.125, 0.875, -0.125, 0.875],
+            "Y": [-1.25, -0.75, -0.25, -1.25, -0.25, -1.25, -0.25],
             "Gene_label": [1, 2, 1, 1, 1, 1, 1],
         }
     )
