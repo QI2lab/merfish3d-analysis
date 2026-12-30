@@ -35,13 +35,13 @@ if TYPE_CHECKING:
 
 
 @contextmanager
-def _staged_file(path: Path) -> Generator[Path]:
-    """Replace a shared product only after its writer has closed the file.
+def _staged_path(path: Path) -> Generator[Path]:
+    """Publish a completed file or new Scene by renaming it into place.
 
     Parameters
     ----------
     path : Path
-        Final JSON or Parquet path on the same filesystem as the staged file.
+        Final metadata file, Parquet table or Scene directory.
     """
     from tempfile import TemporaryDirectory
 
@@ -201,20 +201,14 @@ class istDatastore:
         fusion_type : str
             Downsampled fiducial or segmentation role, or "all_channels".
         """
-        import os
-        from tempfile import TemporaryDirectory
-
         from ist3d.storage._scene_update import _scene_lock
         from ist3d.storage.ome import initialize_scene
 
         path = self.fused_scene_path(fusion_type)
-        if not path.exists():
-            with TemporaryDirectory(prefix=f".{path.name}.", dir=path.parent) as temp:
-                candidate = Path(temp) / path.name
-                initialize_scene(candidate)
-                with _scene_lock(path.resolve()):
-                    if not path.exists():
-                        os.rename(candidate, path)
+        with _scene_lock(path.resolve()):
+            if not path.exists():
+                with _staged_path(path) as candidate:
+                    initialize_scene(candidate)
         return path
 
     def fused_image_path(self, fusion_type: str = "fiducial") -> Path:
@@ -562,7 +556,7 @@ class istDatastore:
             Processing flags to update. The library sets the version on write.
         """
         state = {**self._datastore_state, **value, "Version": __version__}
-        with _staged_file(self._datastore_state_json_path) as candidate:
+        with _staged_path(self._datastore_state_json_path) as candidate:
             self._save_to_json(state, candidate)
         self._datastore_state = state
 
@@ -1261,7 +1255,7 @@ class istDatastore:
                         )
                     else:
                         attrs[f"{kind}_metadata"] = metadata
-            with _staged_file(path) as candidate:
+            with _staged_path(path) as candidate:
                 self._save_to_json(self._to_json_compatible(attrs), candidate)
 
     def _init_datastore(self) -> None:
@@ -2487,7 +2481,7 @@ class istDatastore:
         """
         path = self.local_feature_predictor_spots_path(tile, bit)
         path.parent.mkdir(parents=True, exist_ok=True)
-        with _staged_file(path) as candidate:
+        with _staged_path(path) as candidate:
             spot_df.to_parquet(candidate, index=False)
 
     def load_global_coord_xforms_um(
@@ -2598,7 +2592,6 @@ class istDatastore:
         spacing_zyx_um : ArrayLike
             Original fused-grid spacing in ZYX micrometers.
         """
-        import os
         from tempfile import TemporaryDirectory
 
         from ist3d.storage._scene_update import _scene_lock
@@ -2642,18 +2635,9 @@ class istDatastore:
         # projection publication and associated segmentation-file changes.
         with _scene_lock(path.with_name(path.name + ".publication").resolve()):
             if not path.exists():
-                with TemporaryDirectory(
-                    prefix=f".{path.name}.", dir=path.parent
-                ) as temp:
-                    candidate = Path(temp) / path.name
+                with _staged_path(path) as candidate:
                     initialize_scene(candidate)
                     publish(candidate, None)
-                    with _scene_lock(path.resolve()):
-                        if path.exists():
-                            raise FileExistsError(
-                                "Projection Scene was created by another worker."
-                            )
-                        os.rename(candidate, path)
                 return
 
             # Labels stay with their immutable projection. Only the sidecar files
@@ -2688,7 +2672,7 @@ class istDatastore:
                 try:
                     if state["SegmentedCells"]:
                         # A hard link keeps the exact previous state for rollback.
-                        os.link(state_path, backup)
+                        backup.hardlink_to(state_path)
                         self.datastore_state = {"SegmentedCells": False}
                     for source, target in files:
                         target.parent.mkdir(parents=True, exist_ok=True)
@@ -2703,7 +2687,7 @@ class istDatastore:
                         for source, target in reversed(moved):
                             target.replace(source)
                         if self._datastore_state != state:
-                            os.replace(backup, state_path)
+                            backup.replace(state_path)
                             self._datastore_state = state
                     raise
 
@@ -2727,10 +2711,7 @@ class istDatastore:
         path = self.fiducial_projection_path()
         if not path.exists():
             return None
-        scene = read_scene(path)
-        product = scene.attrs["ist3d"]["products"].get("projection/fiducial")
-        if product is None:
-            return None
+        product = read_scene(path).attrs["ist3d"]["products"]["projection/fiducial"]
         group = open_group(path / product["path"])
         attrs = self.load_image_metadata(group)
         return (
