@@ -2458,21 +2458,8 @@ class istDatastore:
         bit_linker : Sequence[int] or None
             Readout bits linked to fiducial round for one tile.
         """
-        entity_root = self._local_entity_root(tile, round, None)
-        tile_id, round_id = entity_root.parts[-2:]
-
-        try:
-            attributes = self._load_entity_attributes(entity_root, image_names=())
-            bit_linker = attributes.get("bit_linker")
-            if bit_linker is None:
-                print(tile_id, round_id)
-                print("Bit linker attribute not found.")
-                return None
-            return [int(v) for v in list(bit_linker)]
-        except (TypeError, ValueError):
-            print(tile_id, round_id)
-            print("Bit linker attribute not found.")
-            return None
+        root = self._local_entity_root(tile, round, None)
+        return self._load_entity_attributes(root, image_names=()).get("bit_linker")
 
     def save_local_bit_linker(
         self,
@@ -2491,18 +2478,8 @@ class istDatastore:
         round : int or str
             Round index or round id.
         """
-        entity_root = self._local_entity_root(tile, round, None)
-        tile_id, round_id = entity_root.parts[-2:]
-
-        try:
-            values = [int(v) for v in list(bit_linker)]
-            self._save_entity_attributes(
-                entity_root_path=entity_root, updates={"bit_linker": values}
-            )
-        except (TypeError, ValueError):
-            print(tile_id, round_id)
-            print("Error writing bit linker attribute.")
-            return None
+        root = self._local_entity_root(tile, round, None)
+        self._save_entity_attributes(root, {"bit_linker": list(map(int, bit_linker))})
 
     def load_local_round_linker(
         self,
@@ -2523,21 +2500,8 @@ class istDatastore:
         round_linker : int or None
             One-based fiducial round number linked to this readout.
         """
-        entity_root = self._local_entity_root(tile, None, bit)
-        tile_id, bit_id = entity_root.parts[-2:]
-
-        try:
-            attributes = self._load_entity_attributes(entity_root, image_names=())
-            round_linker = attributes.get("round_linker")
-            if round_linker is None:
-                print(tile_id, bit_id)
-                print("Round linker attribute not found.")
-                return None
-            return int(round_linker)
-        except (TypeError, ValueError):
-            print(tile_id, bit_id)
-            print("Round linker attribute not found.")
-            return None
+        root = self._local_entity_root(tile, None, bit)
+        return self._load_entity_attributes(root, image_names=()).get("round_linker")
 
     def save_local_round_linker(
         self,
@@ -2550,7 +2514,7 @@ class istDatastore:
         Parameters
         ----------
         round_linker : int
-            Fiducial round linked to readout bit for one tile.
+            One-based fiducial round number linked to this readout.
         tile : int or str
             Tile index or tile id.
         bit : int or str
@@ -2559,17 +2523,9 @@ class istDatastore:
         entity_root = self._local_entity_root(tile, None, bit)
         tile_id, bit_id = entity_root.parts[-2:]
 
-        try:
-            round_index = int(round_linker) - 1
-            if not 0 <= round_index < len(self._round_ids):
-                raise ValueError("Invalid linked round.")
-        except (TypeError, ValueError):
-            print(tile_id, bit_id)
-            print("Error writing round linker attribute.")
-            return None
         from ist3d.storage._scene_update import update_scene
 
-        target_round = self._round_ids[round_index]
+        target_round = self._resolve_id(int(round_linker) - 1, self._round_ids, "round")
         target_native = f"{tile_id}/{target_round}/{bit_id}/native"
         target_chromatic = f"{tile_id}/{target_round}/{bit_id}/chromatic"
 
@@ -2775,22 +2731,11 @@ class istDatastore:
         wavelengths_um : tuple[float, float] or None
             Wavelengths for one acquisition channel.
         """
-        entity_root = self._local_entity_root(tile, round, bit, channel=channel)
-        tile_id, local_id = entity_root.parts[-2:]
-
+        root = self._local_entity_root(tile, round, bit, channel=channel)
+        attributes = self._load_entity_attributes(root, image_names=())
         try:
-            if entity_root.parent.parent != self._fiducial_root_path:
-                state = read_scene(self._tile_scene_path).attrs["ist3d"]
-                values = state.get("readout_wavelengths_um", {})[
-                    f"{tile_id}/{local_id}"
-                ]
-                return (values[0], values[1])
-            attributes = self._load_entity_attributes(entity_root, image_names=())
-            ex_wavelength_um = attributes["excitation_um"]
-            em_wavelength_um = attributes["emission_um"]
-            return (ex_wavelength_um, em_wavelength_um)
+            return attributes["excitation_um"], attributes["emission_um"]
         except KeyError:
-            print("Wavelength attributes not found.")
             return None
 
     def save_local_wavelengths_um(
@@ -2817,38 +2762,24 @@ class istDatastore:
         channel : int or None
             Zero-based optical channel in the selected round.
         """
-        entity_root = self._local_entity_root(tile, round, bit, channel=channel)
-        tile_id, local_id = entity_root.parts[-2:]
+        root = self._local_entity_root(tile, round, bit, channel=channel)
+        excitation, emission = map(float, wavelengths_um)
+        if root.parent.parent == self._fiducial_root_path:
+            self._save_entity_attributes(
+                root, {"excitation_um": excitation, "emission_um": emission}
+            )
+            return
 
-        if entity_root.parent.parent == self._tile_scene_path / "auxiliary" and (
-            len(wavelengths_um) != 2
-            or not np.all(np.isfinite(wavelengths_um))
-            or min(wavelengths_um) <= 0
+        from ist3d.storage.ome import update_chromatic_metadata
+
+        if root.parent.parent == self._tile_scene_path / "auxiliary" and (
+            not np.all(np.isfinite(wavelengths_um)) or min(excitation, emission) <= 0
         ):
             raise ValueError("Two positive finite wavelengths are required.")
-        try:
-            if entity_root.parent.parent != self._fiducial_root_path:
-                from ist3d.storage.ome import update_chromatic_metadata
-
-                update_chromatic_metadata(
-                    self._tile_scene_path,
-                    wavelength=(
-                        tile_id,
-                        local_id,
-                        (float(wavelengths_um[0]), float(wavelengths_um[1])),
-                    ),
-                )
-                return None
-            self._save_entity_attributes(
-                entity_root_path=entity_root,
-                updates={
-                    "excitation_um": float(wavelengths_um[0]),
-                    "emission_um": float(wavelengths_um[1]),
-                },
-            )
-        except (FileNotFoundError, json.JSONDecodeError, TypeError, ValueError):
-            print("Error writing wavelength attributes.")
-            return None
+        update_chromatic_metadata(
+            self._tile_scene_path,
+            wavelength=(root.parent.name, root.name, (excitation, emission)),
+        )
 
     def _read_native_image(
         self, root: Path, name: str, return_future: bool | None
