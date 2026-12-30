@@ -2369,7 +2369,7 @@ class istDatastore:
         columns : Collection[str] or None, default None
             Optional columns to load.
         """
-        import pyarrow.compute as pc
+        import pyarrow as pa
 
         path = (
             self._decode_path("global_filtered", decode_run_key)
@@ -2379,9 +2379,8 @@ class istDatastore:
             return None
         filters = None
         if gene_ids is not None:
-            # An empty Arrow value set has null type and cannot match a string column.
-            ids = [str(gene) for gene in gene_ids]
-            filters = pc.field("gene_id").isin(ids) if ids else pc.scalar(False)
+            # Keep the string type for empty selections.
+            filters = [("gene_id", "in", pa.array(gene_ids, type=pa.string()))]
         return pd.read_parquet(
             path,
             engine="pyarrow",
