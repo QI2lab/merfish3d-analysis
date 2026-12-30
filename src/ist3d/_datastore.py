@@ -19,15 +19,15 @@ from yaozarrs.write.v06 import write_image
 from ist3d import __version__
 from ist3d.storage import DATASTORE_STATE_PATH
 from ist3d.storage._scene_update import batch_scene_updates, read_scene
-from ist3d.storage.ome import publish_image, publish_transforms, read_array
+from ist3d.storage.ome import ImageRead, publish_image, publish_transforms, read_array
 from ist3d.utils.spacing import (
     round_pixel_size_um,
     round_spacing_um,
 )
 
 if TYPE_CHECKING:
+    import zarr
     from roifile import ImagejRoi
-    from tensorstore import Future, TensorStore
     from yaozarrs._zarr import ZarrArray
 
 
@@ -445,7 +445,7 @@ class istDatastore:
         chunks: Sequence[int] | None = None,
         decon_fiducial: bool = True,
         decon_readout: bool | None = None,
-    ) -> Any:
+    ) -> "zarr.Array":
         """Open native pixels lazily for direct-Zarr MVS fusion.
 
         Parameters
@@ -466,6 +466,11 @@ class istDatastore:
             True requires current deconvolution of nonfiducial channels, False
             selects corrected pixels. None follows the readout U-FISH input,
             or selects corrected pixels for a nonbarcoded channel.
+
+        Returns
+        -------
+        zarr.Array
+            Lazy MVS input in native axis order, including sharded acquisitions.
         """
         from ist3d.storage.mvs import mvs_array
 
@@ -1806,8 +1811,9 @@ class istDatastore:
             Array metadata and lazy access to the stored pixels.
         """
         group = open_group(image_path)
-        dataset = group.ome_metadata(strict=True).multiscales[0].datasets[0]
-        return group[dataset.path]
+        image = cast("v06.Image", group.ome_metadata(strict=True))
+        dataset = image.multiscales[0].datasets[0]
+        return cast("ZarrArray", group[dataset.path])
 
     def _write_calibration_image(
         self, path: Path, pixels: np.ndarray, kind: str, *, psf_idx: int | None = None
@@ -2391,7 +2397,7 @@ class istDatastore:
 
     def _read_native_image(
         self, root: Path, name: str, return_future: bool | None
-    ) -> "np.ndarray | Future | TensorStore | None":
+    ) -> ImageRead | None:
         """Read the native image, returning None before publication.
 
         Parameters
@@ -2416,7 +2422,7 @@ class istDatastore:
         return_future: bool | None = True,
         *,
         channel: int | None = None,
-    ) -> "np.ndarray | Future | TensorStore | None":
+    ) -> ImageRead | None:
         """Load corrected native acquisition image.
 
         Parameters
@@ -2576,7 +2582,7 @@ class istDatastore:
         tile: int | str,
         round: int | str,
         return_future: bool | None = True,
-    ) -> "tuple[np.ndarray | Future | TensorStore, dict] | None":
+    ) -> tuple[ImageRead, dict[str, Any]] | None:
         """
         Load the SOFIMA flow field for one local fiducial round.
 
@@ -2602,17 +2608,21 @@ class istDatastore:
         """
         name = f"{self._round_key(tile, round)}/deformable"
         transform = read_scene(self._tile_scene_path).transforms[name]
-        if isinstance(transform, v06.IdentityTransformation):
+        if not isinstance(transform, v06.DisplacementsTransformation):
             return None
-        field = open_group(self._tile_scene_path)[transform.path]
-        dataset = field.ome_metadata(strict=True).multiscales[0].datasets[0]
-        # NGFF stores the lattice in DZYX order. SOFIMA uses XYZ for the origin.
+
+        field = open_group(self._tile_scene_path / transform.path)
+        image = cast("v06.Image", field.ome_metadata(strict=True))
+        dataset = image.multiscales[0].datasets[0]
+        array = cast("ZarrArray", field[dataset.path])
+
+        # The stored lattice is DZYX. SOFIMA takes ZYX stride and XYZ origin.
+        scale = cast("v06.ScaleTransformation", dataset.scale_transform)
+        shift = cast("v06.TranslationTransformation", dataset.translation_transform)
         metadata = self.load_image_metadata(field)
-        metadata["map_stride_zyx_px"] = dataset.scale_transform.scale[1:]
-        metadata["map_box_start_xyz_px"] = dataset.translation_transform.translation[
-            :0:-1
-        ]
-        return read_array(field[dataset.path], return_future), metadata
+        metadata["map_stride_zyx_px"] = scale.scale[1:]
+        metadata["map_box_start_xyz_px"] = shift.translation[:0:-1]
+        return read_array(array, return_future), metadata
 
     def save_local_sofima_flow_field(
         self,
@@ -2719,7 +2729,7 @@ class istDatastore:
         bit: int | str | None = None,
         channel: int | None = None,
         return_future: bool | None = True,
-    ) -> "np.ndarray | Future | TensorStore | None":
+    ) -> ImageRead | None:
         """Load a native-frame deconvolved acquisition image.
 
         Parameters
@@ -2786,7 +2796,7 @@ class istDatastore:
         tile: int | str,
         round: int | str,
         return_future: bool | None = True,
-    ) -> "np.ndarray | Future | TensorStore | None":
+    ) -> ImageRead | None:
         """Load the best available native-frame fiducial image.
 
         Deconvolved fiducial data are returned when available and current;
@@ -2818,7 +2828,7 @@ class istDatastore:
         tile: int | str,
         bit: int | str,
         return_future: bool | None = True,
-    ) -> "np.ndarray | Future | TensorStore | None":
+    ) -> ImageRead | None:
         """Load the best available native-frame readout bit image.
 
         When recorded, use the image supplied to the feature predictor.
@@ -2848,7 +2858,7 @@ class istDatastore:
         tile: int | str,
         bit: int | str,
         return_future: bool | None = True,
-    ) -> "np.ndarray | Future | TensorStore | None":
+    ) -> ImageRead | None:
         """Load readout bit feature_predictor prediction image for one tile.
 
         Parameters
@@ -3222,7 +3232,7 @@ class istDatastore:
 
     def load_global_fiducial_projection(
         self, return_future: bool | None = True
-    ) -> "tuple[np.ndarray | Future | TensorStore, np.ndarray, np.ndarray, np.ndarray] | None":
+    ) -> tuple[ImageRead, np.ndarray, np.ndarray, np.ndarray] | None:
         """Read the projection and its original fused 3D ROI coordinate metadata.
 
         Parameters
@@ -3270,7 +3280,7 @@ class istDatastore:
         self,
         fusion_type: str = "fiducial",
         return_future: bool | None = True,
-    ) -> "tuple[np.ndarray | Future | TensorStore, dict[str, Any]] | None":
+    ) -> tuple[ImageRead, dict[str, Any]] | None:
         """Load a library-produced fused image and its metadata through the datastore.
 
         ``return_future=None`` provides a lazy TensorStore for consumers such as
@@ -3642,7 +3652,7 @@ class istDatastore:
     def load_global_cellpose_segmentation_image(
         self,
         return_future: bool | None = True,
-    ) -> "np.ndarray | Future | TensorStore | None":
+    ) -> ImageRead | None:
         """Load Cellpose max projection, downsampled segmentation image.
 
         Parameters
@@ -3679,27 +3689,21 @@ class istDatastore:
         cellpose_image: ArrayLike,
         downsampling: Sequence[float],
     ) -> None:
-        """Save Cellpose max projection, downsampled segmentation image.
-
-        The caller runs segmentation and selects its image grid. This method
-        stores the supplied labels unchanged and derives their physical scale
-        from the native voxel calibration and supplied downsampling factors.
+        """Store the YX labels on the fused fiducial projection grid.
 
         Parameters
         ----------
         cellpose_image : ArrayLike
-            Cellpose max projection, downsampled segmentation image.
-        downsampling : Sequence[float]
-            Caller-selected Z, Y, X factors: segmentation spacing divided by
-            native voxel spacing. Two-dimensional masks use the resulting YX
-            physical scale while retaining all three factors in metadata.
-
+            Integer Cellpose labels in YX order.
+        downsampling : sequence of float
+            Ratio of projection spacing to native voxel spacing in ZYX order.
+            The projection retains its Z coordinate for world-space overlays.
         """
-        downsampling = np.asarray(downsampling, dtype=np.float64)
+        factors = np.asarray(downsampling, dtype=np.float64)
         if (
-            downsampling.shape != (3,)
-            or not np.all(np.isfinite(downsampling))
-            or np.any(downsampling <= 0)
+            factors.shape != (3,)
+            or not np.all(np.isfinite(factors))
+            or np.any(factors <= 0)
         ):
             raise ValueError(
                 "Downsampling must contain three positive finite Z, Y, X factors."
@@ -3710,9 +3714,7 @@ class istDatastore:
                 "A fused fiducial projection is required before saving labels."
             )
         _, _, _, spacing = projection
-        if not np.allclose(
-            round_spacing_um(self.voxel_size_zyx_um) * downsampling, spacing
-        ):
+        if not np.allclose(self._voxel_size_zyx_um * factors, spacing):
             raise ValueError("Label downsampling must match the projection grid.")
         from ist3d.storage.ome import publish_projection_labels
 

@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 from uuid import uuid4
 
 import numpy as np
+from tensorstore import Future, TensorStore
 from yaozarrs import open_group, v06, validate_zarr_store
 from yaozarrs.write.v06 import write_image, write_scene
 
@@ -17,17 +18,19 @@ from ist3d.storage._scene_update import read_scene, update_scene
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
-    from tensorstore import Future, TensorStore
+    from numpy.typing import ArrayLike
     from yaozarrs._zarr import ZarrArray
+
+
+# The datastore exposes eager, asynchronous and lazy reads of the same pixels.
+type ImageRead = np.ndarray | Future[np.ndarray] | TensorStore
 
 
 class ConcurrentSceneUpdateError(RuntimeError):
     """A Scene product or transform changed after a worker read it."""
 
 
-def read_array(
-    array: ZarrArray, return_future: bool | None
-) -> np.ndarray | Future | TensorStore:
+def read_array(array: ZarrArray, return_future: bool | None) -> ImageRead:
     """Read an image or displacement array through yaozarrs and TensorStore.
 
     Parameters
@@ -233,7 +236,7 @@ def publish_acquisition_scene(
     bits_by_round: Mapping[str, Sequence[str]],
     bit_linkers_by_round: Mapping[str, Sequence[int]],
     experiment_order: Sequence[Sequence[int]],
-    channels_in_data: Sequence[Any],
+    channels_in_data: Sequence[str | int],
     auxiliary_by_round: Mapping[str, Sequence[str]] | None = None,
 ) -> None:
     """Replace a newly initialized Scene with its pending acquisition graph.
@@ -250,7 +253,7 @@ def publish_acquisition_scene(
         Per-round bit linkers to store for each tile.
     experiment_order : Sequence[Sequence[int]]
         Acquisition order, including empty channel slots.
-    channels_in_data : Sequence[Any]
+    channels_in_data : Sequence[str | int]
         Acquisition channel identifiers in order.
     auxiliary_by_round : Mapping of str to sequence of str or None, default None
         Nonbarcoded optical-channel identifiers with native round relationships.
@@ -492,7 +495,7 @@ def update_chromatic_metadata(
 def publish_sofima_field(
     path: str | Path,
     transform_name: str,
-    field_xyz_px: Any,
+    field_xyz_px: ArrayLike,
     *,
     spacing_zyx_um: Sequence[float],
     stride_zyx_px: Sequence[float],
@@ -507,7 +510,7 @@ def publish_sofima_field(
         Acquisition Scene path.
     transform_name : str
         Name of the round's deformable transform in the Scene.
-    field_xyz_px : Any
+    field_xyz_px : ArrayLike
         Displacement field with XYZ pixel components and ZYX spatial axes.
     spacing_zyx_um : Sequence[float]
         Image pixel spacing in ZYX micrometers.
@@ -663,13 +666,13 @@ def publish_image(
     selection: str,
     frame: str,
     image: v06.Image,
-    pixels: Any,
+    pixels: np.ndarray,
     *,
     expected_revision: str | None = None,
     chunks: Sequence[int] | None = None,
     shards: Sequence[int] | None = None,
     extra_attributes: Mapping[str, Any] | None = None,
-    affine_zyx_um: Any | None = None,
+    affine_zyx_um: ArrayLike | None = None,
     missing_z_origin_um: float = 0,
 ) -> str:
     """Publish an image only after its TensorStore write has completed.
@@ -684,7 +687,7 @@ def publish_image(
         Scene coordinate system to which the image is linked.
     image : yaozarrs.v06.Image
         Image metadata model.
-    pixels : Any
+    pixels : numpy.ndarray
         Image pixel data passed to the TensorStore writer.
     expected_revision : str or None
         Previously published product revision, used to detect concurrent writes.
@@ -694,7 +697,7 @@ def publish_image(
         Shard shape, or None for unsharded storage.
     extra_attributes : Mapping[str, Any] or None
         Additional image metadata.
-    affine_zyx_um : Any or None
+    affine_zyx_um : ArrayLike or None
         Optional 3D affine from the image coordinates to its Scene frame.
     missing_z_origin_um : float
         Z coordinate used when linking a 2D image into a 3D frame.
@@ -739,7 +742,7 @@ def publish_completed_image(
     revision: str,
     *,
     expected_revision: str | None = None,
-    affine_zyx_um: Any | None = None,
+    affine_zyx_um: ArrayLike | None = None,
     missing_z_origin_um: float = 0,
 ) -> None:
     """Publish completed pixels; yaozarrs cannot update an existing Scene.
@@ -758,7 +761,7 @@ def publish_completed_image(
         Revision used in the completed image path.
     expected_revision : str or None
         Previously published product revision, used to detect concurrent writes.
-    affine_zyx_um : Any or None
+    affine_zyx_um : ArrayLike or None
         Optional 3D affine from the image coordinates to its Scene frame.
     missing_z_origin_um : float
         Z coordinate used when linking a 2D image into a 3D frame.
@@ -842,17 +845,20 @@ def projection_label_names(path: Path) -> list[str]:
     path : Path
         Labels group of the fiducial projection image.
     """
-    return open_group(path).ome_metadata(strict=True).labels if path.exists() else []
+    if not path.exists():
+        return []
+    labels = cast("v06.LabelsGroup", open_group(path).ome_metadata(strict=True))
+    return labels.labels
 
 
-def publish_projection_labels(path: str | Path, labels: Any) -> None:
+def publish_projection_labels(path: str | Path, labels: ArrayLike) -> None:
     """Stage labels before publication because yaozarrs lists them before writing.
 
     Parameters
     ----------
     path : str or Path
         Fiducial projection Scene path.
-    labels : Any
+    labels : ArrayLike
         Integer YX labels on the projection grid.
 
     """
@@ -872,10 +878,11 @@ def publish_projection_labels(path: str | Path, labels: Any) -> None:
     target = image_path / "labels"
     previous_labels = projection_label_names(target)
     source = open_group(image_path)
-    model = source.ome_metadata(strict=True)
+    model = cast("v06.Image", source.ome_metadata(strict=True))
     dataset = model.multiscales[0].datasets[0]
+    projection = cast("ZarrArray", source[dataset.path])
     masks = np.asarray(labels)
-    if masks.shape != source[dataset.path].shape:
+    if masks.shape != projection.shape:
         raise ValueError("Cellpose labels must match the YX projection grid.")
     label_model = v06.LabelImage(
         multiscales=model.multiscales,
