@@ -2115,42 +2115,31 @@ class istDatastore:
         return set(shapes)
 
     @staticmethod
-    def _load_from_json(dictionary_path: Path | str) -> dict:
-        """Load json as dictionary.
+    def _load_from_json(path: Path) -> dict:
+        """Read metadata, defaulting to an empty mapping before the first write.
 
         Parameters
         ----------
-        dictionary_path : Path or str
-            Path to json file.
-
-        Returns
-        -------
-        dictionary : dict
-            Dictionary from json file.
+        path : Path
+            Datastore metadata file.
         """
         try:
-            with open(dictionary_path) as f:
-                dictionary = json.load(f)
+            return json.loads(path.read_text(encoding="utf-8"))
         except FileNotFoundError:
             return {}
-        if not isinstance(dictionary, dict):
-            raise ValueError(f"Expected a JSON object in {dictionary_path}")
-        return dictionary
 
     @staticmethod
-    def _save_to_json(dictionary: dict, dictionary_path: Path | str) -> None:
-        """Save dictionary to json.
+    def _save_to_json(dictionary: dict, path: Path) -> None:
+        """Save datastore metadata.
 
         Parameters
         ----------
         dictionary : dict
-            The data to be saved.
-        dictionary_path : Path or str
-            The path to the JSON file where the data will be saved.
+            Fields to serialize.
+        path : Path
+            Destination JSON file.
         """
-        serialized = json.dumps(dictionary, indent=4)
-        with open(dictionary_path, "w", encoding="utf-8") as file:
-            file.write(serialized)
+        path.write_text(json.dumps(dictionary, indent=4), encoding="utf-8")
 
     @staticmethod
     def _image_array(image_path: Path | str | ZarrGroup) -> "ZarrArray":
@@ -2209,13 +2198,7 @@ class istDatastore:
 
     def _load_acquisition(self) -> None:
         """Check acquisition order and channels even before calibrations are complete."""
-        if not self._acquisition_path.is_file():
-            raise FileNotFoundError(
-                f"Calibration attributes not found: {self._acquisition_path}"
-            )
-        attributes = self._load_from_json(self._acquisition_path)
-        if not self._order_path.is_file():
-            raise ValueError("Experiment order is missing for the tile Scene.")
+        attributes = json.loads(self._acquisition_path.read_text(encoding="utf-8"))
         order = pd.read_parquet(self._order_path)
         self._validate_scene_experiment_order(order)
         self._validate_scene_channels(attributes.get("channels_in_data"))
@@ -2223,25 +2206,20 @@ class istDatastore:
             return
 
         attributes.update(self._load_from_json(self._camera_path))
-        try:
-            self._num_rounds = attributes["num_rounds"]
-            self._num_tiles = attributes["num_tiles"]
-            self._num_bits = attributes["num_bits"]
-            self._channels_in_data = attributes["channels_in_data"]
-            self._tile_overlap = attributes["tile_overlap"]
-            self._binning = attributes["binning"]
-            self._e_per_ADU = attributes["e_per_ADU"]
-            self._na = attributes["na"]
-            self._ri = attributes["ri"]
-            self._microscope_type = attributes["microscope_type"]
-            self._camera_model = attributes["camera_model"]
-            self._voxel_size_zyx_um = self._normalize_voxel_size_zyx_um(
-                attributes["voxel_size_zyx_um"]
-            )
-        except KeyError as error:
-            raise KeyError(
-                f"Calibration attributes incomplete. Missing {error}."
-            ) from error
+        self._num_rounds = attributes["num_rounds"]
+        self._num_tiles = attributes["num_tiles"]
+        self._num_bits = attributes["num_bits"]
+        self._channels_in_data = attributes["channels_in_data"]
+        self._tile_overlap = attributes["tile_overlap"]
+        self._binning = attributes["binning"]
+        self._e_per_ADU = attributes["e_per_ADU"]
+        self._na = attributes["na"]
+        self._ri = attributes["ri"]
+        self._microscope_type = attributes["microscope_type"]
+        self._camera_model = attributes["camera_model"]
+        self._voxel_size_zyx_um = self._normalize_voxel_size_zyx_um(
+            attributes["voxel_size_zyx_um"]
+        )
 
         self._codebook = pd.read_parquet(self._codebook_path)
         self._experiment_order = order.astype("int64").set_axis(
