@@ -95,7 +95,7 @@ def global_register_data(
     fiducial_fused = datastore.load_local_fiducial_image(
         tile=0, round=0, return_future=False
     )
-    datastore.save_global_fiducial_image(
+    datastore.save_global_fused_image(
         fused_image=fiducial_fused,
         affine_zyx_um=affine_zyx_px,
         origin_zyx_um=origin,

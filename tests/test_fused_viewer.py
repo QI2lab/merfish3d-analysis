@@ -39,7 +39,9 @@ def test_viewer_loads_real_scene_owned_fusion(image_datastore):
     )
     registration.fuse_global_registered(create_max_proj_tiff=False)
 
-    fused, _, origin, spacing = datastore.load_global_fiducial_image(False)
+    fused, attrs = datastore.load_global_fused_image(return_future=False)
+    origin = attrs["origin_zyx_um"]
+    spacing = attrs["spacing_zyx_um"]
     stacks = load_fused_channels(datastore.datastore_path)
     assert len(stacks) == 1
     np.testing.assert_array_equal(stacks[0][0], fused)
@@ -64,11 +66,11 @@ def test_all_channels_setter_replaces_its_own_scene_image(image_datastore):
 
     datastore = image_datastore
     fiducial = np.arange(24, dtype=np.uint16).reshape(2, 3, 4)
-    datastore.save_global_fiducial_image(fiducial, np.eye(4), [1, 2, 3], [1, 1, 1])
+    datastore.save_global_fused_image(fiducial, np.eye(4), [1, 2, 3], [1, 1, 1])
     image = np.arange(48, dtype=np.uint16).reshape(1, 2, 2, 3, 4)
     affine = np.eye(4)
     for expected in (image, image + 1):
-        datastore.save_global_fiducial_image(
+        datastore.save_global_fused_image(
             expected,
             affine,
             [7, 8, 9],
@@ -93,7 +95,7 @@ def test_all_channels_setter_replaces_its_own_scene_image(image_datastore):
             for t in scene.scene.coordinateTransformations
         )
     np.testing.assert_array_equal(
-        datastore.load_global_fiducial_image(False)[0], fiducial
+        datastore.load_global_fused_image(return_future=False)[0], fiducial
     )
     stacks = load_fused_channels(datastore.datastore_path)
     channels = next(
@@ -120,8 +122,8 @@ def test_fused_channels_remain_lazy_and_respect_each_grid(image_datastore, same_
     origin = [12, 100, 200]
     spacing = [1.5, 0.2, 0.2]
     channel_spacing = spacing if same_grid else [1.5, 0.4, 0.4]
-    datastore.save_global_fiducial_image(fiducial, np.eye(4), origin, spacing)
-    datastore.save_global_fiducial_image(
+    datastore.save_global_fused_image(fiducial, np.eye(4), origin, spacing)
+    datastore.save_global_fused_image(
         channels, np.eye(4), origin, channel_spacing, fusion_type="all_channels"
     )
 
@@ -155,7 +157,7 @@ def test_fused_viewer_displays_distinct_channel_pixels_and_physical_coordinates(
 
     datastore = istDatastore(tmp_path / "istdatastore")
     pixels = np.arange(120, dtype=np.uint16).reshape(1, 3, 2, 4, 5)
-    datastore.save_global_fiducial_image(
+    datastore.save_global_fused_image(
         pixels,
         np.eye(4),
         [12, 100, 200],

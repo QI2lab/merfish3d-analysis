@@ -181,7 +181,7 @@ def test_fused_image_writer_uses_caller_spacing_without_resampling(tmp_path, spa
     datastore = istDatastore(tmp_path / "istdatastore")
     datastore.voxel_size_zyx_um = [0.4, 0.2, 0.3]
     pixels = np.arange(60, dtype=np.uint16).reshape(3, 4, 5)
-    datastore.save_global_fiducial_image(
+    datastore.save_global_fused_image(
         pixels,
         affine_zyx_um=np.eye(4),
         origin_zyx_um=np.zeros(3),
@@ -191,11 +191,9 @@ def test_fused_image_writer_uses_caller_spacing_without_resampling(tmp_path, spa
     multiscale = group.ome_metadata(strict=True).multiscales[0]
     assert multiscale.datasets[0].transform.scale == spacing
     assert list(group.attrs["spacing_zyx_um"]) == spacing
-    loaded, _, _, loaded_spacing = datastore.load_global_fiducial_image(
-        return_future=False
-    )
+    loaded, attrs = datastore.load_global_fused_image(return_future=False)
     np.testing.assert_array_equal(loaded, pixels)
-    np.testing.assert_array_equal(loaded_spacing, spacing)
+    np.testing.assert_array_equal(attrs["spacing_zyx_um"], spacing)
 
 
 @pytest.mark.unit

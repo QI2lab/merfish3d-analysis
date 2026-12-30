@@ -890,8 +890,8 @@ IMAGE_CASES = [
         (3, 2, 3, 4),
     ),
     (
-        "save_global_fiducial_image",
-        "load_global_fiducial_image",
+        "save_global_fused_image",
+        "load_global_fused_image",
         {},
         {
             "affine_zyx_um": np.eye(4),
@@ -981,7 +981,7 @@ def test_public_image_write_and_read_modes(
         image_path = datastore.local_image_path(
             image_name=Path(relative_path).name.removesuffix(".ome.zarr"), **selection
         )
-    elif writer == "save_global_fiducial_image":
+    elif writer == "save_global_fused_image":
         image_path = datastore.fused_image_path()
     elif writer == "save_global_cellpose_segmentation_image":
         from yaozarrs import v06
@@ -1016,12 +1016,10 @@ def test_public_image_write_and_read_modes(
             assert len(loaded) == 2
             assert loaded[1]["map_stride_zyx_px"] == options["map_stride_zyx_px"]
             loaded = loaded[0]
-        elif reader == "load_global_fiducial_image":
-            assert len(loaded) == 4
-            np.testing.assert_array_equal(loaded[1], options["affine_zyx_um"])
-            np.testing.assert_array_equal(loaded[2], options["origin_zyx_um"])
-            np.testing.assert_allclose(loaded[3], options["spacing_zyx_um"])
-            loaded = loaded[0]
+        elif reader == "load_global_fused_image":
+            loaded, attrs = loaded
+            for key, expected in options.items():
+                np.testing.assert_allclose(attrs[key], expected)
         if mode is True:
             assert isinstance(loaded, Future)
             actual = loaded.result()

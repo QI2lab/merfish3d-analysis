@@ -110,7 +110,7 @@ def test_global_viewer_uses_fused_scene_world_coordinates(image_datastore):
     """
     datastore = image_datastore
     pixels = np.arange(4 * 5 * 6, dtype=np.uint16).reshape(4, 5, 6)
-    datastore.save_global_fiducial_image(
+    datastore.save_global_fused_image(
         pixels,
         affine_zyx_um=np.eye(4),
         origin_zyx_um=[10, 20, 30],
@@ -156,7 +156,7 @@ def test_ndv_transcript_and_boundary_align_with_anisotropic_fused_image(
     datastore = image_datastore
     pixels = np.zeros((3, 4, 5), dtype=np.uint16)
     pixels[1, 2, 3] = 500
-    datastore.save_global_fiducial_image(pixels, np.eye(4), [10, 20, 30], [2, 1, 0.5])
+    datastore.save_global_fused_image(pixels, np.eye(4), [10, 20, 30], [2, 1, 0.5])
     result = load_global_image_channels(datastore, include_segmentation=False)
     transcripts = pd.DataFrame({"z": [12], "y": [22], "x": [31.5], "gene": ["G"]})
     index = build_transcript_index(
@@ -437,7 +437,7 @@ def test_global_viewer_retains_projection_labels_on_fused_grid(
     masks = masks.astype(np.uint32)
     origin = [10, 20, 30]
     spacing = datastore.voxel_size_zyx_um
-    datastore.save_global_fiducial_image(pixels, np.eye(4), origin, spacing)
+    datastore.save_global_fused_image(pixels, np.eye(4), origin, spacing)
     datastore.save_global_fiducial_projection(projection, np.eye(4), origin, spacing)
     datastore.save_global_cellpose_segmentation_image(masks, downsampling=[1, 1, 1])
 

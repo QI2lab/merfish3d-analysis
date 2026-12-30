@@ -253,7 +253,7 @@ def test_fused_state_requires_projection_scene_when_reopening(image_datastore):
         Synthetic acquisition datastore.
     """
     datastore = image_datastore
-    datastore.save_global_fiducial_image(
+    datastore.save_global_fused_image(
         np.ones((2, 3, 4), dtype=np.uint16),
         affine_zyx_um=np.eye(4),
         origin_zyx_um=[0, 0, 0],

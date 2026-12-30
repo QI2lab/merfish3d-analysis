@@ -578,10 +578,12 @@ def test_two_tile_registration_fuses_directly_to_zarr(
         assert blosc["configuration"]["clevel"] == 1
         assert blosc["configuration"]["shuffle"] == "bitshuffle"
     reopened = istDatastore(image_datastore.datastore_path, validate=False)
-    loaded = reopened.load_global_fiducial_image(return_future=False)
+    loaded = reopened.load_global_fused_image(return_future=False)
     assert loaded is not None
-    fused, fused_affine, fused_origin, fused_spacing = loaded
-    np.testing.assert_array_equal(fused_affine, np.eye(4))
+    fused, attrs = loaded
+    fused_origin = attrs["origin_zyx_um"]
+    fused_spacing = attrs["spacing_zyx_um"]
+    np.testing.assert_array_equal(attrs["affine_zyx_um"], np.eye(4))
     np.testing.assert_allclose(fused_spacing, [0.4, 0.4, 0.4])
     np.testing.assert_allclose(np.asarray(link.affine)[:, :3], np.eye(3))
     np.testing.assert_allclose(np.asarray(link.affine)[:, 3], fused_origin)
@@ -647,7 +649,7 @@ def test_single_tile_fiducial_publication_preserves_world_grid(image_datastore):
     fiducial = datastore.load_local_fiducial_image(tile=0, round=0, return_future=False)
     origin = [10, 20, 30]
     spacing = datastore.voxel_size_zyx_um
-    datastore.save_global_fiducial_image(fiducial, np.eye(4), origin, spacing)
+    datastore.save_global_fused_image(fiducial, np.eye(4), origin, spacing)
 
     path = datastore.fused_image_path()
     image = open_group(path).validate(strict=True).ome_metadata(strict=True)
@@ -661,10 +663,8 @@ def test_single_tile_fiducial_publication_preserves_world_grid(image_datastore):
     assert edge.output.name == "world"
     assert isinstance(edge, v06.AffineTransformation)
     np.testing.assert_array_equal(edge.affine, np.eye(4)[:3])
-    loaded, loaded_affine, loaded_origin, loaded_spacing = (
-        datastore.load_global_fiducial_image(False)
-    )
+    loaded, attrs = datastore.load_global_fused_image(return_future=False)
     np.testing.assert_array_equal(loaded, pixels)
-    np.testing.assert_array_equal(loaded_affine, np.eye(4))
-    np.testing.assert_array_equal(loaded_origin, origin)
-    np.testing.assert_array_equal(loaded_spacing, spacing)
+    np.testing.assert_array_equal(attrs["affine_zyx_um"], np.eye(4))
+    np.testing.assert_array_equal(attrs["origin_zyx_um"], origin)
+    np.testing.assert_array_equal(attrs["spacing_zyx_um"], spacing)

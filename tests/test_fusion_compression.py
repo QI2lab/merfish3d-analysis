@@ -55,7 +55,7 @@ def test_fused_product_rejects_stale_publication(image_datastore, fusion_type):
         "spacing_zyx_um": datastore.voxel_size_zyx_um,
         "fusion_type": fusion_type,
     }
-    datastore.save_global_fiducial_image(pixels, **kwargs)
+    datastore.save_global_fused_image(pixels, **kwargs)
     scene_path = datastore.fused_scene_path(fusion_type)
     image_path = datastore.fused_image_path(fusion_type)
     if fusion_type == "fiducial":
@@ -66,7 +66,7 @@ def test_fused_product_rejects_stale_publication(image_datastore, fusion_type):
     staged_path, revision, expected = datastore.prepare_global_fused_image(fusion_type)
     write_image(staged_path, image, pixels, writer="tensorstore")
 
-    datastore.save_global_fiducial_image(pixels + 1, **kwargs)
+    datastore.save_global_fused_image(pixels + 1, **kwargs)
     with pytest.raises(ConcurrentSceneUpdateError):
         datastore.publish_global_fused_image(fusion_type, image, revision, expected)
 

@@ -72,7 +72,7 @@ def test_fused_projection_and_tiff_preserve_pixels_and_spacing(
     data = np.zeros((1, 1, 5, 19, 21), dtype=np.uint16)
     yy, xx = np.indices(expected.shape)
     data[0, 0, (yy + xx) % 5, yy, xx] = expected
-    image_datastore.save_global_fiducial_image(
+    image_datastore.save_global_fused_image(
         data, np.eye(4), [0, 0, 0], [0.32, 0.098, 0.098]
     )
     array, _ = image_datastore.load_global_fused_image(return_future=None)

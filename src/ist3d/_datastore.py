@@ -3956,8 +3956,8 @@ class istDatastore:
         """Load a library-produced fused image and its metadata through the datastore.
 
         ``return_future=None`` provides a lazy TensorStore for consumers such as
-        the fused viewer and TIFF export. ``all_channels`` selects the fusion
-        workflow output or the product written by the existing image setter.
+        the fused viewer and TIFF export. ``all_channels`` selects the
+        full-resolution fusion.
 
         Parameters
         ----------
@@ -3975,50 +3975,17 @@ class istDatastore:
         image_path = self.fused_image_path(fusion_type)
         if not image_path.exists():
             return None
-        group = open_group(image_path)
-        return (
-            read_array(self._image_array(group), return_future),
-            self.load_image_metadata(group),
-        )
-
-    def load_global_fiducial_image(
-        self,
-        return_future: bool | None = True,
-    ) -> "tuple[np.ndarray | Future | TensorStore, ArrayLike, ArrayLike, ArrayLike] | None":
-        """Load downsampled, fused fiducial image.
-
-        Parameters
-        ----------
-        return_future : bool or None
-            True returns a read future, False returns a NumPy array, and None
-            returns a sliceable TensorStore handle opened through yaozarrs.
-
-        Returns
-        -------
-        fused_image : numpy.ndarray or tensorstore.Future or tensorstore.TensorStore or None
-            Downsampled fiducial volume in ZYX order.
-        affine_zyx_um : ArrayLike or None
-            Global affine registration transform for fused image.
-        origin_zyx_um : ArrayLike or None
-            Global origin registration transform for fused image.
-        spacing_zyx_um : ArrayLike or None
-            Global spacing registration transform for fused image.
-        """
         try:
-            product = self.load_global_fused_image(return_future=return_future)
-            if product is None:
-                print("Globally registered, fused image not found.")
-                return None
-            fused_image, attributes = product
-            affine_zyx_um = np.asarray(attributes["affine_zyx_um"], dtype=np.float32)
-            origin_zyx_um = np.asarray(attributes["origin_zyx_um"], dtype=np.float32)
-            spacing_zyx_um = round_spacing_um(attributes["spacing_zyx_um"])
-            return fused_image, affine_zyx_um, origin_zyx_um, spacing_zyx_um
-        except (OSError, ValueError, KeyError):
-            print("Error loading globally registered, fused image.")
+            group = open_group(image_path)
+            return (
+                read_array(self._image_array(group), return_future),
+                self.load_image_metadata(group),
+            )
+        except (OSError, ValueError, KeyError) as error:
+            print(f"Error loading {image_path}: {error}")
             return None
 
-    def save_global_fiducial_image(
+    def save_global_fused_image(
         self,
         fused_image: ArrayLike,
         affine_zyx_um: ArrayLike,
@@ -4026,15 +3993,12 @@ class istDatastore:
         spacing_zyx_um: ArrayLike,
         fusion_type: str = "fiducial",
     ) -> None:
-        """Save downsampled, fused fiducial image.
-
-        The caller selects the fusion grid. This method stores the supplied
-        image and spacing without choosing a dataset-specific downsampling.
+        """Publish a fused image on the supplied world grid.
 
         Parameters
         ----------
         fused_image : ArrayLike
-            Downsampled, fused fiducial image.
+            Fused pixels in YX, ZYX, CZYX, or TCZYX order, stored as uint16.
         affine_zyx_um : ArrayLike
             Global affine registration transform for fused image.
         origin_zyx_um : ArrayLike
@@ -4042,7 +4006,7 @@ class istDatastore:
         spacing_zyx_um : ArrayLike
             Caller-selected fused voxel spacing in Z, Y, X microns.
         fusion_type : str
-            Type of fusion (fiducial or all_channels).
+            "fiducial", "nucleus", "cell", or "all_channels".
 
         """
         scene_path = self._ensure_fused_scene(fusion_type)

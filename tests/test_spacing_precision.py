@@ -124,7 +124,7 @@ def test_fused_image_ome_scale_matches_rounded_fused_spacing(image_datastore):
     from yaozarrs import open_group
 
     datastore = image_datastore
-    datastore.save_global_fiducial_image(
+    datastore.save_global_fused_image(
         np.ones((2, 3, 4), dtype=np.uint16),
         np.eye(4),
         np.zeros(3),
@@ -189,5 +189,5 @@ def test_global_fusion_receives_rounded_downsampled_spacing(
     else:
         registration.fuse_global_registered(create_max_proj_tiff=False)
         assert datastore.datastore_state["Fused"] is True
-    _, _, _, spacing = datastore.load_global_fiducial_image(return_future=False)
-    np.testing.assert_array_equal(spacing, [0.316, 0.313, 0.314])
+    _, attrs = datastore.load_global_fused_image(return_future=False)
+    np.testing.assert_array_equal(attrs["spacing_zyx_um"], [0.316, 0.313, 0.314])
