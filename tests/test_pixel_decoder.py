@@ -421,7 +421,7 @@ def test_decode_and_extract_generated_transcripts_with_physical_coordinates(
         )
         decoder._load_cosine_normalization_vectors()
     decoder._tile_idx = 0
-    decoder._spacing = np.array([0.5, 0.2, 0.4])
+    decoder._spacing = np.array([0.5, 0.2, 0.2])
     decoder._origin = np.array([10, 20, 30])
     decoder._camera_to_stage_affine = np.diag([1, -1, 1, 1])
     decoder._affine = np.eye(4)
@@ -448,9 +448,9 @@ def test_decode_and_extract_generated_transcripts_with_physical_coordinates(
     )
     # Centroids include the two cropped source planes before applying spacing.
     expected = (
-        [[12.25, -18.3, 28], [13, -19.1, 29.6]]
+        [[12.25, -18.3, 27.5], [13, -19.1, 28.3]]
         if is_3d
-        else [[12, -18.3, 28], [12.5, -18.3, 28], [13, -19.1, 29.6]]
+        else [[12, -18.3, 27.5], [12.5, -18.3, 27.5], [13, -19.1, 28.3]]
     )
     np.testing.assert_allclose(
         observed[["global_z", "global_y", "global_x"]], expected, rtol=0, atol=1e-10

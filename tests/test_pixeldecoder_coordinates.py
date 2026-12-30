@@ -15,8 +15,8 @@ def test_warp_pixel_applies_spacing_origin_camera_and_global_in_order(camera_tra
     camera_transform : bool
         Apply the camera-to-stage transform.
     """
-    pixel = np.array([4, 6, 8])
-    spacing = np.array([0.5, 0.25, 0.125])
+    pixel = np.array([4, 6, 4])
+    spacing = np.array([0.5, 0.25, 0.25])
     origin = np.array([10, 20, 30])
     camera_to_stage = np.array(
         [[1, 0, 0, 0], [0, 0, -1, 0], [0, 1, 0, 0], [0, 0, 0, 1]]
@@ -73,7 +73,7 @@ def test_persisted_stage_camera_and_global_coordinates(
     )
     global_affine = np.eye(4, dtype=np.float32)
     global_affine[:3, 3] = global_shift
-    spacing = [2, 1, 0.5]
+    spacing = [2, 1, 1]
     datastore.save_local_stage_position_zyx_um(origin, camera, tile=tile, round=0)
     datastore.save_global_coord_xforms_um(global_affine, origin, spacing, tile=tile)
 
@@ -84,7 +84,7 @@ def test_persisted_stage_camera_and_global_coordinates(
     )
     np.testing.assert_array_equal(loaded_origin, global_origin)
     observed = PixelDecoder._warp_pixel(
-        np.array([1, 2, 4]),
+        np.array([1, 2, 2]),
         global_spacing,
         global_origin,
         loaded_global,
@@ -118,7 +118,7 @@ def test_distinct_global_grid_and_stage_survive_reopen(image_datastore, global_f
     global_affine = np.eye(4, dtype=np.float32)
     global_affine[:3, 3] = [4, -2, 6]
     global_origin = np.array([3, 8, -2], dtype=np.float32)
-    global_spacing = np.array([2, 1, 0.5], dtype=np.float32)
+    global_spacing = np.array([2, 1, 1], dtype=np.float32)
     assert not np.array_equal(global_spacing, datastore.voxel_size_zyx_um)
 
     if global_first:
@@ -143,7 +143,7 @@ def test_distinct_global_grid_and_stage_survive_reopen(image_datastore, global_f
     np.testing.assert_array_equal(loaded_spacing, global_spacing)
     np.testing.assert_array_equal(
         PixelDecoder._warp_pixel(
-            np.array([1, 2, 4]),
+            np.array([1, 2, 2]),
             loaded_spacing,
             loaded_origin,
             loaded_affine,

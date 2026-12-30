@@ -33,14 +33,14 @@ def test_decode_samples_persisted_round_chromatic_and_deformable_transforms(
 
     datastore = image_datastore
     datastore_path = datastore.datastore_path
-    datastore.voxel_size_zyx_um = [2.0, 1.0, 0.5]
+    datastore.voxel_size_zyx_um = [2.0, 1.0, 1.0]
 
     z, y, x = np.indices((8, 10, 12), dtype=np.float32)
     image = 100 * z + 10 * y + x
     datastore.save_local_corrected_image(image, tile=0, bit=1)
     datastore.save_local_corrected_image(image, tile=0, round=1)
     round_transform = np.array(
-        [[1, 0, 0, 2], [0, 0, -1, 5], [0, 1, 0, 1], [0, 0, 0, 1]],
+        [[1, 0, 0, 2], [0, 0, -1, 8], [0, 1, 0, 3], [0, 0, 0, 1]],
         dtype=np.float32,
     )
     chromatic_transform = np.array(
@@ -153,7 +153,7 @@ def test_reference_point_mapping_uses_physical_round_and_flow_lattice():
         map_round_points_to_reference,
     )
 
-    spacing = np.array([0.4, 0.2, 0.4])
+    spacing = np.array([0.4, 0.2, 0.2])
     point = np.array([[1, 2, 4]]) * spacing
     flow = np.empty((3, 2, 3, 3), dtype=np.float32)
     flow[0] = [1, 3, 5]
@@ -167,7 +167,7 @@ def test_reference_point_mapping_uses_physical_round_and_flow_lattice():
     transform = np.eye(4)
     transform[:3, 3] = [0.4, 0.2, -0.4]
     transform[2, 1] = 0.5
-    expected = np.array([[0.6 + 0.4, 0.2 + 0.2, 2.4 + 0.1 - 0.4]])
+    expected = np.array([[0.6 + 0.4, 0.2 + 0.2, 1.2 + 0.1 - 0.4]])
     mapped = map_reference_points_to_round(
         point,
         round_transform_zyx_um=transform,

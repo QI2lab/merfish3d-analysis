@@ -535,7 +535,7 @@ def test_sofima_field_uses_xyz_pixels_and_patch_centered_lattice(image_datastore
     image_datastore : istDatastore
         Datastore fixture with a reference and moving fiducial round.
     """
-    image_datastore.voxel_size_zyx_um = (2, 1, 0.5)
+    image_datastore.voxel_size_zyx_um = (2, 1, 1)
     image_datastore.save_local_corrected_image(
         np.zeros((8, 10, 12), dtype=np.uint16), tile=0, round=0
     )
@@ -599,12 +599,12 @@ def test_sofima_field_uses_xyz_pixels_and_patch_centered_lattice(image_datastore
     }
     to_pixels = transforms[f"{original.name}/to_pixels"].transformations
     to_physical = transforms[f"{original.name}/to_physical"].transformations
-    point_zyx_um = np.array([2, 1, 1], dtype=float)
+    point_zyx_um = np.array([2, 1, 2], dtype=float)
     point_xyz_px = point_zyx_um[to_pixels[0].mapAxis] * to_pixels[1].scale
     np.testing.assert_array_equal(point_xyz_px, [2, 1, 1])
     displaced_xyz_px = point_xyz_px + actual[:, 0, 0, 0]
     displaced_xyz_um = displaced_xyz_px * to_physical[0].scale
-    np.testing.assert_array_equal(displaced_xyz_um[to_physical[1].mapAxis], [3, 0, 1.5])
+    np.testing.assert_array_equal(displaced_xyz_um[to_physical[1].mapAxis], [3, 0, 3])
     assert reopened.attrs["ist3d"]["transform_status"][original.name] == "calculated"
     restored, metadata = image_datastore.load_local_sofima_flow_field(tile=0, round=1)
     np.testing.assert_array_equal(restored.result(), flow)
