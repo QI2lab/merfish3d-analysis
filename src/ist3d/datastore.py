@@ -13,7 +13,7 @@ import pandas as pd
 from numpy.typing import ArrayLike
 from tensorstore import TensorStore
 from yaozarrs import DimSpec, ZarrGroup, open_group, v06
-from yaozarrs.write._common._groups import _write_group_json
+from yaozarrs.write._common._groups import _create_zarr3_group, _write_group_json
 from yaozarrs.write.v06 import LabelsBuilder, write_image
 
 from ist3d import __version__
@@ -185,29 +185,34 @@ class istDatastore:
         fusion_type: str,
         image: v06.Image,
         *,
-        scene_affine: ArrayLike | None = None,
-        missing_z_origin_um: float = 0,
+        scene_affine: ArrayLike | None,
+        extra_attributes: dict[str, Any],
     ) -> Path:
-        """Set the fused grid and return the OME-Zarr path for MVS or TensorStore.
+        """Create a fused image group for direct multiview-stitcher writes.
 
         Parameters
         ----------
         fusion_type : str
             "fiducial", "nucleus", "cell", or "all_channels".
         image : yaozarrs.v06.Image
-            Fused image metadata including the output grid.
-        scene_affine : array-like or None, default None
-            Homogeneous 4x4 image-to-world affine in ZYX micrometers.
-        missing_z_origin_um : float, default 0
-            World Z coordinate in micrometers for YX images.
+            Pyramid levels, axes and their intrinsic transforms.
+        scene_affine : array-like or None
+            Homogeneous 4x4 grid-to-world affine in ZYX micrometers. None
+            uses the world coordinates already stored in the image.
+        extra_attributes : dict
+            Fused grid metadata and optional channel and registration details.
         """
-        return add_scene_image(
+        path = add_scene_image(
             self.fused_scene_path(fusion_type),
             f"fused/{fusion_type}",
             image,
             affine_zyx_um=scene_affine,
-            missing_z_origin_um=missing_z_origin_um,
         )
+        # prepare_image also allocates arrays. MVS creates and writes each level.
+        _create_zarr3_group(
+            path, image, overwrite=True, extra_attributes=extra_attributes
+        )
+        return path
 
     def _local_key(
         self,
@@ -2409,10 +2414,11 @@ class istDatastore:
         origin = np.asarray(origin_zyx_um, dtype=np.float32)
         spacing = round_spacing_um(spacing_zyx_um)
         model = self._image_model(pixels.shape, spacing, origin)
-        path = self.add_fused_image(
-            fusion_type,
+        path = add_scene_image(
+            self.fused_scene_path(fusion_type),
+            f"fused/{fusion_type}",
             model,
-            scene_affine=affine_zyx_um,
+            affine_zyx_um=affine_zyx_um,
             missing_z_origin_um=float(origin[0]),
         )
         write_image(

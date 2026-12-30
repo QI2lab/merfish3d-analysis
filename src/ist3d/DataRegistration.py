@@ -33,7 +33,6 @@ from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 from itertools import batched
 from math import ceil
-from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
@@ -210,7 +209,6 @@ def _fuse_views_to_scene(
     from multiview_stitcher import spatial_image_utils as si_utils
     from tqdm import tqdm
     from yaozarrs import v06
-    from yaozarrs.write.v06 import prepare_image
     from zarr.codecs import BloscCodec, BytesCodec, ZstdCodec
 
     global_transform_key = "global_registered"
@@ -229,17 +227,9 @@ def _fuse_views_to_scene(
     nonspatial_dims = si_utils.get_nonspatial_dims_from_sim(sims[0])
     dims = [*nonspatial_dims, *spatial_dims]
     output_chunks = fusion.process_output_chunksize(sims, output_chunksize)
-    chunks = tuple([1] * len(nonspatial_dims)) + tuple(
-        int(output_chunks[dim]) for dim in spatial_dims
-    )
     level_shapes, relative_factors, absolute_factors = msi_utils.calc_resolution_levels(
         grid["shape"]
     )
-    shapes = [
-        tuple(int(sims[0].sizes[dim]) for dim in nonspatial_dims)
-        + tuple(int(level[dim]) for dim in spatial_dims)
-        for level in level_shapes
-    ]
     spacing = [float(grid["spacing"][dim]) for dim in spatial_dims]
     origin = np.asarray([grid["origin"][dim] for dim in spatial_dims])
     affine = np.eye(4, dtype=np.float32)
@@ -273,109 +263,24 @@ def _fuse_views_to_scene(
     image = v06.Image(
         multiscales=[v06.Multiscale(coordinateSystems=[intrinsic], datasets=datasets)]
     )
-    dtype = np.dtype(sims[0].dtype)
     if compression == "zstd":
         codec = ZstdCodec(level=compression_level)
     else:
         codec = BloscCodec(
-            cname=compression.removeprefix("blosc-"),
+            cname="lz4" if compression == "blosc-lz4" else "zstd",
             clevel=compression_level,
             shuffle="bitshuffle",
-            typesize=dtype.itemsize,
+            typesize=sims[0].dtype.itemsize,
         )
     creation_kwargs = {
         "zarr_format": 3,
         "codecs": [BytesCodec(), codec],
         "dimension_names": dims,
     }
-    previous_level: Any = None
-
-    def write_mvs_level(
-        path: Path | str,
-        shape: tuple[int, ...],
-        dtype: Any,
-        chunks: tuple[int, ...],
-        *,
-        shards: tuple[int, ...] | None,
-        overwrite: bool,
-        compression: str,
-        dimension_names: list[str] | None,
-    ) -> Any:
-        """Let MVS write pixels while yaozarrs creates v0.6 metadata.
-
-        Parameters
-        ----------
-        path : pathlib.Path or str
-            Destination array path for this pyramid level.
-        shape : tuple of int
-            Level shape supplied by the yaozarrs writer interface.
-        dtype : Any
-            Array dtype supplied by the writer interface.
-        chunks : tuple of int
-            Chunk shape supplied by the writer interface.
-        shards : tuple of int or None
-            Sharding is unsupported for MVS fusion output and must be None.
-        overwrite : bool
-            Whether MVS may overwrite the destination array.
-        compression : str
-            Compression name supplied by the writer interface; MVS uses the
-            codecs prepared for the fusion.
-        dimension_names : list of str or None
-            Axis names supplied by the writer interface; MVS uses the fusion
-            dimensions prepared above.
-        """
-        nonlocal previous_level
-        level = int(Path(path).name)
-        if level == 0:
-            # The high-level MVS writer reconstructs a TCZYX return value.
-            # Its block writer can write directly with the requested axes.
-            block_fusion = fusion.prepare_block_fusion(
-                str(path),
-                fuse_kwargs={
-                    "images": sims,
-                    "transform_key": global_transform_key,
-                    "output_stack_properties": grid,
-                    "output_chunksize": output_chunks,
-                    "backend": "numpy",
-                },
-                zarr_array_creation_kwargs=creation_kwargs,
-                overwrite=overwrite,
-                verbose=verbose,
-            )
-            n_batch = batch_options["n_batch"]
-            for batch in tqdm(
-                misc_utils.ndindex_batches(block_fusion["nblocks"], n_batch),
-                total=(int(np.prod(block_fusion["nblocks"])) + n_batch - 1) // n_batch,
-                desc="Fusing",
-                disable=not verbose,
-            ):
-                batch_options["batch_func"](
-                    block_fusion["func"], batch, **batch_options["batch_func_kwargs"]
-                )
-        # MVS opens the fused level zero and builds each coarser level from it.
-        previous_level = ngff_utils.write_and_return_downsampled_sim(
-            previous_level,
-            dims=dims,
-            output_zarr_array_url=str(path),
-            chunksizes=list(chunks),
-            downscale_factors_per_spatial_dim=relative_factors[level],
-            zarr_array_creation_kwargs=creation_kwargs,
-            res_level=level,
-            show_progressbar=verbose,
-            **batch_options,
-        )
-        return previous_level
-
     output_zarr_path = datastore.add_fused_image(
-        fusion_type, image, scene_affine=scene_affine
-    )
-    prepare_image(
-        output_zarr_path,
+        fusion_type,
         image,
-        [(shape, dtype) for shape in shapes],
-        chunks=chunks,
-        writer=write_mvs_level,
-        overwrite=True,
+        scene_affine=scene_affine,
         extra_attributes={
             **(extra_attributes or {}),
             "affine_zyx_um": affine.tolist(),
@@ -383,6 +288,52 @@ def _fuse_views_to_scene(
             "spacing_zyx_um": spacing,
         },
     )
+    # The high-level MVS writer assumes TCZYX. Its block writer also handles ZYX.
+    block_fusion = fusion.prepare_block_fusion(
+        str(output_zarr_path / datasets[0].path),
+        fuse_kwargs={
+            "images": sims,
+            "transform_key": global_transform_key,
+            "output_stack_properties": grid,
+            "output_chunksize": output_chunks,
+            "backend": "numpy",
+        },
+        zarr_array_creation_kwargs=creation_kwargs,
+        verbose=verbose,
+    )
+    n_batch = batch_options["n_batch"]
+    blocks = block_fusion["nblocks"]
+    for batch in tqdm(
+        misc_utils.ndindex_batches(blocks, n_batch),
+        total=ceil(np.prod(blocks) / n_batch),
+        desc="Fusing",
+        disable=not verbose,
+    ):
+        batch_options["batch_func"](
+            block_fusion["func"], batch, **batch_options["batch_func_kwargs"]
+        )
+
+    if len(datasets) == 1:
+        return grid
+
+    # MVS opens level zero lazily and downsamples each level from the previous one.
+    previous_level = None
+    for level, dataset in enumerate(datasets):
+        shape = level_shapes[level]
+        chunks = [1] * len(nonspatial_dims) + [
+            min(output_chunks[dim], shape[dim]) for dim in spatial_dims
+        ]
+        previous_level = ngff_utils.write_and_return_downsampled_sim(
+            previous_level,
+            dims=dims,
+            output_zarr_array_url=str(output_zarr_path / dataset.path),
+            chunksizes=chunks,
+            downscale_factors_per_spatial_dim=relative_factors[level],
+            zarr_array_creation_kwargs=creation_kwargs,
+            res_level=level,
+            show_progressbar=verbose,
+            **batch_options,
+        )
     return grid
 
 
