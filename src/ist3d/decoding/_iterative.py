@@ -1332,46 +1332,6 @@ class _IterativeDecoder(PixelDecoder):
                 cp.get_default_memory_pool().free_all_blocks()
                 cp.get_default_pinned_memory_pool().free_all_blocks()
 
-    @staticmethod
-    def _warp_pixel(
-        pixel_space_point: np.ndarray,
-        spacing: np.ndarray,
-        origin: np.ndarray,
-        affine: np.ndarray,
-        camera_to_stage_affine: np.ndarray | None = None,
-    ) -> np.ndarray:
-        """Warp pixel space point to physical space point.
-
-        Parameters
-        ----------
-        pixel_space_point : np.ndarray
-            Native Z, Y, X pixel coordinates, including any crop offset.
-        spacing : np.ndarray
-            Z, Y, X voxel sizes in micrometers.
-        origin : np.ndarray
-            Z, Y, X image origin in micrometers, before the camera transform.
-        affine : np.ndarray
-            4x4 global physical transform, applied after the camera transform.
-        camera_to_stage_affine : np.ndarray | None, optional
-            Camera-to-stage affine transform from datastore stage metadata.
-
-        Returns
-        -------
-        transformed_space_point : np.ndarray
-            Global Z, Y, X coordinates in micrometers.
-        """
-        physical_space_point = pixel_space_point * spacing + origin
-        if camera_to_stage_affine is not None:
-            physical_space_point = (
-                np.asarray(camera_to_stage_affine)
-                @ np.array([*list(physical_space_point), 1])
-            )[:-1]
-        transformed_space_point = (
-            np.array(affine) @ np.array([*list(physical_space_point), 1])
-        )[:-1]
-
-        return transformed_space_point
-
     def _extract_barcodes(
         self, minimum_pixels: int = 3, maximum_pixels: int = 500, gpu_id: int = 0
     ) -> None:
@@ -1392,8 +1352,6 @@ class _IterativeDecoder(PixelDecoder):
         ``distance_min`` from the voxelwise distance image and filtered locally
         against the exact transcript-distance threshold before saving.
         """
-        self._df_barcodes = pd.DataFrame()
-
         with cp.cuda.Device(gpu_id):
             if self._verbose > 1:
                 print("extract barcodes")
@@ -1535,12 +1493,9 @@ class _IterativeDecoder(PixelDecoder):
             max_label = int(labels_flat.max())
             label_to_id = np.full(max_label + 1, -1, dtype=np.int16)
 
-            order = np.argsort(labels_flat, kind="mergesort")
-            labels_sorted = labels_flat[order]
-            decoded_sorted = decoded_flat[order]
-
-            uniq_labels, first_idx = np.unique(labels_sorted, return_index=True)
-            label_to_id[uniq_labels] = decoded_sorted[first_idx]
+            # The first voxel in each connected component gives its codeword.
+            labels, first = np.unique(labels_flat, return_index=True)
+            label_to_id[labels] = decoded_flat[first]
             label_to_id[0] = -1
 
             region_labels = df_barcode["label"].to_numpy(dtype=np.int64)
@@ -1570,23 +1525,16 @@ class _IterativeDecoder(PixelDecoder):
             if self._z_crop:
                 df_barcode["z"] = self._decoded_z_to_source_z(df_barcode["z"])
 
-            df_barcode["tile_z"] = np.round(df_barcode["z"], 0).astype(int)
-            df_barcode["tile_y"] = np.round(df_barcode["y"], 0).astype(int)
-            df_barcode["tile_x"] = np.round(df_barcode["x"], 0).astype(int)
-
-            pts = df_barcode[["z", "y", "x"]].to_numpy(copy=True)
-            for pt_idx in range(pts.shape[0]):
-                pts[pt_idx, :] = self._warp_pixel(
-                    pts[pt_idx, :].copy(),
-                    self._spacing,
-                    self._origin,
-                    self._affine,
-                    self._camera_to_stage_affine,
-                )
-
-            df_barcode["global_z"] = np.round(pts[:, 0], 2)
-            df_barcode["global_y"] = np.round(pts[:, 1], 2)
-            df_barcode["global_x"] = np.round(pts[:, 2], 2)
+            points = df_barcode[["z", "y", "x"]].to_numpy()
+            df_barcode[["tile_z", "tile_y", "tile_x"]] = np.rint(points).astype(int)
+            world = self._warp_pixel(
+                points,
+                self._spacing,
+                self._origin,
+                self._affine,
+                self._camera_to_stage_affine,
+            )
+            df_barcode[["global_z", "global_y", "global_x"]] = np.round(world, 2)
 
             df_barcode = df_barcode.rename(
                 columns={
@@ -1604,17 +1552,9 @@ class _IterativeDecoder(PixelDecoder):
             )
             df_barcode["s-b_mean"] = df_barcode["signal_mean"] - df_barcode["bkd_mean"]
             df_barcode = df_barcode.drop(columns=["label", "decoded_id"])
-            df_barcode = df_barcode[
+            self._df_barcodes = df_barcode[
                 df_barcode["distance_min"] <= self._transcript_distance_threshold
             ].reset_index(drop=True)
-
-            if self._df_barcodes.empty:
-                self._df_barcodes = df_barcode.copy()
-            else:
-                if not df_barcode.empty:
-                    self._df_barcodes = pd.concat(
-                        [self._df_barcodes, df_barcode], ignore_index=True
-                    )
 
             # Cleanup
             del (
