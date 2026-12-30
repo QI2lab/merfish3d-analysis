@@ -3280,15 +3280,10 @@ class istDatastore:
         image_path = self.fused_image_path(fusion_type)
         if not image_path.exists():
             return None
-        try:
-            group = open_group(image_path)
-            return (
-                read_array(self._image_array(group), return_future),
-                self.load_image_metadata(group),
-            )
-        except (OSError, ValueError, KeyError) as error:
-            print(f"Error loading {image_path}: {error}")
-            return None
+        group = open_group(image_path)
+        return read_array(
+            self._image_array(group), return_future
+        ), self.load_image_metadata(group)
 
     def save_global_fused_image(
         self,
@@ -3463,19 +3458,16 @@ class istDatastore:
         dict of int to numpy.ndarray or None
             Global XY vertices by cell ID, or None if the file is absent.
         """
-        try:
-            with self.cellpose_outlines_path().open(encoding="utf-8") as file:
-                return {
-                    feature["properties"]["cell_id"]: np.array(
-                        feature["geometry"]["coordinates"][0]
-                    )
-                    for feature in json.load(file)["features"]
-                }
-        except FileNotFoundError:
-            print("Cellpose cell mask outlines not found.")
+        path = self.cellpose_outlines_path()
+        if not path.is_file():
             return None
-        except (IndexError, KeyError, TypeError, ValueError):
-            return {}
+        with path.open(encoding="utf-8") as file:
+            return {
+                feature["properties"]["cell_id"]: np.asarray(
+                    feature["geometry"]["coordinates"][0]
+                )
+                for feature in json.load(file)["features"]
+            }
 
     def load_global_cellpose_roi_zip(self) -> dict[int, np.ndarray] | None:
         """Load global Cellpose outlines from an ImageJ ROI zip.
@@ -3486,26 +3478,19 @@ class istDatastore:
             Global XY vertices keyed by one-based ROI index. An existing empty
             archive represents an empty segmentation.
         """
-        roi_path = self.cellpose_global_rois_path()
-        if not roi_path.exists():
-            print("Cellpose global ROI zip not found.")
-            return None
-
         from roifile import roiread
 
-        try:
-            rois = cast("list[ImagejRoi]", roiread(roi_path))
-            return {
-                idx: np.asarray(roi.coordinates(), dtype=float)
-                for idx, roi in enumerate(rois, start=1)
-            }
-        except (OSError, ValueError) as exc:
-            print(exc)
-            print("Error loading Cellpose ROI zip.")
+        path = self.cellpose_global_rois_path()
+        if not path.is_file():
             return None
+        rois = cast("list[ImagejRoi]", roiread(path))
+        return {
+            idx: np.asarray(roi.coordinates(), dtype=float)
+            for idx, roi in enumerate(rois, start=1)
+        }
 
     def load_global_cellpose_boundaries(self) -> dict[int, np.ndarray] | None:
-        """Load global XY outlines from the ROI archive, falling back to GeoJSON."""
+        """Use global XY outlines from GeoJSON only when the ROI archive is absent."""
         outlines = self.load_global_cellpose_roi_zip()
         return self.load_global_cellpose_outlines() if outlines is None else outlines
 
@@ -3630,7 +3615,7 @@ class istDatastore:
         self,
         return_future: bool | None = True,
     ) -> ImageRead | None:
-        """Load Cellpose max projection, downsampled segmentation image.
+        """Load Cellpose labels on the fiducial YX projection grid.
 
         Parameters
         ----------
@@ -3640,26 +3625,20 @@ class istDatastore:
 
         Returns
         -------
-        fused_image : numpy.ndarray or tensorstore.Future or tensorstore.TensorStore or None
-            Cellpose max projection, downsampled segmentation image.
+        numpy.ndarray or tensorstore.Future or tensorstore.TensorStore or None
+            Integer YX labels, or None before segmentation.
         """
         from ist3d.storage.ome import projection_label_names
 
         path = self.fiducial_projection_path()
         if not path.exists():
             return None
-        try:
-            scene = read_scene(path)
-            product = scene.attrs["ist3d"]["products"]["projection/fiducial"]
-            labels_path = path / product["path"] / "labels"
-            labels = projection_label_names(labels_path)
-            name = next((item for item in labels if item.startswith("cellpose_")), None)
-            if name is None:
-                return None
-            return read_array(self._image_array(labels_path / name), return_future)
-        except (OSError, ValueError, KeyError):
-            print("Error loading Cellpose image.")
-            return None
+        product = read_scene(path).attrs["ist3d"]["products"]["projection/fiducial"]
+        labels = path / product["path"] / "labels"
+        for name in projection_label_names(labels):
+            if name.startswith("cellpose_"):
+                return read_array(self._image_array(labels / name), return_future)
+        return None
 
     def save_global_cellpose_segmentation_image(
         self,
