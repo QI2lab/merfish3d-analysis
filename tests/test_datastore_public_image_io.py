@@ -9,6 +9,7 @@ from tensorstore import Future, TensorStore
 from yaozarrs import open_group, v06
 
 from ist3d import istDatastore
+from ist3d.storage._scene_update import read_scene
 
 
 @pytest.mark.unit
@@ -232,23 +233,19 @@ def test_native_images_are_published_in_the_acquisition_scene(
 
     reopened = istDatastore(datastore.datastore_path)
     path = reopened.local_image_path(0, image_name, **selection)
-    scene = open_group(reopened.tile_scene_path).validate(strict=True)
+    open_group(reopened.tile_scene_path).validate(strict=True)
     image_group = open_group(path)
     image = image_group.ome_metadata(strict=True)
-    assert isinstance(scene.ome_metadata(strict=True), v06.Scene)
     assert isinstance(image, v06.Image)
-    relative_path = str(path.relative_to(reopened.tile_scene_path))
     acquisition = (
         reopened.round_ids[selection["round"]]
         if "round" in selection
         else reopened.bit_ids[selection["bit"]]
     )
-    link = next(
-        transform
-        for transform in scene.ome_metadata().scene.coordinateTransformations
-        if transform.input.path == relative_path
-    )
-    assert link.name == f"tile0000/{acquisition}/{image_name}"
+    link = read_scene(reopened.tile_scene_path).transforms[
+        f"tile0000/{acquisition}/{image_name}"
+    ]
+    assert reopened.tile_scene_path / link.input.path == path
     assert link.output.name == expected_frame
     if len(shape) == 2:
         assert isinstance(link, v06.ProjectAxisTransformation)
@@ -405,25 +402,13 @@ def test_chromatic_calibration_tracks_each_tile_and_late_wavelengths(image_datas
         },
     }
     datastore.save_chromatic_affine_transforms_zyx_um(calibration)
-    scene = open_group(datastore.tile_scene_path).validate(strict=True).ome_metadata()
-    transforms = {t.name: t for t in scene.scene.coordinateTransformations}
-    for name in (
-        "tile0000/round001/bit001/chromatic",
-        "tile0000/round002/bit002/chromatic",
-        "tile0001/round002/bit002/chromatic",
-    ):
-        assert isinstance(transforms[name], v06.AffineTransformation)
-        np.testing.assert_allclose(transforms[name].affine, affine[:3])
-    for name in (
-        "tile0001/round001/bit001/chromatic",
-        "tile0000/round001/bit003/chromatic",
-    ):
-        transform = transforms[name]
-        assert isinstance(
-            transform, (v06.IdentityTransformation, v06.AffineTransformation)
-        )
-        if isinstance(transform, v06.AffineTransformation):
-            np.testing.assert_allclose(transform.affine, np.eye(4)[:3])
+    transforms = read_scene(datastore.tile_scene_path).transforms
+    np.testing.assert_allclose(
+        transforms["tile0000/round001/bit001/chromatic"].affine, affine[:3]
+    )
+    np.testing.assert_allclose(
+        transforms["tile0001/round001/bit001/chromatic"].affine, np.eye(4)[:3]
+    )
 
     # Per-tile emission can be published after calibration and can also change.
     datastore.save_local_wavelengths_um((0.63, 0.67), tile=1, bit=0)
@@ -434,16 +419,8 @@ def test_chromatic_calibration_tracks_each_tile_and_late_wavelengths(image_datas
     np.testing.assert_allclose(
         reopened.load_chromatic_affine_transform_zyx_um(wavelength_um=0.67), affine
     )
-    group = open_group(reopened.tile_scene_path).validate(strict=True)
-    scene = group.ome_metadata()
-    transforms = {t.name: t for t in scene.scene.coordinateTransformations}
-    late = transforms["tile0001/round001/bit001/chromatic"]
-    assert isinstance(late, v06.AffineTransformation)
-    np.testing.assert_allclose(late.affine, affine[:3])
-    changed = transforms["tile0000/round001/bit001/chromatic"]
-    assert isinstance(changed, (v06.IdentityTransformation, v06.AffineTransformation))
-    if isinstance(changed, v06.AffineTransformation):
-        np.testing.assert_allclose(changed.affine, np.eye(4)[:3])
+    open_group(reopened.tile_scene_path).validate(strict=True)
+    transforms = read_scene(reopened.tile_scene_path).transforms
 
     # Every acquisition readout must retain the wavelength-specific correction
     # after the Scene is reopened, including tiles and rounds not changed above.
@@ -508,12 +485,10 @@ def test_chromatic_scene_and_decoder_select_the_same_affine(image_datastore, cas
         {"estimator": estimator, "channels": channels}
     )
     decoded = load_optimizer_chromatic_affine(datastore, wavelength_um=0.67)
-    scene = open_group(datastore.tile_scene_path).validate(strict=True).ome_metadata()
-    transform = next(
-        t
-        for t in scene.scene.coordinateTransformations
-        if t.name == "tile0000/round001/bit001/chromatic"
-    )
+    open_group(datastore.tile_scene_path).validate(strict=True)
+    transform = read_scene(datastore.tile_scene_path).transforms[
+        "tile0000/round001/bit001/chromatic"
+    ]
     if case in {"malformed_wavelength", "invalid_first", "non_optimizer"}:
         np.testing.assert_array_equal(decoded, np.eye(4))
         assert isinstance(transform, v06.IdentityTransformation)

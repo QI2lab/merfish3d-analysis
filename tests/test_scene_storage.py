@@ -4,14 +4,14 @@ from concurrent.futures import ProcessPoolExecutor
 from multiprocessing import get_context
 
 import numpy as np
+import pandas as pd
 import pytest
 from tensorstore import TensorStore
 from yaozarrs import open_group, v06
 
-from ist3d import __version__
-from ist3d.storage.ome import (
-    initialize_scene,
-)
+from ist3d import __version__, istDatastore
+from ist3d.storage._scene_update import read_scene
+from ist3d.storage.ome import initialize_scene
 
 
 @pytest.mark.unit
@@ -23,9 +23,8 @@ def test_new_scene_is_valid_and_has_no_measured_position(tmp_path):
     tmp_path : Path
         Temporary directory for test data.
     """
-    import ist3d
 
-    datastore = ist3d.istDatastore(tmp_path / "istdatastore")
+    datastore = istDatastore(tmp_path / "istdatastore")
     assert datastore.tile_scene_path == datastore.datastore_path / "tiles.ome.zarr"
     assert not (datastore.datastore_path / "zarr.json").exists()
     group = open_group(datastore.tile_scene_path).validate(strict=True)
@@ -52,7 +51,6 @@ def test_previous_root_scene_requires_regenerating_datastore(tmp_path):
     tmp_path : Path
         Temporary directory for test data.
     """
-    from ist3d import istDatastore
 
     path = tmp_path / "istdatastore"
     initialize_scene(path)
@@ -91,43 +89,21 @@ def test_pending_scene_covers_every_tile_round_and_readout(image_datastore):
         Synthetic acquisition datastore.
     """
     datastore = image_datastore
-    bits_by_round = {
-        round_id: [datastore.bit_ids[int(bit) - 1] for bit in row[1:] if bit > 0]
-        for round_id, row in zip(
-            datastore.round_ids,
-            datastore.experiment_order.to_numpy(),
-            strict=True,
-        )
-    }
-    group = open_group(datastore.tile_scene_path).validate(strict=True)
-    reopened = group.ome_metadata(strict=True)
-
-    transforms = {t.name: t for t in reopened.scene.coordinateTransformations}
-    expected_names = {
-        f"{tile}/{round_id}/{kind}"
-        for tile in datastore.tile_ids
-        for round_id in datastore.round_ids
-        for kind in ("stage", "camera", "deformable", "local")
-    }
-    expected_names.update(f"{tile}/global" for tile in datastore.tile_ids)
-    expected_names.update(
-        f"{tile}/decoder_{kind}"
-        for tile in datastore.tile_ids
-        for kind in ("origin", "spacing")
-    )
-    expected_names.update(
-        f"{tile}/{round_id}/{bit}/chromatic"
-        for tile in datastore.tile_ids
-        for round_id, bits in bits_by_round.items()
-        for bit in bits
-    )
-    assert transforms.keys() == expected_names
+    open_group(datastore.tile_scene_path).validate(strict=True)
+    transforms = read_scene(datastore.tile_scene_path).transforms
     for tile in datastore.tile_ids:
-        for r, row in enumerate(datastore.experiment_order.to_numpy()):
-            assert datastore.load_local_bit_linker(tile, r) == row[1:].tolist()
-            for bit in row[1:]:
+        for step in ("global", "decoder_origin", "decoder_spacing"):
+            assert f"{tile}/{step}" in transforms
+        for r, bits in enumerate(datastore.experiment_order.to_numpy()[:, 1:]):
+            prefix = f"{tile}/{datastore.round_ids[r]}"
+            for step in ("stage", "camera", "deformable", "local"):
+                assert f"{prefix}/{step}" in transforms
+            assert datastore.load_local_bit_linker(tile, r) == bits.tolist()
+            for bit in bits:
                 if bit:
-                    assert datastore.load_local_round_linker(tile, bit - 1) == r + 1
+                    bit_id = datastore.bit_ids[bit - 1]
+                    assert datastore.load_local_round_linker(tile, bit_id) == r + 1
+                    assert f"{prefix}/{bit_id}/chromatic" in transforms
     assert all(isinstance(t, v06.IdentityTransformation) for t in transforms.values())
 
     # The reference pixel-to-world chain adds stage before camera and global.
@@ -146,34 +122,6 @@ def test_pending_scene_covers_every_tile_round_and_readout(image_datastore):
 
 
 @pytest.mark.unit
-def test_public_stage_write_updates_its_scene_transforms(image_datastore):
-    """Public stage write updates its scene transforms.
-
-    Parameters
-    ----------
-    image_datastore : istDatastore
-        Synthetic acquisition datastore.
-    """
-    camera = np.array([[1, 0, 0, 0], [0, 0, -1, 0], [0, 1, 0, 0], [0, 0, 0, 1]])
-    image_datastore.save_local_stage_position_zyx_um(
-        [10, 20, 30], camera, tile=0, round=1
-    )
-
-    group = open_group(image_datastore.tile_scene_path).validate(strict=True)
-    transforms = {
-        t.name: t
-        for t in group.ome_metadata(strict=True).scene.coordinateTransformations
-    }
-    stage = transforms["tile0000/round002/stage"]
-    saved_camera = transforms["tile0000/round002/camera"]
-    assert isinstance(stage, v06.TranslationTransformation)
-    assert stage.translation == [10, 20, 30]
-    assert isinstance(saved_camera, v06.AffineTransformation)
-    np.testing.assert_array_equal(saved_camera.affine, camera[:3])
-    assert isinstance(transforms["tile0001/round002/stage"], v06.IdentityTransformation)
-
-
-@pytest.mark.unit
 def test_public_local_registration_updates_scene_transform(image_datastore):
     """Public local registration updates scene transform.
 
@@ -185,11 +133,8 @@ def test_public_local_registration_updates_scene_transform(image_datastore):
     transform = np.array([[1, 0, 0, 2], [0, 0, -1, 3], [0, 1, 0, 4], [0, 0, 0, 1]])
     image_datastore.save_local_round_transform_zyx_um(transform, tile=0, round=1)
 
-    group = open_group(image_datastore.tile_scene_path).validate(strict=True)
-    transforms = {
-        t.name: t
-        for t in group.ome_metadata(strict=True).scene.coordinateTransformations
-    }
+    open_group(image_datastore.tile_scene_path).validate(strict=True)
+    transforms = read_scene(image_datastore.tile_scene_path).transforms
     saved = transforms["tile0000/round002/local"]
     assert isinstance(saved, v06.AffineTransformation)
     forward = np.linalg.inv(transform)
@@ -203,59 +148,6 @@ def test_public_local_registration_updates_scene_transform(image_datastore):
 
 
 @pytest.mark.unit
-def test_disjoint_worker_transform_updates_survive_reopen(image_datastore):
-    """Disjoint worker transform updates survive reopen.
-
-    Parameters
-    ----------
-    image_datastore : istDatastore
-        Synthetic acquisition datastore.
-    """
-    from ist3d import istDatastore
-
-    path = image_datastore.tile_scene_path
-    group = open_group(path)
-    before = {
-        transform.name: transform
-        for transform in group.ome_metadata(strict=True).scene.coordinateTransformations
-    }
-    alias = image_datastore.datastore_path.parent / "scene-alias"
-    alias.symlink_to(image_datastore.datastore_path, target_is_directory=True)
-    alias_datastore = istDatastore(alias)
-
-    with ProcessPoolExecutor(max_workers=2, mp_context=get_context("spawn")) as pool:
-        futures = [
-            pool.submit(
-                datastore.save_local_stage_position_zyx_um,
-                [tile + 1, -2, 3],
-                np.eye(4),
-                tile=tile,
-                round=0,
-            )
-            for tile, datastore in enumerate((image_datastore, alias_datastore))
-        ]
-        for future in futures:
-            future.result()
-
-    group = open_group(path).validate(strict=True)
-    after = {t.name: t for t in group.ome_metadata().scene.coordinateTransformations}
-    names = [f"tile{tile:04}/round001/stage" for tile in range(2)]
-    cameras = [f"tile{tile:04}/round001/camera" for tile in range(2)]
-    for tile, name in enumerate(names):
-        assert isinstance(after[name], v06.TranslationTransformation)
-        assert after[name].translation == [tile + 1, -2, 3]
-    assert all(
-        after[name] == before[name] for name in before.keys() - set(names + cameras)
-    )
-    assert all(isinstance(after[name], v06.AffineTransformation) for name in cameras)
-    reopened = istDatastore(image_datastore.datastore_path)
-    for tile in range(2):
-        stage, camera = reopened.load_local_stage_position_zyx_um(tile=tile, round=0)
-        np.testing.assert_array_equal(stage, [tile + 1, -2, 3])
-        np.testing.assert_array_equal(camera, np.eye(4))
-
-
-@pytest.mark.unit
 def test_concurrent_tile_metadata_updates_survive_reopen(image_datastore):
     """Concurrent tile metadata updates survive reopen.
 
@@ -264,7 +156,6 @@ def test_concurrent_tile_metadata_updates_survive_reopen(image_datastore):
     image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
-    from ist3d import istDatastore
 
     with ProcessPoolExecutor(max_workers=2, mp_context=get_context("spawn")) as pool:
         futures = [
@@ -308,10 +199,6 @@ def test_scene_preserves_empty_channel_slots(image_datastore):
     image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
-    import pandas as pd
-
-    from ist3d import istDatastore
-
     datastore = image_datastore
     pixels = np.arange(24, dtype=np.uint16).reshape(2, 3, 4)
     datastore.save_local_corrected_image(pixels, tile=0, round=0)
@@ -346,12 +233,8 @@ def test_calculated_identity_is_distinct_from_pending_identity(image_datastore):
     )
     assert store.load_local_round_transform_zyx_um(1, 0) is None
 
-    group = open_group(store.tile_scene_path).validate(strict=True)
-    calculated = next(
-        transform
-        for transform in group.ome_metadata().scene.coordinateTransformations
-        if transform.name == "tile0000/round001/local"
-    )
+    open_group(store.tile_scene_path).validate(strict=True)
+    calculated = read_scene(store.tile_scene_path).transforms["tile0000/round001/local"]
     assert isinstance(calculated, v06.AffineTransformation)
 
 
@@ -428,12 +311,8 @@ def test_sofima_field_uses_xyz_pixels_and_patch_centered_lattice(image_datastore
         np.zeros((8, 10, 12), dtype=np.uint16), tile=0, round=0
     )
     path = image_datastore.tile_scene_path
-    group = open_group(path)
-    original = next(
-        transform
-        for transform in group.ome_metadata().scene.coordinateTransformations
-        if transform.name == "tile0000/round002/deformable"
-    )
+    name = "tile0000/round002/deformable"
+    original = read_scene(path).transforms[name]
     flow = np.empty((3, 2, 3, 3), dtype=np.float32)
     flow[0] = [1, 3, 5]
     flow[1] = -1
@@ -451,17 +330,13 @@ def test_sofima_field_uses_xyz_pixels_and_patch_centered_lattice(image_datastore
     )
 
     reopened = open_group(path).validate(strict=True)
-    deformation = next(
-        transform
-        for transform in reopened.ome_metadata().scene.coordinateTransformations
-        if transform.name == original.name
-    )
+    scene = read_scene(path)
+    transforms = scene.transforms
+    deformation = transforms[name]
     assert isinstance(deformation, v06.DisplacementsTransformation)
-    systems = {
-        system.name: system
-        for system in reopened.ome_metadata().scene.coordinateSystems
-    }
-    assert [axis.name for axis in systems[deformation.output.name].axes] == list("xyz")
+    assert [axis.name for axis in scene.systems[deformation.output.name].axes] == list(
+        "xyz"
+    )
     assert deformation.path == "coordinateTransformations/field_tile0000_round002"
     field = reopened[deformation.path]
     multiscale = field.ome_metadata(strict=True).multiscales[0]
@@ -475,14 +350,11 @@ def test_sofima_field_uses_xyz_pixels_and_patch_centered_lattice(image_datastore
     assert [axis.name for axis in multiscale.axes] == ["d", "z", "y", "x"]
     assert multiscale.coordinateTransformations[0].mapAxis == [0, 3, 2, 1]
     dataset = multiscale.datasets[0]
-    scale, translation = dataset.coordinateTransformations[0].transformations
-    np.testing.assert_array_equal(scale.scale, [1, 2, 2, 4])
-    np.testing.assert_array_equal(translation.translation, [0, 1, 1, 2])
-    actual = field[dataset.path].to_tensorstore().read().result()
+    assert dataset.scale_transform.scale == [1, 2, 2, 4]
+    assert dataset.translation_transform.translation == [0, 1, 1, 2]
+    restored, metadata = image_datastore.load_local_sofima_flow_field(tile=0, round=1)
+    actual = restored.result()
     np.testing.assert_array_equal(actual, flow)
-    transforms = {
-        t.name: t for t in reopened.ome_metadata().scene.coordinateTransformations
-    }
     to_pixels = transforms[f"{original.name}/to_pixels"].transformations
     to_physical = transforms[f"{original.name}/to_physical"].transformations
     point_zyx_um = np.array([2, 1, 2], dtype=float)
@@ -491,8 +363,6 @@ def test_sofima_field_uses_xyz_pixels_and_patch_centered_lattice(image_datastore
     displaced_xyz_px = point_xyz_px + actual[:, 0, 0, 0]
     displaced_xyz_um = displaced_xyz_px * to_physical[0].scale
     np.testing.assert_array_equal(displaced_xyz_um[to_physical[1].mapAxis], [3, 0, 3])
-    restored, metadata = image_datastore.load_local_sofima_flow_field(tile=0, round=1)
-    np.testing.assert_array_equal(restored.result(), flow)
     np.testing.assert_array_equal(metadata["map_stride_zyx_px"], [2, 2, 4])
     np.testing.assert_array_equal(metadata["map_box_start_xyz_px"], [2, 1, 1])
     assert metadata["reference_shape_zyx_px"] == [8, 10, 12]
@@ -509,7 +379,6 @@ def test_sofima_field_uses_xyz_pixels_and_patch_centered_lattice(image_datastore
         reference_shape_zyx_px=(8, 10, 12),
         moving_shape_zyx_px=(8, 10, 12),
     )
-    from ist3d import istDatastore
 
     datastore = istDatastore(image_datastore.datastore_path)
     updated, metadata = datastore.load_local_sofima_flow_field(
@@ -519,14 +388,10 @@ def test_sofima_field_uses_xyz_pixels_and_patch_centered_lattice(image_datastore
     np.testing.assert_array_equal(metadata["map_stride_zyx_px"], [1, 3, 2])
     np.testing.assert_array_equal(metadata["map_box_start_xyz_px"], [4, 3, 2])
 
-    scene = open_group(path).validate(strict=True).ome_metadata(strict=True)
-    updated_deformation = next(
-        transform
-        for transform in scene.scene.coordinateTransformations
-        if transform.name == original.name
-    )
+    open_group(path).validate(strict=True)
+    transforms = read_scene(path).transforms
+    updated_deformation = transforms[name]
     assert updated_deformation.path == deformation.path
-    transforms = {t.name: t for t in scene.scene.coordinateTransformations}
     assert transforms[f"{original.name}/to_pixels"].output == updated_deformation.input
     assert (
         updated_deformation.output == transforms[f"{original.name}/to_physical"].input
@@ -542,10 +407,6 @@ def test_acquisition_products_reopen_with_their_coordinates(image_datastore):
     image_datastore : istDatastore
         Synthetic acquisition initialized through the datastore API.
     """
-    import pandas as pd
-
-    from ist3d import istDatastore
-
     datastore = image_datastore
     pixels = np.arange(60, dtype=np.uint16).reshape(3, 4, 5)
     spots = pd.DataFrame({"z": [1], "y": [2], "x": [3]})

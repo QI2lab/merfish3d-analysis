@@ -4,7 +4,7 @@ import os
 
 import numpy as np
 import pytest
-from yaozarrs import open_group, v06
+from yaozarrs import open_group
 
 from ist3d import istDatastore
 
@@ -87,45 +87,6 @@ def test_corrected_image_stores_zyx_spacing_in_micrometers(
 
 
 @pytest.mark.unit
-def test_cellpose_labels_inherit_projection_spacing(
-    image_datastore: istDatastore,
-) -> None:
-    """Use the downsampled projection's pixel size for Cellpose labels.
-
-    Parameters
-    ----------
-    image_datastore : istDatastore
-        Synthetic acquisition datastore.
-    """
-    datastore = image_datastore
-    datastore.voxel_size_zyx_um = [0.315, 0.081, 0.081]
-    projection_spacing = [0.315, 0.316, 0.316]
-    masks = np.arange(48, dtype=np.uint32).reshape(6, 8)
-    datastore.save_global_fiducial_projection(
-        np.zeros_like(masks), np.eye(4), [0, 0, 0], projection_spacing
-    )
-    datastore.save_global_cellpose_segmentation_image(masks)
-    scene = open_group(datastore.fiducial_projection_path).validate(strict=True)
-    image_path = next(
-        t.input.path
-        for t in scene.ome_metadata().scene.coordinateTransformations
-        if t.input.path is not None
-    )
-    labels = scene[image_path]["labels"]
-    labels_model = labels.ome_metadata(strict=True)
-    assert isinstance(labels_model, v06.LabelsGroup)
-    model = labels[labels_model.labels[0]].ome_metadata(strict=True)
-    assert isinstance(model, v06.LabelImage)
-    multiscale = model.multiscales[0]
-    assert [axis.name for axis in multiscale.axes] == list("yx")
-    assert all(axis.unit == "micrometer" for axis in multiscale.axes)
-    assert multiscale.datasets[0].transform.scale == projection_spacing[1:]
-    np.testing.assert_array_equal(
-        datastore.load_global_cellpose_segmentation_image().result(), masks
-    )
-
-
-@pytest.mark.unit
 def test_fused_image_writer_uses_caller_spacing_without_resampling(
     image_datastore: istDatastore,
 ) -> None:
@@ -177,12 +138,10 @@ def test_local_image_path_accepts_first_and_last_indices(image_datastore, index,
     assert datastore.local_image_path(index, "corrected_data", **{kind: index}) is None
     datastore.save_local_corrected_image(pixels, tile=index, **{kind: index})
     path = datastore.local_image_path(index, "corrected_data", **{kind: index})
-    named_path = datastore.local_image_path(
-        f"tile{index:04}", "corrected_data", **{kind: f"{kind}{index + 1:03}"}
-    )
-    assert path == named_path
-    group = open_group(path)
-    dataset = group.ome_metadata(strict=True).multiscales[0].datasets[0]
+    ids = datastore.round_ids if kind == "round" else datastore.bit_ids
+    named = {kind: ids[index]}
+    tile = datastore.tile_ids[index]
+    assert path == datastore.local_image_path(tile, "corrected_data", **named)
     np.testing.assert_array_equal(
-        group[dataset.path].to_tensorstore().read().result(), pixels
+        datastore.load_local_corrected_image(tile, **named, return_future=False), pixels
     )

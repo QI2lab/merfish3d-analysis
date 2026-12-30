@@ -20,12 +20,12 @@ def test_projection_scene_reopens_with_cellpose_labels(image_datastore):
 
     datastore = image_datastore
     projection = np.arange(80, dtype=np.uint16).reshape(8, 10)
-    masks = np.zeros(projection.shape, dtype=np.uint16)
+    masks = np.zeros(projection.shape, dtype=np.uint32)
     masks[1:5, 2:7] = 1
     masks[5:7, 6:9] = 2
     affine = np.eye(4, dtype=np.float32)
     origin = np.array([12, 21, 34], dtype=np.float32)
-    spacing = np.array([0.4, 0.4, 0.4], dtype=np.float32)
+    spacing = np.array([0.315, 0.316, 0.316])
 
     datastore.save_global_fiducial_projection(
         projection,
@@ -49,49 +49,26 @@ def test_projection_scene_reopens_with_cellpose_labels(image_datastore):
 
     scene_path = reopened.fiducial_projection_path
     assert scene_path == datastore.datastore_path / "fiducial_projection.ome.zarr"
-    group = open_group(scene_path).validate(strict=True)
-    scene = group.ome_metadata(strict=True)
+    scene = open_group(scene_path).validate(strict=True).ome_metadata()
     assert isinstance(scene, v06.Scene)
-    image_paths = {
-        ref.path
-        for transform in scene.scene.coordinateTransformations
-        for ref in (transform.input, transform.output)
-        if ref.path is not None
-    }
-    projection_paths = [
-        path
-        for path in image_paths
-        if isinstance(group[path].ome_metadata(strict=True), v06.Image)
-        and not isinstance(group[path].ome_metadata(strict=True), v06.LabelImage)
-    ]
-    assert len(projection_paths) == 1
-    image_path = projection_paths[0]
-    image_group = group[image_path]
-    image_model = image_group.ome_metadata(strict=True)
-    assert [axis.name for axis in image_model.multiscales[0].axes] == ["y", "x"]
-    labels_group = image_group["labels"]
-    labels_model = labels_group.ome_metadata(strict=True)
-    assert isinstance(labels_model, v06.LabelsGroup)
-    assert len(labels_model.labels) == 1
-    label_name = labels_model.labels[0]
-    label_group = labels_group[label_name]
-    label_model = label_group.ome_metadata(strict=True)
+    assert len(scene.scene.coordinateTransformations) == 1
+    image_path = reopened.fiducial_projection_image_path()
+    image = open_group(image_path)
+    projection_model = image.ome_metadata(strict=True)
+    labels = image["labels"]
+    assert labels.ome_metadata(strict=True).labels == ["cellpose"]
+    label_model = labels["cellpose"].ome_metadata(strict=True)
     assert isinstance(label_model, v06.LabelImage)
-    assert [axis.name for axis in label_model.multiscales[0].axes] == ["y", "x"]
-    projection_grid = image_model.multiscales[0].datasets[0].transform
-    label_grid = label_model.multiscales[0].datasets[0].transform
-    assert projection_grid.model_dump(exclude={"input", "output", "name"}) == (
-        label_grid.model_dump(exclude={"input", "output", "name"})
-    )
-    source = label_model.image_label.source
-    assert source.image == "../../"
-    assert (
-        scene_path / image_path / "labels" / label_name / source.image
-    ).resolve() == (scene_path / image_path).resolve()
-    dataset = label_model.multiscales[0].datasets[0]
+    assert label_model.multiscales == projection_model.multiscales
+    grid = label_model.multiscales[0]
+    assert [axis.name for axis in grid.axes] == ["y", "x"]
+    assert all(axis.unit == "micrometer" for axis in grid.axes)
+    np.testing.assert_array_equal(grid.datasets[0].scale_transform.scale, spacing[1:])
+    assert label_model.image_label.source.image == "../../"
     np.testing.assert_array_equal(
-        label_group[dataset.path].to_tensorstore().read().result(), masks
+        reopened.load_global_cellpose_segmentation_image().result(), masks, strict=True
     )
+
     replacement = masks.copy()
     replacement[0, 0] = 3
     reopened.save_global_cellpose_segmentation_image(replacement)
@@ -99,9 +76,8 @@ def test_projection_scene_reopens_with_cellpose_labels(image_datastore):
         reopened.load_global_cellpose_segmentation_image(return_future=False),
         replacement,
     )
-    group = open_group(scene_path).validate(strict=True)
-    label_list = group[image_path]["labels"].ome_metadata(strict=True).labels
-    assert label_list == ["cellpose"]
+    open_group(scene_path).validate(strict=True)
+    assert open_group(image_path / "labels").ome_metadata().labels == ["cellpose"]
 
 
 @pytest.mark.integration
