@@ -48,13 +48,7 @@ def __getattr__(name: str) -> ModuleType | type:
 
         value = istDatastore
     else:
-        try:
-            value = import_module(f".{name}", __name__)
-        except Exception as error:
-            raise ImportError(
-                f"Optional submodule '{__name__}.{name}' could not be imported; "
-                "it may require environment-specific dependencies."
-            ) from error
+        value = import_module(f".{name}", __name__)
     globals()[name] = value
     return value
 

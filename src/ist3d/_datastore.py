@@ -18,7 +18,7 @@ from yaozarrs import DimSpec, ZarrGroup, open_group, v06
 from yaozarrs.write.v06 import write_image
 
 from ist3d import __version__
-from ist3d.storage import DATASTORE_STATE_PATH, read_datastore_state
+from ist3d.storage import DATASTORE_STATE_PATH
 from ist3d.storage._scene_update import batch_scene_updates, read_scene
 from ist3d.storage.ome import publish_image, read_array
 from ist3d.utils.spacing import (
@@ -763,10 +763,7 @@ class istDatastore:
         value : dict
             Processing state entries to update.
         """
-        state = self.datastore_state
-        state.update(value)
-        if state.get("Version") != __version__:
-            raise ValueError("The datastore version cannot be changed.")
+        state = {**self._datastore_state, **value, "Version": __version__}
         with _staged_file(self._datastore_state_json_path) as candidate:
             self._save_to_json(state, candidate)
         self._datastore_state = state
@@ -2346,7 +2343,12 @@ class istDatastore:
                 "This datastore does not contain tiles.ome.zarr; regenerate it "
                 "from the acquisition data for the current layout."
             )
-        self._datastore_state = read_datastore_state(self._datastore_state_json_path)
+        self._datastore_state = self._load_from_json(self._datastore_state_json_path)
+        if self._datastore_state.get("Version") != __version__:
+            raise ValueError(
+                f"Expected ist3d datastore version {__version__}. "
+                "Please regenerate the datastore from the acquisition data."
+            )
         scene_state = read_scene(self._tile_scene_path).attrs["ist3d"]
 
         if self._datastore_state["Calibrations"] or scene_state.get("tile_ids"):
@@ -3844,7 +3846,7 @@ class istDatastore:
                 products = read_scene(path).attrs["ist3d"]["products"]
                 previous = products.get("projection/fiducial")
                 revision = None if previous is None else previous["revision"]
-                state = read_datastore_state(self._datastore_state_json_path)
+                state = self._load_from_json(self._datastore_state_json_path)
                 self._datastore_state = state.copy()
                 files = (
                     self.cellpose_pixel_rois_path(),
