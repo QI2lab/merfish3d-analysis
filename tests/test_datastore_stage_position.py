@@ -16,7 +16,9 @@ from ist3d.storage._scene_update import read_scene
         ([7.5, 125.5, -34.25], [7.5, 125.5, -34.25]),
     ],
 )
-def test_stage_and_camera_roundtrip_through_scene(image_datastore, position, expected):
+def test_stage_and_camera_roundtrip_through_scene(
+    image_datastore: istDatastore, position: list[float], expected: list[float]
+) -> None:
     """Stage and camera roundtrip through scene.
 
     Parameters
@@ -35,7 +37,9 @@ def test_stage_and_camera_roundtrip_through_scene(image_datastore, position, exp
     image_datastore.save_local_stage_position_zyx_um(position, camera, tile=0, round=0)
 
     reopened = istDatastore(image_datastore.datastore_path)
-    stage, actual_camera = reopened.load_local_stage_position_zyx_um(tile=0, round=0)
+    saved = reopened.load_local_stage_position_zyx_um(tile=0, round=0)
+    assert saved is not None
+    stage, actual_camera = saved
     np.testing.assert_array_equal(stage, expected)
     np.testing.assert_array_equal(actual_camera, camera)
     open_group(reopened.tile_scene_path).validate(strict=True)

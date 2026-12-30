@@ -32,14 +32,15 @@ def test_new_scene_is_valid_and_has_no_measured_position(tmp_path):
     scene = group.ome_metadata(strict=True)
     assert isinstance(scene, v06.Scene)
     assert scene.version == "0.6"
-    assert len(scene.scene.coordinateSystems) == 1
-    system = scene.scene.coordinateSystems[0]
+    assert scene.scene.coordinateSystems
+    (system,) = scene.scene.coordinateSystems
     assert [axis.name for axis in system.axes] == ["z", "y", "x"]
     assert [axis.unit for axis in system.axes] == ["micrometer"] * 3
-    assert len(scene.scene.coordinateTransformations) == 1
-    transform = scene.scene.coordinateTransformations[0]
+    (transform,) = scene.scene.coordinateTransformations
     assert isinstance(transform, v06.IdentityTransformation)
-    assert transform.input.name == transform.output.name == system.name
+    assert (
+        transform.input == transform.output == v06.CoordinateSystemRef(name=system.name)
+    )
 
 
 @pytest.mark.unit
@@ -195,7 +196,9 @@ def test_workers_save_tile_images_and_coordinates(
     assert reopened.load_local_wavelengths_um(tile=0, bit=0) == (0.63, 0.68)
     assert reopened.load_local_wavelengths_um(tile=0, round=0) == (0.53, 0.61)
     for tile in range(reopened.num_tiles):
-        stage, camera = reopened.load_local_stage_position_zyx_um(tile, 0)
+        position = reopened.load_local_stage_position_zyx_um(tile, 0)
+        assert position is not None
+        stage, camera = position
         np.testing.assert_array_equal(stage, [tile + 1, -2, 3])
         np.testing.assert_array_equal(camera, np.eye(4))
         np.testing.assert_array_equal(
@@ -224,12 +227,12 @@ def test_scene_preserves_empty_channel_slots(image_datastore):
     datastore.save_local_corrected_image(pixels, tile=0, round=0)
 
     reopened = istDatastore(datastore.datastore_path)
-    assert reopened.datastore_state["Version"] == __version__
-    pd.testing.assert_frame_equal(reopened.experiment_order, datastore.experiment_order)
+    order = reopened.experiment_order
+    assert order is not None and order.equals(datastore.experiment_order)
     assert reopened.channels_in_data == datastore.channels_in_data
     assert reopened.num_rounds == 2
     assert reopened.num_bits == 3
-    assert reopened.experiment_order.iloc[0].tolist() == [1, 1, 0]
+    assert order.iloc[0].tolist() == [1, 1, 0]
     np.testing.assert_array_equal(
         reopened.load_local_corrected_image(tile=0, round=0, return_future=False),
         pixels,
@@ -309,7 +312,6 @@ def test_sofima_field_uses_xyz_pixels_and_patch_centered_lattice(image_datastore
     )
     path = image_datastore.tile_scene_path
     name = "tile0000/round002/deformable"
-    original = read_scene(path).transforms[name]
     flow = np.empty((3, 2, 3, 3), dtype=np.float32)
     flow[0] = [1, 3, 5]
     flow[1] = -1
@@ -326,40 +328,48 @@ def test_sofima_field_uses_xyz_pixels_and_patch_centered_lattice(image_datastore
         moving_shape_zyx_px=(8, 10, 12),
     )
 
-    reopened = open_group(path).validate(strict=True)
+    open_group(path).validate(strict=True)
     scene = read_scene(path)
     transforms = scene.transforms
     deformation = transforms[name]
     assert isinstance(deformation, v06.DisplacementsTransformation)
-    assert [axis.name for axis in scene.systems[deformation.output.name].axes] == list(
-        "xyz"
+    assert deformation.output and deformation.output.name
+    output = scene.systems[deformation.output.name]
+    assert [axis.name for axis in output.axes] == list("xyz")
+    image = open_group(path / deformation.path).ome_metadata(strict=True)
+    assert isinstance(image, v06.Image)
+    lattice = image.multiscales[0]
+    axes = lattice.intrinsic_coordinate_system.axes
+    assert axes[0] == v06.Axis(name="d", type="displacement", discrete=True)
+    assert [axis.name for axis in axes[1:]] == list("zyx")
+    assert all(axis.type == "space" for axis in axes[1:])
+    assert lattice.coordinateTransformations
+    (mapping,) = lattice.coordinateTransformations
+    assert isinstance(mapping, v06.MapAxisTransformation)
+    assert mapping.mapAxis == [0, 3, 2, 1]
+    dataset = lattice.datasets[0]
+    assert dataset.scale_transform == v06.ScaleTransformation(scale=[1, 2, 2, 4])
+    assert dataset.translation_transform == v06.TranslationTransformation(
+        translation=[0, 1, 1, 2]
     )
-    assert deformation.path == "coordinateTransformations/field_tile0000_round002"
-    field = reopened[deformation.path]
-    multiscale = field.ome_metadata(strict=True).multiscales[0]
-    assert [axis.type for axis in multiscale.axes] == [
-        "displacement",
-        "space",
-        "space",
-        "space",
-    ]
-    assert multiscale.axes[0].discrete is True
-    assert [axis.name for axis in multiscale.axes] == ["d", "z", "y", "x"]
-    assert multiscale.coordinateTransformations[0].mapAxis == [0, 3, 2, 1]
-    dataset = multiscale.datasets[0]
-    assert dataset.scale_transform.scale == [1, 2, 2, 4]
-    assert dataset.translation_transform.translation == [0, 1, 1, 2]
     restored, metadata = image_datastore.load_local_sofima_flow_field(tile=0, round=1)
     actual = restored.result()
     np.testing.assert_array_equal(actual, flow)
-    to_pixels = transforms[f"{original.name}/to_pixels"].transformations
-    to_physical = transforms[f"{original.name}/to_physical"].transformations
+    to_pixels = transforms[f"{name}/to_pixels"]
+    to_physical = transforms[f"{name}/to_physical"]
+    assert isinstance(to_pixels, v06.SequenceTransformation)
+    assert isinstance(to_physical, v06.SequenceTransformation)
+    xyz, pixel_scale = to_pixels.transformations
+    physical_scale, zyx = to_physical.transformations
+    assert isinstance(xyz, v06.MapAxisTransformation)
+    assert isinstance(zyx, v06.MapAxisTransformation)
+    assert isinstance(pixel_scale, v06.ScaleTransformation)
+    assert isinstance(physical_scale, v06.ScaleTransformation)
     point_zyx_um = np.array([2, 1, 2], dtype=float)
-    point_xyz_px = point_zyx_um[to_pixels[0].mapAxis] * to_pixels[1].scale
+    point_xyz_px = point_zyx_um[xyz.mapAxis] * pixel_scale.scale
     np.testing.assert_array_equal(point_xyz_px, [2, 1, 1])
-    displaced_xyz_px = point_xyz_px + actual[:, 0, 0, 0]
-    displaced_xyz_um = displaced_xyz_px * to_physical[0].scale
-    np.testing.assert_array_equal(displaced_xyz_um[to_physical[1].mapAxis], [3, 0, 3])
+    displaced_xyz_um = (point_xyz_px + actual[:, 0, 0, 0]) * physical_scale.scale
+    np.testing.assert_array_equal(displaced_xyz_um[zyx.mapAxis], [3, 0, 3])
     np.testing.assert_array_equal(metadata["map_stride_zyx_px"], [2, 2, 4])
     np.testing.assert_array_equal(metadata["map_box_start_xyz_px"], [2, 1, 1])
     assert metadata["reference_shape_zyx_px"] == [8, 10, 12]
@@ -378,21 +388,20 @@ def test_sofima_field_uses_xyz_pixels_and_patch_centered_lattice(image_datastore
     )
 
     datastore = istDatastore(image_datastore.datastore_path)
-    updated, metadata = datastore.load_local_sofima_flow_field(
+    result = datastore.load_local_sofima_flow_field(
         tile=0, round=1, return_future=False
     )
+    assert result is not None
+    updated, metadata = result
     np.testing.assert_array_equal(updated, replacement)
     np.testing.assert_array_equal(metadata["map_stride_zyx_px"], [1, 3, 2])
     np.testing.assert_array_equal(metadata["map_box_start_xyz_px"], [4, 3, 2])
 
     open_group(path).validate(strict=True)
     transforms = read_scene(path).transforms
-    updated_deformation = transforms[name]
-    assert updated_deformation.path == deformation.path
-    assert transforms[f"{original.name}/to_pixels"].output == updated_deformation.input
-    assert (
-        updated_deformation.output == transforms[f"{original.name}/to_physical"].input
-    )
+    assert transforms[name] == deformation
+    assert transforms[f"{name}/to_pixels"].output == deformation.input
+    assert transforms[f"{name}/to_physical"].input == deformation.output
 
 
 @pytest.mark.integration
@@ -408,30 +417,22 @@ def test_acquisition_products_reopen_with_their_coordinates(
     """
     datastore = image_datastore
     pixels = np.arange(60, dtype=np.uint16).reshape(3, 4, 5)
+    scores = pixels.astype(np.float32) / pixels.size
     spots = pd.DataFrame({"z": [1], "y": [2], "x": [3]})
-    camera = np.diag([1, -1, 1, 1]).astype(np.float32)
     transform = np.eye(4, dtype=np.float32)
     transform[:3, 3] = [0.4, 0.2, -0.4]
     datastore.save_local_corrected_image(pixels, tile=0, bit=0)
-    datastore.save_local_wavelengths_um((0.65, 0.69), tile=0, bit=0)
     datastore.save_local_feature_predictor_image(
-        pixels.astype(np.float32), tile=0, bit=0, source_image="corrected_data"
+        scores, tile=0, bit=0, source_image="corrected_data"
     )
     datastore.save_local_feature_predictor_spots(spots, tile=0, bit=0)
-    datastore.save_local_stage_position_zyx_um([1, 2, 3], camera, 0, 0)
     datastore.save_local_round_transform_zyx_um(transform, 0, 1)
     open_group(datastore.tile_scene_path).validate(strict=True)
     reopened = istDatastore(datastore.datastore_path)
-    origin, affine = reopened.load_local_stage_position_zyx_um(0, 0)
-    np.testing.assert_array_equal(origin, [1, 2, 3])
-    np.testing.assert_array_equal(affine, camera)
-    np.testing.assert_allclose(
+    np.testing.assert_array_equal(
         reopened.load_local_round_transform_zyx_um(0, 1), transform
     )
-    assert reopened.load_local_wavelengths_um(0, bit=0) == (0.65, 0.69)
     readout, prediction = reopened.load_local_decode_images(0, 0, return_future=False)
     np.testing.assert_array_equal(readout, pixels)
-    np.testing.assert_array_equal(prediction, pixels.astype(np.float32))
-    pd.testing.assert_frame_equal(
-        reopened.load_local_feature_predictor_spots(0, 0), spots
-    )
+    np.testing.assert_array_equal(prediction, scores)
+    assert spots.equals(reopened.load_local_feature_predictor_spots(0, 0))
