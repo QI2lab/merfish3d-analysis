@@ -382,8 +382,10 @@ intensity_plane = readout[0].read().result()
 prediction_plane = prediction[0].read().result()
 ```
 
-Read or write normalization vectors as a pair. The third return value
-contains their provenance when available.
+Each decoder saves one pair of normalization vectors per method and run.
+Refitting replaces that pair. Iterative workers use temporary transcript
+tables during fitting. The third return value contains the fit settings
+when available. Refit normalization after changing the codebook.
 
 ```python
 foreground, background, metadata = datastore.load_decode_normalization_vectors(
