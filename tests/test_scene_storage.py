@@ -146,45 +146,67 @@ def test_public_local_registration_updates_scene_transform(image_datastore):
     assert isinstance(transforms["tile0001/round002/local"], v06.IdentityTransformation)
 
 
-@pytest.mark.unit
-def test_concurrent_tile_metadata_updates_survive_reopen(image_datastore):
-    """Concurrent tile metadata updates survive reopen.
+@pytest.mark.integration
+def test_workers_save_tile_images_and_coordinates(
+    image_datastore: istDatastore,
+) -> None:
+    """Reopen a Scene updated by workers using two paths to the same store.
 
     Parameters
     ----------
     image_datastore : istDatastore
-        Synthetic acquisition datastore.
+        Acquisition with two tiles sharing one Scene.
     """
+    alias = image_datastore.datastore_path.parent / "scene-alias"
+    alias.symlink_to(image_datastore.datastore_path, target_is_directory=True)
+    stores = (image_datastore, istDatastore(alias))
+    pixels = np.arange(24, dtype=np.uint16).reshape(2, 3, 4)
+    before = read_scene(image_datastore.tile_scene_path).transforms
 
     with ProcessPoolExecutor(max_workers=2, mp_context=get_context("spawn")) as pool:
-        futures = [
+        writes = [
             pool.submit(
-                image_datastore.save_local_wavelengths_um, (0.63, 0.68), tile=0, bit=1
+                stores[0].save_local_wavelengths_um, (0.63, 0.68), tile=0, bit=0
             ),
             pool.submit(
-                image_datastore.save_local_wavelengths_um,
-                (0.53, 0.61),
-                tile=0,
-                round=1,
+                stores[1].save_local_wavelengths_um, (0.53, 0.61), tile=0, round=0
             ),
         ]
-        for future in futures:
-            future.result()
+        for tile, store in enumerate(stores):
+            writes.append(
+                pool.submit(
+                    store.save_local_stage_position_zyx_um,
+                    [tile + 1, -2, 3],
+                    np.eye(4),
+                    tile,
+                    0,
+                )
+            )
+            writes.append(
+                pool.submit(
+                    store.save_local_corrected_image, pixels + tile, tile=tile, bit=0
+                )
+            )
+        for write in writes:
+            write.result()
 
-    pixels = np.arange(24, dtype=np.uint16).reshape(2, 3, 4)
-    image_datastore.save_local_corrected_image(pixels, tile=0, round=1)
     reopened = istDatastore(image_datastore.datastore_path)
-    assert reopened.load_local_wavelengths_um(tile=0, bit=1) == (0.63, 0.68)
-    np.testing.assert_allclose(
-        reopened.load_local_wavelengths_um(tile=0, round=1), (0.53, 0.61)
-    )
-    np.testing.assert_array_equal(
-        reopened.load_local_corrected_image(tile=0, round=1, return_future=False),
-        pixels,
-    )
-    assert not (reopened.tile_scene_path / "fiducial").exists()
-    assert not (reopened.tile_scene_path / "readouts").exists()
     open_group(reopened.tile_scene_path).validate(strict=True)
+    assert reopened.load_local_wavelengths_um(tile=0, bit=0) == (0.63, 0.68)
+    assert reopened.load_local_wavelengths_um(tile=0, round=0) == (0.53, 0.61)
+    for tile in range(reopened.num_tiles):
+        stage, camera = reopened.load_local_stage_position_zyx_um(tile, 0)
+        np.testing.assert_array_equal(stage, [tile + 1, -2, 3])
+        np.testing.assert_array_equal(camera, np.eye(4))
+        np.testing.assert_array_equal(
+            reopened.load_local_corrected_image(tile, bit=0, return_future=False),
+            pixels + tile,
+        )
+
+    after = read_scene(reopened.tile_scene_path).transforms
+    for name, transform in before.items():
+        if not name.endswith(("/round001/stage", "/round001/camera")):
+            assert after[name] == transform
 
 
 @pytest.mark.unit
@@ -234,29 +256,6 @@ def test_calculated_identity_is_distinct_from_pending_identity(image_datastore):
     open_group(store.tile_scene_path).validate(strict=True)
     calculated = read_scene(store.tile_scene_path).transforms["tile0000/round001/local"]
     assert isinstance(calculated, v06.AffineTransformation)
-
-
-@pytest.mark.unit
-def test_transform_publication_preserves_existing_image_pixels(image_datastore):
-    """Transform publication preserves existing image pixels.
-
-    Parameters
-    ----------
-    image_datastore : istDatastore
-        Synthetic acquisition datastore.
-    """
-    pixels = np.arange(24, dtype=np.uint16).reshape(2, 3, 4)
-    image_datastore.save_local_corrected_image(pixels, tile=0, round=0)
-    path = image_datastore.tile_scene_path
-    transform = np.eye(4)
-    transform[:3, 3] = [1, 2, 3]
-    image_datastore.save_local_round_transform_zyx_um(transform, tile=0, round=1)
-
-    open_group(path).validate(strict=True)
-    actual = image_datastore.load_local_corrected_image(
-        tile=0, round=0, return_future=False
-    )
-    np.testing.assert_array_equal(actual, pixels)
 
 
 @pytest.mark.unit
@@ -397,7 +396,9 @@ def test_sofima_field_uses_xyz_pixels_and_patch_centered_lattice(image_datastore
 
 
 @pytest.mark.integration
-def test_acquisition_products_reopen_with_their_coordinates(image_datastore):
+def test_acquisition_products_reopen_with_their_coordinates(
+    image_datastore: istDatastore,
+) -> None:
     """Read images, localizations and transforms from the same acquisition.
 
     Parameters
@@ -411,16 +412,15 @@ def test_acquisition_products_reopen_with_their_coordinates(image_datastore):
     camera = np.diag([1, -1, 1, 1]).astype(np.float32)
     transform = np.eye(4, dtype=np.float32)
     transform[:3, 3] = [0.4, 0.2, -0.4]
-    path = datastore.tile_scene_path
-    datastore.save_local_stage_position_zyx_um([1, 2, 3], camera, 0, 0)
-    datastore.save_local_round_transform_zyx_um(transform, 0, 1)
     datastore.save_local_corrected_image(pixels, tile=0, bit=0)
     datastore.save_local_wavelengths_um((0.65, 0.69), tile=0, bit=0)
     datastore.save_local_feature_predictor_image(
         pixels.astype(np.float32), tile=0, bit=0, source_image="corrected_data"
     )
     datastore.save_local_feature_predictor_spots(spots, tile=0, bit=0)
-    open_group(path).validate(strict=True)
+    datastore.save_local_stage_position_zyx_um([1, 2, 3], camera, 0, 0)
+    datastore.save_local_round_transform_zyx_um(transform, 0, 1)
+    open_group(datastore.tile_scene_path).validate(strict=True)
     reopened = istDatastore(datastore.datastore_path)
     origin, affine = reopened.load_local_stage_position_zyx_um(0, 0)
     np.testing.assert_array_equal(origin, [1, 2, 3])
@@ -429,41 +429,9 @@ def test_acquisition_products_reopen_with_their_coordinates(image_datastore):
         reopened.load_local_round_transform_zyx_um(0, 1), transform
     )
     assert reopened.load_local_wavelengths_um(0, bit=0) == (0.65, 0.69)
-    np.testing.assert_array_equal(
-        reopened.load_local_feature_predictor_image(0, 0, return_future=False),
-        pixels,
-    )
+    readout, prediction = reopened.load_local_decode_images(0, 0, return_future=False)
+    np.testing.assert_array_equal(readout, pixels)
+    np.testing.assert_array_equal(prediction, pixels.astype(np.float32))
     pd.testing.assert_frame_equal(
         reopened.load_local_feature_predictor_spots(0, 0), spots
     )
-
-
-@pytest.mark.integration
-def test_workers_save_images_for_different_tiles(image_datastore):
-    """Read images saved by separate tile workers.
-
-    Parameters
-    ----------
-    image_datastore : istDatastore
-        Synthetic acquisition initialized through the datastore API.
-    """
-    datastore = image_datastore
-    pixels = np.ones((2, 3, 4), dtype=np.uint16)
-    with ProcessPoolExecutor(max_workers=2, mp_context=get_context("spawn")) as pool:
-        writes = [
-            pool.submit(
-                datastore.save_local_corrected_image,
-                pixels * (tile + 1),
-                tile=tile,
-                bit=0,
-            )
-            for tile in range(2)
-        ]
-        for write in writes:
-            write.result()
-    for tile in range(2):
-        np.testing.assert_array_equal(
-            datastore.load_local_corrected_image(tile, bit=0, return_future=False),
-            pixels * (tile + 1),
-        )
-    open_group(datastore.tile_scene_path).validate(strict=True)
