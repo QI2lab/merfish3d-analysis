@@ -315,7 +315,7 @@ def test_native_image_selection_for_fusion(
 def test_chromatic_calibration_tracks_each_tile_and_late_wavelengths(
     image_datastore: istDatastore,
 ) -> None:
-    """Chromatic calibration tracks each tile and late wavelengths.
+    """Apply the optimizer fit to repeated bits as tile wavelengths arrive.
 
     Parameters
     ----------
@@ -325,7 +325,9 @@ def test_chromatic_calibration_tracks_each_tile_and_late_wavelengths(
     from ist3d.utils.decode_warping import load_optimizer_chromatic_affine
 
     datastore = image_datastore
-    datastore.save_local_wavelengths_um((0.53, 0.58), tile=1, bit=0)
+    red = (0.63, 0.67)
+    green = (0.53, 0.58)
+    datastore.save_local_wavelengths_um(red, tile=0, bit=0)
     affine = np.eye(4)
     affine[1, 2] = 0.1
     affine[1, 3] = 1 / 3
@@ -339,36 +341,36 @@ def test_chromatic_calibration_tracks_each_tile_and_late_wavelengths(
     }
     datastore.save_chromatic_affine_transforms_zyx_um(calibration)
     transforms = read_scene(datastore.tile_scene_path).transforms
-    for tile, expected in enumerate((affine, np.eye(4))):
-        link = transforms[f"{datastore.tile_ids[tile]}/round001/bit001/chromatic"]
-        assert isinstance(link, v06.AffineTransformation)
-        np.testing.assert_allclose(np.asarray(link.affine), expected[:3])
+    for r in ("round001", "round003"):
+        fitted = transforms[f"tile0000/{r}/bit001/chromatic"]
+        pending = transforms[f"tile0001/{r}/bit001/chromatic"]
+        assert isinstance(fitted, v06.AffineTransformation)
+        np.testing.assert_allclose(np.asarray(fitted.affine), affine[:3])
+        assert isinstance(pending, v06.IdentityTransformation)
 
-    # Per-tile emission can be published after calibration and can also change.
-    datastore.save_local_wavelengths_um((0.63, 0.67), tile=1, bit=0)
-    datastore.save_local_wavelengths_um((0.53, 0.58), tile=0, bit=0)
+    # Correct tile 0's first emission and supply tile 1's for the first time.
+    wavelengths = [(green, red, green, green), (red, red, green, green)]
+    for tile, channels in enumerate(wavelengths):
+        for bit, pair in enumerate(channels):
+            datastore.save_local_wavelengths_um(pair, tile=tile, bit=bit)
+
     reopened = istDatastore(datastore.datastore_path)
-    assert reopened.load_local_wavelengths_um(tile=1, bit=0) == (0.63, 0.67)
-    assert reopened.load_local_wavelengths_um(tile=0, bit=0) == (0.53, 0.58)
+    open_group(reopened.tile_scene_path).validate(strict=True)
+    transforms = read_scene(reopened.tile_scene_path).transforms
     np.testing.assert_allclose(
         reopened.load_chromatic_affine_transform_zyx_um(wavelength_um=0.67), affine
     )
-    open_group(reopened.tile_scene_path).validate(strict=True)
-    transforms = read_scene(reopened.tile_scene_path).transforms
-
-    # The first round supplies the pixels, but both occurrences need the correction.
+    # Decoding takes the first occurrence. Both rounds need the same correction.
     assert reopened.channel_rounds["bit001"] == "round001"
     acquisitions = [(reopened.channel_rounds[bit], bit) for bit in reopened.bit_ids]
     acquisitions.append(("round003", "bit001"))
-    for tile in reopened.tile_ids:
+    for tile, channels in zip(reopened.tile_ids, wavelengths, strict=True):
+        by_bit = dict(zip(reopened.bit_ids, channels, strict=True))
         for round_id, bit in acquisitions:
-            wavelengths = reopened.load_local_wavelengths_um(tile=tile, bit=bit)
-            assert wavelengths is not None
-            emission = wavelengths[1]
-            decoded = load_optimizer_chromatic_affine(reopened, wavelength_um=emission)
-            np.testing.assert_allclose(
-                decoded, affine if emission == 0.67 else np.eye(4)
-            )
+            pair = by_bit[bit]
+            assert reopened.load_local_wavelengths_um(tile=tile, bit=bit) == pair
+            decoded = load_optimizer_chromatic_affine(reopened, wavelength_um=pair[1])
+            np.testing.assert_allclose(decoded, affine if pair == red else np.eye(4))
             prefix = f"{tile}/{round_id}"
             name = f"{prefix}/{bit}/chromatic"
             assert transforms[name] == v06.AffineTransformation(

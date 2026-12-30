@@ -171,6 +171,9 @@ def image_datastore(tmp_path, request, six_bit_codewords):
     else:
         datastore.codebook = pd.DataFrame([["gene", *([1] * datastore.num_bits)]])
     datastore.initialize_acquisition()
+    # This test supplies its own wavelengths before and after calibration.
+    if case == "repeated_bit":
+        return datastore
     for tile in range(datastore.num_tiles):
         for bit in range(datastore.num_bits):
             wavelengths = (0.63, 0.67) if bit < 2 else (0.53, 0.58)
