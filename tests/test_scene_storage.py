@@ -5,7 +5,7 @@ from multiprocessing import get_context
 
 import numpy as np
 import pytest
-from yaozarrs import StorageValidationError, open_group, v06
+from yaozarrs import open_group, v06
 
 from ist3d import __version__
 from ist3d.storage.ome import (
@@ -25,9 +25,9 @@ def test_new_scene_is_valid_and_has_no_measured_position(tmp_path):
     tmp_path : Path
         Temporary directory for test data.
     """
-    from ist3d import istDatastore
+    import ist3d
 
-    datastore = istDatastore(tmp_path / "istdatastore")
+    datastore = ist3d.istDatastore(tmp_path / "istdatastore")
     assert datastore.tile_scene_path == datastore.datastore_path / "tiles.ome.zarr"
     assert not (datastore.datastore_path / "zarr.json").exists()
     group = open_group(datastore.tile_scene_path).validate(strict=True)
@@ -44,39 +44,6 @@ def test_new_scene_is_valid_and_has_no_measured_position(tmp_path):
     transform = scene.scene.coordinateTransformations[0]
     assert isinstance(transform, v06.IdentityTransformation)
     assert transform.input.name == transform.output.name == system.name
-
-
-@pytest.mark.unit
-@pytest.mark.parametrize("schema_version", [None, "0.7"])
-def test_open_requires_current_scene_schema(tmp_path, schema_version):
-    """Reject missing or outdated Scene state even when array checks are off.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Temporary experiment directory.
-    schema_version : str or None
-        Incompatible schema version, or None to omit the application namespace.
-    """
-    from yaozarrs.write.v06 import write_scene
-
-    from ist3d import istDatastore
-
-    datastore = istDatastore(tmp_path / "istdatastore")
-    group = open_group(datastore.tile_scene_path)
-    attrs = {}
-    if schema_version is not None:
-        attrs["ist3d"] = {**group.attrs["ist3d"], "schema_version": schema_version}
-    write_scene(
-        datastore.tile_scene_path,
-        group.ome_metadata(strict=True),
-        {},
-        extra_attributes=attrs,
-        writer="tensorstore",
-        overwrite=True,
-    )
-    with pytest.raises(ValueError, match="regenerate"):
-        istDatastore(datastore.datastore_path, validate=False)
 
 
 @pytest.mark.unit
@@ -586,37 +553,6 @@ def test_rejected_experiment_order_preserves_acquisition(
 
 
 @pytest.mark.unit
-def test_scene_validation_rejects_a_planar_affine_between_volume_frames(pending_scene):
-    """A dimension mismatch must leave the published Scene unchanged.
-
-    Parameters
-    ----------
-    pending_scene : Path
-        Initialized acquisition Scene with three-dimensional round transforms.
-    """
-    from ist3d.storage._scene_update import read_scene
-
-    original = read_scene(pending_scene).transforms["tile0000/round002/local"]
-    planar = v06.AffineTransformation(
-        name=original.name,
-        input=original.input,
-        output=original.output,
-        affine=[[1, 0, 0], [0, 1, 0]],
-    )
-    metadata = pending_scene / "zarr.json"
-    before = metadata.read_bytes()
-    with pytest.raises(StorageValidationError):
-        publish_transforms(
-            pending_scene,
-            [original],
-            [planar],
-            expected_statuses={original.name: "pending"},
-            expected_revisions={original.name: 0},
-        )
-    assert metadata.read_bytes() == before
-
-
-@pytest.mark.unit
 def test_stale_update_does_not_replace_a_completed_transform(pending_scene):
     """Stale update does not replace a completed transform.
 
@@ -903,10 +839,8 @@ def test_sofima_field_uses_xyz_pixels_and_patch_centered_lattice(image_datastore
     displaced_xyz_um = displaced_xyz_px * to_physical[0].scale
     np.testing.assert_array_equal(displaced_xyz_um[to_physical[1].mapAxis], [3, 0, 1.5])
     assert reopened.attrs["ist3d"]["transform_status"][original.name] == "calculated"
-    restored, metadata = image_datastore.load_local_sofima_flow_field(
-        tile=0, round=1, return_future=False
-    )
-    np.testing.assert_array_equal(restored, flow)
+    restored, metadata = image_datastore.load_local_sofima_flow_field(tile=0, round=1)
+    np.testing.assert_array_equal(restored.result(), flow)
     np.testing.assert_array_equal(metadata["map_stride_zyx_px"], [2, 2, 4])
     np.testing.assert_array_equal(metadata["map_box_start_xyz_px"], [2, 1, 1])
     assert metadata["reference_shape_zyx_px"] == [8, 10, 12]

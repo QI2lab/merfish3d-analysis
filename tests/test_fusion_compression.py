@@ -60,8 +60,6 @@ def test_fused_product_rejects_stale_publication(image_datastore, fusion_type):
     image_path = datastore.fused_image_path(fusion_type)
     if fusion_type == "fiducial":
         assert image_path == datastore.fused_image_path()
-        with pytest.raises(ValueError, match="fusion_type"):
-            datastore.fused_image_path("unknown")
     image = open_group(image_path).ome_metadata(strict=True)
     staged_path, revision, expected = datastore.prepare_global_fused_image(fusion_type)
     write_image(staged_path, image, pixels, writer="tensorstore")

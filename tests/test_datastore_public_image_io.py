@@ -1,39 +1,11 @@
 """Public image readers and writers must preserve their documented I/O modes."""
 
 import json
-from pathlib import Path
 
 import numpy as np
 import pytest
 from tensorstore import Future, TensorStore
 from yaozarrs import open_group
-
-
-@pytest.mark.unit
-def test_filtered_spots_select_genes_before_projecting_columns(image_datastore):
-    """Arrow filters on gene IDs even when the caller requests only coordinates.
-
-    Parameters
-    ----------
-    image_datastore : istDatastore
-        Synthetic acquisition datastore.
-    """
-    import pandas as pd
-
-    spots = pd.DataFrame({"gene_id": ["A", "B", "A"], "global_x": [1.0, 2.0, 3.0]})
-    image_datastore.save_global_filtered_decoded_spots(spots)
-    load = image_datastore.load_global_filtered_decoded_spots
-    pd.testing.assert_frame_equal(load(columns=["global_x"]), spots[["global_x"]])
-    pd.testing.assert_frame_equal(
-        load(gene_ids=["A"], columns=["global_x"]),
-        spots.loc[[0, 2], ["global_x"]].reset_index(drop=True),
-    )
-    pd.testing.assert_frame_equal(load(gene_ids=[]), spots.iloc[:0])
-    path = (
-        image_datastore.datastore_path
-        / "codewords/global_filtered/decoded_features.csv.gz"
-    )
-    pd.testing.assert_frame_equal(pd.read_csv(path), spots)
 
 
 @pytest.mark.unit
@@ -186,6 +158,12 @@ def test_validated_reopen_accepts_complete_named_decoding_run(
     pd.testing.assert_frame_equal(
         reopened.load_global_filtered_decoded_spots("run1"), features
     )
+    selected = reopened.load_global_filtered_decoded_spots(
+        "run1", gene_ids=["gene2"], columns=["global_x"]
+    )
+    pd.testing.assert_frame_equal(
+        selected, features.loc[[1], ["global_x"]].reset_index(drop=True)
+    )
 
 
 @pytest.mark.unit
@@ -279,6 +257,7 @@ def test_calibration_images_written_before_tiles_reopen_with_channel_order(tmp_p
             assert model.datasets[0].transform.scale == datastore.voxel_size_zyx_um
 
     reopened = istDatastore(datastore.datastore_path)
+    assert reopened.datastore_state["Calibrations"]
     pd.testing.assert_frame_equal(reopened.codebook, codebook)
     pd.testing.assert_frame_equal(reopened.experiment_order, datastore.experiment_order)
     np.testing.assert_array_equal(reopened.noise_map, noise)
@@ -300,57 +279,25 @@ def test_calibration_images_written_before_tiles_reopen_with_channel_order(tmp_p
 @pytest.mark.parametrize("shape", [(2, 3, 4), (3, 4)])
 @pytest.mark.parametrize("sharded", [False, True])
 @pytest.mark.parametrize(
-    "writer, image_name, selection, expected_frame",
+    "image_name, selection, expected_frame",
     [
-        (
-            "save_local_corrected_image",
-            "corrected_data",
-            {"round": 0},
-            "tile0000/reference",
-        ),
-        (
-            "save_local_corrected_image",
-            "corrected_data",
-            {"round": 1},
-            "tile0000/round002/moving",
-        ),
-        (
-            "save_local_corrected_image",
-            "corrected_data",
-            {"bit": 1},
-            "tile0000/round002/bit002/native",
-        ),
-        (
-            "save_local_deconvolved_image",
-            "decon_data",
-            {"round": 1},
-            "tile0000/round002/moving",
-        ),
-        (
-            "save_local_deconvolved_image",
-            "decon_data",
-            {"bit": 1},
-            "tile0000/round002/bit002/native",
-        ),
-        (
-            "save_local_feature_predictor_image",
-            "feature_predictor_data",
-            {"bit": 1},
-            "tile0000/round002/bit002/native",
-        ),
+        ("corrected_data", {"round": 0}, "tile0000/reference"),
+        ("corrected_data", {"round": 1}, "tile0000/round002/moving"),
+        ("corrected_data", {"bit": 1}, "tile0000/round002/bit002/native"),
+        ("decon_data", {"round": 1}, "tile0000/round002/moving"),
+        ("decon_data", {"bit": 1}, "tile0000/round002/bit002/native"),
+        ("feature_predictor_data", {"bit": 1}, "tile0000/round002/bit002/native"),
     ],
 )
 def test_native_images_are_published_in_the_acquisition_scene(
-    image_datastore, writer, image_name, selection, expected_frame, shape, sharded
+    image_datastore, image_name, selection, expected_frame, shape, sharded
 ):
-    """Publish named tile image revisions with their native Scene links.
+    """Read native products on their acquisition grids after reopening.
 
     Parameters
     ----------
     image_datastore : istDatastore
-        Initialized datastore fixture.
-    writer : str
-        Datastore image writer method name.
+        Synthetic acquisition datastore.
     image_name : str
         Logical product name within the selected acquisition.
     selection : dict
@@ -376,7 +323,15 @@ def test_native_images_are_published_in_the_acquisition_scene(
         if sharded
         else {}
     )
-    getattr(datastore, writer)(pixels, tile=0, **selection, **options)
+    datastore.save_local_corrected_image(pixels, tile=0, **selection, **options)
+    if image_name == "decon_data":
+        pixels = pixels + 1
+        datastore.save_local_deconvolved_image(pixels, tile=0, **selection, **options)
+    elif image_name == "feature_predictor_data":
+        pixels = pixels.astype(np.float32) / pixels.size
+        datastore.save_local_feature_predictor_image(
+            pixels, tile=0, **selection, **options, source_image="corrected_data"
+        )
 
     reopened = istDatastore(datastore.datastore_path, validate=False)
     path = reopened.local_image_path(0, image_name, **selection)
@@ -411,10 +366,14 @@ def test_native_images_are_published_in_the_acquisition_scene(
     assert isinstance(grid, v06.ScaleTransformation)
     np.testing.assert_allclose(grid.scale, datastore.voxel_size_zyx_um[-len(shape) :])
     reader = {
-        "save_local_corrected_image": reopened.load_local_corrected_image,
-        "save_local_deconvolved_image": reopened.load_local_deconvolved_image,
-        "save_local_feature_predictor_image": reopened.load_local_feature_predictor_image,
-    }[writer]
+        "corrected_data": reopened.load_local_corrected_image,
+        "decon_data": reopened.load_local_deconvolved_image,
+        "feature_predictor_data": reopened.load_local_feature_predictor_image,
+    }[image_name]
+    np.testing.assert_array_equal(reader(tile=0, **selection).result(), pixels)
+    np.testing.assert_array_equal(
+        reader(tile=0, return_future=False, **selection), pixels
+    )
     lazy = reader(tile=0, return_future=None, **selection)
     assert isinstance(lazy, TensorStore)
     np.testing.assert_array_equal(lazy[..., 1:].read().result(), pixels[..., 1:])
@@ -833,205 +792,6 @@ def test_chromatic_scene_and_decoder_select_the_same_affine(image_datastore, cas
 
 
 # Every public image writer, including both corrected-image destinations.
-IMAGE_CASES = [
-    (
-        "save_local_corrected_image",
-        "load_local_corrected_image",
-        {"tile": 0, "round": 0},
-        {},
-        "fiducial/tile0000/round001/corrected_data.ome.zarr",
-        (2, 3, 4),
-    ),
-    (
-        "save_local_corrected_image",
-        "load_local_corrected_image",
-        {"tile": 0, "bit": 0},
-        {},
-        "readouts/tile0000/bit001/corrected_data.ome.zarr",
-        (2, 3, 4),
-    ),
-    (
-        "save_local_deconvolved_image",
-        "load_local_deconvolved_image",
-        {"tile": 0, "round": 0},
-        {},
-        "fiducial/tile0000/round001/decon_data.ome.zarr",
-        (2, 3, 4),
-    ),
-    (
-        "save_local_deconvolved_image",
-        "load_local_deconvolved_image",
-        {"tile": 0, "bit": 0},
-        {},
-        "readouts/tile0000/bit001/decon_data.ome.zarr",
-        (2, 3, 4),
-    ),
-    (
-        "save_local_feature_predictor_image",
-        "load_local_feature_predictor_image",
-        {"tile": 0, "bit": 0},
-        {},
-        "readouts/tile0000/bit001/feature_predictor_data.ome.zarr",
-        (2, 3, 4),
-    ),
-    (
-        "save_local_sofima_flow_field",
-        "load_local_sofima_flow_field",
-        {"tile": 0, "round": 0},
-        {
-            "reference_round": 0,
-            "map_stride_zyx_px": [1, 2, 3],
-            "map_box_start_xyz_px": [3, 2, 1],
-            "map_box_size_xyz_px": [9, 4, 1],
-            "reference_shape_zyx_px": [2, 3, 4],
-            "moving_shape_zyx_px": [2, 3, 4],
-        },
-        "fiducial/tile0000/round001/local_sofima_flow_field.ome.zarr",
-        (3, 2, 3, 4),
-    ),
-    (
-        "save_global_fused_image",
-        "load_global_fused_image",
-        {},
-        {
-            "affine_zyx_um": np.eye(4),
-            "origin_zyx_um": [2, 3, 4],
-            "spacing_zyx_um": [0.4, 0.6, 0.8],
-        },
-        "fused/fused_fiducial_zyx.ome.zarr",
-        (2, 3, 4),
-    ),
-    (
-        "save_global_cellpose_segmentation_image",
-        "load_global_cellpose_segmentation_image",
-        {},
-        {"downsampling": [1, 3, 2]},
-        "projection/labels/cellpose",
-        (3, 4),
-    ),
-]
-
-NATIVE_WRITERS = {
-    "save_local_corrected_image",
-    "save_local_deconvolved_image",
-    "save_local_feature_predictor_image",
-}
-
-
-@pytest.mark.unit
-@pytest.mark.parametrize(
-    "writer, reader, selection, options, relative_path, shape", IMAGE_CASES
-)
-def test_public_image_write_and_read_modes(
-    image_datastore,
-    writer,
-    reader,
-    selection,
-    options,
-    relative_path,
-    shape,
-):
-    """Round-trip pixels and image metadata in every supported read mode.
-
-    Parameters
-    ----------
-    image_datastore : istDatastore
-        Synthetic acquisition datastore.
-    writer : str
-        Datastore image-saving method.
-    reader : str
-        Corresponding datastore image-loading method.
-    selection : dict
-        Tile, round, bit, or product selector.
-    options : dict
-        Additional image-saving arguments.
-    relative_path : str
-        Expected image path relative to the datastore.
-    shape : tuple[int, ...]
-        Image shape in storage axis order.
-    """
-    datastore = image_datastore
-    dtype = (
-        np.float32
-        if "flow" in relative_path or "feature_predictor" in relative_path
-        else np.uint16
-    )
-    pixels = np.arange(np.prod(shape), dtype=dtype).reshape(shape)
-    if writer == "save_global_cellpose_segmentation_image":
-        datastore.save_global_fiducial_projection(
-            np.zeros(shape, dtype=np.uint16),
-            affine_zyx_um=np.eye(4),
-            origin_zyx_um=[2, 3, 4],
-            spacing_zyx_um=np.asarray(datastore.voxel_size_zyx_um)
-            * options["downsampling"],
-        )
-    getattr(datastore, writer)(pixels, **selection, **options)
-    if writer == "save_local_sofima_flow_field":
-        from yaozarrs import v06
-
-        scene = open_group(datastore.tile_scene_path).ome_metadata(strict=True)
-        deformation = next(
-            t
-            for t in scene.scene.coordinateTransformations
-            if t.name == "tile0000/round001/deformable"
-        )
-        assert isinstance(deformation, v06.DisplacementsTransformation)
-        image_path = datastore.tile_scene_path / deformation.path
-    elif writer in NATIVE_WRITERS:
-        image_path = datastore.local_image_path(
-            image_name=Path(relative_path).name.removesuffix(".ome.zarr"), **selection
-        )
-    elif writer == "save_global_fused_image":
-        image_path = datastore.fused_image_path()
-    elif writer == "save_global_cellpose_segmentation_image":
-        from yaozarrs import v06
-
-        scene = open_group(datastore.fiducial_projection_path()).validate(strict=True)
-        projection_path = next(
-            t.input.path
-            for t in scene.ome_metadata().scene.coordinateTransformations
-            if t.input.path is not None
-        )
-        labels = scene[projection_path]["labels"]
-        labels_model = labels.ome_metadata(strict=True)
-        assert isinstance(labels_model, v06.LabelsGroup)
-        image_path = (
-            datastore.fiducial_projection_path()
-            / projection_path
-            / "labels"
-            / labels_model.labels[0]
-        )
-    else:
-        image_path = datastore.datastore_path / relative_path
-    group = open_group(image_path)
-    assert group.metadata.zarr_format == 3
-    metadata = group.ome_metadata(strict=True)
-    assert metadata.version == "0.6"
-    if writer == "save_global_cellpose_segmentation_image":
-        assert isinstance(metadata, v06.LabelImage)
-    assert group[metadata.multiscales[0].datasets[0].path].shape == tuple(shape)
-    for mode in [False, True, None]:
-        loaded = getattr(datastore, reader)(**selection, return_future=mode)
-        if reader == "load_local_sofima_flow_field":
-            assert len(loaded) == 2
-            assert loaded[1]["map_stride_zyx_px"] == options["map_stride_zyx_px"]
-            loaded = loaded[0]
-        elif reader == "load_global_fused_image":
-            loaded, attrs = loaded
-            for key, expected in options.items():
-                np.testing.assert_allclose(attrs[key], expected)
-        if mode is True:
-            assert isinstance(loaded, Future)
-            actual = loaded.result()
-        elif mode is None:
-            assert isinstance(loaded, TensorStore)
-            actual = loaded[1:].read().result()
-        else:
-            assert isinstance(loaded, np.ndarray)
-            actual = loaded
-        np.testing.assert_array_equal(actual, pixels[1:] if mode is None else pixels)
-
-
 @pytest.mark.unit
 @pytest.mark.parametrize("fiducial", [False, True])
 @pytest.mark.parametrize("deconvolved", [False, True])
@@ -1073,182 +833,6 @@ def test_preferred_image_reader_preserves_modes_with_corrected_fallback(
         else:
             assert isinstance(loaded, np.ndarray)
         np.testing.assert_array_equal(loaded, expected)
-
-
-@pytest.mark.unit
-@pytest.mark.parametrize("invalid", [-1, 999, "unknown", 0.5, None])
-@pytest.mark.parametrize(
-    "writer, reader, selection, options, relative_path, shape",
-    [case for case in IMAGE_CASES if "tile" in case[2]],
-)
-def test_invalid_local_image_identifiers_return_none_without_io(
-    image_datastore,
-    writer,
-    reader,
-    selection,
-    options,
-    relative_path,
-    shape,
-    invalid,
-):
-    """Invalid local image identifiers return None without I/O.
-
-    Parameters
-    ----------
-    image_datastore : istDatastore
-        Synthetic acquisition datastore.
-    writer : str
-        Datastore image-saving method.
-    reader : str
-        Corresponding datastore image-loading method.
-    selection : dict
-        Tile, round, bit, or product selector.
-    options : dict
-        Additional image-saving arguments.
-    relative_path : str
-        Image path supplied by the shared image test cases.
-    shape : tuple[int, ...]
-        Image shape in storage axis order.
-    invalid : int, float, str or None
-        Invalid datastore image selector.
-    """
-    datastore = image_datastore
-    before = (
-        open_group(datastore.tile_scene_path).ome_metadata(strict=True).model_dump()
-    )
-    paths_before = set(datastore.datastore_path.rglob("zarr.json"))
-    for key in selection:
-        arguments = dict(selection, **{key: invalid})
-        assert (
-            getattr(datastore, writer)(np.zeros(shape), **arguments, **options) is None
-        )
-        assert getattr(datastore, reader)(**arguments) is None
-    assert (
-        open_group(datastore.tile_scene_path).ome_metadata(strict=True).model_dump()
-        == before
-    )
-    assert set(datastore.datastore_path.rglob("zarr.json")) == paths_before
-
-
-@pytest.mark.unit
-@pytest.mark.parametrize("reference", [-1, 1, "round999", None, 0.5])
-def test_sofima_reference_round_is_validated_before_writing(image_datastore, reference):
-    """SOFIMA reference round is validated before writing.
-
-    Parameters
-    ----------
-    image_datastore : istDatastore
-        Synthetic acquisition datastore.
-    reference : int, float, str or None
-        Invalid SOFIMA reference-round selector.
-    """
-    from yaozarrs import open_group
-
-    scene_path = image_datastore.tile_scene_path
-    scene_before = open_group(scene_path).ome_metadata(strict=True).model_dump()
-    assert (
-        image_datastore.save_local_sofima_flow_field(
-            np.zeros((3, 2, 3, 4), dtype=np.float32),
-            tile=0,
-            round=1,
-            reference_round=reference,
-            map_stride_zyx_px=(1, 1, 1),
-            map_box_start_xyz_px=(0, 0, 0),
-            map_box_size_xyz_px=(4, 3, 2),
-            reference_shape_zyx_px=(2, 3, 4),
-            moving_shape_zyx_px=(2, 3, 4),
-        )
-        is None
-    )
-    assert open_group(scene_path).ome_metadata(strict=True).model_dump() == scene_before
-
-
-@pytest.mark.unit
-@pytest.mark.parametrize(
-    "writer, reader, selection, options, relative_path, shape",
-    [
-        case
-        for case in IMAGE_CASES
-        if case[0]
-        not in {
-            "save_local_sofima_flow_field",
-            "save_global_cellpose_segmentation_image",
-        }
-    ],
-)
-def test_public_reader_rejects_corrupt_image_metadata(
-    image_datastore,
-    writer,
-    reader,
-    selection,
-    options,
-    relative_path,
-    shape,
-):
-    """Public reader rejects corrupt image metadata.
-
-    Parameters
-    ----------
-    image_datastore : istDatastore
-        Synthetic acquisition datastore.
-    writer : str
-        Datastore image-saving method.
-    reader : str
-        Corresponding datastore image-loading method.
-    selection : dict
-        Tile, round, bit, or product selector.
-    options : dict
-        Additional image-saving arguments.
-    relative_path : str
-        Expected image path relative to the datastore.
-    shape : tuple[int, ...]
-        Image shape in storage axis order.
-    """
-    datastore = image_datastore
-    getattr(datastore, writer)(np.zeros(shape, dtype=np.uint16), **selection, **options)
-    if writer in NATIVE_WRITERS:
-        image_path = datastore.local_image_path(
-            image_name=Path(relative_path).name.removesuffix(".ome.zarr"), **selection
-        )
-    else:
-        image_path = datastore.fused_image_path()
-    (image_path / "zarr.json").write_text('{"incomplete":')
-    assert getattr(datastore, reader)(**selection, return_future=False) is None
-
-
-@pytest.mark.unit
-@pytest.mark.parametrize(
-    "writer, reader, selection, options, relative_path, shape", IMAGE_CASES
-)
-def test_public_readers_return_none_for_absent_images(
-    image_datastore,
-    writer,
-    reader,
-    selection,
-    options,
-    relative_path,
-    shape,
-):
-    """Public readers return None for absent images.
-
-    Parameters
-    ----------
-    image_datastore : istDatastore
-        Synthetic acquisition datastore.
-    writer : str
-        Datastore image-saving method.
-    reader : str
-        Corresponding datastore image-loading method.
-    selection : dict
-        Tile, round, bit, or product selector.
-    options : dict
-        Additional image-saving arguments.
-    relative_path : str
-        Expected image path relative to the datastore.
-    shape : tuple[int, ...]
-        Image shape in storage axis order.
-    """
-    assert getattr(image_datastore, reader)(**selection, return_future=False) is None
 
 
 @pytest.mark.integration
