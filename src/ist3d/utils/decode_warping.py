@@ -198,11 +198,10 @@ def load_bit_round_transform_zyx_um(
         Round identifier and physical Z, Y, X transform. Bits from the
         reference round return ``(None, identity)``.
     """
-    round_index = datastore.load_local_round_linker(tile=tile, bit=bit_id) - 1
-    if round_index <= 0:
+    round_id = datastore.channel_rounds[bit_id]
+    if round_id == datastore.round_ids[0]:
         return None, np.eye(4, dtype=np.float32)
 
-    round_id = datastore.round_ids[round_index]
     round_transform_zyx_um = datastore.load_local_round_transform_zyx_um(
         tile=tile,
         round=round_id,

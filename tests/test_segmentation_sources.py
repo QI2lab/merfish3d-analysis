@@ -33,7 +33,7 @@ def test_auxiliary_images_share_round_coordinates_without_barcode_bits(
     assert reopened.segmentation_sources == {"nucleus": (2, 1), "cell": (2, 2)}
     assert reopened.num_rounds == 3
     assert reopened.num_bits == 4
-    assert reopened.load_local_bit_linker(0, 2) == [0, 0]
+    assert reopened.experiment_order.iloc[2].tolist() == [3, 0, 0]
     np.testing.assert_array_equal(
         reopened.load_local_corrected_image(0, round=2, channel=1, return_future=False),
         image,
@@ -45,7 +45,6 @@ def test_auxiliary_images_share_round_coordinates_without_barcode_bits(
     assert metadata["psf_idx"] == 1
     assert metadata["shading_correction"]
     group = open_group(reopened.tile_scene_path).validate(strict=True)
-    assert not any(reopened.load_local_bit_linker(0, 2))
     scene = group.ome_metadata(strict=True)
     transforms = {t.name: t for t in scene.scene.coordinateTransformations}
     link = transforms["tile0000/channel003_001/corrected_data"]
@@ -372,7 +371,7 @@ def test_native_conversion_keeps_nonbarcoded_segmentation_channels(tmp_path) -> 
         assert datastore.load_image_metadata(path)["shading_correction"]
 
     scene = open_group(datastore.tile_scene_path).validate(strict=True)
-    assert datastore.load_local_round_linker(0, 0) == 1
-    assert not any(datastore.load_local_bit_linker(0, 1))
+    assert datastore.channel_rounds["bit001"] == "round001"
+    assert datastore.experiment_order.iloc[1].tolist() == [2, 0, 0]
     links = scene.ome_metadata().scene.coordinateTransformations
     assert sum(link.input.path is not None for link in links) == 5

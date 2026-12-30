@@ -403,9 +403,10 @@ image's target frame. An identity transform marks a pending registration.
 A fitted identity is stored as an affine.
 
 Set `experiment_order` before calling `initialize_acquisition()`. The datastore
-uses this table to assign each readout to a round for every tile. The Scene
-groups these assignments and wavelengths by channel under
-`ist3d.entity_metadata`. The key matches the image transform
+uses this table to assign each readout to a round for every tile.
+`datastore.channel_rounds[bit_id]` gives the first round for that bit.
+The Scene stores channel wavelengths under `ist3d.entity_metadata`.
+The key matches the image transform
 prefix, such as `tile0000/bit001`. Only the corrected image stores the camera
 corrections and PSF index. By default, `load_local_image_metadata` reads these
 settings and the channel fields. Pass `image_name="feature_predictor_data"`

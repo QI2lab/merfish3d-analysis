@@ -120,20 +120,21 @@ def _load_tile_multichannel_msim(
 
     # Bits in a round share a rigid transform. SOFIMA and chromatic corrections
     # are applied during decoding, outside this native-channel fusion.
-    by_round = {1: global_refinement @ stage_camera}
-    transforms = [by_round[1]]
+    reference = datastore.round_ids[0]
+    by_round = {reference: global_refinement @ stage_camera}
+    transforms = [by_round[reference]]
     for bit in channel_ids[1:]:
-        number = datastore.load_local_round_linker(tile_id, bit)
-        if number not in by_round:
-            local = datastore.load_local_round_transform_zyx_um(tile_id, number - 1)
+        round_id = datastore.channel_rounds[bit]
+        if round_id not in by_round:
+            local = datastore.load_local_round_transform_zyx_um(tile_id, round_id)
             if local is None:
                 raise RuntimeError(
-                    f"Missing local transform for {tile_id}, round {number}."
+                    f"Missing local transform for {tile_id}, {round_id}."
                 )
-            by_round[number] = round_to_world_affine_zyx_um(
+            by_round[round_id] = round_to_world_affine_zyx_um(
                 tile_position, stage_camera, global_refinement, local
             )
-        transforms.append(by_round[number])
+        transforms.append(by_round[round_id])
     transform_data = xr.DataArray(
         np.stack(transforms),
         dims=("c", "x_in", "x_out"),

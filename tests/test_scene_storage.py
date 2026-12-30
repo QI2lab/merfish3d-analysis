@@ -98,11 +98,10 @@ def test_pending_scene_covers_every_tile_round_and_readout(image_datastore):
             prefix = f"{tile}/{datastore.round_ids[r]}"
             for step in ("stage", "camera", "deformable", "local"):
                 assert f"{prefix}/{step}" in transforms
-            assert datastore.load_local_bit_linker(tile, r) == bits.tolist()
             for bit in bits:
                 if bit:
                     bit_id = datastore.bit_ids[bit - 1]
-                    assert datastore.load_local_round_linker(tile, bit_id) == r + 1
+                    assert datastore.channel_rounds[bit_id] == datastore.round_ids[r]
                     assert f"{prefix}/{bit_id}/chromatic" in transforms
     assert all(isinstance(t, v06.IdentityTransformation) for t in transforms.values())
 
@@ -179,7 +178,6 @@ def test_concurrent_tile_metadata_updates_survive_reopen(image_datastore):
     np.testing.assert_allclose(
         reopened.load_local_wavelengths_um(tile=0, round=1), (0.53, 0.61)
     )
-    assert reopened.load_local_round_linker(tile=0, bit=1) == 2
     np.testing.assert_array_equal(
         reopened.load_local_corrected_image(tile=0, round=1, return_future=False),
         pixels,
@@ -209,7 +207,7 @@ def test_scene_preserves_empty_channel_slots(image_datastore):
     assert reopened.channels_in_data == datastore.channels_in_data
     assert reopened.num_rounds == 2
     assert reopened.num_bits == 3
-    assert reopened.load_local_bit_linker(tile=0, round=0) == [1, 0]
+    assert reopened.experiment_order.iloc[0].tolist() == [1, 1, 0]
     np.testing.assert_array_equal(
         reopened.load_local_corrected_image(tile=0, round=0, return_future=False),
         pixels,

@@ -90,6 +90,8 @@ class istDatastore:
         Fiducial round names starting at round001 in experiment order.
     bit_ids : list of str
         Barcode names starting at bit001, excluding nonbarcoded channels.
+    channel_rounds : dict of str to str
+        First acquisition round for each bit or nonbarcoded channel ID.
     """
 
     def __init__(self, datastore_path: str | Path) -> None:
@@ -109,6 +111,7 @@ class istDatastore:
         self.tile_ids: list[str] = []
         self.round_ids: list[str] = []
         self.bit_ids: list[str] = []
+        self.channel_rounds: dict[str, str] = {}
         # Workers opening the same datastore through symlinks share Scene locks.
         root = Path(datastore_path).resolve()
         self.datastore_path = root
@@ -256,12 +259,7 @@ class istDatastore:
         if not channel:
             return f"{tile_id}/{self.round_ids[r]}"
 
-        number = int(self._experiment_order.iloc[r, channel])
-        # Zero slots may be empty or contain a nonbarcoded segmentation image.
-        channel_id = (
-            self.bit_ids[number - 1] if number else self._auxiliary_id(r, channel)
-        )
-        return f"{tile_id}/{channel_id}"
+        return f"{tile_id}/{self._channel_ids[r, channel]}"
 
     def local_image_path(
         self,
@@ -397,7 +395,7 @@ class istDatastore:
         path = scene.image_path(f"{key}/{image_name}") if image_name else None
         attrs = self.load_image_metadata(path) if path else {}
         channel_attrs = scene.attrs["ist3d"]["entity_metadata"].get(key, {})
-        return {**attrs, **deepcopy(channel_attrs)}
+        return {**attrs, **channel_attrs}
 
     @property
     def datastore_state(self) -> dict[str, str | bool]:
@@ -889,9 +887,18 @@ class istDatastore:
             Round numbers followed by bit numbers, with zero for nonbarcoded slots.
         """
         self._experiment_order = order
-        num_bits = int(order.to_numpy()[:, 1:].max())
+        bits = order.to_numpy()[:, 1:]
         self.round_ids = [f"round{i + 1:03d}" for i in range(len(order))]
-        self.bit_ids = [f"bit{i + 1:03d}" for i in range(num_bits)]
+        self.bit_ids = [f"bit{i + 1:03d}" for i in range(int(bits.max()))]
+        self._channel_ids: dict[tuple[int, int], str] = {}
+        self.channel_rounds = {}
+        for r, row in enumerate(bits):
+            for c, bit in enumerate(row, start=1):
+                # Zero slots can hold nonbarcoded stains. A repeated bit uses
+                # its first acquisition for decoding and native image links.
+                name = self.bit_ids[bit - 1] if bit else f"channel{r + 1:03d}_{c:03d}"
+                self._channel_ids[r, c] = name
+                self.channel_rounds.setdefault(name, self.round_ids[r])
 
     @property
     def segmentation_sources(self) -> dict[str, tuple[int, int]]:
@@ -927,19 +934,6 @@ class istDatastore:
                 if c > 0 and int(self._experiment_order.iloc[r, c]) == 0
             }
         )
-
-    @staticmethod
-    def _auxiliary_id(round_idx: int, channel: int) -> str:
-        """Name a nonbarcoded optical-channel slot.
-
-        Parameters
-        ----------
-        round_idx : int
-            Zero-based acquisition round index.
-        channel : int
-            Zero-based optical channel index.
-        """
-        return f"channel{round_idx + 1:03d}_{channel:03d}"
 
     @property
     def codebook(self) -> pd.DataFrame | None:
@@ -1246,13 +1240,11 @@ class istDatastore:
         if isinstance(scene.transforms.get(selection), link_type):
             path = cast("Path", scene.image_path(selection))
         else:
-            metadata = scene.attrs["ist3d"]["entity_metadata"][key]
-            if "round_linker" in metadata:
-                tile, channel = key.split("/")
-                round_id = self.round_ids[metadata["round_linker"] - 1]
-                frame = f"{tile}/{round_id}/{channel}/chromatic"
-            else:
-                frame = f"{key}/stage"
+            tile, channel = key.split("/")
+            round_id = self.channel_rounds.get(channel)
+            frame = (
+                f"{tile}/{round_id}/{channel}/chromatic" if round_id else f"{key}/stage"
+            )
             path = add_scene_image(
                 self.tile_scene_path,
                 selection,
@@ -1360,52 +1352,14 @@ class istDatastore:
         self._save_to_json(self._calibration, self._acquisition_path)
         if self._camera:
             self._save_to_json(self._camera, self._camera_path)
-        rows = self._experiment_order.to_numpy(dtype=int).tolist()
-        order = dict(zip(self.round_ids, rows, strict=True))
-        auxiliary: dict[str, list[str]] = {}
-        for r, c in self.auxiliary_channels:
-            auxiliary.setdefault(self.round_ids[r], []).append(self._auxiliary_id(r, c))
+        channels: dict[str, list[str]] = {name: [] for name in self.round_ids}
+        auxiliary = self.auxiliary_channels
+        for (r, c), name in self._channel_ids.items():
+            if self._experiment_order.iat[r, c] or (r, c) in auxiliary:
+                channels[self.round_ids[r]].append(name)
         with edit_scene(self.tile_scene_path) as scene:
-            publish_acquisition_scene(
-                scene, self.tile_ids, self.bit_ids, order, auxiliary
-            )
+            publish_acquisition_scene(scene, self.tile_ids, channels)
         self.datastore_state = {"Calibrations": True}
-
-    def load_local_bit_linker(
-        self,
-        tile: int | str,
-        round: int | str,
-    ) -> list[int]:
-        """Return one-based bits in optical channel order, with zero for no bit.
-
-        Parameters
-        ----------
-        tile : int or str
-            Zero-based tile index or identifier.
-        round : int or str
-            Zero-based round index or identifier.
-        """
-        key = self._local_key(tile, round)
-        scene = read_scene(self.tile_scene_path)
-        return scene.attrs["ist3d"]["entity_metadata"][key]["bit_linker"].copy()
-
-    def load_local_round_linker(
-        self,
-        tile: int | str,
-        bit: int | str,
-    ) -> int:
-        """Return the one-based fiducial round linked to a readout bit.
-
-        Parameters
-        ----------
-        tile : int or str
-            Zero-based tile index or identifier.
-        bit : int or str
-            Zero-based bit index or identifier.
-        """
-        key = self._local_key(tile, bit=bit)
-        scene = read_scene(self.tile_scene_path)
-        return scene.attrs["ist3d"]["entity_metadata"][key]["round_linker"]
 
     def load_local_stage_position_zyx_um(
         self,
@@ -1530,9 +1484,11 @@ class istDatastore:
         excitation, emission = map(float, wavelengths_um)
         with edit_scene(self.tile_scene_path) as scene:
             state = scene.attrs["ist3d"]
-            metadata = state["entity_metadata"][key]
-            metadata.update(excitation_um=excitation, emission_um=emission)
-            if "round_linker" in metadata and "chromatic_calibration" in state:
+            state["entity_metadata"][key] = {
+                "excitation_um": excitation,
+                "emission_um": emission,
+            }
+            if "chromatic_calibration" in state and (bit is not None or channel):
                 # A bit can occur in multiple rounds of the same tile.
                 tile_id, channel_id = key.split("/")
                 names = (

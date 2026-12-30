@@ -174,7 +174,9 @@ def test_ufish_ransac_chromatic_fit_from_decoded_volume(
     datastore.save_local_stage_position_zyx_um(np.zeros(3), np.eye(4), tile=0, round=0)
     for bit in range(6):
         volume = np.zeros(shape, dtype=np.float32)
-        moving = datastore.load_local_round_linker(0, bit) == 2
+        moving = (
+            datastore.channel_rounds[datastore.bit_ids[bit]] == datastore.round_ids[1]
+        )
         peaks = []
         for center, gene in centers:
             if not codebook[gene, bit]:

@@ -70,9 +70,7 @@ def initialize_scene(path: Path) -> None:
 def publish_acquisition_scene(
     scene: SceneState,
     tile_ids: Sequence[str],
-    bit_ids: Sequence[str],
-    experiment_order: Mapping[str, list[int]],
-    auxiliary_by_round: Mapping[str, Sequence[str]],
+    channels_by_round: Mapping[str, Sequence[str]],
 ) -> None:
     """Replace a newly initialized Scene with its pending acquisition graph.
 
@@ -82,13 +80,8 @@ def publish_acquisition_scene(
         Initialized Scene for the native acquisition.
     tile_ids : Sequence[str]
         Stored tile identifiers.
-    bit_ids : Sequence[str]
-        Bit identifiers in barcode order.
-    experiment_order : Mapping[str, list[int]]
-        Round identifiers mapped to rows of one-based round and bit numbers.
-        Zero marks a channel without a readout bit.
-    auxiliary_by_round : Mapping of str to sequence of str
-        Nonbarcoded optical-channel identifiers with native round relationships.
+    channels_by_round : mapping of str to sequence of str
+        Round IDs and their barcoded and auxiliary channels in acquisition order.
     """
     axes = scene.systems["world"].axes
     pixel_axes = [v06.SpaceAxis(name=axis) for axis in "zyx"]
@@ -122,16 +115,10 @@ def publish_acquisition_scene(
             output=v06.CoordinateSystemRef(name=target),
         )
 
-    metadata: dict[str, dict[str, Any]] = {}
-    scene.attrs["ist3d"] = {"entity_metadata": metadata}
-    for number, (round_id, row) in enumerate(experiment_order.items(), start=1):
-        # Keep zero slots in camera order, including nonbarcoded stains.
-        links = row[1:]
-        channels = [bit_ids[n - 1] for n in links if n > 0]
-        channels.extend(auxiliary_by_round.get(round_id, ()))
+    scene.attrs["ist3d"] = {"entity_metadata": {}}
+    for number, (round_id, channels) in enumerate(channels_by_round.items(), start=1):
         for tile in tile_ids:
             prefix = f"{tile}/{round_id}"
-            metadata[prefix] = {"bit_linker": links}
             reference = f"{tile}/reference"
             moving = add_system(f"{prefix}/moving")
             deformed = add_system(f"{prefix}/deformed")
@@ -153,7 +140,6 @@ def publish_acquisition_scene(
                 add_identity(f"{tile}/decoder_origin", scaled, stage)
 
             for channel in channels:
-                metadata.setdefault(f"{tile}/{channel}", {"round_linker": number})
                 native = add_system(f"{prefix}/{channel}/native")
                 add_identity(f"{prefix}/{channel}/chromatic", native, moving)
 
@@ -179,7 +165,9 @@ def update_chromatic_transforms(
     matrices: dict[float, np.ndarray | None] = {}
     for name in names:
         tile, _, channel, _ = name.split("/")
-        emission = state["entity_metadata"][f"{tile}/{channel}"].get("emission_um")
+        emission = (
+            state["entity_metadata"].get(f"{tile}/{channel}", {}).get("emission_um")
+        )
         if emission is None:
             continue
         if emission not in matrices:

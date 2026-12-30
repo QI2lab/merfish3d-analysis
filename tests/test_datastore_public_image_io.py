@@ -380,6 +380,7 @@ def test_deconvolved_images_can_be_saved_on_their_own(image_datastore, kind) -> 
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("image_datastore", ["repeated_bit"], indirect=True)
 def test_chromatic_calibration_tracks_each_tile_and_late_wavelengths(image_datastore):
     """Chromatic calibration tracks each tile and late wavelengths.
 
@@ -422,17 +423,19 @@ def test_chromatic_calibration_tracks_each_tile_and_late_wavelengths(image_datas
     open_group(reopened.tile_scene_path).validate(strict=True)
     transforms = read_scene(reopened.tile_scene_path).transforms
 
-    # Every acquisition readout must retain the wavelength-specific correction
-    # after the Scene is reopened, including tiles and rounds not changed above.
+    # The first round supplies the pixels, but both occurrences need the correction.
+    assert reopened.channel_rounds["bit001"] == "round001"
     for tile in reopened.tile_ids:
+        np.testing.assert_array_equal(
+            transforms[f"{tile}/round003/bit001/chromatic"].affine,
+            transforms[f"{tile}/round001/bit001/chromatic"].affine,
+        )
         for bit in reopened.bit_ids:
-            round_index = reopened.load_local_round_linker(tile=tile, bit=bit) - 1
-            round_id = reopened.round_ids[round_index]
-            emission = reopened.load_local_wavelengths_um(tile=tile, bit=bit)[1]
+            round_id = reopened.channel_rounds[bit]
             transform = transforms[f"{tile}/{round_id}/{bit}/chromatic"]
             assert transform.input.name == f"{tile}/{round_id}/{bit}/native"
             assert transform.output.name == f"{tile}/{round_id}/moving"
-            assert isinstance(transform, v06.AffineTransformation)
+            emission = reopened.load_local_wavelengths_um(tile=tile, bit=bit)[1]
             expected = affine if emission == 0.67 else np.eye(4)
             np.testing.assert_allclose(transform.affine, expected[:3])
 

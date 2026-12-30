@@ -800,7 +800,7 @@ def test_bits_decode_in_round_one_before_world_mapping(
     chromatic[2, 3] = 0.25
     for bit in range(6):
         native = np.zeros(shape, dtype=np.float32)
-        if datastore.load_local_round_linker(0, bit) == 1:
+        if datastore.channel_rounds[datastore.bit_ids[bit]] == datastore.round_ids[0]:
             native[:] = reference[bit]
         else:
             # Derive native sample locations directly in pixels. The local

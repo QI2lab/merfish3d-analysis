@@ -118,6 +118,7 @@ def image_datastore(tmp_path, request):
         "shading_16": (16, order),
         "shading_100": (100, order),
         "zero_slot": (2, [[1, 1, 0], [2, 2, 3]]),
+        "repeated_bit": (2, [[1, 1, 3], [2, 2, 4], [3, 1, 0]]),
         "segmentation_cell_first_round": (1, [[1, 1, 0], [2, 2, 3], [3, 4, 0]]),
         "moving_readouts": (1, [[1, 3, 4], [2, 1, 2]]),
         "six_bits": (2, six_bits),
