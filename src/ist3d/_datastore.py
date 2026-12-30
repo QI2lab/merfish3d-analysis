@@ -372,14 +372,13 @@ class istDatastore:
         number = int(self.experiment_order.iloc[r, channel])
         if number > 0:
             return self._readouts_root_path / tile_id / self._bit_ids[number - 1]
-        if (r, channel) in self.auxiliary_channels:
-            return (
-                self._tile_scene_path
-                / "auxiliary"
-                / tile_id
-                / self._auxiliary_id(r, channel)
-            )
-        raise ValueError(f"No acquired image at round {r}, channel {channel}.")
+        # Zero slots may be empty or contain a nonbarcoded segmentation image.
+        return (
+            self._tile_scene_path
+            / "auxiliary"
+            / tile_id
+            / self._auxiliary_id(r, channel)
+        )
 
     def _image_product(self, root: Path, name: str) -> dict[str, Any] | None:
         """Find the published image path and revision in the acquisition Scene.
