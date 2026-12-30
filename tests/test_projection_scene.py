@@ -6,6 +6,22 @@ from tensorstore import TensorStore
 from yaozarrs import open_group, v06
 
 
+def _outline_files(datastore):
+    """Capture the original ROI and outline files for rollback assertions.
+
+    Parameters
+    ----------
+    datastore : istDatastore
+        Datastore containing the segmented projection.
+    """
+    paths = (
+        datastore.cellpose_pixel_rois_path(),
+        datastore.cellpose_global_rois_path(),
+        datastore.cellpose_outlines_path(),
+    )
+    return {path: path.read_bytes() for path in paths}
+
+
 @pytest.fixture
 def segmented_projection(image_datastore):
     """Create a real projection, labels, and all Cellpose outline products.
@@ -61,12 +77,7 @@ def test_replacing_projection_archives_existing_labels_and_outlines(
     old_product = open_group(path).attrs["ist3d"]["products"]["projection/fiducial"]
     old_revision = old_product["revision"]
     old_labels = datastore.load_global_cellpose_segmentation_image(False)
-    files = (
-        datastore.cellpose_pixel_rois_path(),
-        datastore.cellpose_global_rois_path(),
-        datastore.cellpose_outlines_path(),
-    )
-    original = [file.read_bytes() for file in files]
+    original = _outline_files(datastore)
     datastore.save_global_fiducial_projection(
         np.full((8, 10), 42, dtype=np.uint16),
         np.eye(4),
@@ -78,7 +89,7 @@ def test_replacing_projection_archives_existing_labels_and_outlines(
     assert not reopened.datastore_state["SegmentedCells"]
     assert reopened.load_global_cellpose_segmentation_image(False) is None
     boundaries = datastore.datastore_path / "cell_boundaries"
-    for file, contents in zip(files, original, strict=True):
+    for file, contents in original.items():
         assert not file.exists()
         assert (
             boundaries / "archive" / old_revision / file.relative_to(boundaries)
@@ -105,12 +116,7 @@ def test_failed_projection_publication_restores_existing_segmentation(
     from ist3d import istDatastore
 
     datastore = segmented_projection
-    files = (
-        datastore.cellpose_pixel_rois_path(),
-        datastore.cellpose_global_rois_path(),
-        datastore.cellpose_outlines_path(),
-    )
-    original = [file.read_bytes() for file in files]
+    original = _outline_files(datastore)
     projection = datastore.load_global_fiducial_projection(False)[0]
     labels = datastore.load_global_cellpose_segmentation_image(False)
 
@@ -128,7 +134,7 @@ def test_failed_projection_publication_restores_existing_segmentation(
     np.testing.assert_array_equal(
         reopened.load_global_cellpose_segmentation_image(False), labels
     )
-    assert [file.read_bytes() for file in files] == original
+    assert _outline_files(reopened) == original
 
 
 @pytest.mark.unit
@@ -154,12 +160,7 @@ def test_failed_state_write_preserves_segmented_projection(
     from ist3d import istDatastore
 
     datastore = segmented_projection
-    files = (
-        datastore.cellpose_pixel_rois_path(),
-        datastore.cellpose_global_rois_path(),
-        datastore.cellpose_outlines_path(),
-    )
-    original = [file.read_bytes() for file in files]
+    original = _outline_files(datastore)
     projection = datastore.load_global_fiducial_projection(False)[0]
     state_path = datastore.datastore_path / "datastore_state/state.json"
     state_bytes = state_path.read_bytes()
@@ -200,8 +201,8 @@ else:
     )
     assert result.returncode == 0, result.stderr
     assert state_path.read_bytes() == state_bytes
-    assert [file.read_bytes() for file in files] == original
     reopened = istDatastore(datastore.datastore_path)
+    assert _outline_files(reopened) == original
     assert reopened.datastore_state["SegmentedCells"]
     assert reopened.load_global_cellpose_segmentation_image(False) is not None
     np.testing.assert_array_equal(

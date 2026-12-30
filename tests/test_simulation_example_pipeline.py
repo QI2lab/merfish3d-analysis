@@ -470,6 +470,32 @@ def _run_simulation_case_setup(
     return timings_seconds
 
 
+def _simulation_defaults(
+    axial_spacing_um: str, decoder_method: str
+) -> tuple[float, int, float | tuple[float, float]]:
+    """Return the F1 radius in micrometers, minimum pixel count and magnitude bounds.
+
+    Parameters
+    ----------
+    axial_spacing_um : str
+        Axial sampling in micrometers for the published simulation.
+    decoder_method : {"iterative", "cosid"}
+        Decoder used for calibration and final scoring.
+    """
+    search_radius = F1_RADIUS_BY_AXIAL_SPACING_UM.get(axial_spacing_um)
+    if search_radius is None:
+        pytest.skip(
+            f"No F1 search radius configured for axial spacing {axial_spacing_um}."
+        )
+    default_minimum_pixels = SIMULATION_MINIMUM_PIXELS[axial_spacing_um]
+    default_magnitude_threshold = (
+        SIMULATION_MAGNITUDE_THRESHOLDS[axial_spacing_um]
+        if decoder_method == "iterative"
+        else default_cosid_magnitude_threshold(float(axial_spacing_um))
+    )
+    return search_radius, default_minimum_pixels, default_magnitude_threshold
+
+
 def _prepare_preprocessed_magnitude_case(
     simulation_dataset_dirs: dict[str, Path],
     simulation_api: dict[str, Any],
@@ -506,16 +532,8 @@ def _prepare_preprocessed_magnitude_case(
     preprocess_mode = case_spec["preprocess_mode"]
 
     source_case_dir = simulation_dataset_dirs[dataset_variant] / axial_spacing_um
-    search_radius = F1_RADIUS_BY_AXIAL_SPACING_UM.get(axial_spacing_um)
-    if search_radius is None:
-        pytest.skip(
-            f"No F1 search radius configured for axial spacing {axial_spacing_um}."
-        )
-    default_minimum_pixels = SIMULATION_MINIMUM_PIXELS[axial_spacing_um]
-    default_magnitude_threshold = (
-        SIMULATION_MAGNITUDE_THRESHOLDS[axial_spacing_um]
-        if decoder_method == "iterative"
-        else default_cosid_magnitude_threshold(float(axial_spacing_um))
+    search_radius, default_minimum_pixels, default_magnitude_threshold = (
+        _simulation_defaults(axial_spacing_um, decoder_method)
     )
 
     case_root = _prepare_case_workspace(source_case_dir, tmp_path)
@@ -531,7 +549,6 @@ def _prepare_preprocessed_magnitude_case(
         synthetic_chromatic_aberration=synthetic_chromatic_aberration,
     )
     if run_calibration_decode:
-        default_minimum_pixels = SIMULATION_MINIMUM_PIXELS[axial_spacing_um]
         calibration_label = f"{case_label}-calibration"
         calibration_start = time.perf_counter()
         print(f"[{calibration_label}] decode_pixels: start", flush=True)
@@ -566,6 +583,8 @@ def _prepare_preprocessed_magnitude_case(
         "case_label": case_label,
         "case_spec": case_spec,
         "search_radius": search_radius,
+        "minimum_pixels": default_minimum_pixels,
+        "magnitude_threshold": default_magnitude_threshold,
         "setup_timings": setup_timings,
     }
 
@@ -874,16 +893,8 @@ def _run_standard_simulation_case(
     preprocess_mode = RLGC_MODE[axial_spacing_um]
 
     source_case_dir = simulation_dataset_dirs[dataset_variant] / axial_spacing_um
-    search_radius = F1_RADIUS_BY_AXIAL_SPACING_UM.get(axial_spacing_um)
-    if search_radius is None:
-        pytest.skip(
-            f"No F1 search radius configured for axial spacing {axial_spacing_um}."
-        )
-    default_minimum_pixels = SIMULATION_MINIMUM_PIXELS[axial_spacing_um]
-    default_magnitude_threshold = (
-        SIMULATION_MAGNITUDE_THRESHOLDS[axial_spacing_um]
-        if decoder_method == "iterative"
-        else default_cosid_magnitude_threshold(float(axial_spacing_um))
+    search_radius, default_minimum_pixels, default_magnitude_threshold = (
+        _simulation_defaults(axial_spacing_um, decoder_method)
     )
 
     case_root = _prepare_case_workspace(source_case_dir, work_root)
@@ -1527,12 +1538,10 @@ def simulation_full_case_result(
     chromatic_mode = case_spec["chromatic_mode"]
     synthetic_chromatic_aberration = case_spec["synthetic_chromatic_aberration"]
     estimate_chromatic_affines = case_spec["estimate_chromatic_affines"]
-    default_minimum_pixels = SIMULATION_MINIMUM_PIXELS[axial_spacing_um]
-    default_magnitude_threshold = (
-        SIMULATION_MAGNITUDE_THRESHOLDS[axial_spacing_um]
-        if decoder_method == "iterative"
-        else default_cosid_magnitude_threshold(float(axial_spacing_um))
-    )
+    default_minimum_pixels = simulation_full_preprocessed_case["minimum_pixels"]
+    default_magnitude_threshold = simulation_full_preprocessed_case[
+        "magnitude_threshold"
+    ]
 
     f1_results, decode_timings, performance_metrics = _run_simulation_decode_and_f1(
         case_root,
