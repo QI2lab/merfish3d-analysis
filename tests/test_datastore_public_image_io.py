@@ -359,7 +359,7 @@ def test_native_images_are_published_in_the_acquisition_scene(
         if "round" in selection
         else reopened.bit_ids[selection["bit"]]
     )
-    product = scene.attrs["qi2lab"]["products"][f"tile0000/{acquisition}/{image_name}"]
+    product = scene.attrs["ist3d"]["products"][f"tile0000/{acquisition}/{image_name}"]
     assert relative_path == (
         f"image_tile0000_{acquisition}_{image_name}_{product['revision']}.ome.zarr"
     )
@@ -729,7 +729,7 @@ def test_chromatic_calibration_tracks_each_tile_and_late_wavelengths(image_datas
             transform = transforms[f"{tile}/{round_id}/{bit}/chromatic"]
             assert transform.input.name == f"{tile}/{round_id}/{bit}/native"
             assert transform.output.name == f"{tile}/{round_id}/moving"
-            assert group.attrs["qi2lab"]["transform_status"][transform.name] == (
+            assert group.attrs["ist3d"]["transform_status"][transform.name] == (
                 "calculated"
             )
             expected = affine if emission == 0.67 else np.eye(4)

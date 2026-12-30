@@ -17,6 +17,12 @@ import scipy.io as sio
 import scipy.sparse as sparse
 from numpy.typing import ArrayLike
 
+from ist3d.storage import (
+    DATASTORE_STATE_PATH,
+    DEFAULT_DATASTORE_DIR,
+    read_datastore_state,
+)
+
 
 def write_fiducial_projection_tiff(
     projection: np.ndarray,
@@ -70,7 +76,7 @@ def resolve_datastore_path(path: Path | str) -> Path:
     Parameters
     ----------
     path : Path or str
-        Datastore directory or experiment directory containing qi2labdatastore.
+        Datastore directory or experiment directory containing ``qi2labdatastore``.
 
     Returns
     -------
@@ -80,15 +86,19 @@ def resolve_datastore_path(path: Path | str) -> Path:
     Raises
     ------
     FileNotFoundError
-        Neither the supplied directory nor its qi2labdatastore child has state
+        Neither the supplied directory nor its ``qi2labdatastore`` child has state
         metadata. This function never creates directories.
+    ValueError
+        The datastore version differs from the installed ist3d version.
     """
     path = Path(path).expanduser().resolve()
-    for candidate in (path, path / "qi2labdatastore"):
-        if (candidate / "datastore_state" / "state.json").is_file():
+    for candidate in (path, path / DEFAULT_DATASTORE_DIR):
+        state_path = candidate / DATASTORE_STATE_PATH
+        if state_path.is_file():
+            read_datastore_state(state_path)
             return candidate
     raise FileNotFoundError(
-        f"No qi2lab datastore found at {path} or its qi2labdatastore child."
+        f"No ist3d datastore found at {path} or its {DEFAULT_DATASTORE_DIR} child."
     )
 
 

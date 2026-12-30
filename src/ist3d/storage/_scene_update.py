@@ -16,6 +16,8 @@ from filelock import FileLock
 from yaozarrs import ZarrGroup, open_group, v06
 from yaozarrs.write._common._groups import _create_zarr3_group
 
+from ist3d import __version__
+
 if TYPE_CHECKING:
     from os import PathLike
 
@@ -86,6 +88,12 @@ def _load_scene(path: Path | ZarrGroup) -> SceneState:
         raise ValueError("Expected an OME-NGFF 0.6 Scene.")
     attributes = dict(group.attrs)
     attributes.pop("ome", None)
+    state = attributes.get("ist3d")
+    if not isinstance(state, dict) or state.get("schema_version") != __version__:
+        raise ValueError(
+            f"Expected ist3d Scene schema {__version__} at {path}. "
+            "Please regenerate the datastore from the acquisition data."
+        )
     return SceneState(metadata, attributes)
 
 

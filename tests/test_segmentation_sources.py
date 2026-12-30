@@ -48,7 +48,7 @@ def test_auxiliary_images_share_round_coordinates_without_barcode_bits(
     assert metadata["psf_idx"] == 1
     assert metadata["shading_correction"]
     group = open_group(reopened.tile_scene_path).validate(strict=True)
-    state = group.attrs["qi2lab"]
+    state = group.attrs["ist3d"]
     assert state["bits_by_round"]["round003"] == []
     product = state["products"]["tile0000/channel003_001/corrected_data"]
     assert product["frame"] == "tile0000/round003/channel003_001/native"
@@ -169,7 +169,7 @@ def test_segmentation_volumes_and_cellpose_use_registered_world_grid(
         assert volume.max() == pytest.approx(fiducial.max(), rel=0.02)
 
     group = open_group(reopened.fused_scene_path()).validate(strict=True)
-    assert set(group.attrs["qi2lab"]["products"]) == {
+    assert set(group.attrs["ist3d"]["products"]) == {
         f"fused/{product}" for product in products
     }
     from ist3d.viewer.fused import load_fused_channels
@@ -292,7 +292,7 @@ def test_auxiliary_rlgc_follows_readout_setting_without_ufish(
                     np.abs(result.astype(float) - truth).sum()
                     < np.abs(native - truth).sum()
                 )
-    state = open_group(datastore.tile_scene_path).attrs["qi2lab"]
+    state = open_group(datastore.tile_scene_path).attrs["ist3d"]
     assert not any("feature_predictor" in product for product in state["products"])
     assert datastore.num_bits == 4
 
@@ -385,8 +385,8 @@ def test_native_conversion_keeps_nonbarcoded_segmentation_channels(tmp_path) -> 
         assert datastore.load_image_metadata(path)["shading_correction"]
 
     scene = open_group(datastore.tile_scene_path).validate(strict=True)
-    assert scene.attrs["qi2lab"]["bits_by_round"] == {
+    assert scene.attrs["ist3d"]["bits_by_round"] == {
         "round001": ["bit001"],
         "round002": [],
     }
-    assert len(scene.attrs["qi2lab"]["products"]) == 5
+    assert len(scene.attrs["ist3d"]["products"]) == 5

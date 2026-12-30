@@ -5,8 +5,9 @@ import os
 
 import numpy as np
 import pytest
-
 from ist3d.qi2labDataStore import qi2labDataStore
+
+from ist3d import __version__
 
 
 @pytest.mark.unit
@@ -132,6 +133,24 @@ def test_failed_calibration_image_write_does_not_update_cache(
         setattr(datastore, name, value)
     assert getattr(datastore, cache_name) is previous
     assert datastore.datastore_state == state
+
+
+@pytest.mark.unit
+def test_processing_flags_cannot_change_datastore_version(image_datastore):
+    """Reject a version change without altering the cache or stored state.
+
+    Parameters
+    ----------
+    image_datastore : qi2labDataStore
+        Synthetic acquisition datastore.
+    """
+    state = image_datastore.datastore_state
+    state["Version"] = "0.0.0"
+    with pytest.raises(ValueError, match="version"):
+        image_datastore.datastore_state = state
+    assert image_datastore.datastore_state["Version"] == __version__
+    reopened = qi2labDataStore(image_datastore.datastore_path)
+    assert reopened.datastore_state == image_datastore.datastore_state
 
 
 @pytest.mark.unit

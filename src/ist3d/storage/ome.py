@@ -11,6 +11,7 @@ import numpy as np
 from yaozarrs import ZarrGroup, open_group, v06
 from yaozarrs.write.v06 import write_image, write_scene
 
+from ist3d import __version__
 from ist3d.storage._scene_update import read_scene, update_scene
 
 if TYPE_CHECKING:
@@ -298,8 +299,8 @@ def initialize_scene(path: str | Path) -> Path:
         scene,
         {},
         extra_attributes={
-            "qi2lab": {
-                "schema_version": "0.7",
+            "ist3d": {
+                "schema_version": __version__,
                 "dataset_id": uuid4().hex,
                 "products": {},
                 "transform_status": {},
@@ -359,9 +360,9 @@ def publish_acquisition_scene(
         current : yaozarrs.v06.Scene
             Current Scene read while holding its metadata lock.
         attributes : dict[str, Any]
-            Non-OME root attributes, including the qi2lab processing state.
+            Non-OME root attributes, including the ist3d processing state.
         """
-        state = dict(attributes["qi2lab"])
+        state = dict(attributes["ist3d"])
         if state.get("tile_ids") or state.get("transform_status"):
             raise ConcurrentSceneUpdateError(
                 "The acquisition Scene is already initialized."
@@ -410,7 +411,7 @@ def publish_acquisition_scene(
             entity_metadata=entity_metadata,
             round_links=round_links,
         )
-        attributes["qi2lab"] = state
+        attributes["ist3d"] = state
         return candidate, attributes
 
     update_scene(path, update)
@@ -509,9 +510,9 @@ def publish_transforms(
         scene : yaozarrs.v06.Scene
             Current Scene read while holding its metadata lock.
         attributes : dict[str, Any]
-            Non-OME root attributes, including the qi2lab processing state.
+            Non-OME root attributes, including the ist3d processing state.
         """
-        state = dict(attributes["qi2lab"])
+        state = dict(attributes["ist3d"])
         statuses = dict(state["transform_status"])
         versions = dict(state["transform_versions"])
         provenance_by_transform = dict(state.get("transform_provenance", {}))
@@ -549,7 +550,7 @@ def publish_transforms(
             transform_versions=versions,
             transform_provenance=provenance_by_transform,
         )
-        attributes["qi2lab"] = state
+        attributes["ist3d"] = state
         return candidate, attributes
 
     update_scene(path, update)
@@ -589,9 +590,9 @@ def update_chromatic_metadata(
         scene : yaozarrs.v06.Scene
             Current Scene read while holding its metadata lock.
         attributes : dict[str, Any]
-            Non-OME root attributes, including the qi2lab processing state.
+            Non-OME root attributes, including the ist3d processing state.
         """
-        state = dict(attributes["qi2lab"])
+        state = dict(attributes["ist3d"])
         wavelengths = dict(state.get("readout_wavelengths_um", {}))
         if wavelength is not None:
             tile, bit, values = wavelength
@@ -654,7 +655,7 @@ def update_chromatic_metadata(
             transform_versions=versions,
             transform_provenance=provenance,
         )
-        attributes["qi2lab"] = state
+        attributes["ist3d"] = state
         return scene.model_copy(
             update={
                 "scene": scene.scene.model_copy(
@@ -724,8 +725,8 @@ def publish_sofima_field(
     current = group.metadata
     _expected_transform_index(
         current,
-        group.attrs["qi2lab"]["transform_status"],
-        group.attrs["qi2lab"]["transform_versions"],
+        group.attrs["ist3d"]["transform_status"],
+        group.attrs["ist3d"]["transform_versions"],
         expected,
         expected_status,
         expected_revision,
@@ -837,9 +838,9 @@ def publish_sofima_field(
         scene : yaozarrs.v06.Scene
             Current Scene read while holding its metadata lock.
         attributes : dict[str, Any]
-            Non-OME root attributes, including the qi2lab processing state.
+            Non-OME root attributes, including the ist3d processing state.
         """
-        state = dict(attributes["qi2lab"])
+        state = dict(attributes["ist3d"])
         statuses = dict(state["transform_status"])
         versions = dict(state["transform_versions"])
         _expected_transform_index(
@@ -866,7 +867,7 @@ def publish_sofima_field(
             transform_status=statuses,
             transform_versions=versions,
         )
-        attributes["qi2lab"] = state
+        attributes["ist3d"] = state
         return scene.model_copy(
             update={
                 "scene": scene.scene.model_copy(
@@ -931,7 +932,7 @@ def publish_image(
         raise ValueError("An image selection is required.")
     current = read_scene(path)
     current_scene = current.metadata
-    _check_revision(current.attrs["qi2lab"]["products"], selection, expected_revision)
+    _check_revision(current.attrs["ist3d"]["products"], selection, expected_revision)
     _image_frame(current_scene, image, frame)
     revision = uuid4().hex
     relative_path = _image_revision_path(selection, revision)
@@ -1001,9 +1002,9 @@ def publish_completed_image(
         scene : yaozarrs.v06.Scene
             Current Scene read while holding its metadata lock.
         attributes : dict[str, Any]
-            Non-OME root attributes, including the qi2lab processing state.
+            Non-OME root attributes, including the ist3d processing state.
         """
-        state = dict(attributes["qi2lab"])
+        state = dict(attributes["ist3d"])
         products = dict(state["products"])
         previous = products.get(selection)
         _check_revision(products, selection, expected_revision)
@@ -1072,7 +1073,7 @@ def publish_completed_image(
             "frame": frame,
         }
         state["products"] = products
-        attributes["qi2lab"] = state
+        attributes["ist3d"] = state
         return candidate, attributes
 
     update_scene(path, update)
@@ -1100,7 +1101,7 @@ def publish_projection_labels(path: str | Path, labels: Any) -> None:
 
     path = Path(path)
     root = read_scene(path)
-    product = root.attrs["qi2lab"]["products"]["projection/fiducial"]
+    product = root.attrs["ist3d"]["products"]["projection/fiducial"]
     image_path = path / product["path"]
     target = image_path / "labels"
     previous_labels = (
@@ -1130,9 +1131,7 @@ def publish_projection_labels(path: str | Path, labels: Any) -> None:
         open_group(staged_image).validate(strict=True)
 
         with _scene_lock(path.resolve()):
-            current = read_scene(path).attrs["qi2lab"]["products"][
-                "projection/fiducial"
-            ]
+            current = read_scene(path).attrs["ist3d"]["products"]["projection/fiducial"]
             if current["revision"] != product["revision"]:
                 raise ConcurrentSceneUpdateError("The fiducial projection has changed.")
             current_labels = (

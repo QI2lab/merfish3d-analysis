@@ -58,7 +58,7 @@ def test_replacing_projection_archives_existing_labels_and_outlines(
     datastore = segmented_projection
     datastore.datastore_state = {"SegmentedCells": state_recorded}
     path = datastore.fiducial_projection_path()
-    old_product = open_group(path).attrs["qi2lab"]["products"]["projection/fiducial"]
+    old_product = open_group(path).attrs["ist3d"]["products"]["projection/fiducial"]
     old_revision = old_product["revision"]
     old_labels = datastore.load_global_cellpose_segmentation_image(False)
     files = (
@@ -163,7 +163,7 @@ def test_failed_state_write_preserves_segmented_projection(
     projection = datastore.load_global_fiducial_projection(False)[0]
     state_path = datastore.datastore_path / "datastore_state/state.json"
     state_bytes = state_path.read_bytes()
-    revision = open_group(datastore.fiducial_projection_path()).attrs["qi2lab"][
+    revision = open_group(datastore.fiducial_projection_path()).attrs["ist3d"][
         "products"
     ]["projection/fiducial"]["revision"]
     script = """
@@ -226,7 +226,7 @@ def test_segmentation_archive_collision_preserves_both_copies(segmented_projecti
     from ist3d.qi2labDataStore import qi2labDataStore
 
     datastore = segmented_projection
-    products = open_group(datastore.fiducial_projection_path()).attrs["qi2lab"][
+    products = open_group(datastore.fiducial_projection_path()).attrs["ist3d"][
         "products"
     ]
     revision = products["projection/fiducial"]["revision"]
@@ -266,7 +266,7 @@ def test_competing_projection_publishers_preserve_segmentation_archive(
 
     datastore = segmented_projection
     scene = datastore.fiducial_projection_path()
-    revision = open_group(scene).attrs["qi2lab"]["products"]["projection/fiducial"][
+    revision = open_group(scene).attrs["ist3d"]["products"]["projection/fiducial"][
         "revision"
     ]
     paths = (
@@ -326,7 +326,7 @@ def test_replacing_projection_archives_standalone_rois_only(image_datastore):
     original = path.read_bytes()
     unrelated = path.parent / "notes.txt"
     unrelated.write_text("independent annotation")
-    revision = open_group(datastore.fiducial_projection_path()).attrs["qi2lab"][
+    revision = open_group(datastore.fiducial_projection_path()).attrs["ist3d"][
         "products"
     ]["projection/fiducial"]["revision"]
     datastore.save_global_fiducial_projection(
@@ -520,7 +520,7 @@ def test_real_cellpose_segments_fused_projection_scene(image_datastore):
         )
 
     projection_scene = reopened.fiducial_projection_path()
-    old_product = open_group(projection_scene).attrs["qi2lab"]["products"][
+    old_product = open_group(projection_scene).attrs["ist3d"]["products"][
         "projection/fiducial"
     ]
     pixel_path = reopened.cellpose_pixel_rois_path()

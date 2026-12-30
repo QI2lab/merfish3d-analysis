@@ -197,7 +197,7 @@ def test_readout_processing_switches_from_deconvolved_to_corrected_images(
     assert old_deconvolved is not None
     assert not np.array_equal(old_deconvolved, image)
 
-    products = open_group(datastore.tile_scene_path).attrs["qi2lab"]["products"]
+    products = open_group(datastore.tile_scene_path).attrs["ist3d"]["products"]
     decon_revision = products["tile0000/bit001/decon_data"]["revision"]
     decon_revisions = {
         key: product["revision"]
@@ -250,7 +250,7 @@ def test_readout_processing_switches_from_deconvolved_to_corrected_images(
         deconvolved_prediction,
         atol=1e-5,
     )
-    products = open_group(datastore.tile_scene_path).attrs["qi2lab"]["products"]
+    products = open_group(datastore.tile_scene_path).attrs["ist3d"]["products"]
     assert {
         key: product["revision"]
         for key, product in products.items()
@@ -272,7 +272,7 @@ def test_readout_processing_switches_from_deconvolved_to_corrected_images(
     datastore.save_local_feature_predictor_spots(corrected_spots, tile=0, bit=0)
     registration.overwrite_outputs = False
     registration.register_all_tiles()
-    products = open_group(datastore.tile_scene_path).attrs["qi2lab"]["products"]
+    products = open_group(datastore.tile_scene_path).attrs["ist3d"]["products"]
     assert products["tile0000/bit001/decon_data"]["revision"] == decon_revision
     assert (
         datastore.load_local_image_metadata(
@@ -332,7 +332,7 @@ def test_readout_processing_switches_from_deconvolved_to_corrected_images(
             image,
         )
     products_before = dict(
-        open_group(datastore.tile_scene_path).attrs["qi2lab"]["products"]
+        open_group(datastore.tile_scene_path).attrs["ist3d"]["products"]
     )
     registration = DataRegistration(
         datastore,
@@ -345,7 +345,7 @@ def test_readout_processing_switches_from_deconvolved_to_corrected_images(
     )
     registration.register_all_tiles()
     assert (
-        open_group(datastore.tile_scene_path).attrs["qi2lab"]["products"]
+        open_group(datastore.tile_scene_path).attrs["ist3d"]["products"]
         == products_before
     )
 
@@ -440,7 +440,7 @@ def test_resume_complete_local_tiles_with_optional_global_fusion(
             datastore.save_local_feature_predictor_spots(
                 pd.DataFrame({"z": [0], "y": [0], "x": [0]}), 0, bit
             )
-    before = open_group(datastore.tile_scene_path).attrs["qi2lab"]["products"]
+    before = open_group(datastore.tile_scene_path).attrs["ist3d"]["products"]
     registration = DataRegistration(
         datastore,
         decon_fiducial=True,
@@ -452,7 +452,7 @@ def test_resume_complete_local_tiles_with_optional_global_fusion(
         global_registration_config=GlobalRegistrationConfig(fusion_workers=1),
     )
     registration.register_all_tiles(process_readouts=process_readouts)
-    assert open_group(datastore.tile_scene_path).attrs["qi2lab"]["products"] == before
+    assert open_group(datastore.tile_scene_path).attrs["ist3d"]["products"] == before
     assert datastore.datastore_state["GlobalRegistered"] == global_registration
     assert datastore.datastore_state["Fused"] == global_registration
     fused = datastore.load_global_fused_image(return_future=False)
@@ -486,7 +486,7 @@ def test_failed_local_registration_does_not_publish_results(image_datastore):
     assert not datastore.datastore_state["LocalRegistered"]
     assert not datastore.datastore_state["GlobalRegistered"]
     assert not datastore.datastore_state["Fused"]
-    assert not open_group(datastore.tile_scene_path).attrs["qi2lab"]["products"]
+    assert not open_group(datastore.tile_scene_path).attrs["ist3d"]["products"]
 
 
 @pytest.mark.integration
@@ -578,10 +578,10 @@ def test_invalid_tile_request_never_processes_previously_selected_tile(
     datastore = registration.datastore
     registration = DataRegistration(datastore, num_gpus=0, verbose=0)
     registration.tile_id = "tile0000"
-    before = open_group(datastore.tile_scene_path).attrs["qi2lab"]["products"]
+    before = open_group(datastore.tile_scene_path).attrs["ist3d"]["products"]
     getattr(registration, method)(tile_id)
     assert registration.tile_id == "tile0000"
-    assert open_group(datastore.tile_scene_path).attrs["qi2lab"]["products"] == before
+    assert open_group(datastore.tile_scene_path).attrs["ist3d"]["products"] == before
 
 
 @pytest.mark.unit

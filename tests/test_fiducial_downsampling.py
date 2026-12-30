@@ -103,7 +103,7 @@ def test_fiducial_fusion_tiff_and_rois_share_downsampled_grid(
         datastore.load_global_cellpose_segmentation_image(False), masks
     )
     scene = open_group(datastore.fiducial_projection_path()).validate(strict=True)
-    product = scene.attrs["qi2lab"]["products"]["projection/fiducial"]
+    product = scene.attrs["ist3d"]["products"]["projection/fiducial"]
     projection_group = scene[product["path"]]
     labels = projection_group["labels"]
     label_name = labels.ome_metadata(strict=True).labels[0]
@@ -441,7 +441,7 @@ def test_two_tile_registration_fuses_directly_to_zarr(
             transform.name: transform
             for transform in scene_group.ome_metadata().scene.coordinateTransformations
         }
-        statuses = scene_group.attrs["qi2lab"]["transform_status"]
+        statuses = scene_group.attrs["ist3d"]["transform_status"]
         for tile, (z_start, x_start, _) in enumerate(
             [(0, 0, 30.0), (3, 96, 30.0 + 84 * 0.4)]
         ):

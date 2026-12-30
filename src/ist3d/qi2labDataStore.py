@@ -1,11 +1,4 @@
-"""
-Interface to qi2lab MERFISH datastore.
-
-This module provides methods and attributes to create or interact with
-the qi2lab MERFISH datastore. The filestore structure is further described
-in the ist3d documentation.
-
-"""
+"""Read and write ist3d experiment datastores."""
 
 import gzip
 import json
@@ -24,6 +17,8 @@ from numpy.typing import ArrayLike
 from yaozarrs import DimSpec, open_group, v06
 from yaozarrs.write.v06 import write_image
 
+from ist3d import __version__
+from ist3d.storage import DATASTORE_STATE_PATH, read_datastore_state
 from ist3d.storage._scene_update import batch_scene_updates, read_scene
 from ist3d.utils.spacing import (
     round_pixel_size_um,
@@ -36,16 +31,14 @@ if TYPE_CHECKING:
 
 
 class qi2labDataStore:
-    """API to qi2lab MERFISH store.
+    """Create or open an ist3d datastore.
 
     Parameters
     ----------
     datastore_path : str or Path
-        Path to qi2lab MERFISH store
+        Datastore root directory. A missing directory is created.
     validate : bool, default True
-        Validate datastore contents on open. Set False to skip expensive
-        zarr readability checks and load only metadata/path structure.
-
+        Check image arrays on open. Version checks always apply.
     """
 
     _FUSED_SCENE_SELECTIONS: ClassVar[dict[str, str]] = {
@@ -59,7 +52,7 @@ class qi2labDataStore:
     )
 
     def __init__(self, datastore_path: str | Path, validate: bool = True) -> None:
-        """Initialize a qi2lab datastore handle.
+        """Initialize an ist3d datastore handle.
 
         Parameters
         ----------
@@ -70,6 +63,7 @@ class qi2labDataStore:
         """
         self._datastore_path = Path(datastore_path)
         self._tile_scene_path = self._datastore_path / "tiles.ome.zarr"
+        self._datastore_state_json_path = self._datastore_path / DATASTORE_STATE_PATH
         if self._datastore_path.exists():
             self._parse_datastore(validate=validate)
         else:
@@ -172,7 +166,7 @@ class qi2labDataStore:
             fusion_type = "all_channels"
         scene_path = self.fused_scene_path(fusion_type)
         if scene_path.exists():
-            state = read_scene(scene_path).attrs["qi2lab"]
+            state = read_scene(scene_path).attrs["ist3d"]
             products = state["products"]
             product = products.get(self._FUSED_SCENE_SELECTIONS[fusion_type])
             if fusion_type in ("nucleus", "cell") and (
@@ -216,7 +210,7 @@ class qi2labDataStore:
                 "fusion_type must be 'fiducial', 'nucleus', 'cell', or 'all_channels'."
             ) from exc
         scene_path = self._ensure_fused_scene(fusion_type)
-        products = read_scene(scene_path).attrs["qi2lab"]["products"]
+        products = read_scene(scene_path).attrs["ist3d"]["products"]
         previous = products.get(selection)
         revision = uuid4().hex
         return (
@@ -293,7 +287,7 @@ class qi2labDataStore:
             attributes : dict
                 Current non-OME Scene metadata.
             """
-            state = attributes["qi2lab"]
+            state = attributes["ist3d"]
             reference = state["products"]["fused/fiducial"]
             if path / reference["path"] != reference_path:
                 raise ConcurrentSceneUpdateError("The fiducial fusion grid changed.")
@@ -404,7 +398,7 @@ class qi2labDataStore:
         image_name : str
             Native image product name.
         """
-        state = read_scene(self._tile_scene_path).attrs.get("qi2lab", {})
+        state = read_scene(self._tile_scene_path).attrs["ist3d"]
         key = f"{entity_root.parent.name}/{entity_root.name}/{image_name}"
         product = state.get("products", {}).get(key)
         if product is not None:
@@ -539,7 +533,7 @@ class qi2labDataStore:
                     raise ValueError(f"Invalid feature predictor source: {source}")
                 tile_id = self._tile_ids[tile] if isinstance(tile, int) else tile
                 bit_id = self._bit_ids[bit] if isinstance(bit, int) else bit
-                products = read_scene(self._tile_scene_path).attrs["qi2lab"]["products"]
+                products = read_scene(self._tile_scene_path).attrs["ist3d"]["products"]
                 current = products.get(f"{tile_id}/{bit_id}/{source}")
                 if current is None or current["revision"] != attributes.get(
                     "source_revision"
@@ -612,7 +606,7 @@ class qi2labDataStore:
         revision = self.load_image_metadata(path).get("source_revision")
         if revision is None:
             return None
-        products = read_scene(self._tile_scene_path).attrs["qi2lab"]["products"]
+        products = read_scene(self._tile_scene_path).attrs["ist3d"]["products"]
         key = f"{entity_root.parent.name}/{entity_root.name}/corrected_data"
         source = products.get(key)
         return source is not None and source["revision"] == revision
@@ -703,14 +697,10 @@ class qi2labDataStore:
             metadata = pq.read_metadata(path).metadata or {}
         except (OSError, pa.ArrowException):
             return False
-        # Keep revision checks for v0.6 spot tables written before the rename.
-        revision = metadata.get(
-            self._FEATURE_PREDICTOR_REVISION_KEY,
-            metadata.get(b"merfish3d.feature_predictor_revision"),
-        )
+        revision = metadata.get(self._FEATURE_PREDICTOR_REVISION_KEY)
         if revision is None:
             return None
-        products = read_scene(self._tile_scene_path).attrs["qi2lab"]["products"]
+        products = read_scene(self._tile_scene_path).attrs["ist3d"]["products"]
         predictor = products.get(
             f"{tile}/{bit}/{self.feature_predictor_folder_name}_data"
         )
@@ -753,24 +743,26 @@ class qi2labDataStore:
         return self._load_entity_attributes(root, image_names=image_names)
 
     @property
-    def datastore_state(self) -> dict | None:
-        """Processing completion flags."""
-        return getattr(self, "_datastore_state", None)
+    def datastore_state(self) -> dict:
+        """Copy of the datastore version and processing completion flags."""
+        return self._datastore_state.copy()
 
     @datastore_state.setter
     def datastore_state(self, value: dict) -> None:
-        """Set the datastore state.
+        """Update processing flags while preserving the datastore version.
 
         Parameters
         ----------
         value : dict
-            New datastore state.
+            Processing state entries to update.
         """
         import os
         from tempfile import TemporaryDirectory
 
-        state = dict(self.datastore_state or {})
+        state = self.datastore_state
         state.update(value)
+        if state.get("Version") != __version__:
+            raise ValueError("The datastore version cannot be changed.")
         path = self._datastore_state_json_path
         with TemporaryDirectory(prefix=f".{path.name}.", dir=path.parent) as temp:
             candidate = Path(temp) / path.name
@@ -903,7 +895,7 @@ class qi2labDataStore:
             chromatic calibration is present.
         """
         try:
-            attributes = read_scene(self._tile_scene_path).attrs.get("qi2lab", {})
+            attributes = read_scene(self._tile_scene_path).attrs["ist3d"]
         except (FileNotFoundError, json.JSONDecodeError, ValueError):
             return {}
         calibration = deepcopy(attributes.get("chromatic_calibration", {}))
@@ -998,7 +990,7 @@ class qi2labDataStore:
         value : int
             New number of rounds.
         """
-        state = read_scene(self._tile_scene_path).attrs["qi2lab"]
+        state = read_scene(self._tile_scene_path).attrs["ist3d"]
         if state.get("tile_ids") and value != len(state["experiment_order"]):
             raise ValueError("Number of rounds does not match the tile Scene.")
         self._num_rounds = value
@@ -1018,7 +1010,7 @@ class qi2labDataStore:
         value : int
             Number of bits.
         """
-        state = read_scene(self._tile_scene_path).attrs["qi2lab"]
+        state = read_scene(self._tile_scene_path).attrs["ist3d"]
         if state.get("tile_ids") and value != int(
             np.max(np.asarray(state["experiment_order"])[:, 1:])
         ):
@@ -1041,7 +1033,7 @@ class qi2labDataStore:
         value : int
             New number of tiles.
         """
-        state = read_scene(self._tile_scene_path).attrs["qi2lab"]
+        state = read_scene(self._tile_scene_path).attrs["ist3d"]
         if state.get("tile_ids") and value != len(state["tile_ids"]):
             raise ValueError("Number of tiles does not match the tile Scene.")
         self._num_tiles = value
@@ -1078,7 +1070,7 @@ class qi2labDataStore:
         channels : list[Any] or None
             Acquisition channel names or indices in their stored order.
         """
-        state = read_scene(self._tile_scene_path).attrs["qi2lab"]
+        state = read_scene(self._tile_scene_path).attrs["ist3d"]
         if state.get("tile_ids") and state.get("channels_in_data") != channels:
             raise ValueError("Acquisition channels do not match the tile Scene.")
 
@@ -1412,7 +1404,7 @@ class qi2labDataStore:
         order : pandas.DataFrame
             Proposed round-by-channel acquisition order, including empty channel slots.
         """
-        state = read_scene(self._tile_scene_path).attrs["qi2lab"]
+        state = read_scene(self._tile_scene_path).attrs["ist3d"]
         if state.get("tile_ids") and not np.array_equal(
             order.to_numpy(), np.asarray(state.get("experiment_order"))
         ):
@@ -1436,7 +1428,7 @@ class qi2labDataStore:
             slot declares an acquired nonbarcoded image.
         """
         sources = self._coerce_segmentation_sources(value)
-        state = read_scene(self._tile_scene_path).attrs["qi2lab"]
+        state = read_scene(self._tile_scene_path).attrs["ist3d"]
         if state.get("tile_ids") and sources != self.segmentation_sources:
             raise ValueError("Set segmentation sources before initializing tiles.")
         self._segmentation_sources = sources
@@ -1980,12 +1972,9 @@ class qi2labDataStore:
         (self._datastore_path / "cell_boundaries").mkdir()
 
         # initialize datastore state
-        self._datastore_state_json_path = (
-            self._datastore_path / "datastore_state" / "state.json"
-        )
         self._datastore_state_json_path.parent.mkdir()
         self._datastore_state = {
-            "Version": 0.6,
+            "Version": __version__,
             "Initialized": True,
             "Calibrations": False,
             "Corrected": False,
@@ -2230,7 +2219,7 @@ class qi2labDataStore:
                 continue
             merged.update(self.load_image_metadata(image_path))
 
-        state = read_scene(self._tile_scene_path).attrs.get("qi2lab", {})
+        state = read_scene(self._tile_scene_path).attrs["ist3d"]
         key = f"{kind}/{entity_root.parent.name}/{entity_root.name}"
         merged.update(deepcopy(state.get("entity_metadata", {}).get(key, {})))
 
@@ -2291,15 +2280,15 @@ class qi2labDataStore:
             scene : yaozarrs.v06.Scene
                 Current Scene read while holding its metadata lock.
             attributes : dict[str, Any]
-                Non-OME root attributes, including the qi2lab processing state.
+                Non-OME root attributes, including the ist3d processing state.
             """
-            state = dict(attributes["qi2lab"])
+            state = dict(attributes["ist3d"])
             metadata = dict(state.get("entity_metadata", {}))
             entity = dict(metadata.get(key, {}))
             entity.update(payload)
             metadata[key] = entity
             state["entity_metadata"] = metadata
-            attributes["qi2lab"] = state
+            attributes["ist3d"] = state
             return scene, attributes
 
         update_scene(self._tile_scene_path, update)
@@ -2330,7 +2319,7 @@ class qi2labDataStore:
                 expected, updates.values(), strict=True
             )
         ]
-        state = group.attrs["qi2lab"]
+        state = group.attrs["ist3d"]
         publish_transforms(
             self._tile_scene_path,
             expected,
@@ -2692,7 +2681,7 @@ class qi2labDataStore:
 
             if not scene_selection or not scene_frame:
                 raise ValueError("A Scene image needs a selection and a frame.")
-            products = read_scene(scene_path).attrs["qi2lab"]["products"]
+            products = read_scene(scene_path).attrs["ist3d"]["products"]
             previous = products.get(scene_selection)
             publish_image(
                 scene_path,
@@ -2790,18 +2779,8 @@ class qi2labDataStore:
                 "This datastore does not contain tiles.ome.zarr; regenerate it "
                 "from the acquisition data for the current layout."
             )
-        if not isinstance(read_scene(self._tile_scene_path).metadata, v06.Scene):
-            raise ValueError("tiles.ome.zarr must contain an OME-NGFF 0.6 Scene.")
-
-        # directory structure as defined by qi2lab spec
-        self._datastore_state_json_path = (
-            self._datastore_path / "datastore_state" / "state.json"
-        )
-        # Read the processing state from its datastore product folder.
-        with open(self._datastore_state_json_path) as json_file:
-            self._datastore_state = json.load(json_file)
-        if float(self._datastore_state["Version"]) != 0.6:
-            raise ValueError("Only datastore version 0.6 is supported by this build.")
+        self._datastore_state = read_datastore_state(self._datastore_state_json_path)
+        scene_state = read_scene(self._tile_scene_path).attrs["ist3d"]
 
         self.fiducial_folder_name = "fiducial"
         self.feature_predictor_folder_name = "feature_predictor"
@@ -2821,7 +2800,6 @@ class qi2labDataStore:
             self._datastore_path
             / "acquisition/experiment_order/experiment_order.parquet"
         )
-        scene_state = read_scene(self._tile_scene_path).attrs["qi2lab"]
         if scene_state.get("tile_ids"):
             if not order_path.is_file():
                 raise ValueError("Experiment order is missing for the tile Scene.")
@@ -2906,10 +2884,9 @@ class qi2labDataStore:
 
         # validate fiducial and readout bits data
         if self._datastore_state["Corrected"] and validate:
-            state = read_scene(self._tile_scene_path).attrs["qi2lab"]
-            bits_by_round = state.get("bits_by_round", {})
+            bits_by_round = scene_state.get("bits_by_round", {})
             if (
-                state.get("tile_ids") != self._tile_ids
+                scene_state.get("tile_ids") != self._tile_ids
                 or set(bits_by_round) != set(self._round_ids)
                 or {bit for bits in bits_by_round.values() for bit in bits}
                 != set(self._bit_ids)
@@ -3187,7 +3164,7 @@ class qi2labDataStore:
                     self._round_ids, self._experiment_order.to_numpy(), strict=True
                 )
             }
-            state = read_scene(self._tile_scene_path).attrs["qi2lab"]
+            state = read_scene(self._tile_scene_path).attrs["ist3d"]
             if not state.get("tile_ids"):
                 try:
                     publish_acquisition_scene(
@@ -3208,7 +3185,7 @@ class qi2labDataStore:
                     )
                 except ConcurrentSceneUpdateError:
                     pass
-                state = read_scene(self._tile_scene_path).attrs["qi2lab"]
+                state = read_scene(self._tile_scene_path).attrs["ist3d"]
             if (
                 state["tile_ids"] != self._tile_ids
                 or state["bits_by_round"] != bits_by_round
@@ -3372,9 +3349,9 @@ class qi2labDataStore:
             scene : yaozarrs.v06.Scene
                 Current Scene read while holding its metadata lock.
             attributes : dict[str, Any]
-                Non-OME root attributes, including the qi2lab processing state.
+                Non-OME root attributes, including the ist3d processing state.
             """
-            state = dict(attributes["qi2lab"])
+            state = dict(attributes["ist3d"])
             transforms = list(scene.scene.coordinateTransformations)
             chromatic = next(
                 t
@@ -3436,7 +3413,7 @@ class qi2labDataStore:
                 products=products,
                 round_links=links,
             )
-            attributes["qi2lab"] = state
+            attributes["ist3d"] = state
             return scene.model_copy(
                 update={
                     "scene": scene.scene.model_copy(
@@ -3467,8 +3444,7 @@ class qi2labDataStore:
         Returns
         -------
         stage_zyx_um : ArrayLike or None
-            Tile stage position in Z, Y, X microns. Legacy two-coordinate Y, X
-            metadata is returned with Z=0 without modifying the stored data.
+            Tile stage position in Z, Y, X microns.
         affine_zyx_um: ArrayLike or None
             Affine transformation between stage and camera
         """
@@ -3482,7 +3458,7 @@ class qi2labDataStore:
 
         group = read_scene(self._tile_scene_path)
         names = [f"{tile_id}/{round_id}/stage", f"{tile_id}/{round_id}/camera"]
-        statuses = group.attrs["qi2lab"]["transform_status"]
+        statuses = group.attrs["ist3d"]["transform_status"]
         if any(statuses.get(name) != "calculated" for name in names):
             return None
         stage, camera = (group.transforms[name] for name in names)
@@ -3582,7 +3558,7 @@ class qi2labDataStore:
 
         try:
             if entity_root.parent.parent != self._fiducial_root_path:
-                state = read_scene(self._tile_scene_path).attrs.get("qi2lab", {})
+                state = read_scene(self._tile_scene_path).attrs["ist3d"]
                 values = state.get("readout_wavelengths_um", {})[
                     f"{tile_id}/{local_id}"
                 ]
@@ -3810,7 +3786,7 @@ class qi2labDataStore:
             return None
         group = read_scene(self._tile_scene_path)
         name = f"{tile_id}/{round_id}/local"
-        if group.attrs["qi2lab"]["transform_status"][name] != "calculated":
+        if group.attrs["ist3d"]["transform_status"][name] != "calculated":
             return None
         transform = group.transforms[name]
         if isinstance(transform, v06.IdentityTransformation):
@@ -4033,7 +4009,7 @@ class qi2labDataStore:
             group = read_scene(self._tile_scene_path)
             name = f"{tile_id}/{round_id}/deformable"
             previous = group.transforms[name]
-            state = group.attrs["qi2lab"]
+            state = group.attrs["ist3d"]
             publish_sofima_field(
                 self._tile_scene_path,
                 previous,
@@ -4122,7 +4098,7 @@ class qi2labDataStore:
         root = self._local_entity_root(tile, round, bit, channel=channel)
         if root is None:
             return
-        products = read_scene(self._tile_scene_path).attrs["qi2lab"]["products"]
+        products = read_scene(self._tile_scene_path).attrs["ist3d"]["products"]
         source = products.get(f"{root.parent.name}/{root.name}/corrected_data")
         auxiliary = root.parent.parent == self._tile_scene_path / "auxiliary"
         if auxiliary and (
@@ -4398,7 +4374,7 @@ class qi2labDataStore:
                     raise ValueError(
                         f"Invalid feature predictor source: {source_image}"
                     )
-                products = read_scene(self._tile_scene_path).attrs["qi2lab"]["products"]
+                products = read_scene(self._tile_scene_path).attrs["ist3d"]["products"]
                 source = products.get(f"{tile_id}/{local_id}/{source_image}")
                 if source is None:
                     raise ValueError(
@@ -4461,7 +4437,7 @@ class qi2labDataStore:
             print("feature_predictor localizations not found.")
             return None
         else:
-            products = read_scene(self._tile_scene_path).attrs["qi2lab"]["products"]
+            products = read_scene(self._tile_scene_path).attrs["ist3d"]["products"]
             predictor = products.get(
                 f"{tile_id}/{bit_id}/{self.feature_predictor_folder_name}_data"
             )
@@ -4525,7 +4501,7 @@ class qi2labDataStore:
         import pyarrow.parquet as pq
 
         table = pa.Table.from_pandas(spot_df, preserve_index=False)
-        products = read_scene(self._tile_scene_path).attrs["qi2lab"]["products"]
+        products = read_scene(self._tile_scene_path).attrs["ist3d"]["products"]
         predictor = products.get(
             f"{tile_id}/{bit_id}/{self.feature_predictor_folder_name}_data"
         )
@@ -4572,7 +4548,7 @@ class qi2labDataStore:
             f"{tile_id}/decoder_origin",
             f"{tile_id}/decoder_spacing",
         ]
-        statuses = group.attrs["qi2lab"]["transform_status"]
+        statuses = group.attrs["ist3d"]["transform_status"]
         if any(statuses.get(name) != "calculated" for name in names):
             return None, None, None
         affine, origin, spacing = (group.transforms[name] for name in names)
@@ -4768,10 +4744,10 @@ class qi2labDataStore:
                             )
                         os.rename(candidate, path)
             else:
-                products = open_group(path).attrs["qi2lab"]["products"]
+                products = read_scene(path).attrs["ist3d"]["products"]
                 previous = products.get("projection/fiducial")
                 revision = None if previous is None else previous["revision"]
-                state = self._load_from_json(self._datastore_state_json_path)
+                state = read_datastore_state(self._datastore_state_json_path)
                 self._datastore_state = state.copy()
                 files = (
                     self.cellpose_pixel_rois_path(),
@@ -4814,8 +4790,8 @@ class qi2labDataStore:
                         publish(path, revision)
                     except Exception:
                         current = (
-                            open_group(path)
-                            .attrs["qi2lab"]["products"]
+                            read_scene(path)
+                            .attrs["ist3d"]["products"]
                             .get("projection/fiducial")
                         )
                         if (
@@ -4848,8 +4824,8 @@ class qi2labDataStore:
         path = self.fiducial_projection_path()
         if not path.exists():
             return None
-        scene = open_group(path)
-        product = scene.attrs["qi2lab"]["products"].get("projection/fiducial")
+        scene = read_scene(path)
+        product = scene.attrs["ist3d"]["products"].get("projection/fiducial")
         if product is None:
             return None
         image_path = path / product["path"]
@@ -4928,8 +4904,7 @@ class qi2labDataStore:
         Returns
         -------
         fused_image : numpy.ndarray or tensorstore.Future or tensorstore.TensorStore or None
-            Downsampled fiducial volume in ZYX order. Earlier v0.6 fusions
-            may include leading singleton time and channel axes.
+            Downsampled fiducial volume in ZYX order.
         affine_zyx_um : ArrayLike or None
             Global affine registration transform for fused image.
         origin_zyx_um : ArrayLike or None
@@ -5417,8 +5392,8 @@ class qi2labDataStore:
         if not path.exists():
             return None
         try:
-            scene = open_group(path)
-            product = scene.attrs["qi2lab"]["products"]["projection/fiducial"]
+            scene = read_scene(path)
+            product = scene.attrs["ist3d"]["products"]["projection/fiducial"]
             labels_path = path / product["path"] / "labels"
             if not labels_path.exists():
                 return None

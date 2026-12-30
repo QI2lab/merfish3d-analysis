@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 from yaozarrs import open_group, v06
 
+from ist3d import __version__
 from ist3d.storage.ome import (
     ConcurrentSceneUpdateError,
     initialize_scene,
@@ -31,6 +32,8 @@ def test_new_scene_is_valid_and_has_no_measured_position(tmp_path):
     assert datastore.tile_scene_path == datastore.datastore_path / "tiles.ome.zarr"
     assert not (datastore.datastore_path / "zarr.json").exists()
     group = open_group(datastore.tile_scene_path).validate(strict=True)
+    assert datastore.datastore_state["Version"] == __version__
+    assert group.attrs["ist3d"]["schema_version"] == __version__
     scene = group.ome_metadata(strict=True)
     assert isinstance(scene, v06.Scene)
     assert scene.version == "0.6"
@@ -42,6 +45,38 @@ def test_new_scene_is_valid_and_has_no_measured_position(tmp_path):
     transform = scene.scene.coordinateTransformations[0]
     assert isinstance(transform, v06.IdentityTransformation)
     assert transform.input.name == transform.output.name == system.name
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("schema_version", [None, "0.7"])
+def test_open_requires_current_scene_schema(tmp_path, schema_version):
+    """Reject missing or outdated Scene state even when array checks are off.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Temporary experiment directory.
+    schema_version : str or None
+        Incompatible schema version, or None to omit the application namespace.
+    """
+    from ist3d.qi2labDataStore import qi2labDataStore
+    from yaozarrs.write.v06 import write_scene
+
+    datastore = qi2labDataStore(tmp_path / "qi2labdatastore")
+    group = open_group(datastore.tile_scene_path)
+    attrs = {}
+    if schema_version is not None:
+        attrs["ist3d"] = {**group.attrs["ist3d"], "schema_version": schema_version}
+    write_scene(
+        datastore.tile_scene_path,
+        group.ome_metadata(strict=True),
+        {},
+        extra_attributes=attrs,
+        writer="tensorstore",
+        overwrite=True,
+    )
+    with pytest.raises(ValueError, match="regenerate"):
+        qi2labDataStore(datastore.datastore_path, validate=False)
 
 
 @pytest.mark.unit
@@ -123,10 +158,10 @@ def test_pending_scene_covers_every_tile_round_and_readout(image_datastore):
         for bit in bits
     )
     assert transforms.keys() == expected_names
-    assert group.attrs["qi2lab"]["transform_status"] == dict.fromkeys(
+    assert group.attrs["ist3d"]["transform_status"] == dict.fromkeys(
         expected_names, "pending"
     )
-    state = group.attrs["qi2lab"]
+    state = group.attrs["ist3d"]
     for tile in datastore.tile_ids:
         for round_id, row in zip(
             datastore.round_ids, datastore.experiment_order.to_numpy(), strict=True
@@ -179,7 +214,7 @@ def test_public_stage_write_updates_its_scene_transforms(image_datastore):
     assert stage.translation == [10, 20, 30]
     assert isinstance(saved_camera, v06.AffineTransformation)
     np.testing.assert_array_equal(saved_camera.affine, camera[:3])
-    statuses = group.attrs["qi2lab"]["transform_status"]
+    statuses = group.attrs["ist3d"]["transform_status"]
     assert statuses[stage.name] == statuses[saved_camera.name] == "calculated"
     assert statuses["tile0001/round002/stage"] == "pending"
     assert isinstance(transforms["tile0001/round002/stage"], v06.IdentityTransformation)
@@ -211,7 +246,7 @@ def test_public_local_registration_updates_scene_transform(image_datastore):
     np.testing.assert_array_equal(
         image_datastore.load_local_round_transform_zyx_um(tile=0, round=1), transform
     )
-    statuses = group.attrs["qi2lab"]["transform_status"]
+    statuses = group.attrs["ist3d"]["transform_status"]
     assert statuses[saved.name] == "calculated"
     assert statuses["tile0001/round002/local"] == "pending"
 
@@ -260,7 +295,7 @@ def test_conflicting_stage_batch_does_not_replace_committed_pair(image_datastore
         )
 
     reopened = open_group(path).validate(strict=True)
-    statuses = reopened.attrs["qi2lab"]["transform_status"]
+    statuses = reopened.attrs["ist3d"]["transform_status"]
     assert statuses[names[0]] == statuses[names[1]] == "calculated"
     stored_stage, stored_camera = image_datastore.load_local_stage_position_zyx_um(
         tile=0, round=0
@@ -314,7 +349,7 @@ def test_disjoint_worker_transform_updates_survive_reopen(image_datastore):
     assert all(
         after[name] == before[name] for name in before.keys() - set(names + cameras)
     )
-    statuses = group.attrs["qi2lab"]["transform_status"]
+    statuses = group.attrs["ist3d"]["transform_status"]
     assert all(statuses[name] == "calculated" for name in names + cameras)
     assert statuses["tile0000/round002/local"] == "pending"
     reopened = qi2labDataStore(image_datastore.datastore_path, validate=False)
@@ -376,7 +411,6 @@ def test_scene_preserves_nominal_channel_slots_and_linker_overrides(image_datast
         Synthetic acquisition datastore.
     """
     import pandas as pd
-
     from ist3d.qi2labDataStore import qi2labDataStore
 
     datastore = image_datastore
@@ -404,7 +438,7 @@ def test_scene_preserves_nominal_channel_slots_and_linker_overrides(image_datast
         reopened.load_local_corrected_image(tile=0, round=0, return_future=False),
         pixels,
     )
-    assert open_group(reopened.tile_scene_path).attrs["qi2lab"]["experiment_order"] == (
+    assert open_group(reopened.tile_scene_path).attrs["ist3d"]["experiment_order"] == (
         original.to_numpy().tolist()
     )
 
@@ -443,7 +477,7 @@ def test_scene_preserves_acquisition_channel_order(image_datastore):
     reopened = qi2labDataStore(datastore.datastore_path, validate=False)
     assert reopened.channels_in_data == channels
     assert (
-        open_group(reopened.tile_scene_path).attrs["qi2lab"]["channels_in_data"]
+        open_group(reopened.tile_scene_path).attrs["ist3d"]["channels_in_data"]
         == channels
     )
 
@@ -526,7 +560,6 @@ def test_rejected_experiment_order_preserves_acquisition(
         Acquisition count that differs from the invalid order.
     """
     import pandas as pd
-
     from ist3d.qi2labDataStore import qi2labDataStore
 
     datastore = qi2labDataStore(tmp_path / "qi2labdatastore")
@@ -596,7 +629,7 @@ def test_stale_update_does_not_replace_a_completed_transform(pending_scene):
         if transform.name == original.name
     )
     assert observed == committed[0]
-    assert group.attrs["qi2lab"]["transform_status"][original.name] == "calculated"
+    assert group.attrs["ist3d"]["transform_status"][original.name] == "calculated"
 
 
 @pytest.mark.unit
@@ -636,9 +669,9 @@ def test_calculated_identity_is_distinct_from_pending_identity(image_datastore):
         )
 
     reopened = open_group(path).validate(strict=True)
-    assert reopened.attrs["qi2lab"]["transform_status"][original.name] == "calculated"
+    assert reopened.attrs["ist3d"]["transform_status"][original.name] == "calculated"
     assert (
-        reopened.attrs["qi2lab"]["transform_status"]["tile0001/round001/local"]
+        reopened.attrs["ist3d"]["transform_status"]["tile0001/round001/local"]
         == "pending"
     )
 
@@ -711,7 +744,7 @@ def test_concurrent_image_writers_cannot_replace_each_other(image_datastore):
     ).ome_metadata(strict=True)
     selection = "tile0001/bit001/corrected_data"
     path = image_datastore.tile_scene_path
-    product = open_group(path).attrs["qi2lab"]["products"][selection]
+    product = open_group(path).attrs["ist3d"]["products"][selection]
     frame, revision = product["frame"], product["revision"]
     candidates = (pixels, pixels * 2)
     with ProcessPoolExecutor(max_workers=2, mp_context=get_context("spawn")) as pool:
@@ -823,7 +856,7 @@ def test_sofima_field_uses_xyz_pixels_and_patch_centered_lattice(image_datastore
     displaced_xyz_px = point_xyz_px + actual[:, 0, 0, 0]
     displaced_xyz_um = displaced_xyz_px * to_physical[0].scale
     np.testing.assert_array_equal(displaced_xyz_um[to_physical[1].mapAxis], [3, 0, 1.5])
-    assert reopened.attrs["qi2lab"]["transform_status"][original.name] == "calculated"
+    assert reopened.attrs["ist3d"]["transform_status"][original.name] == "calculated"
     restored, metadata = image_datastore.load_local_sofima_flow_field(
         tile=0, round=1, return_future=False
     )
@@ -884,7 +917,6 @@ def test_batched_acquisition_products_remain_readable_and_aligned(image_datastor
         Synthetic acquisition initialized through the datastore API.
     """
     import pandas as pd
-
     from ist3d.qi2labDataStore import qi2labDataStore
 
     datastore = image_datastore
