@@ -479,12 +479,13 @@ def test_round_linker_update_moves_the_readout_images_in_the_scene(image_datasto
     datastore = image_datastore
     pixels = np.ones((2, 3, 4), dtype=np.uint16)
     datastore.save_local_corrected_image(pixels, tile=0, bit=0)
+    datastore.save_local_deconvolved_image(pixels, tile=0, bit=0)
     datastore.save_local_feature_predictor_image(pixels, tile=0, bit=0)
     datastore.save_local_round_linker(2, tile=0, bit=0)
 
     datastore = istDatastore(datastore.datastore_path)
     scene = open_group(datastore.tile_scene_path).validate(strict=True).ome_metadata()
-    for image_name in ("corrected_data", "feature_predictor_data"):
+    for image_name in ("corrected_data", "decon_data", "feature_predictor_data"):
         path = datastore.local_image_path(0, image_name, bit=0)
         relative_path = str(path.relative_to(datastore.tile_scene_path))
         link = next(

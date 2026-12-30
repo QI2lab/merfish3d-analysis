@@ -16,7 +16,7 @@ from yaozarrs.write._common._groups import _write_group_json
 from yaozarrs.write.v06 import LabelsBuilder, write_image
 
 from ist3d import __version__
-from ist3d.storage import DATASTORE_STATE_PATH, PREDICTOR_IMAGE
+from ist3d.storage import DATASTORE_STATE_PATH, NATIVE_IMAGES, PREDICTOR_IMAGE
 from ist3d.storage._scene_update import (
     edit_scene,
     read_scene,
@@ -386,7 +386,7 @@ class istDatastore:
         *,
         round: int | str | None = None,
         bit: int | str | None = None,
-        image_names: Sequence[str] = (PREDICTOR_IMAGE, "decon_data", "corrected_data"),
+        image_names: Sequence[str] = NATIVE_IMAGES,
         channel: int | None = None,
     ) -> dict[str, Any]:
         """Load Scene and image metadata for one acquisition channel.
@@ -512,7 +512,7 @@ class istDatastore:
         )
 
     def _set_calibration_attribute(self, key: str, value: object) -> None:
-        """Save a calibration field in its product's metadata file.
+        """Set a camera or acquisition field and persist changes after setup.
 
         Parameters
         ----------
@@ -1471,7 +1471,7 @@ class istDatastore:
         self,
         tile: int | str,
         round: int | str,
-    ) -> Sequence[int] | None:
+    ) -> list[int]:
         """Load the bit assignment for each optical channel in a round.
 
         Parameters
@@ -1483,12 +1483,12 @@ class istDatastore:
 
         Returns
         -------
-        bit_linker : Sequence[int] or None
+        bit_linker : list of int
             One-based bits in channel order. Zero indicates no readout bit.
         """
-        return self.load_local_image_metadata(tile, round=round, image_names=()).get(
-            "bit_linker"
-        )
+        key = self._local_key(tile, round)
+        scene = read_scene(self._tile_scene_path)
+        return scene.attrs["ist3d"]["entity_metadata"][key]["bit_linker"].copy()
 
     def save_local_bit_linker(
         self,
@@ -1516,7 +1516,7 @@ class istDatastore:
         self,
         tile: int | str,
         bit: int | str,
-    ) -> int | None:
+    ) -> int:
         """Load the fiducial round linked to a readout bit.
 
         Parameters
@@ -1528,12 +1528,12 @@ class istDatastore:
 
         Returns
         -------
-        round_linker : int or None
+        round_linker : int
             One-based fiducial round number linked to this readout.
         """
-        return self.load_local_image_metadata(tile, bit=bit, image_names=()).get(
-            "round_linker"
-        )
+        key = self._local_key(tile, bit=bit)
+        scene = read_scene(self._tile_scene_path)
+        return scene.attrs["ist3d"]["entity_metadata"][key]["round_linker"]
 
     def save_local_round_linker(
         self,
@@ -1552,43 +1552,31 @@ class istDatastore:
         bit : int or str
             Zero-based bit index or identifier.
         """
+        previous = self.load_local_round_linker(tile, bit)
+        if previous == round_linker:
+            return
+
         key = self._local_key(tile, bit=bit)
         tile_id, bit_id = key.split("/")
-
-        target_round = self.round_ids[int(round_linker) - 1]
-        target_native = f"{tile_id}/{target_round}/{bit_id}/native"
-        target_chromatic = f"{tile_id}/{target_round}/{bit_id}/chromatic"
-
+        source = f"{tile_id}/{self.round_ids[previous - 1]}/{bit_id}"
+        target = f"{tile_id}/{self.round_ids[round_linker - 1]}"
         with edit_scene(self._tile_scene_path) as scene:
-            metadata = scene.attrs["ist3d"]["entity_metadata"][key]
-            previous_round = self.round_ids[metadata["round_linker"] - 1]
-            if previous_round == target_round:
-                return
-            old_native = f"{tile_id}/{previous_round}/{bit_id}/native"
-            old_name = f"{tile_id}/{previous_round}/{bit_id}/chromatic"
-            old_ref = v06.CoordinateSystemRef(name=old_native)
-            new_ref = v06.CoordinateSystemRef(name=target_native)
+            native = scene.systems.pop(f"{source}/native")
+            native.name = f"{target}/{bit_id}/native"
+            scene.systems[native.name] = native
 
-            scene.systems[target_native] = scene.systems.pop(old_native).model_copy(
-                update={"name": target_native}
+            chromatic = scene.transforms.pop(f"{source}/chromatic")
+            chromatic.name = f"{target}/{bit_id}/chromatic"
+            chromatic.input = v06.CoordinateSystemRef(name=native.name)
+            chromatic.output = scene.transforms[f"{target}/local"].input
+            scene.transforms[chromatic.name] = chromatic
+            for name in NATIVE_IMAGES:
+                link = scene.transforms.get(f"{key}/{name}")
+                if link is not None:
+                    link.output = chromatic.input
+            scene.attrs["ist3d"]["entity_metadata"][key]["round_linker"] = int(
+                round_linker
             )
-            scene.transforms[target_chromatic] = scene.transforms.pop(
-                old_name
-            ).model_copy(
-                update={
-                    "name": target_chromatic,
-                    "input": new_ref,
-                    "output": v06.CoordinateSystemRef(
-                        name=f"{tile_id}/{target_round}/moving"
-                    ),
-                }
-            )
-            for name, transform in scene.transforms.items():
-                if transform.output == old_ref:
-                    scene.transforms[name] = transform.model_copy(
-                        update={"output": new_ref}
-                    )
-            metadata["round_linker"] = int(round_linker)
 
     def load_local_stage_position_zyx_um(
         self,
@@ -1685,13 +1673,12 @@ class istDatastore:
         wavelengths_um : tuple[float, float] or None
             Excitation and emission wavelengths in micrometers, if recorded.
         """
-        attributes = self.load_local_image_metadata(
-            tile, round=round, bit=bit, channel=channel, image_names=()
-        )
-        try:
-            return attributes["excitation_um"], attributes["emission_um"]
-        except KeyError:
+        key = self._local_key(tile, round, bit, channel=channel)
+        scene = read_scene(self._tile_scene_path)
+        metadata = scene.attrs["ist3d"]["entity_metadata"].get(key, {})
+        if "emission_um" not in metadata:
             return None
+        return metadata["excitation_um"], metadata["emission_um"]
 
     def save_local_wavelengths_um(
         self,
