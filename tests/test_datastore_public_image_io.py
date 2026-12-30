@@ -214,6 +214,10 @@ def test_calibration_images_written_before_tiles_reopen_with_channel_order(tmp_p
 
     reopened = istDatastore(datastore.datastore_path)
     assert reopened.datastore_state["Calibrations"]
+    assert reopened.camera_model == "synthetic"
+    assert reopened.e_per_ADU == 1.0
+    assert reopened.microscope_type == "synthetic"
+    assert reopened.na == 1.4
     pd.testing.assert_frame_equal(reopened.codebook, codebook)
     pd.testing.assert_frame_equal(reopened.experiment_order, datastore.experiment_order)
     np.testing.assert_array_equal(reopened.noise_map, noise)

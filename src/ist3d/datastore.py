@@ -84,6 +84,11 @@ class istDatastore:
             Datastore root path.
         """
         self._calibration: dict[str, Any] = {}
+        self._camera: dict[str, Any] = {}
+        self._codebook: pd.DataFrame | None = None
+        self._noise_map: np.ndarray | None = None
+        self._shading_maps: np.ndarray | None = None
+        self._psfs: list[np.ndarray] | None = None
         self.tile_ids: list[str] = []
         self.round_ids: list[str] = []
         self.bit_ids: list[str] = []
@@ -117,14 +122,12 @@ class istDatastore:
                 f"Expected ist3d datastore version {__version__}. "
                 "Please regenerate the datastore from the acquisition data."
             )
+        self._calibration = self._load_from_json(self._acquisition_path)
+        self._camera = self._load_from_json(self._camera_path)
         if self._datastore_state["Calibrations"]:
-            self._calibration = self._load_from_json(self._acquisition_path)
-            self._calibration.update(self._load_from_json(self._camera_path))
             self._index_tiles(self._calibration["num_tiles"])
             self._codebook = pd.read_parquet(self._codebook_path)
-            order = pd.read_parquet(self._order_path).astype("int64")
-            order.columns = list(map(str, self._calibration["channels_in_data"]))
-            self._index_order(order)
+            self._index_order(pd.read_parquet(self._order_path))
 
     @property
     def datastore_path(self) -> Path:
@@ -550,16 +553,12 @@ class istDatastore:
         value : object
             Acquisition or camera setting to serialize, including NumPy values.
         """
-        path = (
-            self._camera_path
-            if key in {"camera_model", "e_per_ADU"}
-            else self._acquisition_path
-        )
-        path.parent.mkdir(parents=True, exist_ok=True)
-        attributes = self._load_from_json(path)
+        if key in {"camera_model", "e_per_ADU"}:
+            attributes, path = self._camera, self._camera_path
+        else:
+            attributes, path = self._calibration, self._acquisition_path
         attributes[key] = self._to_json_compatible(value)
         self._save_to_json(attributes, path)
-        self._calibration.update(attributes)
 
     def save_chromatic_affine_transforms_zyx_um(
         self,
@@ -653,7 +652,7 @@ class istDatastore:
     @property
     def camera_model(self) -> str | None:
         """Acquisition camera model."""
-        return self._calibration.get("camera_model")
+        return self._camera.get("camera_model")
 
     @camera_model.setter
     def camera_model(self, value: str) -> None:
@@ -744,7 +743,7 @@ class istDatastore:
     @property
     def e_per_ADU(self) -> float | None:
         """Camera conversion gain in electrons per ADU."""
-        return self._calibration.get("e_per_ADU")
+        return self._camera.get("e_per_ADU")
 
     @e_per_ADU.setter
     def e_per_ADU(self, value: float) -> None:
@@ -792,11 +791,11 @@ class istDatastore:
     @property
     def noise_map(self) -> np.ndarray | None:
         """Camera noise in YX or CYX order, or None before calibration."""
-        if not hasattr(self, "_noise_map"):
+        if self._noise_map is None:
             path = self._datastore_path / "camera/camera_noise.ome.zarr"
             if path.exists():
                 self._noise_map = np.asarray(self._image_array(path).to_tensorstore())
-        return getattr(self, "_noise_map", None)
+        return self._noise_map
 
     @noise_map.setter
     def noise_map(self, value: ArrayLike) -> None:
@@ -847,19 +846,18 @@ class istDatastore:
             Zero-based tile indices or stored tile identifiers.
         """
         names = [_acquisition_id(self.tile_ids, tile) for tile in value]
-        self._flatfield_tile_ids_path.parent.mkdir(parents=True, exist_ok=True)
         self._save_to_json(names, self._flatfield_tile_ids_path)
 
     @property
     def channel_shading_maps(self) -> np.ndarray | None:
         """Shading maps in CYX order, or None before calibration."""
-        if not hasattr(self, "_shading_maps"):
+        if self._shading_maps is None:
             path = self._datastore_path / "shading/shading_maps.ome.zarr"
             if path.exists():
                 self._shading_maps = np.asarray(
                     self._image_array(path).to_tensorstore()
                 )
-        return getattr(self, "_shading_maps", None)
+        return self._shading_maps
 
     @channel_shading_maps.setter
     def channel_shading_maps(self, value: ArrayLike) -> None:
@@ -883,7 +881,7 @@ class istDatastore:
     @property
     def channel_psfs(self) -> list[np.ndarray] | None:
         """Float32 PSFs in channel order, or None before calibration."""
-        if not hasattr(self, "_psfs"):
+        if self._psfs is None:
             manifest = self._load_from_json(self._psf_manifest_path)
             if not manifest:
                 return None
@@ -919,7 +917,6 @@ class istDatastore:
             )
             psf_manifest[str(psf_idx)] = {"id": psf_id}
 
-        self._psf_manifest_path.parent.mkdir(exist_ok=True)
         self._save_to_json(psf_manifest, self._psf_manifest_path)
         self._psfs = psf_list
 
@@ -938,15 +935,8 @@ class istDatastore:
             One row per round. The first column gives the round number.
             Other columns give one-based bit numbers or zero for unused slots.
         """
-        order = (
-            value
-            if isinstance(value, pd.DataFrame)
-            else pd.DataFrame(
-                value,
-                columns=list(map(str, self._calibration["channels_in_data"])),
-                dtype="int64",
-            )
-        )
+        order = pd.DataFrame(value, dtype="int64")
+        order.columns = list(map(str, self._calibration["channels_in_data"]))
         self._order_path.parent.mkdir(parents=True, exist_ok=True)
         order.to_parquet(self._order_path, engine="pyarrow", index=False)
         self._index_order(order)
@@ -1025,11 +1015,7 @@ class istDatastore:
     @property
     def codebook(self) -> pd.DataFrame | None:
         """Gene identifiers and binary MERFISH codewords."""
-        data = getattr(self, "_codebook", None)
-        if data is None:
-            return None
-        columns = ["gene_id", *(f"bit{i:02d}" for i in range(1, data.shape[1]))]
-        return data.set_axis(columns, axis="columns")
+        return self._codebook
 
     @codebook.setter
     def codebook(self, value: pd.DataFrame) -> None:
@@ -1041,8 +1027,9 @@ class istDatastore:
             New codebook.
         """
         self._codebook_path.parent.mkdir(parents=True, exist_ok=True)
-        value.to_parquet(self._codebook_path, engine="pyarrow", index=False)
-        self._codebook = value
+        columns = ["gene_id", *(f"bit{i:02d}" for i in range(1, value.shape[1]))]
+        self._codebook = value.set_axis(columns, axis="columns")
+        self._codebook.to_parquet(self._codebook_path, engine="pyarrow", index=False)
 
     @property
     def voxel_size_zyx_um(self) -> list[float]:
@@ -1241,7 +1228,6 @@ class istDatastore:
         self._decode_path("tiles").mkdir(parents=True)
         (self._datastore_path / "cell_boundaries").mkdir()
 
-        self._datastore_state_json_path.parent.mkdir()
         self._datastore_state = {
             "Version": __version__,
             "Initialized": True,
@@ -1478,6 +1464,7 @@ class istDatastore:
         path : Path
             Destination JSON file.
         """
+        path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(data, indent=4), encoding="utf-8")
 
     @staticmethod
@@ -1525,7 +1512,6 @@ class istDatastore:
         else:
             image = self._image_model(pixels.shape, self.voxel_size_zyx_um)
             attrs["psf_idx"] = psf_idx
-        path.parent.mkdir(parents=True, exist_ok=True)
         write_image(
             path,
             image,
