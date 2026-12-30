@@ -963,6 +963,27 @@ def _run_standard_simulation_case(
     }
 
 
+def _convert_cli_acquisition(
+    source: Path, tmp_path: Path, simulation_api: dict[str, Any]
+) -> Path:
+    """Convert one published simulation for a CLI integration test.
+
+    Parameters
+    ----------
+    source : Path
+        Simulation directory for one distribution and axial spacing.
+    tmp_path : Path
+        Isolated workspace for the acquisition and its datastore.
+    simulation_api : dict[str, Any]
+        Conversion functions for the simulated acquisition.
+    """
+    case_root = _prepare_case_workspace(source, tmp_path)
+    simulation_api["convert_simulation"](case_root)
+    acquisition_root = case_root / "sim_acquisition"
+    simulation_api["convert_data"](acquisition_root)
+    return acquisition_root
+
+
 @pytest.mark.integration
 @pytest.mark.gpu
 @pytest.mark.parametrize("workflow", ["zhuang", "statphysbio"])
@@ -982,12 +1003,9 @@ def test_published_simulation_cli_preprocessing_at_1_5_um(
     workflow : str
         CLI to run, either the Zhuang example or the simulation command.
     """
-    case_root = _prepare_case_workspace(
-        simulation_dataset_dirs["uniform"] / "1.5", tmp_path
+    acquisition_root = _convert_cli_acquisition(
+        simulation_dataset_dirs["uniform"] / "1.5", tmp_path, simulation_api
     )
-    simulation_api["convert_simulation"](case_root)
-    acquisition_root = case_root / "sim_acquisition"
-    simulation_api["convert_data"](acquisition_root)
     runner = CliRunner()
     if workflow == "zhuang":
         example = runpy.run_path(
@@ -1043,20 +1061,27 @@ def test_qi2lab_fiducial_only_then_no_decon_preprocessing(
     """
     from ist3d.cli.qi2lab_microscopes import preprocess
 
-    case_root = _prepare_case_workspace(
-        simulation_dataset_dirs["uniform"] / "1.5", tmp_path
+    acquisition_root = _convert_cli_acquisition(
+        simulation_dataset_dirs["uniform"] / "1.5", tmp_path, simulation_api
     )
-    simulation_api["convert_simulation"](case_root)
-    acquisition_root = case_root / "sim_acquisition"
-    simulation_api["convert_data"](acquisition_root)
     runner = CliRunner()
 
-    result = runner.invoke(
-        preprocess.app,
-        [str(acquisition_root), "--fiducial-registration-only", "--no-decon"],
-    )
-    assert result.exit_code == 0, (result.output, result.exception)
-    datastore = simulation_api["istDatastore"](acquisition_root / "istdatastore")
+    def run_preprocess(*, fiducial_only: bool):
+        """Run preprocessing without deconvolution and reopen its output.
+
+        Parameters
+        ----------
+        fiducial_only : bool
+            Limit preprocessing to fiducials, leaving readouts untouched.
+        """
+        arguments = [str(acquisition_root), "--no-decon"]
+        if fiducial_only:
+            arguments.append("--fiducial-registration-only")
+        result = runner.invoke(preprocess.app, arguments)
+        assert result.exit_code == 0, (result.output, result.exception)
+        return simulation_api["istDatastore"](acquisition_root / "istdatastore")
+
+    datastore = run_preprocess(fiducial_only=True)
     assert not datastore.datastore_state["LocalRegistered"]
     for round_id in datastore.round_ids:
         assert datastore.load_local_round_transform_zyx_um(0, round_id) is not None
@@ -1069,9 +1094,7 @@ def test_qi2lab_fiducial_only_then_no_decon_preprocessing(
         assert datastore.load_local_feature_predictor_image(0, bit, None) is None
         assert datastore.load_local_feature_predictor_spots(0, bit) is None
 
-    result = runner.invoke(preprocess.app, [str(acquisition_root), "--no-decon"])
-    assert result.exit_code == 0, (result.output, result.exception)
-    datastore = simulation_api["istDatastore"](acquisition_root / "istdatastore")
+    datastore = run_preprocess(fiducial_only=False)
     assert datastore.datastore_state["LocalRegistered"]
     for bit in datastore.bit_ids:
         assert datastore.load_local_deconvolved_readout_image(0, bit, None) is None
@@ -1095,12 +1118,7 @@ def test_qi2lab_fiducial_only_then_no_decon_preprocessing(
         0, first_bit, False
     )
     original_spots = datastore.load_local_feature_predictor_spots(0, first_bit)
-    result = runner.invoke(
-        preprocess.app,
-        [str(acquisition_root), "--fiducial-registration-only", "--no-decon"],
-    )
-    assert result.exit_code == 0, (result.output, result.exception)
-    datastore = simulation_api["istDatastore"](acquisition_root / "istdatastore")
+    datastore = run_preprocess(fiducial_only=True)
     assert datastore.datastore_state["LocalRegistered"]
     for bit in datastore.bit_ids:
         assert datastore.load_local_feature_predictor_image(0, bit, None) is not None
@@ -1164,12 +1182,10 @@ def test_qi2lab_commands_decode_simulation_ground_truth(
     """
     from ist3d.cli.qi2lab_microscopes import pixeldecode, preprocess
 
-    case_root = _prepare_case_workspace(
-        simulation_dataset_dirs["uniform"] / "0.315", tmp_path
+    acquisition_root = _convert_cli_acquisition(
+        simulation_dataset_dirs["uniform"] / "0.315", tmp_path, simulation_api
     )
-    simulation_api["convert_simulation"](case_root)
-    acquisition_root = case_root / "sim_acquisition"
-    simulation_api["convert_data"](acquisition_root)
+    case_root = acquisition_root.parent
 
     runner = CliRunner()
     result = runner.invoke(preprocess.app, [str(acquisition_root)])
