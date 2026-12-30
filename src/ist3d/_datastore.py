@@ -4,7 +4,6 @@ import gzip
 import json
 import re
 from collections.abc import Collection, Iterator, Mapping, Sequence
-from concurrent.futures import TimeoutError
 from contextlib import AbstractContextManager, contextmanager
 from copy import deepcopy
 from itertools import product
@@ -2890,25 +2889,20 @@ class istDatastore:
                     "Auxiliary and same-round fiducial image shapes differ."
                 )
 
-        try:
-            attributes = {
-                "gain_correction": bool(gain_correction),
-                "hotpixel_correction": bool(hotpixel_correction),
-                "shading_correction": bool(shading_correction),
-                "psf_idx": int(psf_idx),
-            }
-            self._save_core_image(
-                image,
-                entity_root,
-                "corrected_data",
-                attributes,
-                chunks=chunks,
-                shards=shards,
-            )
-        except (OSError, TimeoutError, ValueError) as e:
-            print(e)
-            print("Error saving corrected image.")
-            raise
+        attributes = {
+            "gain_correction": bool(gain_correction),
+            "hotpixel_correction": bool(hotpixel_correction),
+            "shading_correction": bool(shading_correction),
+            "psf_idx": int(psf_idx),
+        }
+        self._save_core_image(
+            image,
+            entity_root,
+            "corrected_data",
+            attributes,
+            chunks=chunks,
+            shards=shards,
+        )
 
     def load_local_round_transform_zyx_um(
         self,
@@ -3129,27 +3123,23 @@ class istDatastore:
         if valid_flow_vectors is not None:
             attributes["valid_flow_vectors"] = int(valid_flow_vectors)
 
-        try:
-            from ist3d.storage.ome import publish_sofima_field
+        from ist3d.storage.ome import publish_sofima_field
 
-            group = read_scene(self._tile_scene_path)
-            name = f"{tile_id}/{round_id}/deformable"
-            previous = group.transforms[name]
-            state = group.attrs["ist3d"]
-            publish_sofima_field(
-                self._tile_scene_path,
-                previous,
-                sofima_flow_field_xyz_px,
-                spacing_zyx_um=self.voxel_size_zyx_um,
-                stride_zyx_px=map_stride_zyx_px,
-                start_xyz_px=map_box_start_xyz_px,
-                expected_status=state["transform_status"][name],
-                expected_revision=state["transform_versions"][name],
-                extra_attributes=attributes,
-            )
-        except (OSError, TimeoutError):
-            print("Error saving SOFIMA flow field.")
-            raise
+        group = read_scene(self._tile_scene_path)
+        name = f"{tile_id}/{round_id}/deformable"
+        previous = group.transforms[name]
+        state = group.attrs["ist3d"]
+        publish_sofima_field(
+            self._tile_scene_path,
+            previous,
+            sofima_flow_field_xyz_px,
+            spacing_zyx_um=self.voxel_size_zyx_um,
+            stride_zyx_px=map_stride_zyx_px,
+            start_xyz_px=map_box_start_xyz_px,
+            expected_status=state["transform_status"][name],
+            expected_revision=state["transform_versions"][name],
+            extra_attributes=attributes,
+        )
 
     def load_local_deconvolved_image(
         self,
@@ -3225,13 +3215,9 @@ class istDatastore:
         attributes = {} if auxiliary else self._corrected_image_attributes(root)
         if source is not None:
             attributes["source_revision"] = source["revision"]
-        try:
-            self._save_core_image(
-                image, root, "decon_data", attributes, chunks=chunks, shards=shards
-            )
-        except (OSError, TimeoutError, ValueError):
-            print("Error saving deconvolved image.")
-            raise
+        self._save_core_image(
+            image, root, "decon_data", attributes, chunks=chunks, shards=shards
+        )
 
     def load_local_fiducial_image(
         self,
@@ -3352,25 +3338,20 @@ class istDatastore:
 
         """
         entity_root = self._local_entity_root(tile, None, bit)
-        try:
-            attributes = self._corrected_image_attributes(entity_root)
-            if source_image is not None:
-                attributes["source_image"] = source_image
-                attributes["source_revision"] = self._predictor_source_revision(
-                    entity_root, source_image
-                )
-            self._save_core_image(
-                feature_predictor_image,
-                entity_root,
-                self.feature_predictor_image_name,
-                attributes,
-                chunks=chunks,
-                shards=shards,
+        attributes = self._corrected_image_attributes(entity_root)
+        if source_image is not None:
+            attributes["source_image"] = source_image
+            attributes["source_revision"] = self._predictor_source_revision(
+                entity_root, source_image
             )
-        except (OSError, ValueError) as e:
-            print(e)
-            print("Error saving feature_predictor image.")
-            raise
+        self._save_core_image(
+            feature_predictor_image,
+            entity_root,
+            self.feature_predictor_image_name,
+            attributes,
+            chunks=chunks,
+            shards=shards,
+        )
 
     def load_local_feature_predictor_spots(
         self,
