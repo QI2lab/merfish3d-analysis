@@ -7,6 +7,7 @@ import shutil
 import tempfile
 import warnings
 from collections.abc import Sequence
+from functools import cached_property
 from pathlib import Path
 from random import sample
 from typing import Literal
@@ -296,31 +297,21 @@ class _IterativeDecoder(PixelDecoder):
         self._optimize_normalization_weights = False
         self._global_normalization_loaded = False
         self._iterative_normalization_loaded = False
-        self._normalization_cell_polygons: list[Polygon] | None = None
-        self._normalization_cell_segmentation_present = False
         self._normalization_cell_mask_cache: dict[
             tuple[str, tuple[int, ...], int], np.ndarray
         ] = {}
 
-    def _load_normalization_cell_polygons(self) -> list[Polygon]:
-        """Load valid global Cellpose polygons once for normalization masking."""
+    @cached_property
+    def _normalization_cell_polygons(self) -> list[Polygon] | None:
+        """Return None for unrestricted normalization and [] for an empty mask."""
         if self._normalization_features == "all":
-            self._normalization_cell_segmentation_present = False
-            return []
-        if self._normalization_cell_polygons is not None:
-            return self._normalization_cell_polygons
-
-        outlines = None
-        segmentation_geometry_exists = (
-            self._datastore.cellpose_global_rois_path().exists()
-            or self._datastore.cellpose_outlines_path().exists()
-        )
-
-        if segmentation_geometry_exists:
-            outlines = self._datastore.load_global_cellpose_boundaries()
+            return None
+        outlines = self._datastore.load_global_cellpose_boundaries()
+        if outlines is None:
+            return None
 
         polygons = []
-        for coordinates in (outlines or {}).values():
+        for coordinates in outlines.values():
             coordinate_array = np.asarray(coordinates, dtype=np.float64)
             if coordinate_array.ndim != 2 or coordinate_array.shape[1] < 2:
                 continue
@@ -328,8 +319,6 @@ class _IterativeDecoder(PixelDecoder):
             if not polygon.is_empty and polygon.is_valid and polygon.area > 0:
                 polygons.append(polygon)
 
-        self._normalization_cell_polygons = polygons
-        self._normalization_cell_segmentation_present = segmentation_geometry_exists
         if polygons and self._verbose >= 1:
             print(
                 time_stamp(),
@@ -352,8 +341,8 @@ class _IterativeDecoder(PixelDecoder):
         image_shape_zyx : Sequence[int]
             Decoding volume shape in ZYX pixels, after selecting the Z range.
         """
-        polygons = self._load_normalization_cell_polygons()
-        if not self._normalization_cell_segmentation_present:
+        polygons = self._normalization_cell_polygons
+        if polygons is None:
             return None
 
         shape_zyx = tuple(int(value) for value in image_shape_zyx)
@@ -448,8 +437,8 @@ class _IterativeDecoder(PixelDecoder):
             Normalization transcripts with ``global_x`` and ``global_y`` columns
             in micrometers.
         """
-        polygons = self._load_normalization_cell_polygons()
-        if not self._normalization_cell_segmentation_present or barcodes.empty:
+        polygons = self._normalization_cell_polygons
+        if polygons is None or barcodes.empty:
             return barcodes
         if not polygons:
             return barcodes.iloc[0:0].copy()
