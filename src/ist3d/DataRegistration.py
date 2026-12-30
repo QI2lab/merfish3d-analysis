@@ -27,10 +27,9 @@ warnings.filterwarnings(
 )
 
 import gc
-import queue
 import timeit
-import traceback
 from collections.abc import Sequence
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 from itertools import batched
 from math import ceil
@@ -442,235 +441,191 @@ def _release_worker_gpu_memory(cp: Any) -> None:
 
 
 def _process_fiducial_rounds_on_gpu(
-    dr,  # noqa: ANN001
-    round_list: list,
+    dr: "DataRegistration",
+    round_list: Sequence[str],
     reference_image: np.ndarray,
     gpu_id: int,
-    result_queue: Any,
-) -> None:
-    """Register fiducials and save round-to-reference affine transforms.
-
-    ``reference_image`` is the first-round fiducial in ZYX order. Bind the
-    worker to physical ``gpu_id``, optionally deconvolve each round, and report
-    ``("result", round_id, crop_yx)``
-    or a formatted ``"error"`` through ``result_queue``.
+) -> int:
+    """Save round-to-reference affines and return the RLGC crop size in pixels.
 
     Parameters
     ----------
     dr : DataRegistration
         Registration object pickled into the worker process. The worker uses its
         datastore, PSF list, deconvolution settings, and current tile id.
-    round_list : list
+    round_list : sequence of str
         Moving fiducial round identifiers assigned to this worker.
     reference_image : numpy.ndarray
         First-round fiducial in ZYX order, deconvolved when enabled.
     gpu_id : int
         Physical CUDA device index assigned to this worker.
-    result_queue : multiprocessing.Queue
-        Queue used to send ``("result", round_id, crop_yx)`` messages back to
-        the parent. On failure the worker sends an ``"error"`` message
-        containing the formatted traceback.
     """
-    assigned_gpu_id = int(gpu_id)
-    local_gpu_id = _restrict_worker_to_assigned_gpu(assigned_gpu_id)
+    local_gpu_id = _restrict_worker_to_assigned_gpu(gpu_id)
 
     import cupy as cp
     import torch
 
-    try:
-        torch.cuda.set_device(local_gpu_id)
-        cp.cuda.Device(local_gpu_id).use()
+    tile_id = cast("str", dr._tile_id)
+    torch.cuda.set_device(local_gpu_id)
+    cp.cuda.Device(local_gpu_id).use()
 
-        from ist3d.utils.multiview_registration import (
-            register_pair_to_fixed,
-        )
-        from ist3d.utils.rlgc import clear_rlgc_caches
+    from ist3d.utils.multiview_registration import (
+        register_pair_to_fixed,
+    )
+    from ist3d.utils.rlgc import clear_rlgc_caches
 
-        spacing_zyx_um = dr._datastore.voxel_size_zyx_um
-        reference_float = reference_image.astype(np.float32, copy=False)
-        for round_id in round_list:
-            decon = dr._load_registration_image(local_gpu_id, round=round_id)
-            clear_rlgc_caches(clear_memory_pool=True)
-            _release_worker_gpu_memory(cp)
-
-            _registration_diag(
-                "fiducial_phase_registration_start "
-                f"tile={dr._tile_id} round={round_id} "
-                f"fixed_shape={tuple(int(v) for v in reference_image.shape)} "
-                f"moving_shape={tuple(int(v) for v in decon.shape)} "
-                f"spacing_zyx_um={tuple(float(v) for v in spacing_zyx_um)}",
-                enabled=dr._registration_diagnostics,
-            )
-            start_time = timeit.default_timer()
-            local_transform_zyx_um = register_pair_to_fixed(
-                reference_float,
-                decon.astype(np.float32, copy=False),
-                spacing_zyx_um=spacing_zyx_um,
-                diagnostics=dr._registration_diagnostics,
-            )
-            clear_rlgc_caches(clear_memory_pool=True)
-            _release_worker_gpu_memory(cp)
-            dr._datastore.save_local_round_transform_zyx_um(
-                transform_zyx_um=local_transform_zyx_um,
-                tile=dr._tile_id,
-                round=round_id,
-            )
-            _registration_diag(
-                "fiducial_phase_registration_done "
-                f"tile={dr._tile_id} round={round_id} "
-                f"elapsed_s={timeit.default_timer() - start_time:.2f}",
-                enabled=dr._registration_diagnostics,
-            )
-
-            if dr._verbose >= 1:
-                print(
-                    time_stamp(),
-                    f"Finished fiducial tile id: {dr._tile_id}; round id: {round_id}.",
-                )
-            result_queue.put(("result", round_id, int(dr._crop_yx_decon)))
-            del decon
-            clear_rlgc_caches(clear_memory_pool=True)
-            _release_worker_gpu_memory(cp)
-
+    spacing_zyx_um = dr._datastore.voxel_size_zyx_um
+    reference_float = reference_image.astype(np.float32, copy=False)
+    for round_id in round_list:
+        decon = dr._load_registration_image(local_gpu_id, round=round_id)
         clear_rlgc_caches(clear_memory_pool=True)
         _release_worker_gpu_memory(cp)
-    except Exception:
-        result_queue.put(("error", None, traceback.format_exc()))
-        raise
+
+        _registration_diag(
+            "fiducial_phase_registration_start "
+            f"tile={tile_id} round={round_id} "
+            f"fixed_shape={tuple(int(v) for v in reference_image.shape)} "
+            f"moving_shape={tuple(int(v) for v in decon.shape)} "
+            f"spacing_zyx_um={tuple(float(v) for v in spacing_zyx_um)}",
+            enabled=dr._registration_diagnostics,
+        )
+        start_time = timeit.default_timer()
+        local_transform_zyx_um = register_pair_to_fixed(
+            reference_float,
+            decon.astype(np.float32, copy=False),
+            spacing_zyx_um=spacing_zyx_um,
+            diagnostics=dr._registration_diagnostics,
+        )
+        clear_rlgc_caches(clear_memory_pool=True)
+        _release_worker_gpu_memory(cp)
+        dr._datastore.save_local_round_transform_zyx_um(
+            transform_zyx_um=local_transform_zyx_um,
+            tile=tile_id,
+            round=round_id,
+        )
+        _registration_diag(
+            "fiducial_phase_registration_done "
+            f"tile={tile_id} round={round_id} "
+            f"elapsed_s={timeit.default_timer() - start_time:.2f}",
+            enabled=dr._registration_diagnostics,
+        )
+
+        if dr._verbose >= 1:
+            print(
+                time_stamp(),
+                f"Finished fiducial tile id: {tile_id}; round id: {round_id}.",
+            )
+        del decon
+        clear_rlgc_caches(clear_memory_pool=True)
+        _release_worker_gpu_memory(cp)
+
+    clear_rlgc_caches(clear_memory_pool=True)
+    _release_worker_gpu_memory(cp)
+    return dr._crop_yx_decon
 
 
 def _process_sofima_rounds_on_gpu(
-    dr,  # noqa: ANN001
-    round_list: list,
+    dr: "DataRegistration",
+    round_list: Sequence[str],
     gpu_id: int,
-    result_queue: Any,
 ) -> None:
-    """Estimate and save SOFIMA residuals in a worker bound to physical gpu_id.
-
-    Report completion or a formatted traceback through ``result_queue``.
+    """Estimate and store SOFIMA residuals after affine registration.
 
     Parameters
     ----------
     dr : DataRegistration
         Registration object pickled into the worker process.
-    round_list : list
+    round_list : sequence of str
         Moving fiducial round identifiers assigned to this worker.
     gpu_id : int
         Physical GPU index assigned by the parent process.
-    result_queue : multiprocessing.Queue
-        Queue used to send completion or error messages to the parent.
     """
-    local_gpu_id = _restrict_worker_to_assigned_gpu(int(gpu_id))
+    local_gpu_id = _restrict_worker_to_assigned_gpu(gpu_id)
 
     import cupy as cp
 
-    try:
-        cp.cuda.Device(local_gpu_id).use()
+    tile_id = cast("str", dr._tile_id)
+    cp.cuda.Device(local_gpu_id).use()
 
-        from ist3d.utils.multiview_registration import (
-            warp_array_to_reference_gpu,
+    from ist3d.utils.multiview_registration import (
+        warp_array_to_reference_gpu,
+    )
+    from ist3d.utils.rlgc import clear_rlgc_caches
+    from ist3d.utils.sofima_registration import (
+        estimate_sofima_flow_field_xyz_px,
+    )
+
+    spacing_zyx_um = dr._datastore.voxel_size_zyx_um
+    reference_round_id = dr._round_ids[0]
+    load_fiducial = (
+        dr._datastore.load_local_fiducial_image
+        if dr._decon_fiducial
+        else dr._datastore.load_local_corrected_image
+    )
+    fixed = np.asarray(
+        load_fiducial(tile=tile_id, round=reference_round_id, return_future=False),
+        dtype=np.float32,
+    )
+    for round_id in round_list:
+        moving = np.asarray(
+            load_fiducial(tile=tile_id, round=round_id, return_future=False)
         )
-        from ist3d.utils.rlgc import clear_rlgc_caches
-        from ist3d.utils.sofima_registration import (
-            estimate_sofima_flow_field_xyz_px,
+        transform_zyx_um = dr._datastore.load_local_round_transform_zyx_um(
+            tile_id, round_id
         )
-
-        spacing_zyx_um = dr._datastore.voxel_size_zyx_um
-        reference_round_id = dr._round_ids[0]
-        load_fiducial = (
-            dr._datastore.load_local_fiducial_image
-            if dr._decon_fiducial
-            else dr._datastore.load_local_corrected_image
+        _release_worker_gpu_memory(cp)
+        warp_start_time = timeit.default_timer()
+        warped = warp_array_to_reference_gpu(
+            moving,
+            transform_zyx_um=cast("np.ndarray", transform_zyx_um),
+            spacing_zyx_um=spacing_zyx_um,
+            reference_shape=fixed.shape,
+            gpu_id=local_gpu_id,
+            diagnostics=dr._registration_diagnostics,
         )
-        fixed = load_fiducial(
-            tile=dr._tile_id,
-            round=reference_round_id,
-            return_future=False,
+        _registration_diag(
+            "fiducial_affine_warp "
+            f"tile={tile_id} round={round_id} "
+            f"shape={tuple(int(v) for v in moving.shape)} "
+            f"elapsed_s={timeit.default_timer() - warp_start_time:.2f}",
+            enabled=dr._registration_diagnostics,
         )
-        if fixed is None:
-            raise RuntimeError(
-                f"Missing reference fiducial for tile={dr._tile_id} "
-                f"round={reference_round_id}."
-            )
-        fixed = fixed.astype(np.float32, copy=False)
-
-        for round_id in round_list:
-            moving = load_fiducial(
-                tile=dr._tile_id,
-                round=round_id,
-                return_future=False,
-            )
-            if moving is None:
-                raise RuntimeError(
-                    f"Missing moving fiducial for tile={dr._tile_id} round={round_id}."
-                )
-            transform_zyx_um = dr._datastore.load_local_round_transform_zyx_um(
-                tile=dr._tile_id,
-                round=round_id,
-            )
-            if transform_zyx_um is None:
-                raise RuntimeError(
-                    f"Missing local affine transform for tile={dr._tile_id} "
-                    f"round={round_id}."
-                )
-
-            _release_worker_gpu_memory(cp)
-            warp_start_time = timeit.default_timer()
-            warped = warp_array_to_reference_gpu(
-                moving,
-                transform_zyx_um=transform_zyx_um,
-                spacing_zyx_um=spacing_zyx_um,
-                reference_shape=fixed.shape,
-                gpu_id=local_gpu_id,
-                diagnostics=dr._registration_diagnostics,
-            )
-            _registration_diag(
-                "fiducial_affine_warp "
-                f"tile={dr._tile_id} round={round_id} "
-                f"shape={tuple(int(v) for v in moving.shape)} "
-                f"elapsed_s={timeit.default_timer() - warp_start_time:.2f}",
-                enabled=dr._registration_diagnostics,
-            )
-            clear_rlgc_caches(clear_memory_pool=True)
-            _release_worker_gpu_memory(cp)
-
-            sofima_start_time = timeit.default_timer()
-            sofima_flow_field, metadata = estimate_sofima_flow_field_xyz_px(
-                fixed,
-                warped.astype(np.float32, copy=False),
-                config=dr._sofima_config,
-            )
-            dr._datastore.save_local_sofima_flow_field(
-                sofima_flow_field,
-                tile=dr._tile_id,
-                round=round_id,
-                map_stride_zyx_px=metadata["map_stride_zyx_px"],
-                map_box_start_xyz_px=metadata["map_box_start_xyz_px"],
-                map_box_size_xyz_px=metadata["map_box_size_xyz_px"],
-                reference_shape_zyx_px=fixed.shape,
-                moving_shape_zyx_px=warped.shape,
-                sofima_status=metadata.get("status", "ok"),
-                valid_flow_vectors=metadata.get("valid_flow_vectors"),
-            )
-            _registration_diag(
-                "fiducial_sofima_done "
-                f"tile={dr._tile_id} round={round_id} "
-                f"status={metadata.get('status', 'ok')} "
-                f"valid_flow_vectors={metadata.get('valid_flow_vectors')} "
-                f"elapsed_s={timeit.default_timer() - sofima_start_time:.2f}",
-                enabled=dr._registration_diagnostics,
-            )
-            result_queue.put(("result", round_id, None))
-            del moving, warped, sofima_flow_field
-            clear_rlgc_caches(clear_memory_pool=True)
-            _release_worker_gpu_memory(cp)
-
-        del fixed
         clear_rlgc_caches(clear_memory_pool=True)
         _release_worker_gpu_memory(cp)
-    except Exception:
-        result_queue.put(("error", None, traceback.format_exc()))
-        raise
+
+        sofima_start_time = timeit.default_timer()
+        sofima_flow_field, metadata = estimate_sofima_flow_field_xyz_px(
+            fixed,
+            warped.astype(np.float32, copy=False),
+            config=dr._sofima_config,
+        )
+        dr._datastore.save_local_sofima_flow_field(
+            sofima_flow_field,
+            tile=tile_id,
+            round=round_id,
+            map_stride_zyx_px=metadata["map_stride_zyx_px"],
+            map_box_start_xyz_px=metadata["map_box_start_xyz_px"],
+            map_box_size_xyz_px=metadata["map_box_size_xyz_px"],
+            reference_shape_zyx_px=fixed.shape,
+            moving_shape_zyx_px=warped.shape,
+            sofima_status=metadata.get("status", "ok"),
+            valid_flow_vectors=metadata.get("valid_flow_vectors"),
+        )
+        _registration_diag(
+            "fiducial_sofima_done "
+            f"tile={tile_id} round={round_id} "
+            f"status={metadata.get('status', 'ok')} "
+            f"valid_flow_vectors={metadata.get('valid_flow_vectors')} "
+            f"elapsed_s={timeit.default_timer() - sofima_start_time:.2f}",
+            enabled=dr._registration_diagnostics,
+        )
+        del moving, warped, sofima_flow_field
+        clear_rlgc_caches(clear_memory_pool=True)
+        _release_worker_gpu_memory(cp)
+
+    del fixed
+    clear_rlgc_caches(clear_memory_pool=True)
+    _release_worker_gpu_memory(cp)
 
 
 def _read_fiducial_sim(
@@ -1658,130 +1613,30 @@ class DataRegistration:
             gc.collect()
             return
 
-        result_queue = _SPAWN_CONTEXT.Queue()
-        num_workers = min(self._num_gpus, len(moving_rounds))
-        chunk_size = (len(moving_rounds) + num_workers - 1) // num_workers
-        processes = []
-
-        for gpu_id in range(num_workers):
-            start = gpu_id * chunk_size
-            end = min(start + chunk_size, len(moving_rounds))
-            if start >= end:
-                break
-
-            subset = moving_rounds[start:end]
-            process = _SPAWN_CONTEXT.Process(
-                target=_process_fiducial_rounds_on_gpu,
-                args=(self, subset, reference_image, gpu_id, result_queue),
-            )
-            process.start()
-            processes.append(process)
-
-        completed_rounds = set()
-        errors = []
-        while len(completed_rounds) + len(errors) < len(moving_rounds):
-            try:
-                status, round_id, payload = result_queue.get(timeout=5)
-            except queue.Empty:
-                if any(process.exitcode not in (None, 0) for process in processes):
-                    break
-                if all(process.exitcode is not None for process in processes):
-                    break
-                continue
-            if status == "result":
-                completed_rounds.add(round_id)
-                if payload is not None:
-                    requested_crop_yx = min(
-                        int(self._crop_yx_decon),
-                        int(max(reference_image.shape[-2:])),
-                    )
-                    if int(payload) < requested_crop_yx:
-                        self._crop_yx_decon = int(payload)
-            else:
-                errors.append(payload)
-
-        for process in processes:
-            process.join()
-            if process.exitcode not in (0, None):
-                errors.append(
-                    f"Fiducial worker pid={process.pid} failed with "
-                    f"exitcode={process.exitcode}."
+        rounds_per_gpu = ceil(len(moving_rounds) / self._num_gpus)
+        batches = list(batched(moving_rounds, rounds_per_gpu))
+        # Each process binds CUDA to one GPU. SOFIMA reads the saved affines.
+        with ProcessPoolExecutor(
+            max_workers=len(batches), mp_context=_SPAWN_CONTEXT, max_tasks_per_child=1
+        ) as workers:
+            registrations = [
+                workers.submit(
+                    _process_fiducial_rounds_on_gpu, self, rounds, reference_image, gpu
                 )
-
-        missing_rounds = [
-            round_id for round_id in moving_rounds if round_id not in completed_rounds
-        ]
-        if missing_rounds:
-            errors.append(f"Missing processed fiducial rounds: {missing_rounds}")
-        if errors:
-            raise RuntimeError("Fiducial registration failed:\n" + "\n".join(errors))
-
-        del reference_image
-        clear_rlgc_caches(clear_memory_pool=True)
-        gc.collect()
-
-        if self._perform_deformable_registration:
-            sofima_queue = _SPAWN_CONTEXT.Queue()
-            sofima_processes = []
-
-            for gpu_id in range(num_workers):
-                start = gpu_id * chunk_size
-                end = min(start + chunk_size, len(moving_rounds))
-                if start >= end:
-                    break
-
-                subset = moving_rounds[start:end]
-                process = _SPAWN_CONTEXT.Process(
-                    target=_process_sofima_rounds_on_gpu,
-                    args=(self, subset, gpu_id, sofima_queue),
-                )
-                process.start()
-                sofima_processes.append(process)
-
-            completed_sofima_rounds = set()
-            sofima_errors = []
-            while len(completed_sofima_rounds) + len(sofima_errors) < len(
-                moving_rounds
-            ):
-                try:
-                    status, round_id, payload = sofima_queue.get(timeout=5)
-                except queue.Empty:
-                    if any(
-                        process.exitcode not in (None, 0)
-                        for process in sofima_processes
-                    ):
-                        break
-                    if all(
-                        process.exitcode is not None for process in sofima_processes
-                    ):
-                        break
-                    continue
-                if status == "result":
-                    completed_sofima_rounds.add(round_id)
-                else:
-                    sofima_errors.append(payload)
-
-            for process in sofima_processes:
-                process.join()
-                if process.exitcode not in (0, None):
-                    sofima_errors.append(
-                        f"SOFIMA worker pid={process.pid} failed with "
-                        f"exitcode={process.exitcode}."
-                    )
-
-            missing_sofima_rounds = [
-                round_id
-                for round_id in moving_rounds
-                if round_id not in completed_sofima_rounds
+                for gpu, rounds in enumerate(batches)
             ]
-            if missing_sofima_rounds:
-                sofima_errors.append(
-                    f"Missing processed SOFIMA rounds: {missing_sofima_rounds}"
-                )
-            if sofima_errors:
-                raise RuntimeError(
-                    "SOFIMA registration failed:\n" + "\n".join(sofima_errors)
-                )
+            self._crop_yx_decon = min(job.result() for job in registrations)
+            del reference_image
+            clear_rlgc_caches(clear_memory_pool=True)
+            gc.collect()
+
+            if self._perform_deformable_registration:
+                residuals = [
+                    workers.submit(_process_sofima_rounds_on_gpu, self, rounds, gpu)
+                    for gpu, rounds in enumerate(batches)
+                ]
+                for job in residuals:
+                    job.result()
 
         _registration_diag(
             "fiducial_registration_all_done "
