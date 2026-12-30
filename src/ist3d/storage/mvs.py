@@ -1,7 +1,7 @@
 """Lazy TensorStore-backed array view for multiview-stitcher."""
 
 from collections.abc import Sequence
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 import numpy as np
 import tensorstore as ts
@@ -132,16 +132,16 @@ def mvs_array(arrays: Sequence["ZarrArray"]) -> zarr.Array:
         One native image, or the fiducial followed by readouts in bit order.
     """
     if len(arrays) == 1:
-        codecs = arrays[0].metadata.model_dump()["codecs"]
+        array = arrays[0]
+        codecs = getattr(array.metadata, "codecs", ())
         if not any(codec["name"] == "sharding_indexed" for codec in codecs):
-            return arrays[0].to_zarr_python()
-
-    sources = [array.to_tensorstore() for array in arrays]
-    # MVS reads one channel at a time, even when native shard grids differ.
-    grids = [source.chunk_layout.read_chunk.shape for source in sources]
-    chunks = tuple(map(min, zip(*grids, strict=True)))
-    source = sources[0]
-    if len(sources) > 1:
+            return array.to_zarr_python()
+        source = array.to_tensorstore()
+        chunks = cast("tuple[int, ...]", source.chunk_layout.read_chunk.shape)
+    else:
+        # MVS reads one channel at a time, even when native shard grids differ.
+        sources = [array.to_tensorstore() for array in arrays]
+        grids = [s.chunk_layout.read_chunk.shape for s in sources]
+        chunks = (1, *map(min, zip(*grids, strict=True)))
         source = ts.stack(sources)[ts.d[0].label["c"]]
-        chunks = (1, *chunks)
     return zarr.open_array(store=_TensorStoreChunkView(source, chunks), mode="r")
