@@ -374,8 +374,10 @@ coordinate transformations. For example, `fusion_type="all_channels"` selects
 image's target frame. An identity transform marks a pending registration.
 A fitted identity is stored as an affine.
 
-Each datastore call writes its own changes. Tile workers share a lock only
-when updating the Scene metadata.
+Serial imports write native pixels directly through TensorStore and update
+the tile Scene once per round or field. Global registration saves all tile
+transforms together. Parallel workers lock only the shared Scene metadata.
+Replacing native pixels on the same grid reuses the existing image link.
 
 U-FISH saves one Parquet spot table per tile and bit in `ufish/localizations/`.
 
@@ -407,6 +409,7 @@ Processing commands accept either an experiment directory containing
 
 Image readers accept `return_future=True` for a TensorStore read future,
 `False` for a NumPy array, or `None` for a lazy TensorStore handle.
+Slice the handle before calling `.read().result()` to load just the selected region.
 Native image, calibration, label and displacement field writes use the
 yaozarrs TensorStore writer. Multiview-stitcher writes the unsharded fused
 images and pyramid levels directly to Zarr.
