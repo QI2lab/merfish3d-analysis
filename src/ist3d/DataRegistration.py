@@ -209,7 +209,7 @@ def _fuse_views_to_scene(
     from multiview_stitcher import fusion, misc_utils, msi_utils, ngff_utils
     from multiview_stitcher import spatial_image_utils as si_utils
     from tqdm import tqdm
-    from yaozarrs import DimSpec, v06
+    from yaozarrs import v06
     from yaozarrs.write.v06 import prepare_image
     from zarr.codecs import BloscCodec, BytesCodec, ZstdCodec
 
@@ -251,40 +251,27 @@ def _fuse_views_to_scene(
         metadata_grid = {**grid, "origin": dict.fromkeys(spatial_dims, 0.0)}
         scene_affine = affine.copy()
         scene_affine[:3, 3] = origin
-    transforms, _ = ngff_utils.calc_ngff_coordinate_transformations_and_axes(
+    # MVS can stop downsampling each axis at a different level. Keep its exact
+    # per-level scales and bin centers in the NGFF 0.6 dataset sequences.
+    transforms, axes = ngff_utils.calc_ngff_coordinate_transformations_and_axes(
         metadata_grid, absolute_factors, nsdims=nonspatial_dims
     )
-    multiscale = v06.Multiscale.from_dims(
-        [
-            DimSpec(
-                name=dim,
-                size=size,
-                unit="micrometer" if dim in spatial_dims else None,
-            )
-            for dim, size in zip(dims, shapes[0], strict=True)
-        ]
-    )
-    intrinsic_name = multiscale.intrinsic_coordinate_system.name
+    intrinsic = v06.CoordinateSystem(name="intrinsic", axes=axes)
     datasets = [
         v06.Dataset(
             path=str(level),
             coordinateTransformations=[
                 v06.SequenceTransformation(
                     input=v06.CoordinateSystemRef(path=str(level)),
-                    output=v06.CoordinateSystemRef(name=intrinsic_name),
-                    transformations=[
-                        v06.ScaleTransformation(scale=transforms[level][0]["scale"]),
-                        v06.TranslationTransformation(
-                            translation=transforms[level][1]["translation"]
-                        ),
-                    ],
+                    output=v06.CoordinateSystemRef(name=intrinsic.name),
+                    transformations=steps,
                 )
             ],
         )
-        for level in range(len(shapes))
+        for level, steps in enumerate(transforms)
     ]
     image = v06.Image(
-        multiscales=[multiscale.model_copy(update={"datasets": datasets})]
+        multiscales=[v06.Multiscale(coordinateSystems=[intrinsic], datasets=datasets)]
     )
     dtype = np.dtype(sims[0].dtype)
     if compression == "zstd":
