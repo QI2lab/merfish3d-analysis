@@ -27,7 +27,6 @@ from ist3d.storage.ome import (
     initialize_scene,
     publish_acquisition_scene,
     publish_sofima_field,
-    publish_transforms,
     read_array,
     update_chromatic_transforms,
 )
@@ -1637,15 +1636,13 @@ class istDatastore:
             stage.insert(0, 0.0)
         camera = np.asarray(affine_zyx_px, dtype=np.float32)
         prefix = self._local_key(tile, round)
-        publish_transforms(
-            self._tile_scene_path,
-            {
-                f"{prefix}/stage": v06.TranslationTransformation(translation=stage),
-                f"{prefix}/camera": v06.AffineTransformation(
-                    affine=camera[:3].tolist()
-                ),
-            },
-        )
+        with edit_scene(self._tile_scene_path) as scene:
+            scene.set_transform(
+                f"{prefix}/stage", v06.TranslationTransformation(translation=stage)
+            )
+            scene.set_transform(
+                f"{prefix}/camera", v06.AffineTransformation(affine=camera[:3].tolist())
+            )
 
     def load_local_wavelengths_um(
         self,
@@ -1711,7 +1708,14 @@ class istDatastore:
             metadata = state["entity_metadata"][key]
             metadata.update(excitation_um=excitation, emission_um=emission)
             if "round_linker" in metadata and "chromatic_calibration" in state:
-                update_chromatic_transforms(scene, key)
+                # A bit can occur in multiple rounds of the same tile.
+                tile_id, channel_id = key.split("/")
+                names = (
+                    f"{tile_id}/{r}/{channel_id}/chromatic" for r in self.round_ids
+                )
+                update_chromatic_transforms(
+                    scene, (n for n in names if n in scene.transforms)
+                )
 
     def _read_native_image(
         self, key: str, name: str | None, return_future: bool | None
@@ -1900,14 +1904,12 @@ class istDatastore:
             Zero-based fiducial round index or identifier.
         """
         matrix = np.asarray(transform_zyx_um, dtype=np.float32)
-        publish_transforms(
-            self._tile_scene_path,
-            {
-                f"{self._local_key(tile, round)}/local": v06.AffineTransformation(
-                    affine=np.linalg.inv(matrix)[:3].tolist()
-                ),
-            },
-        )
+        name = f"{self._local_key(tile, round)}/local"
+        with edit_scene(self._tile_scene_path) as scene:
+            scene.set_transform(
+                name,
+                v06.AffineTransformation(affine=np.linalg.inv(matrix)[:3].tolist()),
+            )
 
     def load_local_sofima_flow_field(
         self,
@@ -2334,20 +2336,19 @@ class istDatastore:
         matrix = np.asarray(affine_zyx_um, dtype=np.float32)
         origin = np.asarray(origin_zyx_um, dtype=np.float32)
         spacing = round_spacing_um(spacing_zyx_um)
-        publish_transforms(
-            self._tile_scene_path,
-            {
-                f"{tile_id}/global": v06.AffineTransformation(
-                    affine=matrix[:3].tolist()
-                ),
-                f"{tile_id}/decoder_origin": v06.TranslationTransformation(
-                    translation=origin.tolist()
-                ),
-                f"{tile_id}/decoder_spacing": v06.ScaleTransformation(
-                    scale=spacing.tolist()
-                ),
-            },
-        )
+        with edit_scene(self._tile_scene_path) as scene:
+            scene.set_transform(
+                f"{tile_id}/global",
+                v06.AffineTransformation(affine=matrix[:3].tolist()),
+            )
+            scene.set_transform(
+                f"{tile_id}/decoder_origin",
+                v06.TranslationTransformation(translation=origin.tolist()),
+            )
+            scene.set_transform(
+                f"{tile_id}/decoder_spacing",
+                v06.ScaleTransformation(scale=spacing.tolist()),
+            )
 
     def save_global_fiducial_projection(
         self,

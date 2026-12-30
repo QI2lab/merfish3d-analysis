@@ -12,7 +12,7 @@ from yaozarrs.write.v06 import write_image, write_scene
 from ist3d.storage._scene_update import SceneState, edit_scene
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Iterable, Mapping, Sequence
     from pathlib import Path
 
     from numpy.typing import ArrayLike
@@ -166,62 +166,39 @@ def publish_acquisition_scene(
         scene.attrs["ist3d"] = {"entity_metadata": metadata}
 
 
-def publish_transforms(
-    path: Path, replacements: Mapping[str, v06.CoordinateTransformation]
+def update_chromatic_transforms(
+    scene: SceneState, names: Iterable[str] | None = None
 ) -> None:
-    """Publish related registration transforms in their existing Scene frames.
-
-    Parameters
-    ----------
-    path : Path
-        Acquisition Scene path.
-    replacements : mapping of str to yaozarrs.v06.CoordinateTransformation
-        New transform values keyed by their names in the acquisition Scene.
-    """
-    with edit_scene(path) as scene:
-        for name, transform in replacements.items():
-            old = scene.transforms[name]
-            scene.transforms[name] = transform.model_copy(
-                update={"name": name, "input": old.input, "output": old.output}
-            )
-
-
-def update_chromatic_transforms(scene: SceneState, key: str | None = None) -> None:
-    """Apply the optimizer fit to channels with a recorded emission wavelength.
+    """Apply the cumulative optimizer fit once per emission wavelength.
 
     Parameters
     ----------
     scene : SceneState
         Acquisition Scene being edited.
-    key : str or None
-        Tile and channel whose wavelengths changed. A new fit updates all channels.
+    names : iterable of str or None
+        Channel transforms to update. A new fit applies to all channels.
     """
     from ist3d.utils.decode_warping import optimizer_chromatic_affine
 
     state = scene.attrs["ist3d"]
     calibration = state["chromatic_calibration"]
-    for name, transform in scene.transforms.items():
-        if not name.endswith("/chromatic"):
-            continue
+    if names is None:
+        names = (name for name in scene.transforms if name.endswith("/chromatic"))
+    matrices: dict[float, np.ndarray | None] = {}
+    for name in names:
         tile, _, channel, _ = name.split("/")
-        selection = f"{tile}/{channel}"
-        if key is not None and key != selection:
-            continue
-        emission = state["entity_metadata"][selection].get("emission_um")
+        emission = state["entity_metadata"][f"{tile}/{channel}"].get("emission_um")
         if emission is None:
             continue
-        matrix = optimizer_chromatic_affine(calibration, emission)
-        if matrix is None:
-            scene.transforms[name] = v06.IdentityTransformation(
-                name=name, input=transform.input, output=transform.output
-            )
-        else:
-            scene.transforms[name] = v06.AffineTransformation(
-                name=name,
-                input=transform.input,
-                output=transform.output,
-                affine=matrix[:3].tolist(),
-            )
+        if emission not in matrices:
+            matrices[emission] = optimizer_chromatic_affine(calibration, emission)
+        matrix = matrices[emission]
+        transform = (
+            v06.IdentityTransformation()
+            if matrix is None
+            else v06.AffineTransformation(affine=matrix[:3].tolist())
+        )
+        scene.set_transform(name, transform)
 
 
 def publish_sofima_field(

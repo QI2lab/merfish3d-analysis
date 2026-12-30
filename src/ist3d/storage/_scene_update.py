@@ -40,6 +40,22 @@ class SceneState:
     attrs: dict[str, Any]
     info: stat_result
 
+    def set_transform(self, name: str, transform: v06.CoordinateTransformation) -> None:
+        """Replace a registration while retaining its NGFF coordinate frames.
+
+        Parameters
+        ----------
+        name : str
+            Name of the existing Scene transform.
+        transform : yaozarrs.v06.CoordinateTransformation
+            New registration in the same input and output frames.
+        """
+        previous = self.transforms[name]
+        transform.name = name
+        transform.input = previous.input
+        transform.output = previous.output
+        self.transforms[name] = transform
+
     def image_path(self, name: str) -> Path | None:
         """Resolve the image referenced by a named Scene transform.
 
