@@ -16,9 +16,9 @@ and to `ist3d.schema_version` in each Scene's root attributes. Both values
 must match the installed package version. The OME-NGFF version remains `0.6`.
 
 Opening a datastore reads the processing flags, tile Scene and acquisition
-metadata. Images, PSFs and processing results are read on demand. The
-library checks the source revisions of derived images when deciding
-whether to resume preprocessing.
+metadata. Images, PSFs and processing results are read on demand. Replacing
+an input leaves saved results available. After changing input pixels, rerun
+preprocessing with `overwrite_outputs=True` or `qi2lab-preprocess --overwrite`.
 
 ## Selecting images
 
@@ -343,8 +343,9 @@ bits = codebook.iloc[:, 1:].to_numpy(dtype=int)
 
 Use `round=` for a fiducial and `bit=` for a readout when calling
 `load_local_deconvolved_image` or `save_local_deconvolved_image`. For the
-image selected by preprocessing, use `load_local_fiducial_image` or
-`load_local_readout_image`.
+fiducial, `load_local_fiducial_image` prefers a saved deconvolution.
+`load_local_readout_image` uses the corrected or deconvolved input recorded by
+U-FISH. Without a recorded input it also prefers the deconvolution.
 
 Read or write normalization vectors as a pair. The third return value
 contains their provenance when available.

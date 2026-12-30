@@ -450,10 +450,10 @@ def test_image_metadata_preserves_corrected_and_derived_provenance(
 
 @pytest.mark.unit
 @pytest.mark.parametrize("kind", ["round", "bit"])
-def test_stale_deconvolution_is_not_selected_after_corrected_image_changes(
+def test_corrected_and_deconvolved_images_reopen_independently(
     image_datastore, kind
-):
-    """Stale deconvolution is not selected after corrected image changes.
+) -> None:
+    """Replacing corrected pixels leaves the saved deconvolution readable.
 
     Parameters
     ----------
@@ -464,90 +464,36 @@ def test_stale_deconvolution_is_not_selected_after_corrected_image_changes(
     """
     from ist3d import istDatastore
 
-    datastore = image_datastore
     selection = {kind: 0}
     corrected = np.ones((2, 3, 4), dtype=np.uint16)
-    deconvolved = 2 * corrected
-    datastore.save_local_corrected_image(corrected, tile=0, **selection)
-    datastore.save_local_deconvolved_image(deconvolved, tile=0, **selection)
-    if kind == "bit":
-        import pandas as pd
+    image_datastore.save_local_corrected_image(corrected, tile=0, **selection)
+    image_datastore.save_local_deconvolved_image(2 * corrected, tile=0, **selection)
+    image_datastore.save_local_corrected_image(3 * corrected, tile=0, **selection)
 
-        datastore.save_local_feature_predictor_image(
-            corrected, tile=0, bit=0, source_image="decon_data"
-        )
-        spots = pd.DataFrame({"z": [0.0], "y": [1.0], "x": [2.0]})
-        datastore.save_local_feature_predictor_spots(spots, tile=0, bit=0)
-    assert datastore.local_deconvolution_is_current(0, **selection)
-
-    replacement = 9 * corrected
-    datastore.save_local_corrected_image(replacement, tile=0, **selection)
-    reopened = istDatastore(datastore.datastore_path)
+    store = istDatastore(image_datastore.datastore_path)
     np.testing.assert_array_equal(
-        reopened.load_local_deconvolved_image(0, **selection, return_future=False),
-        deconvolved,
-    )
-    if kind == "round":
-        np.testing.assert_array_equal(
-            reopened.load_local_fiducial_image(0, 0, False), replacement
-        )
-        np.testing.assert_array_equal(
-            reopened.load_local_fusion_image(0, round=0)[:], replacement
-        )
-        assert not reopened.local_deconvolution_is_current("tile0000", round="round001")
-    else:
-        assert not reopened.local_deconvolution_is_current("tile0000", bit="bit001")
-        with pytest.raises(ValueError, match="rerun readout preprocessing"):
-            reopened.load_local_readout_image(0, 0, False)
-        with pytest.raises(ValueError, match="rerun readout preprocessing"):
-            reopened.load_local_fusion_image(0, bit=0)
-        pd.testing.assert_frame_equal(
-            reopened.load_local_feature_predictor_spots(0, 0), spots
-        )
-        reopened.save_local_feature_predictor_image(
-            replacement, tile=0, bit=0, source_image="corrected_data"
-        )
-        reopened.save_local_feature_predictor_spots(spots, tile=0, bit=0)
-        pd.testing.assert_frame_equal(
-            reopened.load_local_feature_predictor_spots(0, 0), spots
-        )
-        np.testing.assert_array_equal(
-            reopened.load_local_readout_image(0, 0, False), replacement
-        )
-        np.testing.assert_array_equal(
-            reopened.load_local_fusion_image(0, bit=0)[:], replacement
-        )
-
-
-@pytest.mark.unit
-def test_stale_decon_without_predictor_falls_back_to_corrected(image_datastore):
-    """Stale decon without predictor falls back to corrected.
-
-    Parameters
-    ----------
-    image_datastore : istDatastore
-        Synthetic acquisition datastore.
-    """
-    datastore = image_datastore
-    corrected = np.ones((2, 3, 4), dtype=np.uint16)
-    datastore.save_local_corrected_image(corrected, tile=0, bit=0)
-    datastore.save_local_deconvolved_image(2 * corrected, tile=0, bit=0)
-    datastore.save_local_corrected_image(3 * corrected, tile=0, bit=0)
-
-    np.testing.assert_array_equal(
-        datastore.load_local_readout_image(0, 0, False), 3 * corrected
+        store.load_local_corrected_image(0, **selection, return_future=False),
+        3 * corrected,
     )
     np.testing.assert_array_equal(
-        datastore.load_local_fusion_image(0, bit=0)[:], 3 * corrected
+        store.load_local_deconvolved_image(0, **selection, return_future=False),
+        2 * corrected,
+    )
+    np.testing.assert_array_equal(
+        store.load_local_fusion_image(0, **selection)[:], 2 * corrected
+    )
+    np.testing.assert_array_equal(
+        store.load_local_fusion_image(
+            0, **selection, decon_fiducial=False, decon_readout=False
+        )[:],
+        3 * corrected,
     )
 
 
 @pytest.mark.unit
 @pytest.mark.parametrize("kind", ["round", "bit"])
-def test_untracked_deconvolution_remains_readable_but_does_not_satisfy_resume(
-    image_datastore, kind
-):
-    """Untracked deconvolution remains readable but does not satisfy resume.
+def test_deconvolved_images_can_be_saved_on_their_own(image_datastore, kind) -> None:
+    """Use a deconvolved volume supplied directly by a processing script.
 
     Parameters
     ----------
@@ -556,25 +502,14 @@ def test_untracked_deconvolution_remains_readable_but_does_not_satisfy_resume(
     kind : str
         Fiducial round or barcode bit selector.
     """
-    datastore = image_datastore
     pixels = np.ones((2, 3, 4), dtype=np.uint16)
-    datastore.save_local_deconvolved_image(pixels, tile=0, **{kind: 0})
-    datastore.save_local_corrected_image(2 * pixels, tile=0, **{kind: 0})
-    assert "source_revision" not in datastore.load_image_metadata(
-        datastore.local_image_path(0, "decon_data", **{kind: 0})
+    image_datastore.save_local_deconvolved_image(pixels, tile=0, **{kind: 0})
+    reader = (
+        image_datastore.load_local_fiducial_image
+        if kind == "round"
+        else image_datastore.load_local_readout_image
     )
-    if kind == "round":
-        np.testing.assert_array_equal(
-            datastore.load_local_fiducial_image(0, 0, False), pixels
-        )
-        assert not datastore.local_deconvolution_is_current(
-            "tile0000", round="round001"
-        )
-    else:
-        np.testing.assert_array_equal(
-            datastore.load_local_readout_image(0, 0, False), pixels
-        )
-        assert not datastore.local_deconvolution_is_current("tile0000", bit="bit001")
+    np.testing.assert_array_equal(reader(0, 0, return_future=False), pixels)
 
 
 @pytest.mark.unit
@@ -860,8 +795,10 @@ def test_predictor_source_selects_readout_for_decoding_and_fusion(
 
 @pytest.mark.unit
 @pytest.mark.parametrize("source", ["corrected_data", "decon_data"])
-def test_replacing_predictor_input_rejects_stale_prediction(image_datastore, source):
-    """Replacing predictor input rejects stale prediction.
+def test_replacing_readout_pixels_preserves_the_predictor_input_choice(
+    image_datastore, source
+) -> None:
+    """Decoding and fusion select the saved U-FISH input by name.
 
     Parameters
     ----------
@@ -884,16 +821,15 @@ def test_replacing_predictor_input_rejects_stale_prediction(image_datastore, sou
     )
     writer(image * 3, tile=0, bit=0)
 
-    with pytest.raises(ValueError, match="rerun readout preprocessing"):
-        datastore.load_local_readout_image(0, 0, return_future=False)
-    with pytest.raises(ValueError, match="rerun readout preprocessing"):
-        datastore.load_local_fusion_image(0, bit=0)
-    reader = (
-        datastore.load_local_corrected_image
-        if source == "corrected_data"
-        else datastore.load_local_deconvolved_image
+    np.testing.assert_array_equal(
+        datastore.load_local_readout_image(0, 0, return_future=False), image * 3
     )
-    np.testing.assert_array_equal(reader(0, bit=0, return_future=False), image * 3)
+    np.testing.assert_array_equal(
+        datastore.load_local_fusion_image(0, bit=0)[:], image * 3
+    )
+    np.testing.assert_array_equal(
+        datastore.load_local_feature_predictor_image(0, 0, return_future=False), image
+    )
 
 
 @pytest.mark.unit

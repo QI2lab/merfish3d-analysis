@@ -190,7 +190,7 @@ def test_readout_processing_switches_from_deconvolved_to_corrected_images(
     )
     registration.register_all_tiles()
     for r, c in datastore.auxiliary_channels:
-        assert datastore.local_deconvolution_is_current(0, round=r, channel=c)
+        assert datastore.local_image_path(0, "decon_data", round=r, channel=c).exists()
     old_deconvolved = datastore.load_local_deconvolved_image(
         0, bit=0, return_future=False
     )
@@ -679,9 +679,8 @@ def test_tile_completion_requires_requested_readout_deconvolution(
 
 @pytest.mark.unit
 @pytest.mark.parametrize("source", ["corrected_data", "decon_data"])
-def test_predictor_completion_requires_current_input_revision(registration, source):
-    """Predictor completion requires current input revision.
-
+def test_resume_uses_the_requested_predictor_input(registration, source) -> None:
+    """Switch between U-FISH on corrected and deconvolved readouts.
     Parameters
     ----------
     registration : DataRegistration
@@ -707,10 +706,7 @@ def test_predictor_completion_requires_current_input_revision(registration, sour
     )
     registration._decon_readout = source == "decon_data"
     assert registration._has_valid_feature_predictor_outputs("tile0000", "bit001")
-    if source == "decon_data":
-        datastore.save_local_deconvolved_image(image * 3, tile=0, bit=0)
-    else:
-        datastore.save_local_corrected_image(image * 3, tile=0, bit=0)
+    registration._decon_readout = source != "decon_data"
     assert not registration._has_valid_feature_predictor_outputs("tile0000", "bit001")
 
 

@@ -65,7 +65,6 @@ def test_auxiliary_images_share_round_coordinates_without_barcode_bits(
         0, "corrected_data", round=0, channel=1
     ) == reopened.local_image_path(0, "corrected_data", bit=0)
     reopened.save_local_deconvolved_image(image + 10, 0, round=2, channel=1)
-    assert reopened.local_deconvolution_is_current(0, round=2, channel=1)
     np.testing.assert_array_equal(
         reopened.load_local_deconvolved_image(
             0, round=2, channel=1, return_future=False
@@ -74,8 +73,13 @@ def test_auxiliary_images_share_round_coordinates_without_barcode_bits(
     )
     reopened.save_local_corrected_image(image + 1, 0, round=2, channel=1, psf_idx=1)
     reopened.save_local_wavelengths_um((0.561, 0.59), 0, round=2, channel=1)
-    assert not reopened.local_deconvolution_is_current(0, round=2, channel=1)
-    assert reopened.load_local_deconvolved_image(0, round=2, channel=1) is None
+    np.testing.assert_array_equal(
+        reopened.load_local_fusion_image(0, round=2, channel=1)[:], image + 1
+    )
+    np.testing.assert_array_equal(
+        reopened.load_local_fusion_image(0, round=2, channel=1, decon_readout=True)[:],
+        image + 10,
+    )
 
 
 @pytest.mark.integration

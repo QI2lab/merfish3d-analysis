@@ -80,9 +80,8 @@ def predict_fine_tuned(ds: istDatastore, weights: Path) -> None:
     psf = ds.channel_psfs[0]
     with ds.batch_updates():
         for index, bit in enumerate(ds.bit_ids, start=1):
-            if ds.local_deconvolution_is_current(0, bit=bit):
-                image = ds.load_local_deconvolved_image(0, bit=bit, return_future=False)
-            else:
+            image = ds.load_local_deconvolved_image(0, bit=bit, return_future=False)
+            if image is None:
                 raw = ds.load_local_corrected_image(0, bit=bit, return_future=False)
                 image = chunked_rlgc(raw, psf).clip(0, 65535).astype(np.uint16)
                 ds.save_local_deconvolved_image(image, tile=0, bit=bit)

@@ -594,11 +594,7 @@ def _load_deconvolve_fiducial_round(
     chunked_rlgc : Any
         RLGC function imported in the process using this helper.
     """
-    if (
-        dr._decon_fiducial
-        and not dr._overwrite_outputs
-        and dr._datastore.local_deconvolution_is_current(dr._tile_id, round=round_id)
-    ):
+    if dr._decon_fiducial and not dr._overwrite_outputs:
         decon = dr._datastore.load_local_deconvolved_image(
             tile=dr._tile_id, round=round_id, return_future=False
         )
@@ -1056,9 +1052,9 @@ def _apply_bits_on_gpu(
     with datastore.batch_updates():
         for selection in selections:
             bit_id = selection.get("bit")
-            decon_on_disk = datastore.local_deconvolution_is_current(
-                dr._tile_id, **selection
-            )
+            decon_on_disk = datastore.local_image_path(
+                dr._tile_id, "decon_data", **selection
+            ).exists()
             feature_predictor_on_disk = (
                 bit_id is None
                 or dr._has_valid_feature_predictor_outputs(dr._tile_id, bit_id)
@@ -1426,12 +1422,7 @@ class DataRegistration:
             return False
         expected = "decon_data" if self._decon_readout else "corrected_data"
         attributes = self._datastore.load_image_metadata(feature_path)
-        if attributes.get("source_image") != expected:
-            return False
-        try:
-            return self._datastore.local_readout_image_name(tile_id, bit_id) == expected
-        except ValueError:
-            return False
+        return attributes.get("source_image") == expected
 
     def _is_tile_complete(
         self,
@@ -1439,7 +1430,7 @@ class DataRegistration:
         *,
         process_readouts: bool = True,
     ) -> bool:
-        """Check that requested preprocessing outputs and transforms are current.
+        """Check for the requested preprocessing outputs and transforms.
 
         If ``process_readouts`` is False, check only fiducials and local transforms.
 
@@ -1452,9 +1443,9 @@ class DataRegistration:
         """
         if self._decon_fiducial:
             for round_id in self._round_ids:
-                if not self._datastore.local_deconvolution_is_current(
-                    tile_id, round=round_id
-                ):
+                if not self._datastore.local_image_path(
+                    tile_id, "decon_data", round=round_id
+                ).exists():
                     return False
 
         for round_id in self._round_ids:
@@ -1481,9 +1472,9 @@ class DataRegistration:
         for bit_id in self._bit_ids:
             if (
                 self._decon_readout
-                and not self._datastore.local_deconvolution_is_current(
-                    tile_id, bit=bit_id
-                )
+                and not self._datastore.local_image_path(
+                    tile_id, "decon_data", bit=bit_id
+                ).exists()
             ):
                 return False
             if not self._has_valid_feature_predictor_outputs(
@@ -1498,9 +1489,9 @@ class DataRegistration:
                 return False
             if (
                 self._decon_readout
-                and not self._datastore.local_deconvolution_is_current(
-                    tile_id, round=round_idx, channel=channel
-                )
+                and not self._datastore.local_image_path(
+                    tile_id, "decon_data", round=round_idx, channel=channel
+                ).exists()
             ):
                 return False
 

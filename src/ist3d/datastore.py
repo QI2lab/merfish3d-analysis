@@ -379,35 +379,31 @@ class istDatastore:
             / self._auxiliary_id(r, channel)
         )
 
-    def _image_product(self, root: Path, name: str) -> dict[str, str]:
-        """Find the published image path and revision in the acquisition Scene.
+    def _entity_image_path(self, root: Path, name: str | None) -> Path | None:
+        """Find an image in the tile Scene.
 
         Parameters
         ----------
         root : Path
-            Logical tile-and-channel entity path.
-        name : str
-            Native image product name.
-
-        Returns
-        -------
-        dict of str to str
-            Path, revision, edge and frame, or an empty record before publication.
+            Logical tile and acquisition channel.
+        name : str or None
+            Product name. None selects the U-FISH input when recorded,
+            otherwise the deconvolution or the corrected image.
         """
         products = read_scene(self._tile_scene_path).attrs["ist3d"]["products"]
-        return products.get(f"{root.parent.name}/{root.name}/{name}", {})
-
-    def _entity_image_path(self, entity_root: Path, image_name: str) -> Path | None:
-        """Return the active product path, or None before Scene publication.
-
-        Parameters
-        ----------
-        entity_root : Path
-            Logical tile-and-channel entity path.
-        image_name : str
-            Native image product name.
-        """
-        product = self._image_product(entity_root, image_name)
+        key = f"{root.parent.name}/{root.name}"
+        if name is None:
+            predictor = products.get(f"{key}/{PREDICTOR_IMAGE}")
+            if predictor:
+                group = open_group(self._tile_scene_path / predictor["path"])
+                name = group.attrs.get("source_image")
+            if name is None:
+                name = (
+                    "decon_data"
+                    if f"{key}/decon_data" in products
+                    else "corrected_data"
+                )
+        product = products.get(f"{key}/{name}")
         return self._tile_scene_path / product["path"] if product else None
 
     def local_image_path(
@@ -470,9 +466,9 @@ class istDatastore:
         chunks : sequence of int or None
             Chunk shape for MVS's lazy TensorStore-backed view.
         decon_fiducial : bool, default True
-            Prefer current deconvolved fiducials over corrected pixels.
+            Prefer saved deconvolved fiducials over corrected pixels.
         decon_readout : bool or None, default None
-            True requires current deconvolution of nonfiducial channels, False
+            True selects deconvolved nonfiducial channels, False
             selects corrected pixels. None follows the readout U-FISH input,
             or selects corrected pixels for a nonbarcoded channel.
 
@@ -484,108 +480,17 @@ class istDatastore:
         from ist3d.storage.mvs import mvs_array
 
         root = self._local_entity_root(tile, round, bit, channel=channel)
-        name = "corrected_data"
         if root.parent.parent == self._fiducial_root_path:
-            if decon_fiducial and self._deconvolution_is_current(root):
-                name = "decon_data"
-        elif decon_readout:
-            if not self._deconvolution_is_current(root, for_resume=True):
-                raise FileNotFoundError(
-                    f"Current deconvolution missing: {root.name}, {tile}."
-                )
-            name = "decon_data"
+            name = None if decon_fiducial else "corrected_data"
         elif decon_readout is None and root.parent.parent == self._readouts_root_path:
-            name = self.local_readout_image_name(tile, root.name)
+            name = None
+        else:
+            name = "decon_data" if decon_readout else "corrected_data"
 
         path = self._entity_image_path(root, name)
         if path is None:
             raise FileNotFoundError(f"Missing fusion input for {root}.")
         return mvs_array(self._image_array(path), chunks)
-
-    def local_readout_image_name(self, tile: int | str, bit: int | str) -> str:
-        """Select the readout image used by U-FISH.
-
-        Parameters
-        ----------
-        tile : int or str
-            Zero-based tile index or identifier.
-        bit : int or str
-            Zero-based readout bit index or identifier.
-
-        Returns
-        -------
-        str
-            ``"corrected_data"`` or ``"decon_data"``. Untracked predictions
-            use the available current deconvolution, falling back to corrected data.
-
-        Raises
-        ------
-        ValueError
-            The predictor input changed after preprocessing.
-        """
-        root = self._local_entity_root(tile, None, bit)
-        predictor = self._entity_image_path(root, PREDICTOR_IMAGE)
-        if predictor is not None:
-            attributes = self.load_image_metadata(predictor)
-            source = attributes.get("source_image")
-            if source is not None:
-                revision = self._image_product(root, source)["revision"]
-                if revision != attributes["source_revision"] or (
-                    source == "decon_data" and not self._deconvolution_is_current(root)
-                ):
-                    raise ValueError(
-                        f"Feature predictor input for {root.parent.name}/{root.name} changed, "
-                        "rerun readout preprocessing."
-                    )
-                return source
-        if self._deconvolution_is_current(root):
-            return "decon_data"
-        return "corrected_data"
-
-    def local_deconvolution_is_current(
-        self,
-        tile: int | str,
-        *,
-        round: int | str | None = None,
-        bit: int | str | None = None,
-        channel: int | None = None,
-    ) -> bool:
-        """Return whether the deconvolution used the current corrected image.
-
-        Parameters
-        ----------
-        tile : int or str
-            Zero-based tile index or identifier.
-        round : int or str or None
-            Zero-based round index or identifier for channel selection.
-        bit : int or str or None
-            Zero-based bit index or identifier in place of a round.
-        channel : int or None
-            Zero-based optical channel in the round. None selects the fiducial.
-        """
-        root = self._local_entity_root(tile, round, bit, channel=channel)
-        return self._deconvolution_is_current(root, for_resume=True)
-
-    def _deconvolution_is_current(
-        self, root: Path, *, for_resume: bool = False
-    ) -> bool:
-        """Check the source revision before reading or reusing a deconvolution.
-
-        Parameters
-        ----------
-        root : Path
-            Logical acquisition image entity.
-        for_resume : bool, default False
-            Require a tracked source to skip preprocessing.
-            Direct reads also accept manually supplied images without a source.
-        """
-        path = self._entity_image_path(root, "decon_data")
-        if path is None:
-            return False
-        revision = open_group(path).attrs.get("source_revision")
-        if revision is None:
-            return not for_resume
-        return revision == self._image_product(root, "corrected_data").get("revision")
 
     def local_feature_predictor_spots_path(
         self, tile: int | str, bit: int | str
@@ -1672,14 +1577,15 @@ class istDatastore:
             if corrected is not None:
                 attributes = {**self.load_image_metadata(corrected), **attributes}
 
-        previous = self._image_product(root, name)
+        key = f"{root.parent.name}/{root.name}/{name}"
+        products = read_scene(self._tile_scene_path).attrs["ist3d"]["products"]
         publish_image(
             self._tile_scene_path,
-            f"{root.parent.name}/{root.name}/{name}",
+            key,
             self._entity_frame(root),
             self._image_model(pixels.shape, self.voxel_size_zyx_um),
             pixels,
-            expected_revision=previous.get("revision"),
+            expected_revision=products.get(key, {}).get("revision"),
             chunks=self._default_chunks(pixels.shape) if chunks is None else chunks,
             shards=shards,
             extra_attributes=attributes,
@@ -2135,7 +2041,7 @@ class istDatastore:
         )
 
     def _read_native_image(
-        self, root: Path, name: str, return_future: bool | None
+        self, root: Path, name: str | None, return_future: bool | None
     ) -> ImageRead | None:
         """Read the native image, returning None before publication.
 
@@ -2143,8 +2049,8 @@ class istDatastore:
         ----------
         root : Path
             Resolved acquisition entity.
-        name : str
-            Corrected, deconvolved, or feature predictor product name.
+        name : str or None
+            Native product name, or None for the preferred input image.
         return_future : bool or None
             True for a future, False for pixels, or None for a TensorStore handle.
         """
@@ -2478,11 +2384,6 @@ class istDatastore:
             Deconvolved ZYX pixels, or None if unavailable.
         """
         root = self._local_entity_root(tile, round, bit, channel=channel)
-        if (
-            root.parent.parent == self._tile_scene_path / "auxiliary"
-            and not self._deconvolution_is_current(root, for_resume=True)
-        ):
-            return None
         return self._read_native_image(root, "decon_data", return_future)
 
     def save_local_deconvolved_image(
@@ -2496,7 +2397,7 @@ class istDatastore:
         chunks: Sequence[int] | None = None,
         shards: Sequence[int] | None = None,
     ) -> None:
-        """Save native-frame RLGC pixels linked to the corrected image.
+        """Save native-frame RLGC pixels.
 
         Parameters
         ----------
@@ -2514,10 +2415,8 @@ class istDatastore:
             Inner chunk and outer shard shapes. By default images are unsharded.
         """
         root = self._local_entity_root(tile, round, bit, channel=channel)
-        source = self._image_product(root, "corrected_data")
-        attributes = {"source_revision": source["revision"]} if source else {}
         self._save_core_image(
-            image, root, "decon_data", attributes, chunks=chunks, shards=shards
+            image, root, "decon_data", {}, chunks=chunks, shards=shards
         )
 
     def load_local_fiducial_image(
@@ -2528,7 +2427,7 @@ class istDatastore:
     ) -> ImageRead | None:
         """Load the best available native-frame fiducial image.
 
-        Use the deconvolution when it matches the current corrected image.
+        Use the deconvolution when available, otherwise the corrected image.
 
         Parameters
         ----------
@@ -2545,10 +2444,7 @@ class istDatastore:
             Native ZYX pixels, or None if neither product exists.
         """
         root = self._local_entity_root(tile, round, None)
-        name = (
-            "decon_data" if self._deconvolution_is_current(root) else "corrected_data"
-        )
-        return self._read_native_image(root, name, return_future)
+        return self._read_native_image(root, None, return_future)
 
     def load_local_readout_image(
         self,
@@ -2575,9 +2471,8 @@ class istDatastore:
         numpy.ndarray or tensorstore.Future or tensorstore.TensorStore or None
             The feature predictor input, or the best available readout image.
         """
-        name = self.local_readout_image_name(tile, bit)
         root = self._local_entity_root(tile, None, bit)
-        return self._read_native_image(root, name, return_future)
+        return self._read_native_image(root, None, return_future)
 
     def load_local_feature_predictor_image(
         self,
@@ -2614,7 +2509,7 @@ class istDatastore:
         shards: Sequence[int] | None = None,
         source_image: Literal["corrected_data", "decon_data"] | None = None,
     ) -> None:
-        """Save the feature prediction image and its input revision.
+        """Save the feature prediction image and the input used for decoding.
 
         Parameters
         ----------
@@ -2633,17 +2528,11 @@ class istDatastore:
 
         """
         entity_root = self._local_entity_root(tile, None, bit)
-        attributes: dict[str, str] = {}
-        if source_image is not None:
-            attributes["source_image"] = source_image
-            attributes["source_revision"] = self._image_product(
-                entity_root, source_image
-            )["revision"]
         self._save_core_image(
             feature_predictor_image,
             entity_root,
             PREDICTOR_IMAGE,
-            attributes,
+            {"source_image": source_image} if source_image else {},
             chunks=chunks,
             shards=shards,
         )
