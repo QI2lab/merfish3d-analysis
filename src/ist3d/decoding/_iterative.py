@@ -70,7 +70,7 @@ def decode_tiles_worker(
     Parameters
     ----------
     datastore_path : Path
-        Path to the qi2lab datastore containing the tiles to decode.
+        Path to the ist3d datastore containing the tiles to decode.
     tile_indices : Sequence[int]
         Datastore tile indices assigned to this worker.
     gpu_id : int
@@ -2066,6 +2066,24 @@ class _IterativeDecoder(PixelDecoder):
             cp.get_default_memory_pool().free_all_blocks()
             cp.get_default_pinned_memory_pool().free_all_blocks()
 
+    def _decode_thresholds(
+        self, magnitude_threshold: Sequence[float] | None, minimum_pixels: float | None
+    ) -> tuple[Sequence[float], float]:
+        """Resolve the shared iterative fit and decode thresholds.
+
+        Parameters
+        ----------
+        magnitude_threshold : sequence of float or None
+            Inclusive pixel-trace magnitude bounds, defaulting to (1.5, 10.0).
+        minimum_pixels : float or None
+            Minimum component size, defaulting to the decoder's 2D or 3D limit.
+        """
+        if magnitude_threshold is None:
+            magnitude_threshold = DEFAULT_DECODE_MAGNITUDE_THRESHOLD
+        if minimum_pixels is None:
+            minimum_pixels = self._default_minimum_pixels()
+        return magnitude_threshold, minimum_pixels
+
     def _decode_one_tile(
         self,
         tile_idx: int = 0,
@@ -2115,10 +2133,9 @@ class _IterativeDecoder(PixelDecoder):
             5. Decoded image.
         """
         with cp.cuda.Device(gpu_id):
-            if magnitude_threshold is None:
-                magnitude_threshold = DEFAULT_DECODE_MAGNITUDE_THRESHOLD
-            if minimum_pixels is None:
-                minimum_pixels = self._default_minimum_pixels()
+            magnitude_threshold, minimum_pixels = self._decode_thresholds(
+                magnitude_threshold, minimum_pixels
+            )
             self._prepare_normalization_state(
                 normalization_method=normalization_method,
                 gpu_id=gpu_id,
@@ -2212,10 +2229,9 @@ class _IterativeDecoder(PixelDecoder):
         """
         if self._num_gpus < 1:
             raise RuntimeError("No GPUs allocated.")
-        if magnitude_threshold is None:
-            magnitude_threshold = DEFAULT_DECODE_MAGNITUDE_THRESHOLD
-        if minimum_pixels is None:
-            minimum_pixels = self._default_minimum_pixels()
+        magnitude_threshold, minimum_pixels = self._decode_thresholds(
+            magnitude_threshold, minimum_pixels
+        )
         (
             self._optimization_excluded_gene_ids,
             excluded_codeword_indices,
@@ -2396,10 +2412,9 @@ class _IterativeDecoder(PixelDecoder):
         """
         if self._num_gpus < 1:
             raise RuntimeError("No GPUs allocated.")
-        if magnitude_threshold is None:
-            magnitude_threshold = DEFAULT_DECODE_MAGNITUDE_THRESHOLD
-        if minimum_pixels is None:
-            minimum_pixels = self._default_minimum_pixels()
+        magnitude_threshold, minimum_pixels = self._decode_thresholds(
+            magnitude_threshold, minimum_pixels
+        )
         # All workers share one run's cached vectors. Calculate them once
         # before spawning workers so they cannot race to replace the cache.
         if normalization_method != "none":
