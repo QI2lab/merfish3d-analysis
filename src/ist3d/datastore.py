@@ -23,10 +23,7 @@ from ist3d.storage import (
 )
 from ist3d.storage._scene_update import batch_scene_updates, read_scene
 from ist3d.storage.ome import ImageRead, publish_image, publish_transforms, read_array
-from ist3d.utils.spacing import (
-    round_pixel_size_um,
-    round_spacing_um,
-)
+from ist3d.utils.spacing import round_spacing_um
 
 if TYPE_CHECKING:
     import zarr
@@ -1057,23 +1054,14 @@ class istDatastore:
 
     @voxel_size_zyx_um.setter
     def voxel_size_zyx_um(self, value: ArrayLike) -> None:
-        """Set the voxel size, zyx order (microns).
+        """Set the Z step and square pixel size in micrometers.
 
         Parameters
         ----------
         value : ArrayLike
-            New voxel size, zyx order (microns).
+            Z, Y, X spacing with the same pixel size for Y and X.
         """
-        spacing = round_spacing_um(value)
-        if (
-            spacing.shape != (3,)
-            or not np.all(np.isfinite(spacing))
-            or np.any(spacing <= 0)
-        ):
-            raise ValueError(
-                "voxel_size_zyx_um must contain three positive finite ZYX spacings."
-            )
-        self._set_calibration_attribute("voxel_size_zyx_um", spacing.tolist())
+        self._set_calibration_attribute("voxel_size_zyx_um", round_spacing_um(value))
 
     @staticmethod
     def _validate_decode_run_key(decode_run_key: str | None) -> str | None:
@@ -1322,9 +1310,7 @@ class istDatastore:
                     name=axis,
                     size=size,
                     unit="micrometer",
-                    scale=round_pixel_size_um(spacing[i])
-                    if spacing is not None
-                    else 1.0,
+                    scale=spacing[i] if spacing is not None else 1.0,
                     translation=float(origin[i]) if origin is not None else 0.0,
                 )
             else:
@@ -1350,9 +1336,6 @@ class istDatastore:
         """
         attrs = dict(open_group(image_path).attrs)
         attrs.pop("ome", None)
-        for key in ("spacing_zyx_um", "voxel_size_zyx_um"):
-            if key in attrs:
-                attrs[key] = round_spacing_um(attrs[key]).tolist()
         return attrs
 
     @staticmethod
@@ -1827,10 +1810,6 @@ class istDatastore:
         stage = np.asarray(stage_zyx_um, dtype=np.float32).tolist()
         if len(stage) == 2:
             stage.insert(0, 0.0)
-        elif len(stage) != 3:
-            raise ValueError(
-                "Stage position must contain two (Y, X) or three (Z, Y, X) coordinates."
-            )
         camera = np.asarray(affine_zyx_px, dtype=np.float32)
         prefix = self._round_key(tile, round)
         publish_transforms(
@@ -2494,7 +2473,7 @@ class istDatastore:
         return (
             matrix,
             np.asarray(origin.translation, dtype=np.float32),
-            round_spacing_um(spacing.scale),
+            np.asarray(spacing.scale),
         )
 
     def save_global_coord_xforms_um(
@@ -2691,7 +2670,7 @@ class istDatastore:
             read_array(self._image_array(group), return_future),
             np.asarray(attrs["affine_zyx_um"], dtype=np.float32),
             np.asarray(attrs["origin_zyx_um"], dtype=np.float32),
-            round_spacing_um(attrs["spacing_zyx_um"]),
+            np.asarray(attrs["spacing_zyx_um"]),
         )
 
     def segmentation_fusion_type(self, role: str) -> str:

@@ -4,7 +4,34 @@ import os
 
 import numpy as np
 import pytest
-from yaozarrs import open_group
+from yaozarrs import open_group, v06
+
+from ist3d import istDatastore
+
+
+@pytest.mark.unit
+def test_failed_voxel_metadata_write_preserves_cached_calibration(image_datastore):
+    """Failed voxel metadata write preserves cached calibration.
+
+    Parameters
+    ----------
+    image_datastore : istDatastore
+        Synthetic acquisition datastore.
+    """
+    datastore = image_datastore
+    datastore.voxel_size_zyx_um = [0.4, 0.2, 0.2]
+    path = (
+        datastore.datastore_path / "acquisition/acquisition_metadata/acquisition.json"
+    )
+    path.chmod(0o444)
+    try:
+        if os.access(path, os.W_OK):
+            pytest.skip("read-only permissions are not enforced for this user")
+        with pytest.raises(PermissionError):
+            datastore.voxel_size_zyx_um = [0.8, 0.4, 0.4]
+    finally:
+        path.chmod(0o644)
+    assert datastore.voxel_size_zyx_um == [0.4, 0.2, 0.2]
 
 
 @pytest.mark.unit
@@ -31,19 +58,22 @@ def test_failed_image_write_propagates_before_success_metadata(image_datastore):
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("spacing", [[0.315, 0.081, 0.081], [0.4, 0.2, 0.3]])
-def test_corrected_image_stores_zyx_spacing_in_micrometers(image_datastore, spacing):
-    """Store the calibrated voxel size on the corrected image axes.
+def test_corrected_image_stores_zyx_spacing_in_micrometers(
+    image_datastore: istDatastore,
+) -> None:
+    """Use the same calibrated voxel size in the acquisition and its images.
 
     Parameters
     ----------
     image_datastore : istDatastore
         Acquisition with an initialized tile.
-    spacing : list[float]
-        ZYX voxel spacing in micrometers.
     """
     pixels = np.arange(60, dtype=np.uint16).reshape(3, 4, 5)
-    image_datastore.voxel_size_zyx_um = spacing
+    image_datastore.voxel_size_zyx_um = np.array(
+        [0.31561, 0.108, 0.108], dtype=np.float32
+    )
+    spacing = [0.316, 0.108, 0.108]
+    assert istDatastore(image_datastore.datastore_path).voxel_size_zyx_um == spacing
     image_datastore.save_local_corrected_image(pixels, tile=0, round=0)
     path = image_datastore.local_image_path(0, "corrected_data", round=0)
     group = open_group(path)
@@ -57,32 +87,19 @@ def test_corrected_image_stores_zyx_spacing_in_micrometers(image_datastore, spac
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize(
-    "native_spacing, projection_spacing",
-    [
-        ([0.4, 0.2, 0.3], [0.4, 0.2, 0.3]),
-        ([0.4, 0.2, 0.3], [0.8, 0.5, 0.9]),
-        ([0.8, 0.25, 0.5], [0.8, 0.75, 1.25]),
-    ],
-)
 def test_cellpose_labels_inherit_projection_spacing(
-    image_datastore, native_spacing, projection_spacing
-):
-    """Read the label spacing from the stored projection grid.
+    image_datastore: istDatastore,
+) -> None:
+    """Use the downsampled projection's pixel size for Cellpose labels.
 
     Parameters
     ----------
     image_datastore : istDatastore
         Synthetic acquisition datastore.
-    native_spacing : list[float]
-        Native ZYX voxel spacing in micrometers.
-    projection_spacing : list[float]
-        Fused ZYX grid spacing in micrometers.
     """
-    from yaozarrs import v06
-
     datastore = image_datastore
-    datastore.voxel_size_zyx_um = native_spacing
+    datastore.voxel_size_zyx_um = [0.315, 0.081, 0.081]
+    projection_spacing = [0.315, 0.316, 0.316]
     masks = np.arange(48, dtype=np.uint32).reshape(6, 8)
     datastore.save_global_fiducial_projection(
         np.zeros_like(masks), np.eye(4), [0, 0, 0], projection_spacing
@@ -109,26 +126,24 @@ def test_cellpose_labels_inherit_projection_spacing(
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("spacing", [[0.4, 0.2, 0.3], [0.8, 0.75, 1.25]])
 def test_fused_image_writer_uses_caller_spacing_without_resampling(
-    image_datastore, spacing
-):
+    image_datastore: istDatastore,
+) -> None:
     """Preserve the supplied fusion grid in the image and Scene.
 
     Parameters
     ----------
     image_datastore : istDatastore
         Acquisition with an initialized tile.
-    spacing : list[float]
-        ZYX voxel spacing in micrometers.
     """
     datastore = image_datastore
+    spacing = [0.316, 0.313, 0.313]
     pixels = np.arange(60, dtype=np.uint16).reshape(3, 4, 5)
     datastore.save_global_fused_image(
         pixels,
         affine_zyx_um=np.eye(4),
         origin_zyx_um=np.zeros(3),
-        spacing_zyx_um=spacing,
+        spacing_zyx_um=np.array([0.31561, 0.3132, 0.3132], dtype=np.float32),
     )
     group = open_group(datastore.fused_image_path())
     multiscale = group.ome_metadata(strict=True).multiscales[0]
