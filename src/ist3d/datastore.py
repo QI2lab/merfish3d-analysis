@@ -2173,7 +2173,7 @@ class istDatastore:
         if not self.fiducial_projection_path.exists():
             return None
         group = open_group(self.fiducial_projection_image_path())
-        attrs = self.load_image_metadata(group)
+        attrs = group.attrs
         return (
             read_array(self._image_array(group), return_future),
             np.asarray(attrs["affine_zyx_um"], dtype=np.float32),
