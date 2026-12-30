@@ -976,9 +976,10 @@ class istDatastore:
     def _decode_path(
         self,
         product: Literal["tiles", "global_filtered", "normalization"],
-        decode_run_key: str | None = None,
+        decode_run_key: str | None,
+        tile: int | str | None = None,
     ) -> Path:
-        """Resolve a default or named product below the codewords directory.
+        """Return the file for a decoded table or normalization fit.
 
         Parameters
         ----------
@@ -986,21 +987,22 @@ class istDatastore:
             Tile tables, filtered spots, or normalization JSON.
         decode_run_key : str or None
             Name below runs, or None for the default output.
+        tile : int or str or None
+            Tile index or identifier for a local spot table.
         """
         root = self.datastore_path / "codewords" / product
-        if decode_run_key is None:
-            if product in {"tiles", "global_filtered"}:
-                return root
-            decode_run_key = "default"
-        else:
+        if decode_run_key is not None:
             if decode_run_key in {".", ".."} or not re.fullmatch(
                 r"[A-Za-z0-9_.-]+", decode_run_key
             ):
                 raise ValueError("decode_run_key must be a single run name.")
             root = root / "runs"
-        return root / (
-            f"{decode_run_key}.json" if product == "normalization" else decode_run_key
-        )
+        if product == "normalization":
+            return root / f"{decode_run_key or 'default'}.json"
+        folder = root / (decode_run_key or "")
+        if tile is not None:
+            return folder / f"{_acquisition_id(self.tile_ids, tile)}.parquet"
+        return folder / "decoded_features.parquet"
 
     @staticmethod
     def _normalization_fields(kind: str) -> tuple[str, str, type]:
@@ -2293,9 +2295,7 @@ class istDatastore:
         decode_run_key : str or None, default None
             Optional decoded-output run key.
         """
-        tile_id = _acquisition_id(self.tile_ids, tile)
-
-        path = self._decode_path("tiles", decode_run_key) / f"{tile_id}.parquet"
+        path = self._decode_path("tiles", decode_run_key, tile)
         return pd.read_parquet(path) if path.exists() else None
 
     def save_local_decoded_spots(
@@ -2315,13 +2315,9 @@ class istDatastore:
         decode_run_key : str or None, default None
             Optional decoded-output run key.
         """
-        tile_id = _acquisition_id(self.tile_ids, tile)
-
-        root = self._decode_path("tiles", decode_run_key)
-        root.mkdir(parents=True, exist_ok=True)
-        features_df.to_parquet(
-            root / f"{tile_id}.parquet", engine="pyarrow", index=False
-        )
+        path = self._decode_path("tiles", decode_run_key, tile)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        features_df.to_parquet(path, engine="pyarrow", index=False)
 
     def load_global_filtered_decoded_spots(
         self,
@@ -2342,10 +2338,7 @@ class istDatastore:
         """
         import pyarrow as pa
 
-        path = (
-            self._decode_path("global_filtered", decode_run_key)
-            / "decoded_features.parquet"
-        )
+        path = self._decode_path("global_filtered", decode_run_key)
         if not path.exists():
             return None
         filters = None
@@ -2373,12 +2366,10 @@ class istDatastore:
         decode_run_key : str or None, default None
             Optional decoded-output run key.
         """
-        root = self._decode_path("global_filtered", decode_run_key)
-        root.mkdir(parents=True, exist_ok=True)
-        filtered_decoded_df.to_parquet(
-            root / "decoded_features.parquet", engine="pyarrow", index=False
-        )
-        filtered_decoded_df.to_csv(root / "decoded_features.csv.gz", index=False)
+        path = self._decode_path("global_filtered", decode_run_key)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        filtered_decoded_df.to_parquet(path, engine="pyarrow", index=False)
+        filtered_decoded_df.to_csv(path.with_suffix(".csv.gz"), index=False)
 
     def load_global_cellpose_outlines(self) -> dict[int, np.ndarray] | None:
         """Load Cellpose projection outlines from GeoJSON.
