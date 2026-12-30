@@ -5,6 +5,7 @@ import json
 import re
 from collections.abc import Collection, Mapping, Sequence
 from copy import deepcopy
+from itertools import chain
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
 
@@ -125,6 +126,8 @@ class istDatastore:
         self.cellpose_pixel_rois_path = boundaries / "pixel_rois.zip"
         self.cellpose_global_rois_path = boundaries / "cell_rois.zip"
         self.cellpose_outlines_path = boundaries / "outlines/cell_outlines.json"
+        self._baysor_molecules_path = root / "baysor/3D/molecules.parquet"
+        self._baysor_boundaries_path = root / "baysor/3D/cell_boundaries_3d.parquet"
 
         acquisition = root / "acquisition"
         self._datastore_state_json_path = root / DATASTORE_STATE_PATH
@@ -2467,37 +2470,35 @@ class istDatastore:
             geojson = json.load(file)
 
         polygons: dict[int | str, np.ndarray] = {}
-        for idx, feature in enumerate(geojson.get("features", [])):
-            properties = feature.get("properties", {})
-            cell_id = properties.get("cell", idx)
-            geometry = feature.get("geometry", {})
-            coordinates = geometry.get("coordinates", [])
-            rings: list[np.ndarray] = []
-            if geometry.get("type") == "Polygon":
-                rings.extend(np.asarray(ring, dtype=float) for ring in coordinates)
-            elif geometry.get("type") == "MultiPolygon":
-                for polygon in coordinates:
-                    rings.extend(np.asarray(ring, dtype=float) for ring in polygon)
-            if rings:
-                polygons[cell_id] = max(rings, key=len)
-
+        for idx, feature in enumerate(geojson["features"]):
+            geometry = feature["geometry"]
+            if geometry["type"] == "Polygon":
+                rings = geometry["coordinates"]
+            elif geometry["type"] == "MultiPolygon":
+                rings = chain.from_iterable(geometry["coordinates"])
+            else:
+                continue
+            ring = max(rings, key=len, default=None)
+            if ring is not None:
+                cell_id = feature.get("properties", {}).get("cell", idx)
+                polygons[cell_id] = np.asarray(ring, dtype=float)
         return polygons
 
     def baysor_3d_available(self) -> bool:
         """Return whether Baysor 3D molecules and cell boundaries are present."""
-        baysor_root = self.datastore_path / "baysor/3D"
-        return (baysor_root / "molecules.parquet").is_file() and (
-            baysor_root / "cell_boundaries_3d.parquet"
-        ).is_file()
+        return (
+            self._baysor_molecules_path.is_file()
+            and self._baysor_boundaries_path.is_file()
+        )
 
     def load_baysor_molecules_3d(self) -> pd.DataFrame | None:
         """Read Baysor 3D molecule assignments, or None if absent."""
-        path = self.datastore_path / "baysor/3D/molecules.parquet"
+        path = self._baysor_molecules_path
         return pd.read_parquet(path) if path.is_file() else None
 
     def load_baysor_cell_boundaries_3d(self) -> pd.DataFrame | None:
         """Read Baysor 3D cell boundary polygons, or None if absent."""
-        path = self.datastore_path / "baysor/3D/cell_boundaries_3d.parquet"
+        path = self._baysor_boundaries_path
         return pd.read_parquet(path) if path.is_file() else None
 
     def load_global_cellpose_segmentation_image(
