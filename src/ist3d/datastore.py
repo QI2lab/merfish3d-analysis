@@ -1457,13 +1457,10 @@ class istDatastore:
         auxiliary: dict[str, list[str]] = {}
         for r, c in self.auxiliary_channels:
             auxiliary.setdefault(self.round_ids[r], []).append(self._auxiliary_id(r, c))
-        publish_acquisition_scene(
-            self._tile_scene_path,
-            self.tile_ids,
-            self.bit_ids,
-            order,
-            auxiliary_by_round=auxiliary,
-        )
+        with edit_scene(self._tile_scene_path) as scene:
+            publish_acquisition_scene(
+                scene, self.tile_ids, self.bit_ids, order, auxiliary
+            )
         self.datastore_state = {"Calibrations": True}
 
     def load_local_bit_linker(

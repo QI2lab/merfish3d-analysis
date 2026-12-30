@@ -68,7 +68,7 @@ def initialize_scene(path: Path) -> None:
 
 
 def publish_acquisition_scene(
-    path: Path,
+    scene: SceneState,
     tile_ids: Sequence[str],
     bit_ids: Sequence[str],
     experiment_order: Mapping[str, list[int]],
@@ -78,8 +78,8 @@ def publish_acquisition_scene(
 
     Parameters
     ----------
-    path : Path
-        Existing initialized Scene path.
+    scene : SceneState
+        Initialized Scene for the native acquisition.
     tile_ids : Sequence[str]
         Stored tile identifiers.
     bit_ids : Sequence[str]
@@ -90,9 +90,8 @@ def publish_acquisition_scene(
     auxiliary_by_round : Mapping of str to sequence of str
         Nonbarcoded optical-channel identifiers with native round relationships.
     """
-    axes = [v06.SpaceAxis(name=axis, unit="micrometer") for axis in "zyx"]
-    systems: dict[str, v06.CoordinateSystem] = {}
-    transforms: dict[str, v06.IdentityTransformation] = {}
+    axes = scene.systems["world"].axes
+    pixel_axes = [v06.SpaceAxis(name=axis) for axis in "zyx"]
 
     def add_system(name: str) -> str:
         """Add a shared frame for the acquisition transform graph.
@@ -102,7 +101,7 @@ def publish_acquisition_scene(
         name : str
             Unique coordinate system name within the acquisition Scene.
         """
-        systems[name] = v06.CoordinateSystem(name=name, axes=axes)
+        scene.systems[name] = v06.CoordinateSystem(name=name, axes=axes)
         return name
 
     def add_identity(name: str, source: str, target: str) -> None:
@@ -117,53 +116,46 @@ def publish_acquisition_scene(
         target : str
             Output coordinate system name.
         """
-        transforms[name] = v06.IdentityTransformation(
+        scene.transforms[name] = v06.IdentityTransformation(
             name=name,
             input=v06.CoordinateSystemRef(name=source),
             output=v06.CoordinateSystemRef(name=target),
         )
 
-    reference_round = next(iter(experiment_order))
     metadata: dict[str, dict[str, Any]] = {}
-    for tile in tile_ids:
-        reference = add_system(f"{tile}/reference")
-        stage = add_system(f"{tile}/{reference_round}/after_stage")
-        camera = add_system(f"{tile}/{reference_round}/after_camera")
-        add_identity(f"{tile}/{reference_round}/stage", reference, stage)
-        add_identity(f"{tile}/{reference_round}/camera", stage, camera)
-        add_identity(f"{tile}/global", camera, "world")
-        # The decoder starts at its own grid origin before camera rotation.
-        pixel_grid = f"{tile}/decoder_pixels"
-        systems[pixel_grid] = v06.CoordinateSystem(
-            name=pixel_grid, axes=[v06.SpaceAxis(name=axis) for axis in "zyx"]
-        )
-        scaled_grid = add_system(f"{tile}/decoder_scaled")
-        add_identity(f"{tile}/decoder_spacing", pixel_grid, scaled_grid)
-        add_identity(f"{tile}/decoder_origin", scaled_grid, stage)
-
-        for number, (round_id, row) in enumerate(experiment_order.items(), start=1):
+    scene.attrs["ist3d"] = {"entity_metadata": metadata}
+    for number, (round_id, row) in enumerate(experiment_order.items(), start=1):
+        # Keep zero slots in camera order, including nonbarcoded stains.
+        links = row[1:]
+        channels = [bit_ids[n - 1] for n in links if n > 0]
+        channels.extend(auxiliary_by_round.get(round_id, ()))
+        for tile in tile_ids:
             prefix = f"{tile}/{round_id}"
-            # Keep zero slots for camera channel lookup, including auxiliary stains.
-            metadata[prefix] = {"bit_linker": row[1:]}
-            bits = [bit_ids[n - 1] for n in row[1:] if n > 0]
-            deformed = add_system(f"{prefix}/deformed")
+            metadata[prefix] = {"bit_linker": links}
+            reference = f"{tile}/reference"
             moving = add_system(f"{prefix}/moving")
+            deformed = add_system(f"{prefix}/deformed")
+            stage = add_system(f"{prefix}/after_stage")
+            camera = add_system(f"{prefix}/after_camera")
             add_identity(f"{prefix}/deformable", reference, deformed)
             add_identity(f"{prefix}/local", moving, deformed)
-            if round_id != reference_round:
-                measured_stage = add_system(f"{prefix}/after_stage")
-                measured_camera = add_system(f"{prefix}/after_camera")
-                add_identity(f"{prefix}/stage", moving, measured_stage)
-                add_identity(f"{prefix}/camera", measured_stage, measured_camera)
-            for bit in [*bits, *auxiliary_by_round.get(round_id, ())]:
-                metadata.setdefault(f"{tile}/{bit}", {"round_linker": number})
-                native = add_system(f"{prefix}/{bit}/native")
-                add_identity(f"{prefix}/{bit}/chromatic", native, moving)
+            add_identity(f"{prefix}/stage", reference if number == 1 else moving, stage)
+            add_identity(f"{prefix}/camera", stage, camera)
 
-    with edit_scene(path) as scene:
-        scene.systems.update(systems)
-        scene.transforms.update(transforms)
-        scene.attrs["ist3d"] = {"entity_metadata": metadata}
+            # The first round anchors the tile and the decoder grid in world space.
+            if number == 1:
+                add_system(reference)
+                add_identity(f"{tile}/global", camera, "world")
+                grid = f"{tile}/decoder_pixels"
+                scene.systems[grid] = v06.CoordinateSystem(name=grid, axes=pixel_axes)
+                scaled = add_system(f"{tile}/decoder_scaled")
+                add_identity(f"{tile}/decoder_spacing", grid, scaled)
+                add_identity(f"{tile}/decoder_origin", scaled, stage)
+
+            for channel in channels:
+                metadata.setdefault(f"{tile}/{channel}", {"round_linker": number})
+                native = add_system(f"{prefix}/{channel}/native")
+                add_identity(f"{prefix}/{channel}/chromatic", native, moving)
 
 
 def update_chromatic_transforms(
