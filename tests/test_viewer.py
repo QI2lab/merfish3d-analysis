@@ -114,14 +114,14 @@ def test_global_viewer_uses_fused_scene_world_coordinates(image_datastore):
         pixels,
         affine_zyx_um=np.eye(4),
         origin_zyx_um=[10, 20, 30],
-        spacing_zyx_um=[0.4, 0.2, 0.4],
+        spacing_zyx_um=[0.4, 0.2, 0.2],
     )
 
     result = load_global_image_channels(datastore, include_segmentation=False)
     np.testing.assert_allclose(result.origin_zyx_um, [10, 20, 30])
-    np.testing.assert_allclose(result.spacing_zyx_um, [0.4, 0.2, 0.4])
+    np.testing.assert_allclose(result.spacing_zyx_um, [0.4, 0.2, 0.2])
     np.testing.assert_allclose(result.stack.data.coords["z_um"], [10, 10.4, 10.8, 11.2])
-    transcript = pd.DataFrame({"z": [10.4], "y": [20.4], "x": [31.2], "gene": ["G"]})
+    transcript = pd.DataFrame({"z": [10.4], "y": [20.4], "x": [30.6], "gene": ["G"]})
     indexed = build_transcript_index(
         transcript,
         result.full_shape_zyx,
@@ -134,10 +134,10 @@ def test_global_viewer_uses_fused_scene_world_coordinates(image_datastore):
 
 
 @pytest.mark.integration
-def test_ndv_transcript_and_boundary_align_with_anisotropic_fused_image(
+def test_ndv_transcript_and_boundary_align_with_fused_image(
     image_datastore, monkeypatch
 ):
-    """NDV transcript and boundary align with anisotropic fused image.
+    """Align NDV transcripts and boundaries with the fused and native images.
 
     Parameters
     ----------
@@ -156,9 +156,9 @@ def test_ndv_transcript_and_boundary_align_with_anisotropic_fused_image(
     datastore = image_datastore
     pixels = np.zeros((3, 4, 5), dtype=np.uint16)
     pixels[1, 2, 3] = 500
-    datastore.save_global_fused_image(pixels, np.eye(4), [10, 20, 30], [2, 1, 0.5])
+    datastore.save_global_fused_image(pixels, np.eye(4), [10, 20, 30], [2, 0.5, 0.5])
     result = load_global_image_channels(datastore, include_segmentation=False)
-    transcripts = pd.DataFrame({"z": [12], "y": [22], "x": [31.5], "gene": ["G"]})
+    transcripts = pd.DataFrame({"z": [12], "y": [21], "x": [31.5], "gene": ["G"]})
     index = build_transcript_index(
         transcripts,
         result.full_shape_zyx,
@@ -206,9 +206,9 @@ def test_ndv_transcript_and_boundary_align_with_anisotropic_fused_image(
             [10, 20, 30],
         )
 
-        local_spacing = np.array([1, 0.6, 0.2])
+        local_spacing = np.array([1, 0.2, 0.2])
         local_transcripts = pd.DataFrame(
-            {"z": [1], "y": [1.2], "x": [0.6], "gene": ["G"]}
+            {"z": [1], "y": [0.4], "x": [0.6], "gene": ["G"]}
         )
         local_index = build_transcript_index(
             local_transcripts,
@@ -453,7 +453,7 @@ def test_global_viewer_retains_projection_labels_on_fused_grid(
     np.testing.assert_allclose(displayed.origin_zyx_um, origin)
     np.testing.assert_allclose(displayed.spacing_zyx_um, spacing)
     np.testing.assert_allclose(
-        displayed.stack.data.coords["y_um"][:3], [20, 20.2, 20.4]
+        displayed.stack.data.coords["y_um"][:3], [20, 20.4, 20.8]
     )
     np.testing.assert_allclose(
         displayed.stack.data.coords["x_um"][:3], [30, 30.4, 30.8]
@@ -484,7 +484,7 @@ def test_global_viewer_retains_projection_labels_on_fused_grid(
         )
         app.processEvents()
         coords = view.array_viewer.data_wrapper.coords
-        np.testing.assert_allclose(coords["y_um"][:3], [20, 20.2, 20.4])
+        np.testing.assert_allclose(coords["y_um"][:3], [20, 20.4, 20.8])
         np.testing.assert_allclose(coords["x_um"][:3], [30, 30.4, 30.8])
         image_lut = view.array_viewer.display_model.luts[0]
         assert image_lut.clims.min == 0

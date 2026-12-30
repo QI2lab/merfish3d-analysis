@@ -5,8 +5,6 @@ from typing import Any
 
 import numpy as np
 
-from ist3d.utils.spacing import round_spacing_um
-
 
 @dataclass(frozen=True)
 class ChannelStack:
@@ -605,17 +603,12 @@ def stack_with_micron_coords(
         return stack.data
 
     data = np.asarray(stack.data)
-    voxel = round_spacing_um(voxel_size_zyx_um).astype(np.float32)
+    voxel = np.asarray(voxel_size_zyx_um, dtype=np.float32)
     origin = (
         np.zeros(3, dtype=np.float32)
         if origin_zyx_um is None
         else np.asarray(origin_zyx_um, dtype=np.float32)
     )
-    if data.ndim != 4 or voxel.shape[0] != 3:
-        raise ValueError("Expected channel stack shape (c, z, y, x).")
-    if origin.shape[0] != 3:
-        raise ValueError("Expected origin shape (3,).")
-
     return xr.DataArray(
         data,
         dims=("c", "z_um", "y_um", "x_um"),

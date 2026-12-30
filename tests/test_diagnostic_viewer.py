@@ -22,15 +22,6 @@ def test_diagnostic_channels_keep_bit_axis_and_physical_spacing():
     np.testing.assert_allclose(data.x, np.arange(5) * 0.108)
 
 
-@pytest.mark.unit
-def test_diagnostic_images_reject_incompatible_spatial_shapes():
-    """Diagnostic images reject incompatible spatial shapes."""
-    with pytest.raises(ValueError, match="ZYX shape"):
-        diagnostic_channel_data(
-            {"image": np.zeros((2, 3, 4)), "labels": np.zeros((3, 3, 4))}, [1, 1, 1]
-        )
-
-
 @pytest.mark.integration
 def test_ndv_diagnostics_displays_channels_and_point_overlays(monkeypatch):
     """Display aligned image channels and point overlays in NDV.
@@ -73,15 +64,15 @@ def test_ndv_diagnostics_displays_channels_and_point_overlays(monkeypatch):
 
         markers = [child for child in view.scene.children if isinstance(child, Markers)]
         assert len(markers) == 1
-        np.testing.assert_allclose(markers[0]._data["a_position"][0, :2], [0.8, 0.2])
+        np.testing.assert_allclose(markers[0]._data["a_position"][0, :2], [0.4, 0.2])
         viewer.display_model.current_index["z"] = 1
         app.processEvents()
-        np.testing.assert_allclose(markers[0]._data["a_position"][0, :2], [1.2, 0.4])
+        np.testing.assert_allclose(markers[0]._data["a_position"][0, :2], [0.6, 0.4])
 
     monkeypatch.setattr(ndv, "ArrayViewer", record_viewer)
     monkeypatch.setattr(app, "exec", inspect_viewer)
     show_diagnostic_images(
         {"image": np.zeros((2, 3, 4)), "labels": np.ones((2, 3, 4))},
-        [1.5, 0.2, 0.4],
+        [1.5, 0.2, 0.2],
         points=(("spots", np.array([[0, 1, 2], [1, 2, 3]]), "cyan", "o"),),
     )

@@ -4,7 +4,6 @@ from typing import Any
 
 import numpy as np
 
-from ist3d.utils.spacing import round_spacing_um
 from ist3d.viewer.models import (
     DisplayContext,
     GlobalDisplayRequest,
@@ -442,7 +441,7 @@ class ViewerDisplayModel:
                     index=index,
                     selected_genes=selected_genes,
                     marker_size=marker_radius,
-                    spacing_zyx_um=self._spacing_tuple(spacing_zyx_um),
+                    spacing_zyx_um=tuple(spacing_zyx_um),
                     label=f"{source} transcripts",
                 ),
             )
@@ -480,7 +479,7 @@ class ViewerDisplayModel:
                 shape=geometry.shape,
                 width=geometry.line_thickness,
                 color="white",
-                spacing_zyx_um=ViewerDisplayModel._spacing_tuple(spacing_zyx_um),
+                spacing_zyx_um=tuple(spacing_zyx_um),
                 label=label,
                 z_aware=hasattr(geometry, "z_polylines_by_index"),
                 z_polylines_by_index=getattr(geometry, "z_polylines_by_index", None),
@@ -500,15 +499,3 @@ class ViewerDisplayModel:
             Sparse overlay payload.
         """
         return "Displayed: " + ", ".join([*labels, *sparse_payload.labels])
-
-    @staticmethod
-    def _spacing_tuple(spacing_zyx_um: Any) -> tuple[float, float, float]:
-        """Return Z, Y, X spacing in microns as Python floats.
-
-        Parameters
-        ----------
-        spacing_zyx_um : Any
-            Z, Y, X voxel spacing in microns.
-        """
-        spacing = round_spacing_um(spacing_zyx_um)
-        return float(spacing[0]), float(spacing[1]), float(spacing[2])

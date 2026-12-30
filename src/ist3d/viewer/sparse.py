@@ -5,54 +5,12 @@ from typing import Any
 import numpy as np
 from matplotlib.colors import to_rgba
 
-from ist3d.utils.spacing import round_spacing_um
 from ist3d.viewer.colors import transcript_color_hex
 from ist3d.viewer.models import (
     SparseLineLayer,
     SparseOverlayPayload,
     SparsePointLayer,
 )
-
-
-class _LineVisualAccumulator:
-    """Collect VisPy line vertices and connectivity arrays."""
-
-    def __init__(self, scale_zyx: np.ndarray) -> None:
-        """
-        Create an empty accumulator with display scale.
-
-        Parameters
-        ----------
-        scale_zyx : numpy.ndarray
-            Z, Y, X display scale factors.
-        """
-        self.scale_zyx = scale_zyx
-        self.positions: list[np.ndarray] = []
-        self.connects: list[np.ndarray] = []
-        self.vertex_count = 0
-
-    def append(self, points_yx: np.ndarray, z_value: float, use_3d: bool) -> None:
-        """
-        Append one polyline at a Z position.
-
-        Parameters
-        ----------
-        points_yx : numpy.ndarray
-            Polyline vertices in Y, X order.
-        z_value : float
-            Z plane for the polyline.
-        use_3d : bool
-            Whether to produce 3D positions.
-        """
-        self.vertex_count = _append_polyline_visual_data(
-            self.positions,
-            self.connects,
-            points_yx,
-            z_value,
-            use_3d,
-            self.scale_zyx,
-            self.vertex_count,
-        )
 
 
 def selected_point_data(
@@ -92,79 +50,18 @@ def selected_point_data(
         return _empty_positions(use_3d), np.empty((0, 4), dtype=np.float32), 0.0
 
     coords = layer.index.coords_sorted[keep]
-    positions = _points_to_vispy_positions(coords, use_3d, layer.spacing_zyx_um)
-    colors = _selected_point_colors(genes[keep], selected_genes)
-    return positions, colors, float(layer.marker_size)
-
-
-def _selected_point_colors(
-    genes: np.ndarray,
-    selected_genes: tuple[str, ...],
-) -> np.ndarray:
-    """
-    Return per-point transcript colors.
-
-    Parameters
-    ----------
-    genes : numpy.ndarray
-        Gene id for each visible point.
-    selected_genes : tuple[str, ...]
-        Selected genes in display order.
-
-    Returns
-    -------
-    numpy.ndarray
-        RGBA colors for visible points.
-    """
-    colors = np.empty((genes.shape[0], 4), dtype=np.float32)
-    value_count = len(selected_genes)
+    # VisPy uses XY pixel coordinates. Only the Z step needs scaling.
+    positions = coords[:, [2, 1, 0] if use_3d else [2, 1]].astype(np.float32)
+    if use_3d:
+        z_step, pixel_size, _ = layer.spacing_zyx_um
+        positions[:, 2] *= z_step / pixel_size
+    visible_genes = genes[keep]
+    colors = np.empty((len(coords), 4), dtype=np.float32)
     for value, gene in enumerate(selected_genes, start=1):
-        colors[genes == gene] = to_rgba(transcript_color_hex(value, value_count))
-    return colors
-
-
-def _line_visual_result(
-    positions: list[np.ndarray],
-    connects: list[np.ndarray],
-    *,
-    color: str,
-    width: int,
-    use_3d: bool,
-) -> tuple[np.ndarray, str, int, np.ndarray]:
-    """
-    Return concatenated line visual data or empty arrays.
-
-    Parameters
-    ----------
-    positions : list[numpy.ndarray]
-        Per-polyline vertex arrays.
-    connects : list[numpy.ndarray]
-        Per-polyline connectivity arrays.
-    color : str
-        VisPy line color.
-    width : int
-        VisPy line width.
-    use_3d : bool
-        Whether positions are 3D.
-
-    Returns
-    -------
-    tuple[numpy.ndarray, str, int, numpy.ndarray]
-        Vertices, color, width, and connectivity.
-    """
-    if not positions:
-        return (
-            _empty_positions(use_3d),
-            color,
-            width,
-            np.empty((0, 2), dtype=np.uint32),
+        colors[visible_genes == gene] = to_rgba(
+            transcript_color_hex(value, len(selected_genes))
         )
-    return (
-        np.concatenate(positions, axis=0),
-        color,
-        width,
-        np.concatenate(connects, axis=0),
-    )
+    return positions, colors, float(layer.marker_size)
 
 
 def selected_line_data(
@@ -192,152 +89,45 @@ def selected_line_data(
     tuple[numpy.ndarray, str, int, numpy.ndarray]
         Vertex positions, color, line width, and explicit segment connectivity.
     """
-    accumulator = _LineVisualAccumulator(_display_scale_zyx(layer.spacing_zyx_um))
-    if layer.z_aware and not use_3d and project_z:
-        _append_projected_z_lines(layer, accumulator, z_index, use_3d)
-        return _layer_line_visual_result(layer, accumulator, use_3d)
-
-    if layer.z_aware and not use_3d and layer.z_polylines_by_index is not None:
-        _append_z_indexed_lines(layer, accumulator, z_index, use_3d)
-        return _layer_line_visual_result(layer, accumulator, use_3d)
-
-    if layer.z_aware:
-        _append_z_span_lines(layer, accumulator, z_index, use_3d)
+    if not layer.z_aware:
+        lines = ((z_index, points) for points in layer.polylines)
+    elif not use_3d and project_z:
+        lines = ((z_index, points) for points in layer.max_polylines_yx)
+    elif not use_3d and layer.z_polylines_by_index is not None:
+        lines = (
+            (z_index, points) for points in layer.z_polylines_by_index.get(z_index, ())
+        )
     else:
-        _append_repeated_lines(layer, accumulator, z_index, use_3d)
-    return _layer_line_visual_result(layer, accumulator, use_3d)
+        # Show a 3D outline halfway through its Z interval.
+        lines = (
+            ((start + end) / 2, points)
+            for start, end, points in layer.polylines
+            if use_3d or int(start) <= z_index <= int(end)
+        )
 
-
-def _layer_line_visual_result(
-    layer: SparseLineLayer,
-    accumulator: _LineVisualAccumulator,
-    use_3d: bool,
-) -> tuple[np.ndarray, str, int, np.ndarray]:
-    """
-    Return accumulated line visual data for a layer.
-
-    Parameters
-    ----------
-    layer : SparseLineLayer
-        Sparse line layer.
-    accumulator : _LineVisualAccumulator
-        Accumulated line data.
-    use_3d : bool
-        Whether positions are 3D.
-
-    Returns
-    -------
-    tuple[numpy.ndarray, str, int, numpy.ndarray]
-        Vertices, color, width, and connectivity.
-    """
-    return _line_visual_result(
-        accumulator.positions,
-        accumulator.connects,
-        color=layer.color,
-        width=layer.width,
-        use_3d=use_3d,
-    )
-
-
-def _append_projected_z_lines(
-    layer: SparseLineLayer,
-    accumulator: _LineVisualAccumulator,
-    z_index: int,
-    use_3d: bool,
-) -> None:
-    """
-    Append max-projected z-aware polylines.
-
-    Parameters
-    ----------
-    layer : SparseLineLayer
-        Sparse line layer.
-    accumulator : _LineVisualAccumulator
-        Accumulated line data.
-    z_index : int
-        Current Z index.
-    use_3d : bool
-        Whether positions are 3D.
-    """
-    for points_yx in layer.max_polylines_yx:
-        accumulator.append(points_yx, float(z_index), use_3d)
-
-
-def _append_z_indexed_lines(
-    layer: SparseLineLayer,
-    accumulator: _LineVisualAccumulator,
-    z_index: int,
-    use_3d: bool,
-) -> None:
-    """
-    Append z-aware polylines already indexed by rounded Z.
-
-    Parameters
-    ----------
-    layer : SparseLineLayer
-        Sparse line layer.
-    accumulator : _LineVisualAccumulator
-        Accumulated line data.
-    z_index : int
-        Current Z index.
-    use_3d : bool
-        Whether positions are 3D.
-    """
-    if layer.z_polylines_by_index is None:
-        return
-    for points_yx in layer.z_polylines_by_index.get(int(z_index), ()):
-        accumulator.append(points_yx, float(z_index), use_3d)
-
-
-def _append_z_span_lines(
-    layer: SparseLineLayer,
-    accumulator: _LineVisualAccumulator,
-    z_index: int,
-    use_3d: bool,
-) -> None:
-    """
-    Append z-aware polylines represented by Z spans.
-
-    Parameters
-    ----------
-    layer : SparseLineLayer
-        Sparse line layer.
-    accumulator : _LineVisualAccumulator
-        Accumulated line data.
-    z_index : int
-        Current Z index.
-    use_3d : bool
-        Whether positions are 3D.
-    """
-    for z_min, z_max, points_yx in layer.polylines:
-        if not use_3d and not (int(z_min) <= int(z_index) <= int(z_max)):
+    z_step, pixel_size, _ = layer.spacing_zyx_um
+    positions = []
+    connects = []
+    offset = 0
+    for plane, points in lines:
+        count = len(points)
+        if count < 2:
             continue
-        z_value = (float(z_min) + float(z_max)) / 2.0
-        accumulator.append(points_yx, z_value, use_3d)
+        vertices = np.empty((count, 3 if use_3d else 2), dtype=np.float32)
+        vertices[:, :2] = points[:, ::-1]
+        if use_3d:
+            vertices[:, 2] = plane * z_step / pixel_size
+        positions.append(vertices)
+        # Connect consecutive vertices only within this outline.
+        indices = np.arange(offset, offset + count, dtype=np.uint32)
+        connects.append(np.column_stack((indices[:-1], indices[1:])))
+        offset += count
 
-
-def _append_repeated_lines(
-    layer: SparseLineLayer,
-    accumulator: _LineVisualAccumulator,
-    z_index: int,
-    use_3d: bool,
-) -> None:
-    """
-    Append 2D polylines to one slice or every Z plane.
-
-    Parameters
-    ----------
-    layer : SparseLineLayer
-        Sparse line layer.
-    accumulator : _LineVisualAccumulator
-        Accumulated line data.
-    z_index : int
-        Current Z index.
-    use_3d : bool
-        Whether positions are 3D.
-    """
-    for points_yx in layer.polylines:
-        accumulator.append(points_yx, float(z_index), use_3d)
+    vertices = np.concatenate(positions) if positions else _empty_positions(use_3d)
+    segments = (
+        np.concatenate(connects) if connects else np.empty((0, 2), dtype=np.uint32)
+    )
+    return vertices, layer.color, layer.width, segments
 
 
 class SparseVispyOverlay:
@@ -679,173 +469,3 @@ def _empty_positions(use_3d: bool) -> np.ndarray:
         Empty position array.
     """
     return np.empty((0, 3 if use_3d else 2), dtype=np.float32)
-
-
-def _points_to_vispy_positions(
-    coords_zyx: np.ndarray,
-    use_3d: bool,
-    spacing_zyx_um: tuple[float, float, float],
-) -> np.ndarray:
-    """
-    Convert Z, Y, X point coordinates to VisPy X, Y or X, Y, Z order.
-
-    Parameters
-    ----------
-    coords_zyx : numpy.ndarray
-        Point coordinates in Z, Y, X order.
-    use_3d : bool
-        Whether output positions should include Z.
-    spacing_zyx_um : tuple[float, float, float]
-        Z, Y, X voxel spacing in microns.
-
-    Returns
-    -------
-    numpy.ndarray
-        VisPy marker positions.
-    """
-    if use_3d:
-        return _zyx_to_vispy_positions(coords_zyx, spacing_zyx_um)
-    return _zyx_to_vispy_positions(coords_zyx, spacing_zyx_um)[:, :2]
-
-
-def _append_polyline_visual_data(
-    positions: list[np.ndarray],
-    connects: list[np.ndarray],
-    points_yx: np.ndarray,
-    z_value: float,
-    use_3d: bool,
-    scale_zyx: np.ndarray,
-    vertex_count: int,
-) -> int:
-    """
-    Append one polyline's VisPy vertices and segment connectivity.
-
-    Parameters
-    ----------
-    positions : list[numpy.ndarray]
-        Destination vertex arrays.
-    connects : list[numpy.ndarray]
-        Destination connectivity arrays.
-    points_yx : numpy.ndarray
-        Polyline vertices in Y, X order.
-    z_value : float
-        Z plane for the polyline.
-    use_3d : bool
-        Whether output positions should include Z.
-    scale_zyx : numpy.ndarray
-        Z, Y, X display scale factors.
-    vertex_count : int
-        Current total vertex count.
-
-    Returns
-    -------
-    int
-        Updated total vertex count.
-    """
-    pos = _polyline_positions(points_yx, z_value, use_3d, scale_zyx)
-    if pos.shape[0] < 2:
-        return vertex_count
-    offset = vertex_count
-    connect = np.column_stack(
-        [
-            np.arange(offset, offset + pos.shape[0] - 1, dtype=np.uint32),
-            np.arange(offset + 1, offset + pos.shape[0], dtype=np.uint32),
-        ]
-    )
-    positions.append(pos)
-    connects.append(connect)
-    return vertex_count + pos.shape[0]
-
-
-def _polyline_positions(
-    points_yx: np.ndarray,
-    z_value: float,
-    use_3d: bool,
-    scale_zyx: np.ndarray,
-) -> np.ndarray:
-    """
-    Convert one Y, X polyline to VisPy vertex positions.
-
-    Parameters
-    ----------
-    points_yx : numpy.ndarray
-        Polyline vertices in Y, X order.
-    z_value : float
-        Z plane for the polyline.
-    use_3d : bool
-        Whether output positions should include Z.
-    scale_zyx : numpy.ndarray
-        Z, Y, X display scale factors.
-
-    Returns
-    -------
-    numpy.ndarray
-        VisPy line vertices.
-    """
-    points = np.asarray(points_yx, dtype=float)
-    if points.ndim != 2 or points.shape[0] < 2 or points.shape[1] != 2:
-        return _empty_positions(use_3d)
-    if use_3d:
-        z_column = np.full(points.shape[0], z_value * scale_zyx[0], dtype=float)
-        positions = np.column_stack(
-            [
-                points[:, 1] * scale_zyx[2],
-                points[:, 0] * scale_zyx[1],
-                z_column,
-            ]
-        )
-    else:
-        positions = np.column_stack(
-            [points[:, 1] * scale_zyx[2], points[:, 0] * scale_zyx[1]]
-        )
-    return positions.astype(np.float32, copy=False)
-
-
-def _zyx_to_vispy_positions(
-    coords_zyx: np.ndarray,
-    spacing_zyx_um: tuple[float, float, float],
-) -> np.ndarray:
-    """
-    Convert Z, Y, X coordinates to physically scaled VisPy X, Y, Z positions.
-
-    Parameters
-    ----------
-    coords_zyx : numpy.ndarray
-        Coordinates in Z, Y, X order.
-    spacing_zyx_um : tuple[float, float, float]
-        Z, Y, X voxel spacing in microns.
-
-    Returns
-    -------
-    numpy.ndarray
-        VisPy positions in X, Y, Z order.
-    """
-    scale_zyx = _display_scale_zyx(spacing_zyx_um)
-    positions = np.column_stack(
-        [
-            coords_zyx[:, 2] * scale_zyx[2],
-            coords_zyx[:, 1] * scale_zyx[1],
-            coords_zyx[:, 0] * scale_zyx[0],
-        ]
-    )
-    return positions.astype(np.float32, copy=False)
-
-
-def _display_scale_zyx(spacing_zyx_um: tuple[float, float, float]) -> np.ndarray:
-    """
-    Return Z, Y, X display scale relative to the X voxel size.
-
-    Parameters
-    ----------
-    spacing_zyx_um : tuple[float, float, float]
-        Z, Y, X voxel spacing in microns.
-
-    Returns
-    -------
-    numpy.ndarray
-        Relative Z, Y, X display scale.
-    """
-    spacing = round_spacing_um(spacing_zyx_um)
-    if spacing.shape != (3,) or not np.isfinite(spacing).all() or np.any(spacing <= 0):
-        raise ValueError("Expected positive finite Z, Y, X voxel spacing.")
-    return spacing / spacing[2]

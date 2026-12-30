@@ -26,44 +26,30 @@ def diagnostic_channel_data(
     -------
     xarray.DataArray
         Channel-stacked CZYX data with spatial coordinates.
-
-    Raises
-    ------
-    ValueError
-        Spacing is invalid, an image shape is incompatible, or no images exist.
     """
-    spacing = np.asarray(spacing_zyx, dtype=float)
-    if spacing.shape != (3,) or not np.all(np.isfinite(spacing) & (spacing > 0)):
-        raise ValueError("Diagnostic spacing must contain three positive values.")
     channels = []
     labels = []
-    shape = None
     for name, image in images.items():
         array = np.asarray(image)
-        if array.ndim < 2:
-            raise ValueError("Diagnostic images must have at least two dimensions.")
         if array.ndim == 2:
             array = array[None]
-        if shape is not None and array.shape[-3:] != shape:
-            raise ValueError("Diagnostic images must share the same ZYX shape.")
-        shape = array.shape[-3:]
-        array = array.reshape((-1, *shape))
+        array = array.reshape((-1, *array.shape[-3:]))
         channels.append(array)
         labels.extend(
             [name]
             if array.shape[0] == 1
             else [f"{name} {i}" for i in range(array.shape[0])]
         )
-    if not channels:
-        raise ValueError("Provide at least one diagnostic image.")
+    data = np.concatenate(channels)
+    z_step, pixel_size, _ = spacing_zyx
     return xr.DataArray(
-        np.concatenate(channels),
+        data,
         dims=("c", "z", "y", "x"),
         coords={
             "c": labels,
-            "z": np.arange(shape[0]) * spacing[0],
-            "y": np.arange(shape[1]) * spacing[1],
-            "x": np.arange(shape[2]) * spacing[2],
+            "z": np.arange(data.shape[1]) * z_step,
+            "y": np.arange(data.shape[2]) * pixel_size,
+            "x": np.arange(data.shape[3]) * pixel_size,
         },
     )
 
@@ -105,9 +91,7 @@ def show_diagnostic_images(
     from qtpy import QtWidgets
     from vispy import scene
 
-    from ist3d.viewer.ndv import (
-        apply_lut_channel_labels,
-    )
+    from ist3d.viewer.ndv import apply_lut_channel_labels
 
     os.environ["NDV_GUI_FRONTEND"] = "qt"
     os.environ["NDV_CANVAS_BACKEND"] = "vispy"
@@ -145,7 +129,7 @@ def show_diagnostic_images(
         ):
             coords = np.asarray(coords, dtype=float).reshape((-1, 3))
             selected = coords[np.rint(coords[:, 0]).astype(int) == z_index]
-            positions = selected[:, [2, 1]] * np.asarray(spacing_zyx)[[2, 1]]
+            positions = selected[:, [2, 1]] * spacing_zyx[1]
             visual.set_data(
                 pos=positions.astype(np.float32),
                 size=5,

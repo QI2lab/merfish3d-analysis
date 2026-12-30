@@ -1,6 +1,5 @@
 """NDV and VisPy view layer for the datastore viewer."""
 
-import logging
 from contextlib import suppress
 from typing import Any
 
@@ -8,42 +7,39 @@ import ndv
 import numpy as np
 from qtpy import QtCore
 
-from ist3d.utils.spacing import round_spacing_um
 from ist3d.viewer.models import (
     LazyGlobalChannelData,
     SparseOverlayPayload,
     stack_with_micron_coords,
 )
 from ist3d.viewer.ndv import apply_lut_channel_labels
-from ist3d.viewer.sparse import SparseVispyOverlay, _display_scale_zyx
+from ist3d.viewer.sparse import SparseVispyOverlay
 
 
 class _ScaleBar:
     """Own the VisPy scale-bar visuals and canvas callbacks."""
 
-    def __init__(self, view: Any, canvas: Any, x_spacing_um: float) -> None:
+    def __init__(self, controller: Any, pixel_size_um: float) -> None:
         """
         Create scale-bar visuals on one VisPy view.
 
         Parameters
         ----------
-        view : Any
-            VisPy scene view.
-        canvas : Any
-            VisPy canvas.
-        x_spacing_um : float
-            X pixel spacing in microns.
+        controller : VispyArrayCanvas
+            NDV canvas displaying the image stack.
+        pixel_size_um : float
+            Lateral pixel size in micrometers.
         """
         from vispy import scene
 
-        self.view = view
-        self.canvas = canvas
-        self.x_spacing_um = x_spacing_um
+        self.view = controller._view
+        self.canvas = controller._canvas
+        self.pixel_size_um = pixel_size_um
         self.line = scene.visuals.Line(
             pos=np.zeros((2, 2), dtype=np.float32),
             color="white",
             width=5,
-            parent=view.scene,
+            parent=self.view.scene,
         )
         self.text = scene.visuals.Text(
             "",
@@ -51,14 +47,14 @@ class _ScaleBar:
             font_size=12,
             anchor_x="center",
             anchor_y="bottom",
-            parent=view.scene,
+            parent=self.view.scene,
         )
         self.line.order = 200
         self.text.order = 201
-        canvas.events.draw.connect(self.update)
-        canvas.events.resize.connect(self.update)
+        self.canvas.events.draw.connect(self.update)
+        self.canvas.events.resize.connect(self.update)
         self.update()
-        canvas.update()
+        self.canvas.update()
 
     def close(self) -> None:
         """Disconnect callbacks and remove visuals."""
@@ -82,9 +78,9 @@ class _ScaleBar:
         rect = getattr(camera, "rect", None)
         if rect is None or rect.width <= 0 or rect.height <= 0:
             return
-        target_um = rect.width * self.x_spacing_um / 5.0
+        target_um = rect.width * self.pixel_size_um / 5.0
         length_um = _nice_scale_bar_length_um(target_um)
-        length_px = length_um / self.x_spacing_um
+        length_px = length_um / self.pixel_size_um
         margin_x = rect.width / 20.0
         margin_y = rect.height / 20.0
         x1 = rect.right - margin_x - length_px
@@ -139,15 +135,18 @@ class DatastoreNdvView(QtCore.QObject):
         """
         data = stack_with_micron_coords(stack, spacing_zyx_um, origin_zyx_um)
         self.channel_labels = list(stack.labels)
-        if reuse_window and self._update_array_viewer(
-            data, self.channel_labels, spacing_zyx_um
-        ):
-            self._enable_scale_bar(spacing_zyx_um)
-            return
-        self.close()
-        self._reset_array_viewer(data, spacing_zyx_um)
+        z_step, pixel_size, _ = spacing_zyx_um
+        scales = {"z_um": z_step / pixel_size, "y_um": 1.0, "x_um": 1.0}
+        if reuse_window and self.array_viewer is not None:
+            self.array_viewer.data = data
+            self.array_viewer.display_model.scales.update(scales)
+        else:
+            self.close()
+            self.array_viewer = self._create_array_viewer(data, scales)
+        self._connect_ndv_index_signal()
         apply_lut_channel_labels(self.array_viewer, self.channel_labels)
-        self._enable_scale_bar(spacing_zyx_um)
+        self._disconnect_scale_bar()
+        self._scale_bar = _ScaleBar(self.array_viewer._canvas, pixel_size)
 
     def set_sparse_payload(self, payload: SparseOverlayPayload | None) -> None:
         """
@@ -231,47 +230,42 @@ class DatastoreNdvView(QtCore.QObject):
             return False
         return super().eventFilter(watched, event)
 
-    def _reset_array_viewer(self, data: Any, spacing_zyx_um: Any) -> None:
-        """
-        Replace NDV's viewer to avoid stale axis/channel state.
+    def _create_array_viewer(
+        self, data: Any, scales: dict[str, float]
+    ) -> ndv.ArrayViewer:
+        """Create an NDV window centered on the middle Z plane.
 
         Parameters
         ----------
-        data : Any
-            NDV-compatible image data.
-        spacing_zyx_um : ArrayLike
-            Z, Y, X voxel spacing used by the image and sparse overlays.
+        data : xarray.DataArray or LazyGlobalChannelData
+            Calibrated CZYX channel stack.
+        scales : dict[str, float]
+            Display scale of each spatial axis relative to the camera pixel size.
         """
-        z_size = (
-            int(data.sizes["z_um"]) if hasattr(data, "sizes") else int(data.shape[1])
+        from ndv.models import ArrayDisplayModel, LUTModel
+
+        display_model = ArrayDisplayModel(
+            channel_axis="c",
+            channel_mode="composite",
+            visible_axes=("y_um", "x_um"),
+            current_index={"z_um": data.shape[1] // 2},
+            scales=scales,
         )
-        display_model = self._display_model(data, z_size)
-        scales = dict(
-            zip(
-                ("z_um", "y_um", "x_um"),
-                _display_scale_zyx(spacing_zyx_um),
-                strict=True,
-            )
-        )
-        if display_model is not None:
-            display_model.scales.update(scales)
-        self.array_viewer = ndv.ArrayViewer(
+        if isinstance(data, LazyGlobalChannelData):
+            # Fixed limits avoid reading the full volume to determine contrast.
+            dtype = np.dtype(data.dtype)
+            if np.issubdtype(dtype, np.integer):
+                limits = np.iinfo(dtype)
+                clims = (float(limits.min), float(limits.max))
+            else:
+                clims = (0.0, 1.0)
+            display_model.luts[0] = LUTModel(cmap="gray", clims=clims)
+        viewer = ndv.ArrayViewer(
             data,
             viewer_options={"show_3d_button": False},
             display_model=display_model,
-            **(
-                {}
-                if display_model is not None
-                else {
-                    "channel_axis": "c",
-                    "channel_mode": "composite",
-                    "visible_axes": ("y_um", "x_um"),
-                    "current_index": {"z_um": z_size // 2},
-                    "scales": scales,
-                }
-            ),
         )
-        widget = self.array_viewer.widget()
+        widget = viewer.widget()
         widget.setWindowTitle("ist3d NDV view")
         widget.resize(1100, 850)
         widget.setWindowModality(QtCore.Qt.WindowModality.NonModal)
@@ -283,78 +277,8 @@ class DatastoreNdvView(QtCore.QObject):
         widget.installEventFilter(self)
         widget.show()
         self.viewer_windows.append(widget)
-        self._sparse_overlay.attach(self.array_viewer)
-        self._connect_ndv_index_signal()
-
-    def _update_array_viewer(
-        self, data: Any, labels: list[str], spacing_zyx_um: Any
-    ) -> bool:
-        """
-        Update the current NDV ArrayViewer data.
-
-        Parameters
-        ----------
-        data : Any
-            NDV-compatible image data.
-        labels : list[str]
-            Channel labels.
-        spacing_zyx_um : ArrayLike
-            Z, Y, X voxel spacing used by the image and sparse overlays.
-
-        Returns
-        -------
-        bool
-            True when the existing viewer was updated.
-        """
-        if self.array_viewer is None or not self.viewer_windows:
-            return False
-        try:
-            self.array_viewer.data = data
-            self.array_viewer.display_model.scales.update(
-                dict(
-                    zip(
-                        ("z_um", "y_um", "x_um"),
-                        _display_scale_zyx(spacing_zyx_um),
-                        strict=True,
-                    )
-                )
-            )
-            apply_lut_channel_labels(self.array_viewer, labels)
-            self._connect_ndv_index_signal()
-            return True
-        except Exception:
-            logging.getLogger(__name__).exception(
-                "Could not update NDV image data; rebuilding the viewer."
-            )
-            return False
-
-    def _display_model(self, data: Any, z_size: int) -> Any | None:
-        """Keep lazy fused-image display limits tied to the intensity dtype.
-
-        Parameters
-        ----------
-        data : Any
-            NDV-compatible image data.
-        z_size : int
-            Number of Z planes.
-        """
-        if not isinstance(data, LazyGlobalChannelData):
-            return None
-        from ndv.models import ArrayDisplayModel, LUTModel
-
-        dtype = np.dtype(data.dtype)
-        if np.issubdtype(dtype, np.integer):
-            dtype_info = np.iinfo(dtype)
-            image_clims = (float(dtype_info.min), float(dtype_info.max))
-        else:
-            image_clims = (0.0, 1.0)
-        return ArrayDisplayModel(
-            channel_axis="c",
-            channel_mode="composite",
-            visible_axes=("y_um", "x_um"),
-            current_index={"z_um": z_size // 2},
-            luts={0: LUTModel(cmap="gray", clims=image_clims)},
-        )
+        self._sparse_overlay.attach(viewer)
+        return viewer
 
     def _connect_ndv_index_signal(self) -> None:
         """Refresh sparse geometry when NDV's Z slider changes."""
@@ -392,47 +316,6 @@ class DatastoreNdvView(QtCore.QObject):
         if self._scale_bar is not None:
             self._scale_bar.close()
         self._scale_bar = None
-
-    def _enable_scale_bar(self, spacing_zyx_um: Any) -> None:
-        """
-        Add a physically accurate scale bar to the NDV canvas.
-
-        Parameters
-        ----------
-        spacing_zyx_um : Any
-            Z, Y, X voxel spacing in microns.
-        """
-        self._disconnect_scale_bar()
-        if self.array_viewer is None:
-            return
-        canvas_controller = self.array_viewer._canvas
-        view = canvas_controller._view
-        canvas = canvas_controller._canvas
-        if canvas_controller is None or view is None or canvas is None:
-            return
-
-        self._scale_bar = _ScaleBar(view, canvas, _x_spacing(spacing_zyx_um))
-
-
-def _x_spacing(spacing_zyx_um: Any) -> float:
-    """
-    Return positive X spacing.
-
-    Parameters
-    ----------
-    spacing_zyx_um : Any
-        Z, Y, X voxel spacing in microns.
-
-    Returns
-    -------
-    float
-        Positive X spacing in microns.
-    """
-    spacing = round_spacing_um(spacing_zyx_um)
-    x_spacing_um = float(spacing[2]) if spacing.size >= 3 else 1.0
-    if not np.isfinite(x_spacing_um) or x_spacing_um <= 0:
-        return 1.0
-    return x_spacing_um
 
 
 def _nice_scale_bar_length_um(target_um: float) -> float:

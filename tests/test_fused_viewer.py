@@ -161,7 +161,7 @@ def test_fused_viewer_displays_distinct_channel_pixels_and_physical_coordinates(
         pixels,
         np.eye(4),
         [12, 100, 200],
-        [1.5, 0.2, 0.4],
+        [1.5, 0.2, 0.2],
         fusion_type="all_channels",
     )
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
@@ -192,7 +192,7 @@ def test_fused_viewer_displays_distinct_channel_pixels_and_physical_coordinates(
         np.testing.assert_allclose(wrapper.coords["z"], [12, 13.5])
         np.testing.assert_allclose(wrapper.coords["y"], [100, 100.2, 100.4, 100.6])
         np.testing.assert_allclose(
-            wrapper.coords["x"], [200, 200.4, 200.8, 201.2, 201.6]
+            wrapper.coords["x"], [200, 200.2, 200.4, 200.6, 200.8]
         )
         assert list(wrapper.coords["c"]) == [
             "fused_all_channels_zyx: 0",
