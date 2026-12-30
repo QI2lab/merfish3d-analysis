@@ -262,7 +262,7 @@ class PixelDecoder:
             else decode_mode
         )
         self._is_3D = self._effective_decode_mode == "3d"
-        self._decode_run_key = datastore._validate_decode_run_key(decode_run_key)
+        self._decode_run_key = decode_run_key
         self._z_crop = z_range is not None
         self._z_range = [0, None] if z_range is None else list(z_range)
         self._z_slice = slice(*self._z_range)

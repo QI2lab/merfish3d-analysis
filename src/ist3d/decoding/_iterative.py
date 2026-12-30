@@ -2253,12 +2253,8 @@ class _IterativeDecoder(PixelDecoder):
             tile_indices=random_tiles,
             lowpass_sigma=lowpass_sigma,
         )
-        if self._decode_run_key is None:
-            temp_dir = Path(tempfile.mkdtemp())
-        else:
-            temp_dir = self._datastore.decoded_temporary_dir(self._decode_run_key)
-            temp_dir.mkdir(parents=True, exist_ok=True)
-        self._temp_dir = temp_dir
+        # Named runs keep their per-iteration tables in the datastore.
+        temp_dir = Path(tempfile.mkdtemp()) if self._decode_run_key is None else None
 
         # split the same set of tiles each iteration
         chunk_size = (len(random_tiles) + self._num_gpus - 1) // self._num_gpus
@@ -2269,16 +2265,13 @@ class _IterativeDecoder(PixelDecoder):
             iterator = range(n_iterations)
 
         for iteration in iterator:
-            iteration_temp_dir = (
-                self._datastore.decoded_temporary_dir(
-                    self._decode_run_key,
-                    iteration=iteration,
+            if temp_dir is None:
+                self._temp_dir = self._datastore.decoded_temporary_dir(
+                    self._decode_run_key, iteration=iteration
                 )
-                if self._decode_run_key is not None
-                else temp_dir
-            )
-            iteration_temp_dir.mkdir(parents=True, exist_ok=True)
-            self._temp_dir = iteration_temp_dir
+                self._temp_dir.mkdir(parents=True, exist_ok=True)
+            else:
+                self._temp_dir = temp_dir
             # launch one process per GPU
             processes = []
             for gpu in range(self._num_gpus):
@@ -2295,7 +2288,7 @@ class _IterativeDecoder(PixelDecoder):
                         0,
                         self._n_merfish_bits,
                         self._decode_mode,
-                        iteration_temp_dir,
+                        self._temp_dir,
                         iteration,
                         lowpass_sigma,
                         magnitude_threshold,
@@ -2349,7 +2342,7 @@ class _IterativeDecoder(PixelDecoder):
         # cleanup temp files, etc.
         self._cleanup()
         self._optimize_normalization_weights = False
-        if self._decode_run_key is None:
+        if temp_dir is not None:
             shutil.rmtree(temp_dir)
 
     def _decode_all_tiles(

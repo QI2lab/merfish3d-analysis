@@ -1016,27 +1016,6 @@ class istDatastore:
         """
         self._set_calibration_attribute("voxel_size_zyx_um", round_spacing_um(value))
 
-    @staticmethod
-    def _validate_decode_run_key(decode_run_key: str | None) -> str | None:
-        """Validate an optional decoded-output run key.
-
-        Parameters
-        ----------
-        decode_run_key : str or None
-            Optional subfolder name under decoded-output roots.
-        """
-        if decode_run_key is None:
-            return None
-        decode_run_key = str(decode_run_key)
-        if decode_run_key in {".", ".."} or not re.fullmatch(
-            r"[A-Za-z0-9_.-]+", decode_run_key
-        ):
-            raise ValueError(
-                "decode_run_key must be a single run name containing only letters, "
-                "numbers, '.', '_', and '-'."
-            )
-        return decode_run_key
-
     def _decode_path(
         self,
         product: Literal["tiles", "global_filtered", "normalization", "optimization"],
@@ -1052,34 +1031,33 @@ class istDatastore:
             Name below runs, or None for the default output.
         """
         root = self._datastore_path / "codewords" / product
-        key = self._validate_decode_run_key(decode_run_key)
-        if key is not None:
-            root = root / "runs"
-        elif product in {"tiles", "global_filtered"}:
-            return root
+        if decode_run_key is None:
+            if product in {"tiles", "global_filtered"}:
+                return root
+            decode_run_key = "default"
         else:
-            key = "default"
-        return root / (f"{key}.json" if product == "normalization" else key)
+            if decode_run_key in {".", ".."} or not re.fullmatch(
+                r"[A-Za-z0-9_.-]+", decode_run_key
+            ):
+                raise ValueError("decode_run_key must be a single run name.")
+            root = root / "runs"
+        return root / (
+            f"{decode_run_key}.json" if product == "normalization" else decode_run_key
+        )
 
     def decoded_temporary_dir(
         self,
         decode_run_key: str | None = None,
         iteration: int | None = None,
     ) -> Path:
-        """
-        Return the temporary decoded-output directory for a decode run.
+        """Locate intermediate decoded spots for one run or iteration.
 
         Parameters
         ----------
         decode_run_key : str or None, default None
             Optional decoded-output run key.
         iteration : int or None, default None
-            Optional optimization iteration index.
-
-        Returns
-        -------
-        pathlib.Path
-            Temporary decoded-output directory.
+            Zero-based optimization iteration. None selects the run directory.
         """
         root = self._decode_path("optimization", decode_run_key)
         return root if iteration is None else root / f"iteration_{int(iteration):03d}"
@@ -1159,21 +1137,17 @@ class istDatastore:
         from filelock import FileLock
 
         norm_key, background_key, dtype = self._normalization_fields(kind)
-        norm = np.asarray(normalization_vector, dtype=dtype)
-        background = np.asarray(background_vector, dtype=dtype)
-
         path = self._decode_path("normalization", decode_run_key)
-        path.parent.mkdir(parents=True, exist_ok=True)
         # Workers can update different normalization kinds in the same file.
         with FileLock(str(path.with_name(f".{path.name}.lock"))):
             attrs = self._load_from_json(path)
-            attrs[norm_key] = norm
-            attrs[background_key] = background
+            attrs[norm_key] = np.asarray(normalization_vector, dtype=dtype).tolist()
+            attrs[background_key] = np.asarray(background_vector, dtype=dtype).tolist()
             if decode_mode is not None:
                 attrs["decode_mode"] = decode_mode
             if metadata is not None or kind == "cosid":
-                attrs[f"{kind}_metadata"] = metadata
-            self._save_to_json(self._to_json_compatible(attrs), path)
+                attrs[f"{kind}_metadata"] = self._to_json_compatible(metadata)
+            self._save_to_json(attrs, path)
 
     def _init_datastore(self) -> None:
         """Create directory structure and initialize datastore state."""
