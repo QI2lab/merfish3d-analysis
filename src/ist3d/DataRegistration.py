@@ -40,6 +40,7 @@ import numpy as np
 
 from ist3d import istDatastore
 from ist3d.storage import PREDICTOR_IMAGE
+from ist3d.storage.ome import edit_scene
 from ist3d.utils.multiview_registration import _clear_cupy_memory
 from ist3d.utils.sofima_registration import SofimaRegistrationConfig
 from ist3d.utils.spacing import round_pixel_size_um, round_spacing_um
@@ -1496,30 +1497,33 @@ class DataRegistration:
                 f"elapsed_s={timeit.default_timer() - registration_start_time:.2f}",
             )
 
-        for tile_idx, (msim, transform) in enumerate(
-            zip(msims, global_transforms, strict=True)
-        ):
-            affine = np.asarray(transform).squeeze()
-            if registration_config.affine_round_decimals is not None:
-                affine = np.round(
-                    affine,
-                    int(registration_config.affine_round_decimals),
+        with edit_scene(self._datastore.tile_scene_path):
+            for tile_idx, (msim, transform) in enumerate(
+                zip(msims, global_transforms, strict=True)
+            ):
+                affine = np.asarray(transform).squeeze()
+                if registration_config.affine_round_decimals is not None:
+                    affine = np.round(
+                        affine,
+                        int(registration_config.affine_round_decimals),
+                    )
+                msi_utils.set_affine_transform(
+                    msim,
+                    param_utils.affine_to_xaffine(affine),
+                    transform_key=global_transform_key,
+                    base_transform_key=stage_transform_key,
                 )
-            msi_utils.set_affine_transform(
-                msim,
-                param_utils.affine_to_xaffine(affine),
-                transform_key=global_transform_key,
-                base_transform_key=stage_transform_key,
-            )
-            sim = msi_utils.get_sim_from_msim(msim)
-            origin = si_utils.get_origin_from_sim(sim, asarray=True)
-            spacing = round_spacing_um(si_utils.get_spacing_from_sim(sim, asarray=True))
-            self._datastore.save_global_coord_xforms_um(
-                affine_zyx_um=affine,
-                origin_zyx_um=origin,
-                spacing_zyx_um=spacing,
-                tile=tile_idx,
-            )
+                sim = msi_utils.get_sim_from_msim(msim)
+                origin = si_utils.get_origin_from_sim(sim, asarray=True)
+                spacing = round_spacing_um(
+                    si_utils.get_spacing_from_sim(sim, asarray=True)
+                )
+                self._datastore.save_global_coord_xforms_um(
+                    affine_zyx_um=affine,
+                    origin_zyx_um=origin,
+                    spacing_zyx_um=spacing,
+                    tile=tile_idx,
+                )
 
         self.fuse_global_fiducial_views(
             msims=msims,
