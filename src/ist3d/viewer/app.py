@@ -2,6 +2,19 @@
 
 import os
 from pathlib import Path
+from typing import TYPE_CHECKING, cast
+
+if TYPE_CHECKING:
+    from qtpy.QtWidgets import QApplication
+
+
+def _qt_application() -> "QApplication":
+    """Use the same Qt application and VisPy canvas for all NDV windows."""
+    from qtpy.QtWidgets import QApplication
+
+    os.environ["NDV_GUI_FRONTEND"] = "qt"
+    os.environ["NDV_CANVAS_BACKEND"] = "vispy"
+    return cast("QApplication", QApplication.instance() or QApplication([]))
 
 
 class DatastoreViewer:
@@ -32,23 +45,9 @@ def run_viewer(initial_path: Path | None = None) -> None:
     initial_path : Path | None
         Optional experiment root or datastore path opened at launch.
     """
-    try:
-        import ndv  # noqa: F401 - validate the optional GUI dependency
-        from qtpy import QtWidgets
-    except ImportError as exc:
-        raise RuntimeError(
-            "The ist3d viewer requires GUI dependencies. Run "
-            "`uv sync` to install ndv and Qt support."
-        ) from exc
-
-    os.environ["NDV_GUI_FRONTEND"] = "qt"
-    os.environ["NDV_CANVAS_BACKEND"] = "vispy"
-
     from ist3d.viewer.controller import DatastoreViewerWindow
 
-    qt_app = QtWidgets.QApplication.instance()
-    if qt_app is None:
-        qt_app = QtWidgets.QApplication([])
+    qt_app = _qt_application()
     qt_app.setQuitOnLastWindowClosed(True)
     window = DatastoreViewerWindow(initial_path)
     window.show()

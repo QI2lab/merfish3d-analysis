@@ -139,7 +139,7 @@ def test_fused_channels_remain_lazy_and_respect_each_grid(image_datastore, same_
 
 @pytest.mark.unit
 def test_fused_viewer_displays_distinct_channel_pixels_and_physical_coordinates(
-    tmp_path, monkeypatch
+    tmp_path, qt_app, ndv_viewers, monkeypatch
 ):
     """Fused viewer displays distinct channel pixels and physical coordinates.
 
@@ -147,12 +147,13 @@ def test_fused_viewer_displays_distinct_channel_pixels_and_physical_coordinates(
     ----------
     tmp_path : Path
         Temporary directory for test data.
+    qt_app : QApplication
+        Offscreen Qt application.
+    ndv_viewers : list[ndv.ArrayViewer]
+        Real windows opened by the launcher.
     monkeypatch : pytest.MonkeyPatch
-        Scoped replacement of dependencies or environment settings.
+        Inspect open windows during the blocking event loop.
     """
-    import ndv
-    from qtpy import QtWidgets
-
     from ist3d.viewer.fused import view_fused_channels
 
     datastore = istDatastore(tmp_path / "istdatastore")
@@ -164,29 +165,12 @@ def test_fused_viewer_displays_distinct_channel_pixels_and_physical_coordinates(
         [1.5, 0.2, 0.2],
         fusion_type="all_channels",
     )
-    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
-    created = []
-    constructor = ndv.ArrayViewer
 
-    def record(*args, **kwargs):
-        """Capture the real NDV viewer for inspection.
-
-        Parameters
-        ----------
-        *args : tuple
-            Positional arguments forwarded to ndv.ArrayViewer.
-        **kwargs : dict
-            Keyword arguments forwarded to ndv.ArrayViewer.
-        """
-        viewer = constructor(*args, **kwargs)
-        created.append(viewer)
-        return viewer
-
-    def inspect():
+    def inspect() -> None:
         """Inspect fused-channel data without a blocking event loop."""
-        app.processEvents()
-        assert len(created) == 1
-        wrapper = created[0].data_wrapper
+        qt_app.processEvents()
+        assert len(ndv_viewers) == 1
+        wrapper = ndv_viewers[0].data_wrapper
         assert wrapper.data.shape == (3, 2, 4, 5)
         np.testing.assert_array_equal(wrapper.isel({}), pixels[0])
         np.testing.assert_allclose(wrapper.coords["z"], [12, 13.5])
@@ -199,8 +183,7 @@ def test_fused_viewer_displays_distinct_channel_pixels_and_physical_coordinates(
             "fused_all_channels_zyx: 1",
             "fused_all_channels_zyx: 2",
         ]
-        assert created[0].display_model.channel_mode.value == "composite"
+        assert ndv_viewers[0].display_model.channel_mode.value == "composite"
 
-    monkeypatch.setattr(ndv, "ArrayViewer", record)
-    monkeypatch.setattr(app, "exec", inspect)
+    monkeypatch.setattr(qt_app, "exec", inspect)
     view_fused_channels(datastore.datastore_path)

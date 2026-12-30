@@ -23,41 +23,26 @@ def test_diagnostic_channels_keep_bit_axis_and_physical_spacing():
 
 
 @pytest.mark.integration
-def test_ndv_diagnostics_displays_channels_and_point_overlays(monkeypatch):
+def test_ndv_diagnostics_displays_channels_and_point_overlays(
+    qt_app, ndv_viewers, monkeypatch
+):
     """Display aligned image channels and point overlays in NDV.
 
     Parameters
     ----------
+    qt_app : QApplication
+        Offscreen Qt application.
+    ndv_viewers : list[ndv.ArrayViewer]
+        Real windows opened by the launcher.
     monkeypatch : pytest.MonkeyPatch
-        Scoped replacement of dependencies or environment settings.
+        Inspect open windows during the blocking event loop.
     """
-    import ndv
-    from qtpy import QtWidgets
-
     from ist3d.viewer.diagnostics import show_diagnostic_images
 
-    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
-    created = []
-    viewer_class = ndv.ArrayViewer
-
-    def record_viewer(*args, **kwargs):
-        """Capture the real NDV viewer for inspection.
-
-        Parameters
-        ----------
-        *args : tuple
-            Positional arguments forwarded to ndv.ArrayViewer.
-        **kwargs : dict
-            Keyword arguments forwarded to ndv.ArrayViewer.
-        """
-        viewer = viewer_class(*args, **kwargs)
-        created.append(viewer)
-        return viewer
-
-    def inspect_viewer():
+    def inspect_viewer() -> None:
         """Inspect diagnostic overlays without a blocking event loop."""
-        app.processEvents()
-        viewer = created[0]
+        qt_app.processEvents()
+        viewer = ndv_viewers[0]
         assert viewer.data.shape == (2, 2, 3, 4)
         view = viewer._canvas._view
         from vispy.scene.visuals import Markers
@@ -66,11 +51,10 @@ def test_ndv_diagnostics_displays_channels_and_point_overlays(monkeypatch):
         assert len(markers) == 1
         np.testing.assert_allclose(markers[0]._data["a_position"][0, :2], [0.4, 0.2])
         viewer.display_model.current_index["z"] = 1
-        app.processEvents()
+        qt_app.processEvents()
         np.testing.assert_allclose(markers[0]._data["a_position"][0, :2], [0.6, 0.4])
 
-    monkeypatch.setattr(ndv, "ArrayViewer", record_viewer)
-    monkeypatch.setattr(app, "exec", inspect_viewer)
+    monkeypatch.setattr(qt_app, "exec", inspect_viewer)
     show_diagnostic_images(
         {"image": np.zeros((2, 3, 4)), "labels": np.ones((2, 3, 4))},
         [1.5, 0.2, 0.2],

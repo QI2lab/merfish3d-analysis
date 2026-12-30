@@ -103,20 +103,14 @@ def view_fused_channels(root_path: Path) -> None:
     root_path : pathlib.Path
         Datastore root or experiment directory containing it.
     """
-    import os
-
     import ndv
     from ndv.models import ArrayDisplayModel, LUTModel
-    from qtpy import QtWidgets
 
-    from ist3d.viewer.ndv import (
-        apply_lut_channel_labels,
-    )
+    from ist3d.viewer.app import _qt_application
+    from ist3d.viewer.ndv import apply_lut_channel_labels
 
     stacks = load_fused_channels(root_path)
-    os.environ["NDV_GUI_FRONTEND"] = "qt"
-    os.environ["NDV_CANVAS_BACKEND"] = "vispy"
-    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    app = _qt_application()
     colors = [
         "cmap:white",
         "cmap:magenta",

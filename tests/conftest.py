@@ -1,5 +1,11 @@
+from typing import TYPE_CHECKING, Any
+
 import numpy as np
 import pytest
+
+if TYPE_CHECKING:
+    from ndv import ArrayViewer
+    from qtpy.QtWidgets import QApplication
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
@@ -199,3 +205,51 @@ def gpu_count(cuda, request):
     if cuda.cuda.runtime.getDeviceCount() < count:
         pytest.skip(f"requires {count} GPUs")
     return count
+
+
+@pytest.fixture
+def qt_app(monkeypatch: pytest.MonkeyPatch) -> "QApplication":
+    """Use the viewer's Qt application for synchronous offscreen rendering.
+
+    Parameters
+    ----------
+    monkeypatch : pytest.MonkeyPatch
+        Limit offscreen rendering and synchronous reads to this test.
+    """
+    from ist3d.viewer.app import _qt_application
+
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    monkeypatch.setenv("NDV_SYNCHRONOUS", "1")
+    return _qt_application()
+
+
+@pytest.fixture
+def ndv_viewers(monkeypatch: pytest.MonkeyPatch) -> list["ArrayViewer"]:
+    """Collect the real NDV viewers opened by a blocking launcher.
+
+    Parameters
+    ----------
+    monkeypatch : pytest.MonkeyPatch
+        Restore the viewer constructor after the launcher exits.
+    """
+    import ndv
+
+    viewers = []
+    constructor = ndv.ArrayViewer
+
+    def record(*args: Any, **kwargs: Any) -> "ArrayViewer":
+        """Keep the created viewer available during the Qt event loop.
+
+        Parameters
+        ----------
+        *args : tuple
+            Positional viewer arguments.
+        **kwargs : dict
+            Display options passed to NDV.
+        """
+        viewer = constructor(*args, **kwargs)
+        viewers.append(viewer)
+        return viewer
+
+    monkeypatch.setattr(ndv, "ArrayViewer", record)
+    return viewers

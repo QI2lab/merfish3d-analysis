@@ -2,17 +2,21 @@
 
 import gzip
 import json
+from collections.abc import Iterator
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
 import pandas as pd
 import pytest
 from matplotlib import colormaps
+from ndv.views import process_events
 
 from ist3d.utils.decode_warping import (
     compose_optional_warp_transform_zyx_um,
 )
 from ist3d.viewer.colors import transcript_color_hex
+from ist3d.viewer.datastore import load_datastore_for_viewer
 from ist3d.viewer.display import ViewerDisplayModel
 from ist3d.viewer.models import (
     ChannelStack,
@@ -23,11 +27,9 @@ from ist3d.viewer.models import (
     SparseOverlayPayload,
     SparsePointLayer,
     TranscriptRefreshRequest,
-    ViewerBuildResult,
     WarpChainOptions,
     warp_chain_label,
 )
-from ist3d.viewer.ndv import apply_lut_channel_labels
 from ist3d.viewer.overlays import (
     PointOverlayIndex,
     PolylineGeometry,
@@ -47,6 +49,48 @@ from ist3d.viewer.warping import (
     load_local_warped_image_channels,
     selected_warp_label,
 )
+
+if TYPE_CHECKING:
+    from qtpy.QtWidgets import QApplication
+
+    from ist3d.viewer.controller import DatastoreViewerWindow
+    from ist3d.viewer.view import DatastoreNdvView
+
+
+@pytest.fixture
+def view(qt_app: "QApplication") -> Iterator["DatastoreNdvView"]:
+    """Open a datastore view for one test.
+
+    Parameters
+    ----------
+    qt_app : QApplication
+        Offscreen Qt application.
+    """
+    from ist3d.viewer.view import DatastoreNdvView
+
+    view = DatastoreNdvView()
+    yield view
+    view.close()
+    qt_app.processEvents()
+
+
+@pytest.fixture
+def window(qt_app: "QApplication") -> Iterator["DatastoreViewerWindow"]:
+    """Show a controller until the test finishes.
+
+    Parameters
+    ----------
+    qt_app : QApplication
+        Offscreen Qt application.
+    """
+    from ist3d.viewer.controller import DatastoreViewerWindow
+
+    window = DatastoreViewerWindow()
+    window.show()
+    qt_app.processEvents()
+    yield window
+    window.close()
+    qt_app.processEvents()
 
 
 @pytest.mark.integration
@@ -134,25 +178,17 @@ def test_global_viewer_uses_fused_scene_world_coordinates(image_datastore):
 
 
 @pytest.mark.integration
-def test_ndv_transcript_and_boundary_align_with_fused_image(
-    image_datastore, monkeypatch
-):
+def test_ndv_transcript_and_boundary_align_with_fused_image(image_datastore, view):
     """Align NDV transcripts and boundaries with the fused and native images.
 
     Parameters
     ----------
     image_datastore : istDatastore
         Synthetic acquisition datastore.
-    monkeypatch : pytest.MonkeyPatch
-        Scoped replacement of dependencies or environment settings.
+    view : DatastoreNdvView
+        Offscreen datastore view.
     """
-    from qtpy import QtWidgets
 
-    from ist3d.viewer.view import DatastoreNdvView
-
-    monkeypatch.setenv("NDV_GUI_FRONTEND", "qt")
-    monkeypatch.setenv("NDV_CANVAS_BACKEND", "vispy")
-    monkeypatch.setenv("NDV_SYNCHRONOUS", "1")
     datastore = image_datastore
     pixels = np.zeros((3, 4, 5), dtype=np.uint16)
     pixels[1, 2, 3] = 500
@@ -176,17 +212,17 @@ def test_ndv_transcript_and_boundary_align_with_fused_image(
         spacing_zyx_um=tuple(result.spacing_zyx_um),
         label="boundary",
     )
-    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
-    view = DatastoreNdvView()
-    try:
-        view.show_stack(
-            result.stack,
-            spacing_zyx_um=result.spacing_zyx_um,
-            origin_zyx_um=result.origin_zyx_um,
-        )
-        view.set_sparse_payload(SparseOverlayPayload(points=(points,), lines=(lines,)))
+    view.show_stack(
+        result.stack,
+        spacing_zyx_um=result.spacing_zyx_um,
+        origin_zyx_um=result.origin_zyx_um,
+    )
+    view.set_sparse_payload(SparseOverlayPayload(points=(points,), lines=(lines,)))
+
+    def check_marker_alignment() -> np.ndarray:
+        """Locate the bright pixel and its transcript in the active VisPy canvas."""
         view._apply_sparse_overlay_update()
-        app.processEvents()
+        process_events()
         canvas = view.array_viewer._canvas
         image = next(
             h._visual for h in canvas._elements.values() if hasattr(h, "_visual")
@@ -195,54 +231,42 @@ def test_ndv_transcript_and_boundary_align_with_fused_image(
         marker = view._sparse_overlay._point_visuals[0]
         marker_position = marker.transform.map([*marker._data["a_position"][0], 1])[:2]
         np.testing.assert_allclose(marker_position, image_position)
-        boundary = view._sparse_overlay._line_visuals[0]
-        boundary_position = boundary.transform.map([*boundary._pos[0], 0, 1])[:2]
-        np.testing.assert_allclose(boundary_position, image_position)
-        np.testing.assert_array_equal(
-            [
-                view.array_viewer.data_wrapper.coords[axis][0]
-                for axis in ("z_um", "y_um", "x_um")
-            ],
-            [10, 20, 30],
-        )
+        return image_position
 
-        local_spacing = np.array([1, 0.2, 0.2])
-        local_transcripts = pd.DataFrame(
-            {"z": [1], "y": [0.4], "x": [0.6], "gene": ["G"]}
-        )
-        local_index = build_transcript_index(
-            local_transcripts,
-            shape_zyx=pixels.shape,
-            affine_zyx_um=np.eye(4),
-            origin_zyx_um=np.zeros(3),
+    image_position = check_marker_alignment()
+    boundary = view._sparse_overlay._line_visuals[0]
+    boundary_position = boundary.transform.map([*boundary._pos[0], 0, 1])[:2]
+    np.testing.assert_allclose(boundary_position, image_position)
+    np.testing.assert_array_equal(
+        [
+            view.array_viewer.data_wrapper.coords[axis][0]
+            for axis in ("z_um", "y_um", "x_um")
+        ],
+        [10, 20, 30],
+    )
+
+    local_spacing = np.array([1, 0.2, 0.2])
+    local_transcripts = pd.DataFrame({"z": [1], "y": [0.4], "x": [0.6], "gene": ["G"]})
+    local_index = build_transcript_index(
+        local_transcripts,
+        shape_zyx=pixels.shape,
+        affine_zyx_um=np.eye(4),
+        origin_zyx_um=np.zeros(3),
+        spacing_zyx_um=local_spacing,
+        source="proseg",
+    )
+    local_points = SparsePointLayer(
+        local_index, ("G",), 10, tuple(local_spacing), "point"
+    )
+    for reuse_window in (True, False):
+        view.show_stack(
+            ChannelStack(pixels[None], ["local"]),
             spacing_zyx_um=local_spacing,
-            source="proseg",
+            origin_zyx_um=None,
+            reuse_window=reuse_window,
         )
-        local_points = SparsePointLayer(
-            local_index, ("G",), 10, tuple(local_spacing), "point"
-        )
-        for reuse_window in (True, False):
-            view.show_stack(
-                ChannelStack(pixels[None], ["local"]),
-                spacing_zyx_um=local_spacing,
-                origin_zyx_um=None,
-                reuse_window=reuse_window,
-            )
-            view.set_sparse_payload(SparseOverlayPayload(points=(local_points,)))
-            view._apply_sparse_overlay_update()
-            app.processEvents()
-            canvas = view.array_viewer._canvas
-            image = next(
-                h._visual for h in canvas._elements.values() if hasattr(h, "_visual")
-            )
-            image_position = image.transform.map([3, 2, 0, 1])[:2]
-            marker = view._sparse_overlay._point_visuals[0]
-            marker_position = marker.transform.map([*marker._data["a_position"][0], 1])[
-                :2
-            ]
-            np.testing.assert_allclose(marker_position, image_position)
-    finally:
-        view.close()
+        view.set_sparse_payload(SparseOverlayPayload(points=(local_points,)))
+        check_marker_alignment()
 
 
 @pytest.mark.unit
@@ -351,58 +375,43 @@ def test_transcript_color_hex_returns_distinct_hex_colors() -> None:
 
 
 @pytest.mark.unit
-def test_apply_lut_channel_labels_sets_image_and_cell_boundary_colors(
-    monkeypatch,
+def test_show_stack_sets_image_and_cell_boundary_colors(
+    view,
 ) -> None:
     """Viewer LUT labels apply only to image-backed NDV channels.
 
     Parameters
     ----------
-    monkeypatch : pytest.MonkeyPatch
-        Scoped replacement of dependencies or environment settings.
+    view : DatastoreNdvView
+        Offscreen datastore view.
     """
     from qtpy import QtWidgets
-
-    from ist3d.viewer.view import DatastoreNdvView
-
-    monkeypatch.setenv("NDV_GUI_FRONTEND", "qt")
-    monkeypatch.setenv("NDV_CANVAS_BACKEND", "vispy")
-    monkeypatch.setenv("NDV_SYNCHRONOUS", "1")
 
     labels = [
         "global polyDT max projection",
         "global Cellpose mask",
     ]
-    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
-    view = DatastoreNdvView()
-    try:
-        view.show_stack(
-            ChannelStack(np.zeros((2, 1, 2, 2), dtype=np.uint16), labels),
-            spacing_zyx_um=np.ones(3),
-            origin_zyx_um=None,
+    view.show_stack(
+        ChannelStack(np.zeros((2, 1, 2, 2), dtype=np.uint16), labels),
+        spacing_zyx_um=np.ones(3),
+        origin_zyx_um=None,
+    )
+    process_events()
+    for index, label in enumerate(labels):
+        model = view.array_viewer.display_model.luts[index]
+        assert model.cmap.name == "matlab:gray"
+        assert model.name == label
+        assert any(
+            widget.text() == label
+            for widget in view.array_viewer.widget().findChildren(QtWidgets.QCheckBox)
         )
-        app.processEvents()
-        apply_lut_channel_labels(view.array_viewer, labels)
-        for index, label in enumerate(labels):
-            model = view.array_viewer.display_model.luts[index]
-            assert model.cmap.name == "matlab:gray"
-            assert model.name == label
-            assert any(
-                widget.text() == label
-                for widget in view.array_viewer.widget().findChildren(
-                    QtWidgets.QCheckBox
-                )
-            )
-    finally:
-        view.close()
-        app.processEvents()
 
 
 @pytest.mark.integration
 @pytest.mark.parametrize("project_z", [False, True])
 @pytest.mark.parametrize("include_fused_image", [False, True])
 def test_global_viewer_retains_projection_labels_on_fused_grid(
-    image_datastore, monkeypatch, project_z, include_fused_image
+    image_datastore, view, project_z, include_fused_image
 ):
     """NDV retains the fused grid and labels in volume and projection views.
 
@@ -410,23 +419,16 @@ def test_global_viewer_retains_projection_labels_on_fused_grid(
     ----------
     image_datastore : istDatastore
         Synthetic acquisition datastore.
-    monkeypatch : pytest.MonkeyPatch
-        Scoped replacement of dependencies or environment settings.
+    view : DatastoreNdvView
+        Offscreen datastore view.
     project_z : bool
         Display the fused maximum-Z projection.
     include_fused_image : bool
         Include the fused fiducial volume in the display.
     """
     import tensorstore as ts
-    from qtpy import QtWidgets
     from scipy.ndimage import gaussian_filter, label
     from skimage.data import binary_blobs
-
-    from ist3d.viewer.view import DatastoreNdvView
-
-    monkeypatch.setenv("NDV_GUI_FRONTEND", "qt")
-    monkeypatch.setenv("NDV_CANVAS_BACKEND", "vispy")
-    monkeypatch.setenv("NDV_SYNCHRONOUS", "1")
 
     datastore = image_datastore
     objects = binary_blobs(length=32, n_dim=3, rng=0, volume_fraction=0.08)
@@ -474,25 +476,19 @@ def test_global_viewer_retains_projection_labels_on_fused_grid(
     np.testing.assert_array_equal(displayed.stack.data[1, z_size - 1], masks)
     assert displayed.stack.data[1, 0].dtype == masks.dtype
 
-    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
-    view = DatastoreNdvView()
-    try:
-        view.show_stack(
-            displayed.stack,
-            spacing_zyx_um=displayed.spacing_zyx_um,
-            origin_zyx_um=displayed.origin_zyx_um,
-        )
-        app.processEvents()
-        coords = view.array_viewer.data_wrapper.coords
-        np.testing.assert_allclose(coords["y_um"][:3], [20, 20.4, 20.8])
-        np.testing.assert_allclose(coords["x_um"][:3], [30, 30.4, 30.8])
-        image_lut = view.array_viewer.display_model.luts[0]
-        assert image_lut.clims.min == 0
-        assert image_lut.clims.max == np.iinfo(pixels.dtype).max
-        assert view.array_viewer.display_model.luts[1].name == "global Cellpose mask"
-    finally:
-        view.close()
-        app.processEvents()
+    view.show_stack(
+        displayed.stack,
+        spacing_zyx_um=displayed.spacing_zyx_um,
+        origin_zyx_um=displayed.origin_zyx_um,
+    )
+    process_events()
+    coords = view.array_viewer.data_wrapper.coords
+    np.testing.assert_allclose(coords["y_um"][:3], [20, 20.4, 20.8])
+    np.testing.assert_allclose(coords["x_um"][:3], [30, 30.4, 30.8])
+    image_lut = view.array_viewer.display_model.luts[0]
+    assert image_lut.clims.min == 0
+    assert image_lut.clims.max == np.iinfo(pixels.dtype).max
+    assert view.array_viewer.display_model.luts[1].name == "global Cellpose mask"
 
 
 def _write_proseg_run(root: Path) -> None:
@@ -912,21 +908,14 @@ def test_local_baysor_boundaries_do_not_require_proseg_run(image_datastore) -> N
 
 
 @pytest.mark.unit
-def test_sparse_overlay_recreates_visuals_when_dimension_changes(monkeypatch) -> None:
+def test_sparse_overlay_recreates_visuals_when_dimension_changes(view) -> None:
     """Sparse VisPy overlays do not reuse 2D line visuals for 3D data.
 
     Parameters
     ----------
-    monkeypatch : pytest.MonkeyPatch
-        Scoped replacement of dependencies or environment settings.
+    view : DatastoreNdvView
+        Offscreen datastore view.
     """
-    from qtpy import QtWidgets
-
-    from ist3d.viewer.view import DatastoreNdvView
-
-    monkeypatch.setenv("NDV_GUI_FRONTEND", "qt")
-    monkeypatch.setenv("NDV_CANVAS_BACKEND", "vispy")
-    monkeypatch.setenv("NDV_SYNCHRONOUS", "1")
 
     payload = SparseOverlayPayload(
         lines=(
@@ -940,29 +929,23 @@ def test_sparse_overlay_recreates_visuals_when_dimension_changes(monkeypatch) ->
             ),
         )
     )
-    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
-    view = DatastoreNdvView()
-    try:
-        view.show_stack(
-            ChannelStack(np.zeros((1, 4, 8, 8), dtype=np.uint16), ["image"]),
-            spacing_zyx_um=np.array([2, 1, 1]),
-            origin_zyx_um=None,
-        )
-        overlay = SparseVispyOverlay()
-        overlay.attach(view.array_viewer)
-        overlay.set_payload(payload)
-        overlay.update(z_index=1, use_3d=False)
-        first_visual = overlay._line_visuals[0]
-        overlay.update(z_index=1, use_3d=True)
+    view.show_stack(
+        ChannelStack(np.zeros((1, 4, 8, 8), dtype=np.uint16), ["image"]),
+        spacing_zyx_um=np.array([2, 1, 1]),
+        origin_zyx_um=None,
+    )
+    overlay = SparseVispyOverlay()
+    overlay.attach(view.array_viewer)
+    overlay.set_payload(payload)
+    overlay.update(z_index=1, use_3d=False)
+    first_visual = overlay._line_visuals[0]
+    overlay.update(z_index=1, use_3d=True)
 
-        assert overlay._visual_ndim == 3
-        assert overlay._line_visuals[0] is not first_visual
-        assert overlay._array_viewer._canvas._view.camera.fov == 0.0
-        assert overlay._array_viewer._canvas._view.camera.depth_value == 1e6
-        overlay.clear()
-    finally:
-        view.close()
-        app.processEvents()
+    assert overlay._visual_ndim == 3
+    assert overlay._line_visuals[0] is not first_visual
+    assert overlay._array_viewer._canvas._view.camera.fov == 0.0
+    assert overlay._array_viewer._canvas._view.camera.depth_value == 1e6
+    overlay.clear()
 
 
 @pytest.mark.unit
@@ -1004,185 +987,138 @@ def test_local_datastore_transcripts_index_from_global_coordinates() -> None:
 
 
 @pytest.mark.integration
-def test_controller_enables_view_mode_after_datastore_load(image_datastore) -> None:
+def test_controller_enables_view_mode_after_datastore_load(
+    image_datastore, window
+) -> None:
     """Datastore loading leaves the view-mode selector usable.
 
     Parameters
     ----------
     image_datastore : istDatastore
         Synthetic acquisition datastore.
+    window : DatastoreViewerWindow
+        Visible controller.
     """
-    import os
+    window._set_controls_busy(True)
+    window._finish_display_worker(
+        load_datastore_for_viewer(image_datastore.datastore_path)
+    )
 
-    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    from qtpy import QtWidgets
-
-    from ist3d.viewer.controller import DatastoreViewerWindow
-    from ist3d.viewer.datastore import load_datastore_for_viewer
-
-    qt_app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
-    window = DatastoreViewerWindow()
-    try:
-        result = load_datastore_for_viewer(image_datastore.datastore_path)
-
-        window._set_controls_busy(True)
-        for row in range(window.view_mode_combo.count()):
-            window.view_mode_combo.model().item(row).setEnabled(False)
-        window.sparse_max_button.setEnabled(False)
-        window.sparse_3d_button.setEnabled(False)
-        window._finish_datastore_load(result)
-        window._finish_progress("Datastore loaded.")
-        window._enable_view_mode_selection()
-
-        assert not window.view_mode_combo.isHidden()
-        assert window.view_mode_combo.isEnabled()
-        assert window.view_mode_combo.count() == 4
-        assert all(
-            window.view_mode_combo.model().item(row).isEnabled()
-            for row in range(window.view_mode_combo.count())
-        )
-        window.view_mode_combo.setCurrentText("Global fused")
-        window._update_view_options()
-        assert window.view_mode_combo.currentText() == "Global fused"
-        assert window.sparse_2d_button.isEnabled()
-        assert window.sparse_max_button.isEnabled()
-        assert window.sparse_3d_button.isEnabled()
-    finally:
-        window.close()
-        qt_app.processEvents()
+    assert not window.view_mode_combo.isHidden()
+    assert window.view_mode_combo.isEnabled()
+    assert window.view_mode_combo.count() == 4
+    assert all(
+        window.view_mode_combo.model().item(row).isEnabled()
+        for row in range(window.view_mode_combo.count())
+    )
+    window.view_mode_combo.setCurrentText("Global fused")
+    assert window.view_mode_combo.currentText() == "Global fused"
+    assert window.sparse_2d_button.isEnabled()
+    assert window.sparse_max_button.isEnabled()
+    assert window.sparse_3d_button.isEnabled()
 
 
 @pytest.mark.integration
 @pytest.mark.parametrize(
     "with_transcripts", [False, True], ids=["stack", "transcripts"]
 )
-def test_controller_reenables_controls_after_showing_stack(with_transcripts) -> None:
-    """Restore the active viewer controls after displaying an NDV stack.
-
-    Parameters
-    ----------
-    with_transcripts : bool
-        Enable transcript selection on the global fused view before display.
-    """
-    import os
-
-    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    from qtpy import QtWidgets
-
-    from ist3d.viewer.controller import DatastoreViewerWindow
-
-    qt_app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
-    window = DatastoreViewerWindow()
-    try:
-        window.show()
-        qt_app.processEvents()
-        if with_transcripts:
-            window.transcript_gene_to_bits = {"Aif1": []}
-            window.view_mode_combo.setCurrentText("Global fused")
-            window.datastore_transcripts_checkbox.setChecked(True)
-            window._rebuild_transcript_gene_list(("Aif1",))
-            window._update_view_options()
-        window._set_controls_busy(True)
-        window.progress_bar.setVisible(True)
-        stack = ChannelStack(
-            np.zeros((1, 1, 2, 2), dtype=np.uint16),
-            ["global empty canvas"],
-        )
-        spacing = np.ones(3, dtype=np.float32)
-        context = DisplayContext(
-            mode="global",
-            base_stack=stack,
-            base_sparse_lines=(),
-            shape_zyx=(1, 2, 2),
-            spacing_zyx_um=spacing,
-        )
-        result = ViewerBuildResult(
-            stack=stack,
-            spacing_zyx_um=spacing,
-            origin_zyx_um=None,
-            context=context,
-            status="Displayed test stack.",
-            sparse_payload=SparseOverlayPayload(),
-        )
-
-        window._finish_display_worker(result)
-
-        assert window.view.array_viewer is not None
-        assert window.open_button.isEnabled()
-        assert window.view_mode_combo.isEnabled()
-        assert not window.progress_bar.isVisible()
-        assert window.status_label.text() == "Displayed test stack."
-        if with_transcripts:
-            assert window.isEnabled()
-            assert window.control_panel.isEnabled()
-            assert window.transcript_gene_list.isEnabled()
-            assert window.marker_radius_spinbox.isEnabled()
-            assert window.apply_transcripts_button.isEnabled()
-    finally:
-        window.close()
-        qt_app.processEvents()
-
-
-@pytest.mark.integration
-def test_controller_local_apply_updates_existing_viewer(image_datastore) -> None:
-    """Local selection changes enable Apply and reuse the NDV window.
+def test_controller_reenables_controls_after_showing_stack(
+    image_datastore, window, with_transcripts
+) -> None:
+    """Restore active controls after displaying the fused volume.
 
     Parameters
     ----------
     image_datastore : istDatastore
         Synthetic acquisition datastore.
+    window : DatastoreViewerWindow
+        Visible controller.
+    with_transcripts : bool
+        Display a decoded transcript on the fused image.
     """
-    import os
-
-    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    from qtpy import QtCore, QtWidgets
-
-    from ist3d.viewer.controller import DatastoreViewerWindow
-    from ist3d.viewer.datastore import load_datastore_for_viewer
-
-    qt_app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
-    window = DatastoreViewerWindow()
-    try:
-        window.show()
-        qt_app.processEvents()
-        window._finish_datastore_load(
-            load_datastore_for_viewer(image_datastore.datastore_path)
+    image_datastore.save_global_fused_image(
+        np.ones((2, 4, 4), dtype=np.uint16),
+        np.eye(4),
+        [0, 0, 0],
+        image_datastore.voxel_size_zyx_um,
+    )
+    if with_transcripts:
+        image_datastore.save_global_filtered_decoded_spots(
+            pd.DataFrame(
+                {
+                    "gene_id": ["gene"],
+                    "global_z": [0.0],
+                    "global_y": [0.4],
+                    "global_x": [0.8],
+                }
+            )
         )
-        window._finish_progress("Datastore loaded.")
-        window.view_mode_combo.setCurrentText("Local native")
-        window._update_view_options()
-        assert not window.apply_local_selection_button.isEnabled()
+    window._finish_display_worker(
+        load_datastore_for_viewer(image_datastore.datastore_path)
+    )
+    window.view_mode_combo.setCurrentText("Global fused")
+    window.global_fused_image_checkbox.setChecked(True)
+    if with_transcripts:
+        window.datastore_transcripts_checkbox.setChecked(True)
+        window._select_all_transcripts()
 
-        window.fiducial_round_list.item(1).setCheckState(QtCore.Qt.CheckState.Checked)
+    request = window._global_display_request(window._viewer_state())
+    window._set_controls_busy(True)
+    window.progress_bar.setVisible(True)
+    result = window.display_model.build_global(request)
+    window._finish_display_worker(result)
 
-        assert window.apply_local_selection_button.isEnabled()
-        stack = ChannelStack(
-            np.zeros((1, 1, 2, 2), dtype=np.uint16),
-            ["tile0000:round001 native"],
+    assert window.view.array_viewer is not None
+    assert window.open_button.isEnabled()
+    assert window.view_mode_combo.isEnabled()
+    assert not window.progress_bar.isVisible()
+    assert window.status_label.text() == result.status
+    if with_transcripts:
+        assert result.sparse_payload.points
+        assert window.isEnabled()
+        assert window.control_panel.isEnabled()
+        assert window.transcript_gene_list.isEnabled()
+        assert window.marker_radius_spinbox.isEnabled()
+        assert window.apply_transcripts_button.isEnabled()
+
+
+@pytest.mark.integration
+def test_controller_local_apply_updates_existing_viewer(
+    image_datastore, window
+) -> None:
+    """Apply the next fiducial round in the open local viewer.
+
+    Parameters
+    ----------
+    image_datastore : istDatastore
+        Synthetic acquisition datastore.
+    window : DatastoreViewerWindow
+        Visible controller.
+    """
+    from qtpy import QtCore
+
+    for round_index in range(2):
+        image_datastore.save_local_corrected_image(
+            np.full((2, 4, 4), round_index + 1, dtype=np.uint16),
+            tile=0,
+            round=round_index,
         )
-        spacing = np.ones(3, dtype=np.float32)
-        context = DisplayContext(
-            mode="local",
-            base_stack=stack,
-            base_sparse_lines=(),
-            shape_zyx=(1, 2, 2),
-            spacing_zyx_um=spacing,
-        )
-        result = ViewerBuildResult(
-            stack=stack,
-            spacing_zyx_um=spacing,
-            origin_zyx_um=None,
-            context=context,
-            status="Displayed local stack.",
-            sparse_payload=SparseOverlayPayload(),
-        )
+    window._finish_display_worker(
+        load_datastore_for_viewer(image_datastore.datastore_path)
+    )
+    window.view_mode_combo.setCurrentText("Local native")
+    window.fiducial_corrected.setChecked(True)
+    window.bit_feature.setChecked(False)
+    request = window._local_display_request(window._viewer_state())
+    window._finish_display_worker(window.display_model.build_local(request))
+    existing_viewer = window.view.array_viewer
+    assert existing_viewer is not None
+    assert not window.apply_local_selection_button.isEnabled()
 
-        window.view.show_stack(stack, spacing_zyx_um=spacing, origin_zyx_um=None)
-        existing_viewer = window.view.array_viewer
-        window._finish_display_worker(result)
+    window.fiducial_round_list.item(1).setCheckState(QtCore.Qt.CheckState.Checked)
+    assert window.apply_local_selection_button.isEnabled()
+    request = window._local_display_request(window._viewer_state())
+    window._finish_display_worker(window.display_model.build_local(request))
 
-        assert window.view.array_viewer is existing_viewer
-        assert not window.apply_local_selection_button.isEnabled()
-    finally:
-        window.close()
-        qt_app.processEvents()
+    assert window.view.array_viewer is existing_viewer
+    assert not window.apply_local_selection_button.isEnabled()

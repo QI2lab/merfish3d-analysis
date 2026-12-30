@@ -85,17 +85,13 @@ def show_diagnostic_images(
     RuntimeError
         Point layers were requested but the NDV VisPy canvas is unavailable.
     """
-    import os
-
     import ndv
-    from qtpy import QtWidgets
     from vispy import scene
 
+    from ist3d.viewer.app import _qt_application
     from ist3d.viewer.ndv import apply_lut_channel_labels
 
-    os.environ["NDV_GUI_FRONTEND"] = "qt"
-    os.environ["NDV_CANVAS_BACKEND"] = "vispy"
-    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    app = _qt_application()
     data = diagnostic_channel_data(images, spacing_zyx)
     viewer = ndv.ArrayViewer(
         data,
