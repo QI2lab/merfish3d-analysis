@@ -3,9 +3,9 @@
 import gzip
 import json
 import re
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from concurrent.futures import TimeoutError
-from contextlib import AbstractContextManager
+from contextlib import AbstractContextManager, contextmanager
 from copy import deepcopy
 from itertools import product
 from pathlib import Path
@@ -29,6 +29,23 @@ from ist3d.utils.spacing import (
 if TYPE_CHECKING:
     from tensorstore import Future, TensorStore
     from yaozarrs._zarr import ZarrArray
+
+
+@contextmanager
+def _staged_file(path: Path) -> Iterator[Path]:
+    """Replace a shared product only after its writer has closed the file.
+
+    Parameters
+    ----------
+    path : Path
+        Final JSON or Parquet path on the same filesystem as the staged file.
+    """
+    from tempfile import TemporaryDirectory
+
+    with TemporaryDirectory(prefix=f".{path.name}.", dir=path.parent) as temp:
+        candidate = Path(temp) / path.name
+        yield candidate
+        candidate.replace(path)
 
 
 class istDatastore:
@@ -80,7 +97,6 @@ class istDatastore:
             self._datastore_path / "psfs/psf_metadata/manifest.json"
         )
         self._readouts_root_path = self._tile_scene_path / "readouts"
-        self._decoded_root_path = self._datastore_path / "codewords" / "tiles"
 
         if self._datastore_path.exists():
             self._parse_datastore(validate=validate)
@@ -747,18 +763,12 @@ class istDatastore:
         value : dict
             Processing state entries to update.
         """
-        import os
-        from tempfile import TemporaryDirectory
-
         state = self.datastore_state
         state.update(value)
         if state.get("Version") != __version__:
             raise ValueError("The datastore version cannot be changed.")
-        path = self._datastore_state_json_path
-        with TemporaryDirectory(prefix=f".{path.name}.", dir=path.parent) as temp:
-            candidate = Path(temp) / path.name
+        with _staged_file(self._datastore_state_json_path) as candidate:
             self._save_to_json(state, candidate)
-            os.replace(candidate, path)
         self._datastore_state = state
 
     def cellpose_pixel_rois_path(self) -> Path:
@@ -1483,76 +1493,29 @@ class istDatastore:
             )
         return decode_run_key
 
-    def _decoded_run_root(self, decode_run_key: str | None = None) -> Path:
-        """Return the local decoded output root for an optional decode run.
-
-        Parameters
-        ----------
-        decode_run_key : str or None, default None
-            Optional decoded-output run key.
-        """
-        decode_run_key = self._validate_decode_run_key(decode_run_key)
-        if decode_run_key is None:
-            return self._decoded_root_path
-        return self._decoded_root_path / "runs" / decode_run_key
-
-    def _decode_normalization_path(self, decode_run_key: str | None) -> Path:
-        """Keep each decode run's normalization metadata with its codewords.
-
-        Parameters
-        ----------
-        decode_run_key : str or None
-            Named decode run, or None for the default run.
-        """
-        root = self._datastore_path / "codewords/normalization"
-        key = self._validate_decode_run_key(decode_run_key)
-        return root / "default.json" if key is None else root / "runs" / f"{key}.json"
-
-    def _update_decode_normalization(
+    def _decode_path(
         self,
-        decode_run_key: str | None,
-        updates: Mapping[str, Any],
-        *,
-        kind: str | None = None,
-        metadata: Mapping[str, Any] | None = None,
-    ) -> None:
-        """Serialize and atomically publish normalization updates across workers.
+        product: Literal["tiles", "global_filtered", "normalization", "optimization"],
+        decode_run_key: str | None = None,
+    ) -> Path:
+        """Resolve a default or named product below the codewords directory.
 
         Parameters
         ----------
+        product : str
+            Tile tables, filtered spots, normalization JSON, or optimization directory.
         decode_run_key : str or None
-            Named decode run, or None for the default run.
-        updates : Mapping[str, Any]
-            Normalization and background fields to merge into the stored metadata.
-        kind : str or None, default None
-            Normalization kind associated with metadata, such as ``"global"`` or
-            ``"iterative"``. Required when metadata is supplied.
-        metadata : Mapping[str, Any] or None, default None
-            Provenance to store for the selected normalization kind, if supplied.
+            Name below runs, or None for the default output.
         """
-        import os
-        from tempfile import TemporaryDirectory
-
-        from filelock import FileLock
-
-        path = self._decode_normalization_path(decode_run_key).resolve()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with FileLock(str(path.with_name(f".{path.name}.lock"))):
-            attributes = self._load_from_json(path)
-            attributes.update(updates)
-            if metadata is not None:
-                if decode_run_key is None:
-                    all_metadata = dict(
-                        attributes.get("decode_normalization_metadata", {})
-                    )
-                    all_metadata[kind] = dict(metadata)
-                    attributes["decode_normalization_metadata"] = all_metadata
-                else:
-                    attributes[f"{kind}_metadata"] = dict(metadata)
-            with TemporaryDirectory(prefix=f".{path.name}.", dir=path.parent) as temp:
-                candidate = Path(temp) / path.name
-                self._save_to_json(self._to_json_compatible(attributes), candidate)
-                os.replace(candidate, path)
+        root = self._datastore_path / "codewords" / product
+        key = self._validate_decode_run_key(decode_run_key)
+        if key is not None:
+            root = root / "runs"
+        elif product in {"tiles", "global_filtered"}:
+            return root
+        else:
+            key = "default"
+        return root / (f"{key}.json" if product == "normalization" else key)
 
     def decoded_temporary_dir(
         self,
@@ -1574,29 +1537,27 @@ class istDatastore:
         pathlib.Path
             Temporary decoded-output directory.
         """
-        key = self._validate_decode_run_key(decode_run_key)
-        root = self._datastore_path / "codewords/optimization"
-        root = root / "default" if key is None else root / "runs" / key
-        if iteration is not None:
-            root = root / Path(f"iteration_{int(iteration):03d}")
-        return root
+        root = self._decode_path("optimization", decode_run_key)
+        return root if iteration is None else root / f"iteration_{int(iteration):03d}"
 
-    def _global_filtered_decoded_root(
-        self,
-        decode_run_key: str | None = None,
-    ) -> Path:
-        """Return the global filtered output root for an optional decode run.
+    @staticmethod
+    def _normalization_fields(kind: str) -> tuple[str, str, type]:
+        """Return the paired JSON keys and precision used by each decoder.
 
         Parameters
         ----------
-        decode_run_key : str or None, default None
-            Optional decoded-output run key.
+        kind : str
+            Global or iterative normalization, or CoSiD divisors.
         """
-        root = self._datastore_path / "codewords/global_filtered"
-        decode_run_key = self._validate_decode_run_key(decode_run_key)
-        if decode_run_key is None:
-            return root
-        return root / "runs" / decode_run_key
+        if kind == "cosid":
+            return "histogram_divisors", "cosine_divisors", np.float64
+        if kind in {"global", "iterative"}:
+            return (
+                f"{kind}_normalization_vector",
+                f"{kind}_background_vector",
+                np.float32,
+            )
+        raise ValueError("kind must be 'global', 'iterative', or 'cosid'.")
 
     def load_decode_normalization_vectors(
         self,
@@ -1618,19 +1579,9 @@ class istDatastore:
             ist3d-iterative foreground and background vectors, or CoSiD histogram and
             learned divisors, followed by their metadata. Missing entries are None.
         """
-        if kind in {"global", "iterative"}:
-            norm_key = f"{kind}_normalization_vector"
-            background_key = f"{kind}_background_vector"
-            dtype = np.float32
-        elif kind == "cosid":
-            norm_key = "histogram_divisors"
-            background_key = "cosine_divisors"
-            dtype = np.float64
-        else:
-            raise ValueError("kind must be 'global', 'iterative', or 'cosid'.")
-
+        norm_key, background_key, dtype = self._normalization_fields(kind)
         run_attrs = self._load_from_json(
-            self._decode_normalization_path(decode_run_key)
+            self._decode_path("normalization", decode_run_key)
         )
         normalization_vector = run_attrs.get(norm_key)
         background_vector = run_attrs.get(background_key)
@@ -1675,44 +1626,45 @@ class istDatastore:
         metadata : Mapping[str, Any] or None, default None
             Additional provenance for these normalization vectors.
         """
-        if kind == "cosid":
-            histogram = np.asarray(normalization_vector, dtype=np.float64)
-            cosine = np.asarray(background_vector, dtype=np.float64)
-            if (
-                histogram.ndim != 1
-                or not histogram.size
-                or histogram.shape != cosine.shape
-                or not np.all(np.isfinite(histogram))
-                or not np.all(np.isfinite(cosine))
-                or np.any(histogram <= 0)
-                or np.any(cosine <= 0)
-            ):
-                raise ValueError(
-                    "Cosine normalization requires matching positive finite vectors."
-                )
-            self._update_decode_normalization(
-                decode_run_key,
-                {
-                    "histogram_divisors": histogram,
-                    "cosine_divisors": cosine,
-                    "metadata": dict(metadata) if metadata is not None else None,
-                },
-            )
-            return
-        if kind not in {"global", "iterative"}:
-            raise ValueError("kind must be 'global', 'iterative', or 'cosid'.")
-        norm_key = f"{kind}_normalization_vector"
-        background_key = f"{kind}_background_vector"
+        from filelock import FileLock
 
-        updates = {
-            norm_key: np.asarray(normalization_vector, dtype=np.float32),
-            background_key: np.asarray(background_vector, dtype=np.float32),
-        }
-        if decode_mode is not None:
-            updates["decode_mode"] = str(decode_mode)
-        self._update_decode_normalization(
-            decode_run_key, updates, kind=kind, metadata=metadata
-        )
+        norm_key, background_key, dtype = self._normalization_fields(kind)
+        norm = np.asarray(normalization_vector, dtype=dtype)
+        background = np.asarray(background_vector, dtype=dtype)
+        if kind == "cosid" and (
+            norm.ndim != 1
+            or not norm.size
+            or norm.shape != background.shape
+            or not np.all(np.isfinite(norm))
+            or not np.all(np.isfinite(background))
+            or np.any(norm <= 0)
+            or np.any(background <= 0)
+        ):
+            raise ValueError(
+                "Cosine normalization requires matching positive finite vectors."
+            )
+
+        path = self._decode_path("normalization", decode_run_key).resolve()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        # Workers can update different normalization kinds in the same file.
+        with FileLock(str(path.with_name(f".{path.name}.lock"))):
+            attrs = self._load_from_json(path)
+            attrs[norm_key] = norm
+            attrs[background_key] = background
+            if kind == "cosid":
+                attrs["metadata"] = metadata
+            else:
+                if decode_mode is not None:
+                    attrs["decode_mode"] = str(decode_mode)
+                if metadata is not None:
+                    if decode_run_key is None:
+                        attrs.setdefault("decode_normalization_metadata", {})[kind] = (
+                            metadata
+                        )
+                    else:
+                        attrs[f"{kind}_metadata"] = metadata
+            with _staged_file(path) as candidate:
+                self._save_to_json(self._to_json_compatible(attrs), candidate)
 
     @property
     def tile_ids(self) -> Collection[str] | None:
@@ -1738,7 +1690,7 @@ class istDatastore:
         self._acquisition_path.parent.mkdir(parents=True)
         self._save_to_json({}, self._acquisition_path)
         self._feature_predictor_localizations_root_path.mkdir(parents=True)
-        self._decoded_root_path.mkdir(parents=True)
+        self._decode_path("tiles").mkdir(parents=True)
         (self._datastore_path / "cell_boundaries").mkdir()
 
         # initialize datastore state
@@ -2475,7 +2427,7 @@ class istDatastore:
                 raise FileNotFoundError("Cellpose cell outlines missing.")
 
         if self._datastore_state["DecodedSpots"]:
-            base = self._decoded_run_root()
+            base = self._decode_path("tiles")
             if not any(
                 all((root / f"{tile}.parquet").is_file() for tile in self._tile_ids)
                 for root in (base, *(base / "runs").glob("*"))
@@ -2483,7 +2435,7 @@ class istDatastore:
                 raise FileNotFoundError("Decoded spots missing for a complete run.")
 
         if self._datastore_state["FilteredSpots"]:
-            base = self._global_filtered_decoded_root()
+            base = self._decode_path("global_filtered")
             if not any(
                 (root / "decoded_features.parquet").is_file()
                 for root in (base, *(base / "runs").glob("*"))
@@ -3669,9 +3621,6 @@ class istDatastore:
         path = self.local_feature_predictor_spots_path(tile_id, bit_id)
         path.parent.mkdir(parents=True, exist_ok=True)
 
-        import os
-        from tempfile import TemporaryDirectory
-
         import pyarrow as pa
         import pyarrow.parquet as pq
 
@@ -3681,10 +3630,8 @@ class istDatastore:
             metadata = dict(table.schema.metadata or {})
             metadata[self._FEATURE_PREDICTOR_REVISION_KEY] = revision
             table = table.replace_schema_metadata(metadata)
-        with TemporaryDirectory(prefix=f".{bit_id}.", dir=path.parent) as temp:
-            candidate = Path(temp) / path.name
+        with _staged_file(path) as candidate:
             pq.write_table(table, candidate)
-            os.replace(candidate, path)
 
     def load_global_coord_xforms_um(
         self,
@@ -4147,7 +4094,7 @@ class istDatastore:
         if tile_id is None:
             return None
 
-        path = self._decoded_run_root(decode_run_key) / f"{tile_id}.parquet"
+        path = self._decode_path("tiles", decode_run_key) / f"{tile_id}.parquet"
         if not path.exists():
             print("Decoded spots not found.")
             return None
@@ -4174,7 +4121,7 @@ class istDatastore:
         if tile_id is None:
             return None
 
-        root = self._decoded_run_root(decode_run_key)
+        root = self._decode_path("tiles", decode_run_key)
         root.mkdir(parents=True, exist_ok=True)
         features_df.to_parquet(
             root / f"{tile_id}.parquet", engine="pyarrow", index=False
@@ -4205,7 +4152,7 @@ class istDatastore:
         import pyarrow.compute as pc
 
         path = (
-            self._global_filtered_decoded_root(decode_run_key)
+            self._decode_path("global_filtered", decode_run_key)
             / "decoded_features.parquet"
         )
         if not path.exists():
@@ -4237,7 +4184,7 @@ class istDatastore:
         decode_run_key : str or None, default None
             Optional decoded-output run key.
         """
-        root = self._global_filtered_decoded_root(decode_run_key)
+        root = self._decode_path("global_filtered", decode_run_key)
         root.mkdir(parents=True, exist_ok=True)
         filtered_decoded_df.to_parquet(
             root / "decoded_features.parquet", engine="pyarrow", index=False
