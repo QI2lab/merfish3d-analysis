@@ -562,7 +562,6 @@ def test_sofima_flow_field_datastore_roundtrip_preserves_warp(
         flow_field_xyz_px,
         tile=0,
         round=1,
-        reference_round=0,
         map_stride_zyx_px=map_stride_zyx_px,
         map_box_start_xyz_px=map_box_start_xyz_px,
         map_box_size_xyz_px=map_box_size_xyz_px,

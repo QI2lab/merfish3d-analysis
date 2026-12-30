@@ -588,7 +588,6 @@ def test_tile_completion_requires_requested_sofima_field_without_reading_pixels(
             np.zeros((3, *shape), dtype=np.float32),
             tile=0,
             round=1,
-            reference_round=0,
             map_stride_zyx_px=(1, 1, 1),
             map_box_start_xyz_px=(0, 0, 0),
             map_box_size_xyz_px=shape[::-1],

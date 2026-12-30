@@ -367,7 +367,6 @@ def test_export_preserves_fractional_intensities_on_gpu(export_setup, with_flow)
             flow,
             tile=0,
             round=1,
-            reference_round=0,
             map_stride_zyx_px=(1, 1, 1),
             map_box_start_xyz_px=(0, 0, 0),
             map_box_size_xyz_px=native.shape[::-1],

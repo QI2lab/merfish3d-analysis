@@ -889,7 +889,6 @@ def _process_sofima_rounds_on_gpu(
                     sofima_flow_field,
                     tile=dr._tile_id,
                     round=round_id,
-                    reference_round=reference_round_id,
                     map_stride_zyx_px=metadata["map_stride_zyx_px"],
                     map_box_start_xyz_px=metadata["map_box_start_xyz_px"],
                     map_box_size_xyz_px=metadata["map_box_size_xyz_px"],

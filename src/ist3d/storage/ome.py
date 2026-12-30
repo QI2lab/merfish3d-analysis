@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 import numpy as np
-from yaozarrs import ZarrGroup, open_group, v06, validate_zarr_store
+from yaozarrs import open_group, v06, validate_zarr_store
 from yaozarrs.write.v06 import write_image, write_scene
 
 from ist3d import __version__
@@ -654,8 +654,6 @@ def publish_sofima_field(
         Additional metadata stored with the field image.
 
     """
-    if not expected.name or not expected.name.endswith("/deformable"):
-        raise ValueError("A SOFIMA field must replace a deformable relationship.")
     field = np.asarray(field_xyz_px, dtype=np.float32)
     spacing = np.asarray(spacing_zyx_um, dtype=np.float64)
     stride = np.asarray(stride_zyx_px, dtype=np.float64)
@@ -688,12 +686,9 @@ def publish_sofima_field(
     output_pixels = f"{expected.name}/output_xyz_px"
     if isinstance(expected, v06.IdentityTransformation):
         physical_input, physical_output = expected.input, expected.output
-    elif isinstance(expected, v06.DisplacementsTransformation):
-        transforms = {t.name: t for t in current.scene.coordinateTransformations}
-        physical_input = transforms[to_pixels_name].input
-        physical_output = transforms[to_physical_name].output
     else:
-        raise ValueError("SOFIMA must replace an identity or displacement transform.")
+        physical_input = group.transforms[to_pixels_name].input
+        physical_output = group.transforms[to_physical_name].output
 
     system = v06.CoordinateSystem(
         name="intrinsic",
@@ -1108,97 +1103,3 @@ def publish_projection_labels(path: str | Path, labels: Any) -> None:
                 _update_zarr3_group(target, v06.LabelsGroup(labels=names))
                 _sync_path(target / "zarr.json")
                 _sync_path(target)
-
-
-def _axis_aligned_grid(
-    dataset: v06.Dataset, ndim: int
-) -> tuple[np.ndarray, np.ndarray]:
-    """Read the dataset grid through yaozarrs and require valid sampling spacing.
-
-    Parameters
-    ----------
-    dataset : yaozarrs.v06.Dataset
-        Dataset metadata containing the scale and translation transforms.
-    ndim : int
-        Required number of image axes, in dataset order.
-    """
-    scale = dataset.scale_transform
-    translation = dataset.translation_transform
-    spacing = (
-        np.ones(ndim) if scale is None else np.asarray(scale.scale, dtype=np.float64)
-    )
-    origin = (
-        np.zeros(ndim)
-        if translation is None
-        else np.asarray(translation.translation, dtype=np.float64)
-    )
-    if (
-        spacing.shape != (ndim,)
-        or origin.shape != (ndim,)
-        or not np.all(np.isfinite(spacing))
-        or not np.all(np.isfinite(origin))
-        or np.any(spacing <= 0)
-    ):
-        raise ValueError("Expected a positive axis-aligned image grid.")
-    return spacing, origin
-
-
-def load_sofima_field(
-    path: str | Path | ZarrGroup,
-    transform_name: str,
-    *,
-    return_future: bool | None = False,
-) -> tuple[Any, dict[str, Any]] | None:
-    """Read the NGFF field in the SOFIMA API's existing XYZ/ZYX convention.
-
-    Parameters
-    ----------
-    path : str, Path, or yaozarrs.ZarrGroup
-        Acquisition Scene path or open group.
-    transform_name : str
-        Name of the deformable Scene transform.
-    return_future : bool or None
-        True returns a TensorStore read future, False a NumPy array, and None
-        a sliceable TensorStore handle.
-
-    Returns
-    -------
-    tuple or None
-        Field and metadata, or None if the transform is still identity.
-    """
-    transform = read_scene(path).transforms[transform_name]
-    if isinstance(transform, v06.IdentityTransformation):
-        return None
-    if not isinstance(transform, v06.DisplacementsTransformation):
-        raise ValueError(f"Transform {transform_name!r} is not a displacement field.")
-    field = open_group(path)[transform.path]
-    field_model = field.ome_metadata(strict=True)
-    if not isinstance(field_model, v06.Image):
-        raise ValueError("The displacement field must be an NGFF image.")
-    field_multiscale = field_model.multiscales[0]
-    axes = field_multiscale.axes
-    if [axis.type for axis in axes] != ["displacement", "space", "space", "space"] or [
-        axis.name for axis in axes[1:]
-    ] != list("zyx"):
-        raise ValueError("Expected a displacement image with axes (d, z, y, x).")
-    field_dataset = field_multiscale.datasets[0]
-    field_spacing, field_origin = _axis_aligned_grid(field_dataset, 4)
-    if not np.isclose(field_spacing[0], 1) or not np.isclose(field_origin[0], 0):
-        raise ValueError("The displacement axis must have unit scale and zero origin.")
-    field_array = field[field_dataset.path]
-    dimension_names = field_array.dimension_names
-    if dimension_names is not None and list(dimension_names) != [
-        axis.name for axis in axes
-    ]:
-        raise ValueError(
-            "Displacement array dimension names do not match the NGFF axes."
-        )
-    if field_array.ndim != 4 or field_array.shape[0] != 3:
-        raise ValueError("Expected three XYZ displacement components.")
-    metadata = dict(field.attrs)
-    metadata.pop("ome", None)
-    metadata.update(
-        map_stride_zyx_px=field_spacing[1:].tolist(),
-        map_box_start_xyz_px=field_origin[1:][::-1].tolist(),
-    )
-    return read_array(field_array, return_future), metadata

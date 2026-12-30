@@ -71,7 +71,6 @@ def test_decode_samples_persisted_round_chromatic_and_deformable_transforms(
         flow,
         tile=0,
         round=1,
-        reference_round=0,
         map_stride_zyx_px=(2, 2, 4),
         map_box_start_xyz_px=(2, 1, 1),
         map_box_size_xyz_px=(12, 10, 8),

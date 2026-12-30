@@ -2862,21 +2862,19 @@ class istDatastore:
             sample. For fields produced by SOFIMA this is the patch center
             coordinate, not the image corner.
         """
-        entity_root = self._local_entity_root(tile, round, None)
-        tile_id, round_id = entity_root.parts[-2:]
-
-        from ist3d.storage.ome import load_sofima_field
-
-        try:
-            return load_sofima_field(
-                self._tile_scene_path,
-                f"{tile_id}/{round_id}/deformable",
-                return_future=return_future,
-            )
-        except (OSError, ValueError, KeyError) as e:
-            print(e)
-            print("Error loading SOFIMA flow field.")
+        name = f"{self._tiles[tile]}/{self._rounds[round]}/deformable"
+        transform = read_scene(self._tile_scene_path).transforms[name]
+        if isinstance(transform, v06.IdentityTransformation):
             return None
+        field = open_group(self._tile_scene_path)[transform.path]
+        dataset = field.ome_metadata(strict=True).multiscales[0].datasets[0]
+        # NGFF stores the lattice in DZYX order. SOFIMA uses XYZ for the origin.
+        metadata = self.load_image_metadata(field)
+        metadata["map_stride_zyx_px"] = dataset.scale_transform.scale[1:]
+        metadata["map_box_start_xyz_px"] = dataset.translation_transform.translation[
+            :0:-1
+        ]
+        return read_array(field[dataset.path], return_future), metadata
 
     def save_local_sofima_flow_field(
         self,
@@ -2884,7 +2882,6 @@ class istDatastore:
         *,
         tile: int | str,
         round: int | str,
-        reference_round: int | str,
         map_stride_zyx_px: Sequence[float],
         map_box_start_xyz_px: Sequence[float],
         map_box_size_xyz_px: Sequence[float],
@@ -2894,7 +2891,7 @@ class istDatastore:
         valid_flow_vectors: int | None = None,
     ) -> None:
         """
-        Save the SOFIMA flow field for one local fiducial round.
+        Save the SOFIMA field relative to the first fiducial round of this tile.
 
         The saved OME-Zarr image stores the raw float32 SOFIMA map exactly as
         used in memory. The package convention is channel-first ``(3, z, y,
@@ -2914,8 +2911,6 @@ class istDatastore:
             Tile index or tile identifier.
         round : int or str
             Moving fiducial round index or identifier.
-        reference_round : int or str
-            Reference fiducial round index or identifier.
         map_stride_zyx_px : Sequence[float]
             Flow-field stride in reference pixels in Z, Y, X order.
         map_box_start_xyz_px : Sequence[float]
@@ -2937,16 +2932,11 @@ class istDatastore:
         entity_root = self._local_entity_root(tile, round, None)
         tile_id, round_id = entity_root.parts[-2:]
 
-        reference_round_id = self._rounds[reference_round]
-        if reference_round_id != self._round_ids[0]:
-            print("SOFIMA reference round must be the first round")
-            return None
-
-        image_name = "local_sofima_flow_field"
+        reference_round_id = self._round_ids[0]
         attributes = {
             "registration_backend": "sofima",
             "initial_registration_source": "stored_local_affine_transform",
-            "flow_field_name": image_name,
+            "flow_field_name": "local_sofima_flow_field",
             "flow_direction": (
                 f"{reference_round_id}_reference_xyz_px_to_affine_initialized_"
                 f"{round_id}_xyz_px"
