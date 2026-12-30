@@ -22,7 +22,6 @@ from ist3d.viewer.models import (
     ChannelStack,
     DisplayContext,
     LazyGlobalChannelData,
-    LocalDisplayRequest,
     SparseLineLayer,
     SparseOverlayPayload,
     SparsePointLayer,
@@ -492,6 +491,7 @@ def test_global_viewer_retains_projection_labels_on_fused_grid(
 
 
 @pytest.mark.integration
+@pytest.mark.parametrize("image_datastore", ["six_bits"], indirect=True)
 def test_viewer_indexes_proseg_runs_in_global_and_tile_coordinates(
     image_datastore: "istDatastore",
 ) -> None:
@@ -513,8 +513,8 @@ def test_viewer_indexes_proseg_runs_in_global_and_tile_coordinates(
     fragment = Polygon([(0, 0), (1, 0), (0, 1)])
     # Proseg produces the compressed transcript and polygon files.
     for path, gene, x, geometry in (
-        (root, "GeneA", 2, first),
-        (root / "fdr.75", "GeneB", 5, MultiPolygon([fragment, second])),
+        (root, "A", 2, first),
+        (root / "fdr.75", "B", 5, MultiPolygon([fragment, second])),
     ):
         path.mkdir(parents=True)
         pd.DataFrame({"gene": [gene], "x": [x], "y": [4], "z": [1]}).to_csv(
@@ -545,19 +545,21 @@ def test_viewer_indexes_proseg_runs_in_global_and_tile_coordinates(
         shape_zyx=(4, 8, 8),
         origin_zyx_um=np.zeros(3),
         spacing_zyx_um=np.ones(3),
-        selected_genes=(),
+        selected_genes=tuple(loaded.options.transcript_gene_to_bits),
     )
-    default = index(proseg_run_name=None, tile_transform=None)
-    assert index(proseg_run_name=None, tile_transform=None) is default
-    assert default.genes_sorted.tolist() == ["GeneA"]
+    default_run, named_run = loaded.options.proseg_runs
+    default = index(proseg_run_name=default_run, tile_transform=None)
+    assert index(proseg_run_name=default_run, tile_transform=None) is default
+    assert default.genes_sorted.tolist() == ["A"]
     np.testing.assert_allclose(default.coords_sorted, [[1, 4, 2]])
 
     local = index(
-        proseg_run_name=None, tile_transform=repository.tile_transform("tile0000")
+        proseg_run_name=default_run,
+        tile_transform=repository.tile_transform("tile0000"),
     )
     np.testing.assert_allclose(local.coords_sorted, [[1, 3, 1]])
-    named = index(proseg_run_name="fdr.75", tile_transform=None)
-    assert named.genes_sorted.tolist() == ["GeneB"]
+    named = index(proseg_run_name=named_run, tile_transform=None)
+    assert named.genes_sorted.tolist() == ["B"]
     np.testing.assert_allclose(named.coords_sorted, [[1, 4, 5]])
 
 
@@ -796,16 +798,20 @@ def test_transcript_refresh_preserves_sparse_cell_boundaries() -> None:
 
 
 @pytest.mark.integration
+@pytest.mark.parametrize("image_datastore", ["six_bits"], indirect=True)
 def test_local_viewer_loads_baysor_without_proseg(
-    image_datastore: "istDatastore",
+    image_datastore: "istDatastore", window: "DatastoreViewerWindow"
 ) -> None:
     """Show Baysor molecules and boundaries on a native tile without Proseg.
 
     Parameters
     ----------
     image_datastore : istDatastore
-        Synthetic acquisition datastore.
+        Acquisition with two genes in the codebook.
+    window : DatastoreViewerWindow
+        Viewer controller for the native tile.
     """
+    from qtpy import QtCore
     from shapely.geometry import Polygon
 
     image_datastore.voxel_size_zyx_um = [1, 1, 1]
@@ -828,35 +834,27 @@ def test_local_viewer_loads_baysor_without_proseg(
         }
     ).to_parquet(root / "cell_boundaries_3d.parquet", index=False)
     pd.DataFrame(
-        {"gene": ["GeneA", "GeneB"], "x": [2, 4], "y": [1, 2], "z": [1, 0]}
+        {"gene": ["A", "B"], "x": [2, 4], "y": [1, 2], "z": [1, 0]}
     ).to_parquet(root / "molecules.parquet", index=False)
 
     loaded = load_datastore_for_viewer(image_datastore.datastore_path)
     assert loaded.options.baysor_available
     assert not loaded.options.proseg_runs
-    model = ViewerDisplayModel()
-    model.set_datastore(loaded.datastore)
-    request = LocalDisplayRequest(
-        tile="tile0000",
-        fiducial_sources=("corrected",),
-        fiducial_rounds=("round001",),
-        bit_ids=(),
-        bit_sources=(),
-        warp_options=WarpChainOptions(False, False),
-        gpu_id=0,
-        include_cell_boundaries=False,
-        include_proseg_boundaries=False,
-        include_baysor_boundaries=True,
-        transcript_source="baysor",
-        selected_genes=("GeneA",),
-        marker_radius=10,
-        proseg_run_name=None,
+    window._finish_display_worker(loaded)
+    window.view_mode_combo.setCurrentText("Local native")
+    window.fiducial_corrected.setChecked(True)
+    window.bit_feature.setChecked(False)
+    window.baysor_boundaries_checkbox.setChecked(True)
+    window.baysor_transcripts_checkbox.setChecked(True)
+    (gene,) = window.transcript_gene_list.findItems(
+        "A", QtCore.Qt.MatchFlag.MatchExactly
     )
-
-    payload = model.build_local(request).sparse_payload
+    gene.setCheckState(QtCore.Qt.CheckState.Checked)
+    request = window._local_display_request(window._viewer_state())
+    payload = window.display_model.build_local(request).sparse_payload
     assert payload is not None
     (points,) = payload.points
-    assert points.index.genes_sorted.tolist() == ["GeneA"]
+    assert points.index.genes_sorted.tolist() == ["A"]
     np.testing.assert_allclose(points.index.coords_sorted, [[1, 1, 2]])
     assert [layer.label for layer in payload.lines] == ["Baysor cell boundaries"]
     assert len(payload.lines[0].max_polylines_yx) == 1
