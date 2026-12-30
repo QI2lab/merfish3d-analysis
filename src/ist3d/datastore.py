@@ -141,18 +141,13 @@ class istDatastore:
         return cast("Path", scene.image_path("projection/fiducial"))
 
     def fused_scene_path(self, fusion_type: str = "fiducial") -> Path:
-        """Return the Scene for downsampled volumes or full-data fusion.
+        """Return the output Scene path, even before the first fusion.
 
         Parameters
         ----------
         fusion_type : str, default "fiducial"
             Use "all_channels" for the full-data fusion. "fiducial", "nucleus"
             and "cell" share the downsampled Scene.
-
-        Returns
-        -------
-        Path
-            Scene path, even before the first fusion.
         """
         name = (
             "fused.ome.zarr"
@@ -162,18 +157,13 @@ class istDatastore:
         return self._datastore_path / name
 
     def fused_image_path(self, fusion_type: str = "fiducial") -> Path | None:
-        """Return the OME-Zarr path for a fused image.
+        """Return the fused OME-Zarr image path, or None before publication.
 
         Parameters
         ----------
         fusion_type : str, default "fiducial"
             "fiducial", "nucleus", "cell", or "all_channels". Configured
             segmentation roles select their shared downsampled volume.
-
-        Returns
-        -------
-        Path or None
-            Fused image directory, or None before the image is published.
         """
         if fusion_type in ("cell", "nucleus"):
             fusion_type = self.segmentation_fusion_type(fusion_type)
@@ -190,7 +180,7 @@ class istDatastore:
         scene_affine: ArrayLike | None = None,
         missing_z_origin_um: float = 0,
     ) -> Path:
-        """Set the fused image grid and return the OME-Zarr output path.
+        """Set the fused grid and return the OME-Zarr path for MVS or TensorStore.
 
         Parameters
         ----------
@@ -202,11 +192,6 @@ class istDatastore:
             Homogeneous 4x4 image-to-world affine in ZYX micrometers.
         missing_z_origin_um : float, default 0
             World Z coordinate in micrometers for YX images.
-
-        Returns
-        -------
-        Path
-            Image directory for the MVS block writer or TensorStore.
         """
         return add_scene_image(
             self.fused_scene_path(fusion_type),
@@ -264,7 +249,7 @@ class istDatastore:
         bit: int | str | None = None,
         channel: int | None = None,
     ) -> Path | None:
-        """Return a native acquisition OME-Zarr image path.
+        """Return the native image path in the tile Scene, or None before saving.
 
         Parameters
         ----------
@@ -278,11 +263,6 @@ class istDatastore:
             Zero-based bit index or identifier in place of a round.
         channel : int or None
             Zero-based optical channel in the round. None selects the fiducial.
-
-        Returns
-        -------
-        Path or None
-            Path recorded by the tile Scene, or None before the image is saved.
         """
         key = self._local_key(tile, round, bit, channel=channel)
         return read_scene(self._tile_scene_path).image_path(f"{key}/{image_name}")
@@ -374,7 +354,7 @@ class istDatastore:
         image_names: Sequence[str] = NATIVE_IMAGES,
         channel: int | None = None,
     ) -> dict[str, Any]:
-        """Load Scene and image metadata for one acquisition channel.
+        """Merge image metadata for one channel, giving Scene fields precedence.
 
         Parameters
         ----------
@@ -389,11 +369,6 @@ class istDatastore:
             by default. An empty sequence reads only Scene metadata.
         channel : int or None
             Zero-based optical channel in the round. None selects the fiducial.
-
-        Returns
-        -------
-        dict[str, Any]
-            Merged image metadata, with Scene entity values taking precedence.
         """
         key = self._local_key(tile, round, bit, channel=channel)
         scene = read_scene(self._tile_scene_path)
@@ -567,15 +542,7 @@ class istDatastore:
             update_chromatic_transforms(scene)
 
     def load_chromatic_affine_transforms_zyx_um(self) -> dict[str, Any]:
-        """
-        Load chromatic affine calibration metadata.
-
-        Returns
-        -------
-        dict[str, Any]
-            Stored calibration metadata. Returns an empty dictionary when no
-            chromatic calibration is present.
-        """
+        """Load the chromatic calibration, or an empty dict if absent."""
         state = read_scene(self._tile_scene_path).attrs["ist3d"]
         # Return an editable calibration without exposing the cached Scene.
         return deepcopy(state.get("chromatic_calibration", {}))
@@ -1243,17 +1210,12 @@ class istDatastore:
 
     @staticmethod
     def load_image_metadata(image_path: Path | str | ZarrGroup) -> dict[str, Any]:
-        """Load extra attributes through yaozarrs.
+        """Read the image root attributes outside the OME metadata.
 
         Parameters
         ----------
         image_path : Path, str or yaozarrs.ZarrGroup
             Image store path or open image group.
-
-        Returns
-        -------
-        dict[str, Any]
-            Extra attributes stored on the image root.
         """
         attrs = dict(open_group(image_path).attrs)
         attrs.pop("ome", None)
@@ -1382,17 +1344,12 @@ class istDatastore:
 
     @staticmethod
     def _image_array(image_path: Path | str | ZarrGroup) -> "ZarrArray":
-        """Open the full-resolution array named by the NGFF image metadata.
+        """Open the full-resolution NGFF array without reading pixels.
 
         Parameters
         ----------
         image_path : Path, str or yaozarrs.ZarrGroup
             Image store path or open image group.
-
-        Returns
-        -------
-        yaozarrs._zarr.ZarrArray
-            Array metadata and lazy access to the stored pixels.
         """
         group = open_group(image_path)
         image = cast("v06.Image", group.ome_metadata(strict=True))
@@ -1461,7 +1418,7 @@ class istDatastore:
         tile: int | str,
         round: int | str,
     ) -> list[int]:
-        """Load the bit assignment for each optical channel in a round.
+        """Return one-based bits in optical channel order, with zero for no bit.
 
         Parameters
         ----------
@@ -1469,11 +1426,6 @@ class istDatastore:
             Zero-based tile index or identifier.
         round : int or str
             Zero-based round index or identifier.
-
-        Returns
-        -------
-        bit_linker : list of int
-            One-based bits in channel order. Zero indicates no readout bit.
         """
         key = self._local_key(tile, round)
         scene = read_scene(self._tile_scene_path)
@@ -1506,7 +1458,7 @@ class istDatastore:
         tile: int | str,
         bit: int | str,
     ) -> int:
-        """Load the fiducial round linked to a readout bit.
+        """Return the one-based fiducial round linked to a readout bit.
 
         Parameters
         ----------
@@ -1514,11 +1466,6 @@ class istDatastore:
             Zero-based tile index or identifier.
         bit : int or str
             Zero-based bit index or identifier.
-
-        Returns
-        -------
-        round_linker : int
-            One-based fiducial round number linked to this readout.
         """
         key = self._local_key(tile, bit=bit)
         scene = read_scene(self._tile_scene_path)
@@ -1642,7 +1589,7 @@ class istDatastore:
         *,
         channel: int | None = None,
     ) -> tuple[float, float] | None:
-        """Load wavelengths for one acquisition channel.
+        """Read excitation and emission wavelengths in micrometers, if recorded.
 
         Parameters
         ----------
@@ -1654,11 +1601,6 @@ class istDatastore:
             Zero-based bit index or identifier.
         channel : int or None
             Zero-based optical channel in the round. None selects the fiducial.
-
-        Returns
-        -------
-        wavelengths_um : tuple[float, float] or None
-            Excitation and emission wavelengths in micrometers, if recorded.
         """
         key = self._local_key(tile, round, bit, channel=channel)
         scene = read_scene(self._tile_scene_path)
@@ -1734,7 +1676,7 @@ class istDatastore:
         *,
         channel: int | None = None,
     ) -> ImageRead | None:
-        """Load a corrected acquisition image in its native grid.
+        """Read corrected native YX or ZYX pixels, or None if unavailable.
 
         Parameters
         ----------
@@ -1748,11 +1690,6 @@ class istDatastore:
             True returns a future, False a NumPy array and None a lazy TensorStore.
         channel : int or None
             Zero-based optical channel in the round. None selects the fiducial.
-
-        Returns
-        -------
-        corrected_image : numpy.ndarray or tensorstore.Future or tensorstore.TensorStore or None
-            Corrected native ZYX image.
         """
         path = self.local_image_path(
             tile, "corrected_data", round=round, bit=bit, channel=channel
@@ -2044,7 +1981,7 @@ class istDatastore:
         channel: int | None = None,
         return_future: bool | None = True,
     ) -> ImageRead | None:
-        """Load a native-frame deconvolved acquisition image.
+        """Read deconvolved native YX or ZYX pixels, or None if unavailable.
 
         Parameters
         ----------
@@ -2058,11 +1995,6 @@ class istDatastore:
             Zero-based optical channel in the round. None selects the fiducial.
         return_future : bool or None, default True
             True returns a future, False a NumPy array and None a lazy TensorStore.
-
-        Returns
-        -------
-        numpy.ndarray or tensorstore.Future or tensorstore.TensorStore or None
-            Deconvolved ZYX pixels, or None if unavailable.
         """
         path = self.local_image_path(
             tile, "decon_data", round=round, bit=bit, channel=channel
@@ -2108,9 +2040,9 @@ class istDatastore:
         round: int | str,
         return_future: bool | None = True,
     ) -> ImageRead | None:
-        """Load the best available native-frame fiducial image.
+        """Load native YX or ZYX fiducial pixels, or None if unavailable.
 
-        Use the deconvolution when available, otherwise the corrected image.
+        Prefer the deconvolution when available, otherwise use corrected pixels.
 
         Parameters
         ----------
@@ -2120,11 +2052,6 @@ class istDatastore:
             Zero-based round index or identifier.
         return_future : bool or None, default True
             True returns a future, False a NumPy array and None a lazy TensorStore.
-
-        Returns
-        -------
-        numpy.ndarray or tensorstore.Future or tensorstore.TensorStore or None
-            Native ZYX pixels, or None if neither product exists.
         """
         scene = read_scene(self._tile_scene_path)
         path, _ = scene.native_sources(self._local_key(tile, round))
@@ -2136,10 +2063,10 @@ class istDatastore:
         bit: int | str,
         return_future: bool | None = True,
     ) -> ImageRead | None:
-        """Load the best available native-frame readout bit image.
+        """Load native YX or ZYX readout pixels, or None if unavailable.
 
-        When recorded, use the image supplied to the feature predictor.
-        Otherwise prefer deconvolved data and fall back to corrected data.
+        Use the recorded predictor input when available. Otherwise prefer
+        deconvolved pixels and fall back to corrected pixels.
 
         Parameters
         ----------
@@ -2149,11 +2076,6 @@ class istDatastore:
             Zero-based bit index or identifier.
         return_future : bool or None, default True
             True returns a future, False a NumPy array and None a lazy TensorStore.
-
-        Returns
-        -------
-        numpy.ndarray or tensorstore.Future or tensorstore.TensorStore or None
-            The feature predictor input, or the best available readout image.
         """
         scene = read_scene(self._tile_scene_path)
         path, _ = scene.native_sources(self._local_key(tile, bit=bit))
@@ -2186,7 +2108,7 @@ class istDatastore:
         bit: int | str,
         return_future: bool | None = True,
     ) -> ImageRead | None:
-        """Load the feature prediction image for one readout.
+        """Read the prediction on the native readout grid, or None if absent.
 
         Parameters
         ----------
@@ -2196,11 +2118,6 @@ class istDatastore:
             Zero-based bit index or identifier.
         return_future : bool or None, default True
             True returns a future, False a NumPy array and None a lazy TensorStore.
-
-        Returns
-        -------
-        feature_predictor_image : numpy.ndarray or tensorstore.Future or tensorstore.TensorStore or None
-            Prediction image on the native readout grid.
         """
         path = self.local_image_path(tile, PREDICTOR_IMAGE, bit=bit)
         return self._read_native_image(path, return_future)
@@ -2248,7 +2165,7 @@ class istDatastore:
         tile: int | str,
         bit: int | str,
     ) -> pd.DataFrame | None:
-        """Load the predicted spots and features for one readout.
+        """Read predicted spots and features for one tile and bit, if available.
 
         Parameters
         ----------
@@ -2256,11 +2173,6 @@ class istDatastore:
             Zero-based tile index or identifier.
         bit : int or str
             Zero-based bit index or identifier.
-
-        Returns
-        -------
-        feature_predictor_localizations : pandas.DataFrame or None
-            Per-spot measurements for this tile and bit, or None if absent.
         """
         path = self.local_feature_predictor_spots_path(tile, bit)
         return pd.read_parquet(path) if path.exists() else None
@@ -2550,7 +2462,7 @@ class istDatastore:
         tile: int | str,
         decode_run_key: str | None = None,
     ) -> pd.DataFrame | None:
-        """Load decoded spots and features for one tile.
+        """Read decoded spots and features for one tile, or None if absent.
 
         Parameters
         ----------
@@ -2558,11 +2470,6 @@ class istDatastore:
             Zero-based tile index or identifier.
         decode_run_key : str or None, default None
             Optional decoded-output run key.
-
-        Returns
-        -------
-        tile_features : pandas.DataFrame or None
-            Decoded spots and features for one tile.
         """
         tile_id = _acquisition_id(self.tile_ids, tile)
 
@@ -2600,7 +2507,7 @@ class istDatastore:
         gene_ids: Collection[str] | None = None,
         columns: Collection[str] | None = None,
     ) -> pd.DataFrame | None:
-        """Load all decoded and filtered spots.
+        """Read filtered decoded spots across tiles, or None if absent.
 
         Parameters
         ----------
@@ -2610,11 +2517,6 @@ class istDatastore:
             Optional gene ids to load.
         columns : Collection[str] or None, default None
             Optional columns to load.
-
-        Returns
-        -------
-        all_tiles_filtered : pandas.DataFrame or None
-            All decoded and filtered spots.
         """
         import pyarrow.compute as pc
 
@@ -2713,14 +2615,7 @@ class istDatastore:
         return root if run_name in (None, "default") else root / run_name
 
     def list_proseg_3d_runs(self) -> list[str]:
-        """List available Proseg 3D output runs.
-
-        Returns
-        -------
-        proseg_runs : list[str]
-            Available Proseg 3D run names. The direct ``proseg/3D`` output is
-            named ``"default"``.
-        """
+        """List Proseg 3D runs, naming the top-level output "default"."""
         root = self._proseg_3d_root()
         return sorted(
             "default" if run == root else run.name
@@ -2733,17 +2628,12 @@ class istDatastore:
         self,
         run_name: str | None = None,
     ) -> pd.DataFrame | None:
-        """Load Proseg 3D transcript metadata.
+        """Read Proseg 3D transcript metadata, or None if absent.
 
         Parameters
         ----------
         run_name : str or None, default None
             Proseg run name. ``None`` or ``"default"`` selects ``proseg/3D``.
-
-        Returns
-        -------
-        transcripts : pandas.DataFrame or None
-            Proseg transcript metadata.
         """
         path = self._proseg_3d_root(run_name) / "transcript_metadata_3D.csv.gz"
         return pd.read_csv(path) if path.is_file() else None
@@ -2795,26 +2685,12 @@ class istDatastore:
         ).is_file()
 
     def load_baysor_molecules_3d(self) -> pd.DataFrame | None:
-        """
-        Load Baysor 3D molecule assignments.
-
-        Returns
-        -------
-        pandas.DataFrame or None
-            Baysor molecule table, if present.
-        """
+        """Read Baysor 3D molecule assignments, or None if absent."""
         path = self._datastore_path / "baysor/3D/molecules.parquet"
         return pd.read_parquet(path) if path.is_file() else None
 
     def load_baysor_cell_boundaries_3d(self) -> pd.DataFrame | None:
-        """
-        Load Baysor 3D cell boundary polygons.
-
-        Returns
-        -------
-        pandas.DataFrame or None
-            Baysor cell boundary table, if present.
-        """
+        """Read Baysor 3D cell boundary polygons, or None if absent."""
         path = self._datastore_path / "baysor/3D/cell_boundaries_3d.parquet"
         return pd.read_parquet(path) if path.is_file() else None
 
@@ -2822,17 +2698,12 @@ class istDatastore:
         self,
         return_future: bool | None = True,
     ) -> ImageRead | None:
-        """Load Cellpose labels on the fiducial YX projection grid.
+        """Read integer Cellpose labels on the fiducial YX grid, if segmented.
 
         Parameters
         ----------
         return_future : bool or None, default True
             True returns a future, False a NumPy array and None a lazy TensorStore.
-
-        Returns
-        -------
-        numpy.ndarray or tensorstore.Future or tensorstore.TensorStore or None
-            Integer YX labels, or None before segmentation.
         """
         if not self.fiducial_projection_path().exists():
             return None
