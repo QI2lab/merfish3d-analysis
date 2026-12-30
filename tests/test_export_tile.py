@@ -121,7 +121,7 @@ def export_setup(image_datastore, spot_tables, request):
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     spot_tables : tuple[pd.DataFrame, pd.DataFrame]
         Local and globally retained transcript tables.
@@ -171,7 +171,7 @@ def test_cli_exports_images_and_csv(export_setup, direct):
 
     Parameters
     ----------
-    export_setup : tuple[qi2labDataStore, ndarray]
+    export_setup : tuple[istDatastore, ndarray]
         Acquisition and its native ZYX images.
     direct : bool
         Pass the datastore instead of its experiment directory.
@@ -213,7 +213,7 @@ def test_cli_invalid_tile_and_output_paths(export_setup, tmp_path):
 
     Parameters
     ----------
-    export_setup : tuple[qi2labDataStore, ndarray]
+    export_setup : tuple[istDatastore, ndarray]
         Acquisition and its native ZYX images.
     tmp_path : Path
         Temporary directory for test data.
@@ -247,7 +247,7 @@ def test_overwrite_and_failed_overwrite_preserve_previous_output(
 
     Parameters
     ----------
-    export_setup : tuple[qi2labDataStore, ndarray]
+    export_setup : tuple[istDatastore, ndarray]
         Acquisition and its native ZYX images.
     spot_tables : tuple[pd.DataFrame, pd.DataFrame]
         Local and globally retained transcript tables.
@@ -283,7 +283,7 @@ def test_missing_inputs_fail_before_output_publication(
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     spot_tables : tuple[pd.DataFrame, pd.DataFrame]
         Local and globally retained transcript tables.
@@ -312,7 +312,7 @@ def test_missing_later_image_does_not_publish_partial_files(export_setup):
 
     Parameters
     ----------
-    export_setup : tuple[qi2labDataStore, ndarray]
+    export_setup : tuple[istDatastore, ndarray]
         Acquisition and its native ZYX images.
     """
     datastore, _ = export_setup
@@ -330,7 +330,7 @@ def test_bit_is_warped_to_reference_shape(export_setup):
 
     Parameters
     ----------
-    export_setup : tuple[qi2labDataStore, ndarray]
+    export_setup : tuple[istDatastore, ndarray]
         Acquisition and its native ZYX images.
     """
     datastore, native = export_setup
@@ -351,7 +351,7 @@ def test_export_preserves_fractional_intensities_on_gpu(export_setup, with_flow)
 
     Parameters
     ----------
-    export_setup : tuple[qi2labDataStore, ndarray]
+    export_setup : tuple[istDatastore, ndarray]
         Acquisition and its native ZYX images.
     with_flow : bool
         Include a SOFIMA residual transform.

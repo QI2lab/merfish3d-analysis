@@ -21,7 +21,7 @@ def test_estimate_shading_recovers_known_illumination(
     ----------
     cuda : module
         CuPy with an available CUDA device.
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     height : int
         Image height in pixels.

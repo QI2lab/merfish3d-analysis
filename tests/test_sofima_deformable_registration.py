@@ -514,7 +514,7 @@ def test_sofima_flow_field_datastore_roundtrip_preserves_warp(
     ----------
     cuda : module
         CuPy with an available CUDA device.
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
     from tensorstore import Future, TensorStore

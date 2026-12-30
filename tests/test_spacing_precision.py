@@ -6,11 +6,11 @@ from unittest.mock import Mock
 import numpy as np
 import pytest
 
+from ist3d import istDatastore
 from ist3d.DataRegistration import (
     DataRegistration,
     GlobalRegistrationConfig,
 )
-from ist3d.qi2labDataStore import qi2labDataStore
 from ist3d.utils.spacing import round_pixel_size_um, round_spacing_um
 
 
@@ -38,7 +38,7 @@ def test_datastore_rounds_voxel_calibration_on_write_and_reopen(image_datastore)
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
     datastore = image_datastore
@@ -46,7 +46,7 @@ def test_datastore_rounds_voxel_calibration_on_write_and_reopen(image_datastore)
         [0.31561, 0.107999995, 0.09831], dtype=np.float32
     )
     assert datastore.voxel_size_zyx_um == [0.316, 0.108, 0.098]
-    reopened = qi2labDataStore(datastore.datastore_path, validate=False)
+    reopened = istDatastore(datastore.datastore_path, validate=False)
     assert reopened.voxel_size_zyx_um == [0.316, 0.108, 0.098]
 
 
@@ -56,13 +56,13 @@ def test_chromatic_calibration_spacing_rounds_on_read_and_write(image_datastore)
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
     datastore = image_datastore
     calibration = {"voxel_size_zyx_um": [0.31561, 0.107999995, 0.09831]}
     datastore.save_chromatic_affine_transforms_zyx_um(calibration)
-    reopened = qi2labDataStore(datastore.datastore_path, validate=False)
+    reopened = istDatastore(datastore.datastore_path, validate=False)
     assert reopened.load_chromatic_affine_transforms_zyx_um() == {
         "voxel_size_zyx_um": [0.316, 0.108, 0.098]
     }
@@ -74,7 +74,7 @@ def test_corrected_image_scene_uses_rounded_spatial_scale(image_datastore):
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
     from yaozarrs import open_group
@@ -95,7 +95,7 @@ def test_global_transform_metadata_rounds_spacing_only(image_datastore):
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
     datastore = image_datastore
@@ -118,7 +118,7 @@ def test_fused_image_ome_scale_matches_rounded_fused_spacing(image_datastore):
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
     from yaozarrs import open_group
@@ -159,7 +159,7 @@ def test_global_fusion_receives_rounded_downsampled_spacing(
     """
     import ist3d.DataRegistration as registration_module
 
-    datastore = qi2labDataStore(tmp_path / "qi2labdatastore")
+    datastore = istDatastore(tmp_path / "qi2labdatastore")
     datastore.channels_in_data = ["fiducial", "readout"]
     datastore.voxel_size_zyx_um = [0.31561, 0.107999995, 0.09831]
     datastore.num_tiles = 1

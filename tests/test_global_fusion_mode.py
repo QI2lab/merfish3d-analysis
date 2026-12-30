@@ -10,7 +10,7 @@ def test_global_transforms_available_requires_every_tile(image_datastore) -> Non
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
     registration = DataRegistration(image_datastore, verbose=0)

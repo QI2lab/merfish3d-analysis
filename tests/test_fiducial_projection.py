@@ -19,7 +19,7 @@ def test_fiducial_view_preserves_generated_pixels_and_physical_coordinates(
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
     from multiview_stitcher import spatial_image_utils as si_utils
@@ -63,7 +63,7 @@ def test_fused_projection_and_tiff_preserve_pixels_and_spacing(
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     tmp_path : Path
         Temporary directory for test data.

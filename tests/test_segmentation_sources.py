@@ -4,20 +4,20 @@ import numpy as np
 import pytest
 from yaozarrs import open_group, v06
 
+from ist3d import istDatastore
 from ist3d.DataRegistration import DataRegistration, GlobalRegistrationConfig
-from ist3d.qi2labDataStore import qi2labDataStore
 
 
 @pytest.mark.unit
 @pytest.mark.parametrize("image_datastore", ["segmentation"], indirect=True)
 def test_auxiliary_images_share_round_coordinates_without_barcode_bits(
-    image_datastore: qi2labDataStore,
+    image_datastore: istDatastore,
 ) -> None:
     """Store real auxiliary volumes without extending the codebook.
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Acquisition with two dedicated segmentation stains in round 3.
     """
     datastore = image_datastore
@@ -32,7 +32,7 @@ def test_auxiliary_images_share_round_coordinates_without_barcode_bits(
             image + 1, 0, round=2, channel=2, psf_idx=2
         )
         datastore.save_local_wavelengths_um((0.647, 0.67), 0, round=2, channel=2)
-    reopened = qi2labDataStore(datastore.datastore_path)
+    reopened = istDatastore(datastore.datastore_path)
     assert reopened.segmentation_sources == {"nucleus": (2, 1), "cell": (2, 2)}
     assert reopened.num_rounds == 3
     assert reopened.num_bits == 4
@@ -99,13 +99,13 @@ def test_auxiliary_images_share_round_coordinates_without_barcode_bits(
     indirect=True,
 )
 def test_segmentation_volumes_and_cellpose_use_registered_world_grid(
-    image_datastore: qi2labDataStore,
+    image_datastore: istDatastore,
 ) -> None:
     """Fuse anatomical channels with known rigid drift and camera orientation.
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Acquisition with dedicated or reused segmentation sources.
     """
     from ist3d.cli.qi2lab_microscopes.segment_fiducial import _segmentation_image
@@ -155,7 +155,7 @@ def test_segmentation_volumes_and_cellpose_use_registered_world_grid(
         verbose=0,
     )
     registration.global_register(create_max_proj_tiff=False)
-    reopened = qi2labDataStore(datastore.datastore_path)
+    reopened = istDatastore(datastore.datastore_path)
     fiducial, metadata = reopened.load_global_fused_image("fiducial", False)
     expected_peak = np.unravel_index(fiducial.argmax(), fiducial.shape)
     products = {"fiducial"}
@@ -227,13 +227,13 @@ def test_segmentation_volumes_and_cellpose_use_registered_world_grid(
 @pytest.mark.parametrize("image_datastore", ["segmentation"], indirect=True)
 def test_auxiliary_rlgc_follows_readout_setting_without_ufish(
     cuda,
-    image_datastore: qi2labDataStore,
+    image_datastore: istDatastore,
 ) -> None:
     """Deconvolve a synthetic optical point source using the recorded PSF.
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Acquisition with dedicated nuclear and cell-stain channels.
     cuda : module
         CuPy with an available CUDA device.
@@ -368,7 +368,7 @@ def test_native_conversion_keeps_nonbarcoded_segmentation_channels(tmp_path) -> 
         nucleus_source=(1, 1),
         cell_source=(1, 2),
     )
-    datastore = qi2labDataStore(tmp_path / "qi2labdatastore")
+    datastore = istDatastore(tmp_path / "qi2labdatastore")
     assert datastore.num_bits == 1
     assert datastore.num_rounds == 2
     assert datastore.segmentation_sources == {"nucleus": (1, 1), "cell": (1, 2)}

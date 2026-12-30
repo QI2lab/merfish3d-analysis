@@ -5,8 +5,8 @@ import pytest
 import typer
 from typer.testing import CliRunner
 
+from ist3d import istDatastore
 from ist3d.cli.qi2lab_microscopes import preprocess
-from ist3d.qi2labDataStore import qi2labDataStore
 
 
 @pytest.mark.integration
@@ -19,7 +19,7 @@ def test_global_fusion_only_creates_fusion_without_existing_transform(
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Single-tile datastore for the registration and fusion command.
     decon : bool
         Select the deconvolved fiducial when True, or corrected pixels when False.
@@ -62,7 +62,7 @@ def test_global_fusion_only_reuses_stored_tile_transforms(image_datastore):
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
     datastore = image_datastore
@@ -91,7 +91,7 @@ def test_global_fusion_only_reuses_stored_tile_transforms(image_datastore):
     )
     assert result.exit_code == 0, (result.output, result.exception)
 
-    reopened = qi2labDataStore(datastore.datastore_path)
+    reopened = istDatastore(datastore.datastore_path)
     fused, affine, origin, spacing = reopened.load_global_fiducial_image(False)
     projection, _, projection_origin, projection_spacing = (
         reopened.load_global_fiducial_projection(False)

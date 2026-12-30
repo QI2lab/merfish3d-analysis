@@ -230,6 +230,7 @@ def simulation_dataset_dirs(simulation_dataset_root: Path) -> dict[str, Path]:
 @pytest.fixture(scope="session")
 def simulation_api() -> dict[str, Any]:
     """Import callable APIs used by the former notebook workflow."""
+    from ist3d import istDatastore
     from ist3d.cli.statphysbio_simulation.calculate_F1 import (
         calculate_F1,
     )
@@ -243,7 +244,6 @@ def simulation_api() -> dict[str, Any]:
         decode_pixels,
     )
     from ist3d.DataRegistration import DataRegistration
-    from ist3d.qi2labDataStore import qi2labDataStore
 
     return {
         "DataRegistration": DataRegistration,
@@ -251,7 +251,7 @@ def simulation_api() -> dict[str, Any]:
         "convert_simulation": convert_simulation,
         "convert_data": convert_data,
         "decode_pixels": decode_pixels,
-        "qi2labDataStore": qi2labDataStore,
+        "istDatastore": istDatastore,
     }
 
 
@@ -374,7 +374,7 @@ def _run_simulation_preprocess(
     perform_deformable_registration : bool
         Estimate residual SOFIMA transforms when True.
     """
-    datastore = simulation_api["qi2labDataStore"](acquisition_root / "qi2labdatastore")
+    datastore = simulation_api["istDatastore"](acquisition_root / "qi2labdatastore")
     registration_factory = simulation_api["DataRegistration"](
         datastore=datastore,
         perform_deformable_registration=perform_deformable_registration,
@@ -396,7 +396,7 @@ def _run_simulation_preprocess(
 
     # Mark local registration complete only after global registration succeeds so
     # follow-on datastore opens do not validate a half-updated local state.
-    datastore = simulation_api["qi2labDataStore"](
+    datastore = simulation_api["istDatastore"](
         acquisition_root / "qi2labdatastore", validate=False
     )
     datastore.datastore_state = {"LocalRegistered": True}
@@ -991,7 +991,7 @@ def test_published_simulation_cli_preprocessing_at_1_5_um(
 
         result = runner.invoke(register_and_deconvolve.app, [str(acquisition_root)])
     assert result.exit_code == 0, (result.output, result.exception)
-    datastore = simulation_api["qi2labDataStore"](acquisition_root / "qi2labdatastore")
+    datastore = simulation_api["istDatastore"](acquisition_root / "qi2labdatastore")
     assert datastore.datastore_state["LocalRegistered"]
     for round_id in datastore.round_ids:
         transform = datastore.load_local_round_transform_zyx_um(0, round_id)
@@ -1045,7 +1045,7 @@ def test_qi2lab_fiducial_only_then_no_decon_preprocessing(
         [str(acquisition_root), "--fiducial-registration-only", "--no-decon"],
     )
     assert result.exit_code == 0, (result.output, result.exception)
-    datastore = simulation_api["qi2labDataStore"](acquisition_root / "qi2labdatastore")
+    datastore = simulation_api["istDatastore"](acquisition_root / "qi2labdatastore")
     assert not datastore.datastore_state["LocalRegistered"]
     for round_id in datastore.round_ids:
         assert datastore.load_local_round_transform_zyx_um(0, round_id) is not None
@@ -1060,7 +1060,7 @@ def test_qi2lab_fiducial_only_then_no_decon_preprocessing(
 
     result = runner.invoke(preprocess.app, [str(acquisition_root), "--no-decon"])
     assert result.exit_code == 0, (result.output, result.exception)
-    datastore = simulation_api["qi2labDataStore"](acquisition_root / "qi2labdatastore")
+    datastore = simulation_api["istDatastore"](acquisition_root / "qi2labdatastore")
     assert datastore.datastore_state["LocalRegistered"]
     for bit in datastore.bit_ids:
         assert datastore.load_local_deconvolved_readout_image(0, bit, None) is None
@@ -1089,7 +1089,7 @@ def test_qi2lab_fiducial_only_then_no_decon_preprocessing(
         [str(acquisition_root), "--fiducial-registration-only", "--no-decon"],
     )
     assert result.exit_code == 0, (result.output, result.exception)
-    datastore = simulation_api["qi2labDataStore"](acquisition_root / "qi2labdatastore")
+    datastore = simulation_api["istDatastore"](acquisition_root / "qi2labdatastore")
     assert datastore.datastore_state["LocalRegistered"]
     for bit in datastore.bit_ids:
         assert datastore.load_local_feature_predictor_image(0, bit, None) is not None
@@ -1167,7 +1167,7 @@ def test_qi2lab_commands_decode_simulation_ground_truth(
     # The 256x256 simulation has a centered stage position: XY is
     # -128 * 0.081 um rounded to 0.01 um, and recorded stage Z is zero.
     # Reopen the datastore; command completion alone is insufficient.
-    datastore = simulation_api["qi2labDataStore"](
+    datastore = simulation_api["istDatastore"](
         acquisition_root / "qi2labdatastore", validate=False
     )
     affine, origin, spacing = datastore.load_global_coord_xforms_um(tile=0)
@@ -1195,7 +1195,7 @@ def test_qi2lab_commands_decode_simulation_ground_truth(
         arguments.extend(["--decode-run-key", decode_run_key])
     result = runner.invoke(pixeldecode.app, arguments)
     assert result.exit_code == 0, (result.output, result.exception)
-    datastore = simulation_api["qi2labDataStore"](acquisition_root / "qi2labdatastore")
+    datastore = simulation_api["istDatastore"](acquisition_root / "qi2labdatastore")
     assert (
         datastore.load_local_decoded_spots(tile=0, decode_run_key=decode_run_key)
         is not None

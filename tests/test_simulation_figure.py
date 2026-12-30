@@ -6,8 +6,8 @@ import pandas as pd
 import pytest
 from tifffile import imwrite
 
+from ist3d import istDatastore
 from ist3d.cli.statphysbio_simulation.build_figure import build_figure
-from ist3d.qi2labDataStore import qi2labDataStore
 
 
 @pytest.mark.integration
@@ -44,7 +44,7 @@ def test_simulation_figure_projects_each_spacing_on_the_common_physical_grid(
             root / "GT_spots.csv", index=False
         )
         pd.DataFrame({"gene_id": ["A"]}).to_csv(root / "codebook.csv", index=False)
-        datastore = qi2labDataStore(acquisition / "qi2labdatastore")
+        datastore = istDatastore(acquisition / "qi2labdatastore")
         datastore.save_global_filtered_decoded_spots(
             pd.DataFrame(
                 {

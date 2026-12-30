@@ -38,7 +38,7 @@ def test_fused_product_rejects_stale_publication(image_datastore, fusion_type):
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     fusion_type : str
         Fused fiducial or all-channel product.
@@ -85,7 +85,7 @@ def test_multichannel_fusion_pyramid_preserves_pixels_and_codec(
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     compression : str
         Fusion compression codec.

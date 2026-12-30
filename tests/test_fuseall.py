@@ -15,7 +15,7 @@ def test_fuseall_writes_tiffs_in_fused_directory_after_fiducial_fusion(
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     sharded : bool
         Store native images in sharded Zarr arrays.
@@ -182,7 +182,7 @@ def test_channel_global_transforms_follow_repository_conventions(
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
     datastore = image_datastore
@@ -233,7 +233,7 @@ def test_fuseall_rejects_gpu_option_before_loading_data(image_datastore):
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
     result = CliRunner().invoke(
@@ -260,7 +260,7 @@ def test_fuseall_rejects_invalid_compression_before_loading_data(
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     options : list[str]
         Invalid command-line compression options.

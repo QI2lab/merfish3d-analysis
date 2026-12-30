@@ -75,7 +75,7 @@ def saved_segmentation(image_datastore):
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
     datastore = image_datastore
@@ -101,7 +101,7 @@ def test_outlines_only_cli_can_remove_all_then_restore_from_raw_rois(
 
     Parameters
     ----------
-    saved_segmentation : tuple[Path, Path, qi2labDataStore]
+    saved_segmentation : tuple[Path, Path, istDatastore]
         Experiment, pixel ROI archive, and segmented datastore.
     """
     root, pixel_path, datastore = saved_segmentation
@@ -124,7 +124,7 @@ def test_outlines_only_cli_can_remove_all_then_restore_from_raw_rois(
         assert len(roiread(datastore.cellpose_global_rois_path())) == expected_count
         assert pixel_path.read_bytes() == original_pixel_rois
 
-    reopened = segment_fiducial.qi2labDataStore(datastore.datastore_path)
+    reopened = segment_fiducial.istDatastore(datastore.datastore_path)
     assert reopened.datastore_state["SegmentedCells"] is True
     np.testing.assert_array_equal(
         reopened.load_global_cellpose_segmentation_image(False), original_labels
@@ -141,7 +141,7 @@ def test_outlines_only_cli_can_remove_all_then_restore_from_raw_rois(
     assert result.exit_code == 0, result.output
     assert roiread(pixel_path) == []
     assert roiread(reopened.cellpose_global_rois_path()) == []
-    reopened = segment_fiducial.qi2labDataStore(datastore.datastore_path)
+    reopened = segment_fiducial.istDatastore(datastore.datastore_path)
     np.testing.assert_array_equal(
         reopened.load_global_cellpose_segmentation_image(False), empty_labels
     )
@@ -153,7 +153,7 @@ def test_outlines_only_requires_saved_pixel_rois(saved_segmentation):
 
     Parameters
     ----------
-    saved_segmentation : tuple[Path, Path, qi2labDataStore]
+    saved_segmentation : tuple[Path, Path, istDatastore]
         Experiment, pixel ROI archive, and segmented datastore.
     """
     root, pixel_path, _datastore = saved_segmentation

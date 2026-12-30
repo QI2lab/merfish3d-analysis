@@ -9,8 +9,8 @@ from tifffile import TiffFile
 from yaozarrs import open_group
 
 import ist3d.DataRegistration as registration_module
+from ist3d import istDatastore
 from ist3d.cli.qi2lab_microscopes import segment_fiducial
-from ist3d.qi2labDataStore import qi2labDataStore
 
 
 @pytest.mark.integration
@@ -32,7 +32,7 @@ def test_fiducial_fusion_tiff_and_rois_share_downsampled_grid(
     ----------
     tmp_path : Path
         Temporary directory for test data.
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     native_spacing : list[float]
         Native ZYX voxel spacing in micrometers.
@@ -148,7 +148,7 @@ def test_fiducial_fusion_tiff_and_rois_share_downsampled_grid(
     previous_revision = product["revision"]
     registration.fuse_global_registered(create_max_proj_tiff=False)
 
-    reopened = qi2labDataStore(datastore.datastore_path)
+    reopened = istDatastore(datastore.datastore_path)
     assert not reopened.datastore_state["SegmentedCells"]
     assert reopened.load_global_cellpose_segmentation_image(False) is None
     assert reopened.load_global_cellpose_roi_zip() is None
@@ -181,7 +181,7 @@ def test_fiducial_fusion_tiff_and_rois_share_downsampled_grid(
     segment_fiducial.run_cellpose(
         tmp_path, outlines_only=True, roi_multiprocessing=False
     )
-    regenerated = qi2labDataStore(datastore.datastore_path)
+    regenerated = istDatastore(datastore.datastore_path)
     assert regenerated.datastore_state["SegmentedCells"]
     np.testing.assert_array_equal(
         regenerated.load_global_cellpose_segmentation_image(False), masks
@@ -208,7 +208,7 @@ def test_single_tile_fusion_reopens_with_reflected_pixels_and_stage_origin(
     """
     from yaozarrs import open_group, v06
 
-    datastore = qi2labDataStore(tmp_path / "qi2labdatastore")
+    datastore = istDatastore(tmp_path / "qi2labdatastore")
     datastore.num_tiles = 1
     datastore.channels_in_data = ["fiducial", "readout"]
     datastore.experiment_order = np.array([[1, 1]])
@@ -313,7 +313,7 @@ def test_two_tile_registration_fuses_directly_to_zarr(
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Datastore fixture with two tiles and two rounds.
     camera_angle_deg : float
         Camera rotation in degrees about Z.
@@ -435,7 +435,7 @@ def test_two_tile_registration_fuses_directly_to_zarr(
             warp_image_to_reference_frame,
         )
 
-        reopened = qi2labDataStore(image_datastore.datastore_path, validate=False)
+        reopened = istDatastore(image_datastore.datastore_path, validate=False)
         scene_group = open_group(reopened.tile_scene_path).validate(strict=True)
         transforms = {
             transform.name: transform
@@ -577,7 +577,7 @@ def test_two_tile_registration_fuses_directly_to_zarr(
         assert blosc["configuration"]["cname"] == "zstd"
         assert blosc["configuration"]["clevel"] == 1
         assert blosc["configuration"]["shuffle"] == "bitshuffle"
-    reopened = qi2labDataStore(image_datastore.datastore_path, validate=False)
+    reopened = istDatastore(image_datastore.datastore_path, validate=False)
     loaded = reopened.load_global_fiducial_image(return_future=False)
     assert loaded is not None
     fused, fused_affine, fused_origin, fused_spacing = loaded
@@ -636,7 +636,7 @@ def test_single_tile_fiducial_publication_preserves_world_grid(image_datastore):
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
     from yaozarrs import v06

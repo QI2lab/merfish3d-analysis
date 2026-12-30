@@ -134,7 +134,7 @@ def test_register_pair_to_fixed_recovers_z_shift_for_warp_contract(
     ----------
     cuda : module
         CuPy with an available CUDA device.
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
     pytest.importorskip("cucim")

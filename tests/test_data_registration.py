@@ -55,7 +55,7 @@ def test_fiducial_deconvolution_restores_generated_point_source(
     ----------
     cuda : module
         CuPy with an available CUDA device.
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     psf_idx : int
         Zero-based PSF index recorded with the image.
@@ -136,7 +136,7 @@ def test_readout_processing_switches_from_deconvolved_to_corrected_images(
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Acquisition with barcode readouts and dedicated segmentation channels.
     gpu_count : int
         Number of physical GPUs processing the readouts.
@@ -146,9 +146,9 @@ def test_readout_processing_switches_from_deconvolved_to_corrected_images(
     from ufish.api import UFish
     from yaozarrs import open_group
 
+    from ist3d import istDatastore
     from ist3d.cli.qi2lab_microscopes import preprocess
     from ist3d.DataRegistration import _sum_pixels_in_roi
-    from ist3d.qi2labDataStore import qi2labDataStore
     from ist3d.utils.psf import generate_qi2lab_psf
 
     datastore = image_datastore
@@ -294,7 +294,7 @@ def test_readout_processing_switches_from_deconvolved_to_corrected_images(
         ],
     )
     assert result.exit_code == 0, (result.output, result.exception)
-    datastore = qi2labDataStore(datastore.datastore_path)
+    datastore = istDatastore(datastore.datastore_path)
     assert datastore.datastore_state["LocalRegistered"]
     for round_id in datastore.round_ids:
         fiducial = datastore.load_local_deconvolved_fiducial_image(0, round_id, False)
@@ -356,7 +356,7 @@ def registration(image_datastore):
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition to register.
     """
     return DataRegistration(
@@ -412,7 +412,7 @@ def test_resume_complete_local_tiles_with_optional_global_fusion(
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Single-tile datastore.
     global_registration : bool
         Whether to generate the world fusion.
@@ -468,7 +468,7 @@ def test_failed_local_registration_does_not_publish_results(image_datastore):
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Unprocessed synthetic acquisition.
     """
     from yaozarrs import open_group
@@ -500,7 +500,7 @@ def test_fiducial_worker_saves_physical_transform_that_restores_generated_image(
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Single-tile, three-round acquisition.
     gpu_count : int
         Number of physical GPUs registering the moving rounds.
