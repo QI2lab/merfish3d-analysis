@@ -1700,7 +1700,6 @@ class istDatastore:
             Inner chunk and outer shard shapes. By default images are unsharded.
         """
         pixels = np.asarray(image)
-        self._validate_core_image_shapes(root, name, pixels.shape)
         if pixels.dtype == np.float64:
             pixels = pixels.astype(np.float32)
         # Derived images inherit camera corrections and the PSF association.
@@ -1724,34 +1723,6 @@ class istDatastore:
             shards=shards,
             extra_attributes=attributes,
         )
-
-    def _validate_core_image_shapes(
-        self, root: Path, name: str, shape: tuple[int, ...] | None
-    ) -> set[str]:
-        """Compare native grids without loading pixels and return available products.
-
-        Parameters
-        ----------
-        root : Path
-            Tile and channel entity in the acquisition Scene.
-        name : str
-            Product being written or already opened for validation.
-        shape : tuple of int or None
-            Stored axis lengths of that product, or None when missing.
-        """
-        names = {"corrected_data", "decon_data"}
-        if root.parent.parent == self._readouts_root_path:
-            names.add(PREDICTOR_IMAGE)
-        shapes = {name: shape} if shape is not None else {}
-        for other in names - {name}:
-            path = self._entity_image_path(root, other)
-            if path is not None:
-                shapes[other] = self._image_array(path).shape
-        if len(set(shapes.values())) > 1:
-            raise ValueError(
-                f"Image shape mismatch in {root.parent.name}/{root.name}: {shapes}"
-            )
-        return set(shapes)
 
     @staticmethod
     def _load_from_json(path: Path) -> dict[str, Any]:
@@ -1861,7 +1832,7 @@ class istDatastore:
         self._segmentation_sources = attributes.get("segmentation_sources", {})
 
     def _validate_native_images(self, root: Path) -> None:
-        """Check metadata, transforms, and image grids for one round or bit.
+        """Check metadata and transforms for one round or bit.
 
         Parameters
         ----------
@@ -1890,12 +1861,10 @@ class istDatastore:
             if fiducial and self.load_local_stage_position_zyx_um(tile, entity) is None:
                 raise KeyError("Corrected fiducial stage transforms incomplete")
 
-        shape = self._image_array(group).shape if group is not None else None
-        if shape is None and self._datastore_state["Corrected"]:
+        if path is None and self._datastore_state["Corrected"]:
             print(f"Corrected data missing for {tile}/{entity}.")
         if not self._datastore_state["LocalRegistered"]:
             return
-        available = self._validate_core_image_shapes(root, "corrected_data", shape)
         if fiducial:
             if (
                 entity != self.round_ids[0]
@@ -1903,7 +1872,7 @@ class istDatastore:
             ):
                 raise KeyError(f"{tile}/{entity} local round transform missing")
         else:
-            if PREDICTOR_IMAGE not in available:
+            if not self._image_product(root, PREDICTOR_IMAGE):
                 print(f"Feature predictor prediction missing for {tile}/{entity}.")
             if not self.local_feature_predictor_spots_path(tile, entity).exists():
                 raise FileNotFoundError(
@@ -1945,17 +1914,6 @@ class istDatastore:
             for tile_id, (round_idx, channel) in product(
                 self.tile_ids, self.auxiliary_channels
             ):
-                path = self.local_image_path(
-                    tile_id, "corrected_data", round=round_idx, channel=channel
-                )
-                shape = self._image_array(path).shape
-                reference = self.local_image_path(
-                    tile_id, "corrected_data", round=round_idx
-                )
-                if shape != self.image_shape(reference):
-                    raise ValueError(
-                        f"Auxiliary and fiducial image shapes differ for {tile_id}."
-                    )
                 if (
                     self.load_local_wavelengths_um(
                         tile_id, round=round_idx, channel=channel
@@ -2455,15 +2413,6 @@ class istDatastore:
 
         """
         entity_root = self._local_entity_root(tile, round, bit, channel=channel)
-        if entity_root.parent.parent == self._tile_scene_path / "auxiliary":
-            reference = self.image_shape(
-                self.local_image_path(tile, "corrected_data", round=round)
-            )
-            if reference is not None and np.shape(image) != reference:
-                raise ValueError(
-                    "Auxiliary and same-round fiducial image shapes differ."
-                )
-
         attributes = {
             "gain_correction": bool(gain_correction),
             "hotpixel_correction": bool(hotpixel_correction),
