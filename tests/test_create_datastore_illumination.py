@@ -1,12 +1,17 @@
+from collections.abc import Iterable
 from contextlib import nullcontext
+from itertools import product
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import pytest
 from ndstorage import NDTiffDataset
+from tensorstore import Future
 
 from ist3d import istDatastore
 from ist3d.cli.qi2lab_microscopes import create_datastore
+from ist3d.utils import imageprocessing
 
 
 @pytest.mark.unit
@@ -36,16 +41,16 @@ def test_flatfield_rounds_by_channel(
 @pytest.mark.unit
 @pytest.mark.parametrize("limit,empty_count", [(1, 0), (2, 0), (2, 1), (2, 2)])
 def test_fiducial_sampling_is_capped_but_corrects_every_tile(
-    tmp_path, monkeypatch, limit, empty_count
-):
-    """Fiducial sampling is capped but corrects every tile.
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, limit: int, empty_count: int
+) -> None:
+    """Sample distinct signal tiles across rounds and correct every image.
 
     Parameters
     ----------
     tmp_path : Path
         Temporary directory for test data.
     monkeypatch : pytest.MonkeyPatch
-        Scoped replacement of dependencies or environment settings.
+        Capture the training images selected for each channel.
     limit : int
         Maximum number of flatfield training images.
     empty_count : int
@@ -62,13 +67,14 @@ def test_fiducial_sampling_is_capped_but_corrects_every_tile(
         "XYStage-TransposeMirrorY": "0",
     }
     channels = ("F-Blue", "F-Yellow", "F-Red")
-    for tile in range(2):
-        base = f"acquisition_r0001_tile{tile:04d}"
+    for r, tile in product(range(2), repeat=2):
+        base = f"acquisition_r{r + 1:04d}_tile{tile:04d}"
         raw_path = tmp_path / f"{base}_1"
         acquisition = NDTiffDataset(str(raw_path), summary_metadata={}, writable=True)
         for z in range(3):
             for channel in channels:
-                pixels = np.full((32, 48), 100 + tile, dtype=np.uint16)
+                # The background identifies the source round and tile in the fit.
+                pixels = np.full((32, 48), 100 + 10 * r + tile, dtype=np.uint16)
                 if channel == "F-Blue" and tile >= empty_count:
                     pixels[12:20, 18:26] += 1000
                 acquisition.put_image(
@@ -85,29 +91,29 @@ def test_fiducial_sampling_is_capped_but_corrects_every_tile(
     (tmp_path / "scan_metadata.csv").write_text(
         "root_name,num_r,num_xyz,num_ch,blue_active,yellow_active,red_active,"
         "channels_reversed,z_step_um,yx_pixel_um,binning\n"
-        "acquisition,1,2,3,True,True,True,False,1.0,0.2,1\n"
+        "acquisition,2,2,3,True,True,True,False,1.0,0.2,1\n"
     )
-    pd.DataFrame({"round": [1], "bit01": [1], "bit02": [2]}).to_csv(
+    pd.DataFrame({"round": [1, 2], "bit01": [1, 3], "bit02": [2, 4]}).to_csv(
         tmp_path / "bit_order.csv", index=False
     )
-    pd.DataFrame({"gene_id": ["gene"], "bit01": [1], "bit02": [1]}).to_csv(
-        tmp_path / "codebook.csv", index=False
-    )
+    pd.DataFrame(
+        {"gene_id": ["gene"], **{f"bit{i:02d}": [1] for i in range(1, 5)}}
+    ).to_csv(tmp_path / "codebook.csv", index=False)
 
     samples = []
 
-    def estimate(images):
+    def estimate(images: Iterable[Future[np.ndarray]]) -> np.ndarray:
         """Record sampled intensities and return a known flatfield.
 
         Parameters
         ----------
-        images : Iterable[ts.Future]
+        images : Iterable[Future]
             Pending reads of selected ZYX flatfield training images.
         """
-        samples.append([int(image.result()[0, 0, 0]) - 100 for image in images])
+        samples.append(
+            [divmod(int(image.result()[0, 0, 0]) - 100, 10) for image in images]
+        )
         return np.full((32, 48), 0.5, dtype=np.float32)
-
-    from ist3d.utils import imageprocessing
 
     monkeypatch.setattr(imageprocessing, "estimate_shading", estimate)
     available = 2 - empty_count
@@ -137,18 +143,22 @@ def test_fiducial_sampling_is_capped_but_corrects_every_tile(
         datastore.channel_shading_maps, np.full((3, 32, 48), 0.5, dtype=np.float32)
     )
     assert len(samples) == len(channels)
-    for sampled in samples:
-        assert len(sampled) == len(set(sampled)) == min(available, limit)
-        assert set(sampled) <= set(range(empty_count, 2))
-    for tile in range(2):
-        for selection in ({"round": 0}, {"bit": 0}, {"bit": 1}):
-            actual = datastore.load_local_corrected_image(
-                tile=tile, return_future=False, **selection
-            )
-            expected = np.full((3, 32, 48), 2 * (100 + tile), dtype=np.uint16)
-            if "round" in selection and tile >= empty_count:
-                expected[:, 12:20, 18:26] += 2000
-            np.testing.assert_array_equal(actual, expected)
-            assert datastore.load_local_image_metadata(tile=tile, **selection)[
-                "shading_correction"
-            ]
+    for channel, sampled in enumerate(samples):
+        rounds, tiles = zip(*sampled, strict=True)
+        assert len(sampled) == len(set(tiles)) == min(available, limit)
+        assert set(tiles) <= set(range(empty_count, 2))
+        if channel == 0:
+            assert set(rounds) == {0}
+        else:
+            assert len(set(rounds)) == len(sampled)
+
+    for r, tile, channel in product(range(2), range(2), range(3)):
+        actual = datastore.load_local_corrected_image(
+            tile, round=r, channel=channel, return_future=False
+        )
+        expected = np.full((3, 32, 48), 2 * (100 + 10 * r + tile), dtype=np.uint16)
+        if channel == 0 and tile >= empty_count:
+            expected[:, 12:20, 18:26] += 2000
+        np.testing.assert_array_equal(actual, expected)
+        metadata = datastore.load_local_image_metadata(tile, round=r, channel=channel)
+        assert metadata["shading_correction"]
