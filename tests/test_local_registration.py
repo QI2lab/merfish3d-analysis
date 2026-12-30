@@ -61,41 +61,35 @@ def test_phase_shift_uses_maximum_overlap_alias_on_every_axis() -> None:
 
 
 @pytest.mark.unit
-def test_phase_candidate_selection_rejects_large_noise_peak_on_every_axis() -> None:
-    """Phase candidate selection rejects large noise peak on every axis."""
+def test_overlap_score_favors_the_fiducial_shift_over_a_noise_peak() -> None:
+    """Score a real-space match above a spurious phase-only peak."""
     from skimage.registration import phase_cross_correlation
 
-    from ist3d.utils.local_registration import (
-        _select_phase_correlation_pull_shift_px,
+    from ist3d.utils.local_registration import _overlap_weighted_translation_score
+
+    fixed, moving, true_pull = _low_snr_shifted_fiducials()
+    phase_pull = -phase_cross_correlation(fixed, moving, upsample_factor=10)[0]
+    assert np.linalg.norm(phase_pull - true_pull) > 20
+    assert _overlap_weighted_translation_score(fixed, moving, true_pull) > (
+        _overlap_weighted_translation_score(fixed, moving, phase_pull)
     )
 
-    fixed, moving, true_pull_shift_px = _low_snr_shifted_fiducials()
-    phase_only_pull = -phase_cross_correlation(
-        fixed,
-        moving,
-        upsample_factor=10,
-        disambiguate=False,
-        normalization="phase",
-    )[0]
-    assert np.linalg.norm(phase_only_pull - true_pull_shift_px) > 20
 
-    recovered_zyx = _select_phase_correlation_pull_shift_px(
-        fixed,
-        moving,
-        phase_cross_correlation=phase_cross_correlation,
-        array_module=np,
-        to_numpy=np.asarray,
-    )
-    recovered_yx = _select_phase_correlation_pull_shift_px(
-        fixed.max(axis=0),
-        moving.max(axis=0),
-        phase_cross_correlation=phase_cross_correlation,
-        array_module=np,
-        to_numpy=np.asarray,
-    )
+@pytest.mark.unit
+@pytest.mark.gpu
+def test_register_pair_to_fixed_recovers_low_signal_fiducials(cuda) -> None:
+    """Recover the three-axis shift despite decorrelated camera noise.
 
-    np.testing.assert_allclose(recovered_zyx, true_pull_shift_px, atol=1.0)
-    np.testing.assert_allclose(recovered_yx, true_pull_shift_px[1:], atol=1.5)
+    Parameters
+    ----------
+    cuda : module
+        CuPy with an available CUDA device.
+    """
+    from ist3d.utils.local_registration import register_pair_to_fixed
+
+    fixed, moving, true_pull = _low_snr_shifted_fiducials()
+    transform = register_pair_to_fixed(fixed, moving, spacing_zyx_um=SPACING_ZYX_UM)
+    np.testing.assert_allclose(transform[:3, 3] / SPACING_ZYX_UM, true_pull, atol=1.0)
 
 
 @pytest.mark.unit
