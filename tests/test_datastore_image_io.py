@@ -1,5 +1,7 @@
 """Datastore image coordinates and Zarr v3 persistence contracts."""
 
+from typing import Literal
+
 import numpy as np
 import pytest
 from tensorstore import Future, TensorStore
@@ -48,29 +50,31 @@ def test_fused_image_writer_uses_caller_spacing_without_resampling(
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("index", [0, 1])
 @pytest.mark.parametrize("kind", ["round", "bit"])
-def test_local_image_path_accepts_first_and_last_indices(image_datastore, index, kind):
-    """Local image path accepts first and last indices.
+def test_local_image_path_accepts_first_and_last_indices(
+    image_datastore: istDatastore, kind: Literal["round", "bit"]
+) -> None:
+    """Resolve the first and last native images by index and identifier.
 
     Parameters
     ----------
     image_datastore : istDatastore
         Synthetic acquisition datastore.
-    index : int
-        Zero-based tile and round or bit index.
-    kind : str
+    kind : {"round", "bit"}
         Fiducial round or barcode bit selector.
     """
     datastore = image_datastore
-    pixels = np.full((2, 3, 4), index + 1, dtype=np.uint16)
-    assert datastore.local_image_path(index, "corrected_data", **{kind: index}) is None
-    datastore.save_local_corrected_image(pixels, tile=index, **{kind: index})
-    path = datastore.local_image_path(index, "corrected_data", **{kind: index})
     ids = datastore.round_ids if kind == "round" else datastore.bit_ids
-    named = {kind: ids[index]}
-    tile = datastore.tile_ids[index]
-    assert path == datastore.local_image_path(tile, "corrected_data", **named)
-    np.testing.assert_array_equal(
-        datastore.load_local_corrected_image(tile, **named, return_future=False), pixels
-    )
+    for tile, index in [(0, 0), (datastore.num_tiles - 1, len(ids) - 1)]:
+        pixels = np.full((2, 3, 4), index + 1, dtype=np.uint16)
+        selection = {kind: index}
+        assert datastore.local_image_path(tile, "corrected_data", **selection) is None
+        datastore.save_local_corrected_image(pixels, tile, **selection)
+        path = datastore.local_image_path(tile, "corrected_data", **selection)
+        named = {kind: ids[index]}
+        tile_id = datastore.tile_ids[tile]
+        assert path == datastore.local_image_path(tile_id, "corrected_data", **named)
+        np.testing.assert_array_equal(
+            datastore.load_local_corrected_image(tile_id, **named, return_future=False),
+            pixels,
+        )
