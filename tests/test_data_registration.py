@@ -387,23 +387,6 @@ def test_tile_selection_uses_datastore_identifiers(registration, value):
     )
 
 
-@pytest.mark.unit
-@pytest.mark.parametrize("value", [-1, 2, 3, "missing"])
-def test_invalid_tile_selection_preserves_previous_tile(registration, value):
-    """Invalid tile selection preserves previous tile.
-
-    Parameters
-    ----------
-    registration : DataRegistration
-        Registration of the synthetic acquisition.
-    value : int or str
-        Invalid tile index or identifier.
-    """
-    registration.tile_id = "tile0001"
-    registration.tile_id = value
-    assert registration.tile_id == "tile0001"
-
-
 @pytest.mark.integration
 @pytest.mark.parametrize("global_registration", [False, True])
 @pytest.mark.parametrize("process_readouts", [False, True])
@@ -555,36 +538,6 @@ def test_fiducial_worker_saves_physical_transform_that_restores_generated_image(
         np.testing.assert_allclose(
             restored[4:-4, 6:-6, 8:-8], fixed[4:-4, 6:-6, 8:-8], atol=1
         )
-
-
-@pytest.mark.unit
-@pytest.mark.parametrize(
-    "method", ["register_one_tile", "apply_registration_to_one_tile"]
-)
-@pytest.mark.parametrize("tile_id", [-1, 2, "missing"])
-def test_invalid_tile_request_never_processes_previously_selected_tile(
-    registration, method, tile_id
-):
-    """Invalid tile request never processes previously selected tile.
-
-    Parameters
-    ----------
-    registration : DataRegistration
-        Registration of the synthetic acquisition.
-    method : str
-        Registration method to call.
-    tile_id : int or str
-        Invalid tile index or identifier.
-    """
-    from yaozarrs import open_group
-
-    datastore = registration.datastore
-    registration = DataRegistration(datastore, num_gpus=0, verbose=0)
-    registration.tile_id = "tile0000"
-    before = open_group(datastore.tile_scene_path).attrs["ist3d"]["products"]
-    getattr(registration, method)(tile_id)
-    assert registration.tile_id == "tile0000"
-    assert open_group(datastore.tile_scene_path).attrs["ist3d"]["products"] == before
 
 
 @pytest.mark.unit

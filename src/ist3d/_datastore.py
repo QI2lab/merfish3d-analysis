@@ -474,23 +474,6 @@ class istDatastore:
             return mvs_array(self._image_array(path), chunks)
         raise FileNotFoundError(f"Missing fusion input for {root}.")
 
-    def _predictor_source_revision(self, root: Path, name: str) -> str:
-        """Return the current Scene revision of a U-FISH input.
-
-        Parameters
-        ----------
-        root : Path
-            Logical readout entity path.
-        name : str
-            Corrected or deconvolved image used for prediction.
-        """
-        if name not in {"corrected_data", "decon_data"}:
-            raise ValueError(f"Invalid feature predictor source: {name}")
-        product = self._image_product(root, name)
-        if product is None:
-            raise ValueError(f"Feature predictor input is missing: {name}")
-        return product["revision"]
-
     def local_readout_image_name(self, tile: int | str, bit: int | str) -> str:
         """Select the readout image used by U-FISH.
 
@@ -510,7 +493,7 @@ class istDatastore:
         Raises
         ------
         ValueError
-            A recorded predictor source is invalid or no longer current.
+            The predictor input changed after preprocessing.
         """
         root = self._local_entity_root(tile, None, bit)
         predictor = self._entity_image_path(root, self.feature_predictor_image_name)
@@ -518,16 +501,12 @@ class istDatastore:
             attributes = self.load_image_metadata(predictor)
             source = attributes.get("source_image")
             if source is not None:
-                tile_id, bit_id = root.parts[-2:]
-                revision = self._predictor_source_revision(root, source)
-                if revision != attributes.get("source_revision"):
+                revision = self._image_product(root, source)["revision"]
+                if revision != attributes["source_revision"] or (
+                    source == "decon_data" and not self._deconvolution_is_current(root)
+                ):
                     raise ValueError(
-                        f"Feature predictor input for {tile_id}/{bit_id} changed; "
-                        "rerun readout preprocessing."
-                    )
-                if source == "decon_data" and not self._deconvolution_is_current(root):
-                    raise ValueError(
-                        f"Deconvolved input for {tile_id}/{bit_id} changed; "
+                        f"Feature predictor input for {root.parent.name}/{root.name} changed, "
                         "rerun readout preprocessing."
                     )
                 return source
@@ -3187,7 +3166,7 @@ class istDatastore:
         *,
         chunks: Sequence[int] | None = None,
         shards: Sequence[int] | None = None,
-        source_image: str | None = None,
+        source_image: Literal["corrected_data", "decon_data"] | None = None,
     ) -> None:
         """Save feature_predictor prediction image.
 
@@ -3211,9 +3190,9 @@ class istDatastore:
         attributes = self._corrected_image_attributes(entity_root)
         if source_image is not None:
             attributes["source_image"] = source_image
-            attributes["source_revision"] = self._predictor_source_revision(
+            attributes["source_revision"] = self._image_product(
                 entity_root, source_image
-            )
+            )["revision"]
         self._save_core_image(
             feature_predictor_image,
             entity_root,

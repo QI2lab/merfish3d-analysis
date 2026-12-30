@@ -1086,7 +1086,8 @@ def _apply_bits_on_gpu(
                 dr._tile_id, **selection
             )
             feature_predictor_on_disk = (
-                bit_id is None or dr._has_valid_feature_predictor_outputs(bit_id=bit_id)
+                bit_id is None
+                or dr._has_valid_feature_predictor_outputs(dr._tile_id, bit_id)
             )
             if (
                 (decon_on_disk or not dr._decon_readout)
@@ -1387,18 +1388,7 @@ class DataRegistration:
         value : int or str
             Tile id
         """
-        if isinstance(value, int):
-            if value < 0 or value >= self._datastore.num_tiles:
-                print("Set value index >=0 and <" + str(self._datastore.num_tiles))
-                return None
-            else:
-                self._tile_id = self._datastore.tile_ids[value]
-        elif isinstance(value, str):
-            if value not in self._datastore.tile_ids:
-                print("set valid tile id")
-                return None
-            else:
-                self._tile_id = value
+        self._tile_id = value if isinstance(value, str) else self._tile_ids[value]
 
     @property
     def perform_deformable_registration(self) -> bool:
@@ -1444,26 +1434,16 @@ class DataRegistration:
         """
         self._overwrite_outputs = value
 
-    def _has_valid_feature_predictor_outputs(
-        self,
-        tile_id: str | None = None,
-        bit_id: str | None = None,
-    ) -> bool:
-        """Check U-FISH image shape, source metadata, and spot localizations.
-
-        Use the current tile when ``tile_id`` is omitted.
+    def _has_valid_feature_predictor_outputs(self, tile_id: str, bit_id: str) -> bool:
+        """Check the prediction grid, input revision, and spot localizations.
 
         Parameters
         ----------
-        tile_id : str | None
-            Stored tile identifier; None selects the current tile.
-        bit_id : str | None
+        tile_id : str
+            Stored tile identifier.
+        bit_id : str
             Stored readout bit identifier.
         """
-        tile_id = self._tile_id if tile_id is None else tile_id
-        if bit_id is None:
-            raise ValueError("bit_id is required for feature predictor outputs.")
-
         corrected_shape = self._datastore.image_shape(
             self._datastore.local_image_path(tile_id, "corrected_data", bit=bit_id)
         )
@@ -1473,11 +1453,9 @@ class DataRegistration:
             bit=bit_id,
         )
         feature_shape = self._datastore.image_shape(feature_path)
-        spots_path = self._datastore.local_feature_predictor_spots_path(tile_id, bit_id)
         if (
             corrected_shape is None
             or feature_shape != corrected_shape
-            or not spots_path.exists()
             or not self._datastore.local_feature_predictor_spots_are_current(
                 tile_id, bit_id
             )
@@ -1621,8 +1599,6 @@ class DataRegistration:
             Tile id
         """
         self.tile_id = tile_id
-        if tile_id not in self._tile_ids and tile_id not in range(len(self._tile_ids)):
-            return
         self._generate_registrations()
         self._apply_registration_to_bits()
 
@@ -1639,8 +1615,6 @@ class DataRegistration:
             Tile identifier.
         """
         self.tile_id = tile_id
-        if tile_id not in self._tile_ids and tile_id not in range(len(self._tile_ids)):
-            return
         self._apply_registration_to_bits()
 
     def load_global_fiducial_views(
@@ -1665,14 +1639,6 @@ class DataRegistration:
         stage_transform_key = "stage_metadata"
         global_transform_key = "global_registered"
         voxel_zyx_um = round_spacing_um(self._datastore.voxel_size_zyx_um)
-        if (
-            voxel_zyx_um.shape != (3,)
-            or not np.all(np.isfinite(voxel_zyx_um))
-            or np.any(voxel_zyx_um <= 0)
-        ):
-            raise ValueError(
-                "Global registration requires three positive finite voxel sizes in Z, Y, X order."
-            )
         scale = {
             "z": float(voxel_zyx_um[0]),
             "y": float(voxel_zyx_um[1]),
@@ -1965,8 +1931,6 @@ class DataRegistration:
         )
         from multiview_stitcher import spatial_image_utils as si_utils
 
-        if not self._tile_ids:
-            raise ValueError("Global registration requires at least one tile.")
         if len(self._tile_ids) == 1:
             origin, _camera_to_stage = self._datastore.load_local_stage_position_zyx_um(
                 self._tile_ids[0], self._round_ids[0]
