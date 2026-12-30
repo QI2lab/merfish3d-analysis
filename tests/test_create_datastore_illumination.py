@@ -1,16 +1,12 @@
 from collections.abc import Iterable
 from contextlib import nullcontext
 from itertools import product
-from pathlib import Path
 
 import numpy as np
-import pandas as pd
 import pytest
-from ndstorage import NDTiffDataset
 from tensorstore import Future
 
 from ist3d import istDatastore
-from ist3d.cli.qi2lab_microscopes import create_datastore
 from ist3d.utils import imageprocessing
 
 
@@ -41,14 +37,17 @@ def test_flatfield_rounds_by_channel(
 @pytest.mark.unit
 @pytest.mark.parametrize("limit,empty_count", [(1, 0), (2, 0), (2, 1), (2, 2)])
 def test_fiducial_sampling_is_capped_but_corrects_every_tile(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, limit: int, empty_count: int
+    image_datastore: istDatastore,
+    monkeypatch: pytest.MonkeyPatch,
+    limit: int,
+    empty_count: int,
 ) -> None:
     """Sample distinct signal tiles across rounds and correct every image.
 
     Parameters
     ----------
-    tmp_path : Path
-        Temporary directory for test data.
+    image_datastore : istDatastore
+        Two rounds and two tiles with three optical channels.
     monkeypatch : pytest.MonkeyPatch
         Capture the training images selected for each channel.
     limit : int
@@ -56,49 +55,16 @@ def test_fiducial_sampling_is_capped_but_corrects_every_tile(
     empty_count : int
         Number of fiducial tiles containing only background.
     """
-    metadata = {
-        "Camera-CameraName": "C13440-20CU",
-        "Camera-CONVERSION FACTOR COEFF": 1.0,
-        "Camera-CONVERSION FACTOR OFFSET": 0.0,
-        "PixelSizeUm": 0.2,
-        "PixelSizeAffine": "0.2;0;0;0;0.2;0",
-        "YPosition_um_Intended": 0.0,
-        "XYStage-TransposeMirrorX": "0",
-        "XYStage-TransposeMirrorY": "0",
-    }
-    channels = ("F-Blue", "F-Yellow", "F-Red")
+    datastore = image_datastore
+    pixels = np.empty((2, 2, 3, 3, 32, 48), dtype=np.uint16)
     for r, tile in product(range(2), repeat=2):
-        base = f"acquisition_r{r + 1:04d}_tile{tile:04d}"
-        raw_path = tmp_path / f"{base}_1"
-        acquisition = NDTiffDataset(str(raw_path), summary_metadata={}, writable=True)
-        for z in range(3):
-            for channel in channels:
-                # The background identifies the source round and tile in the fit.
-                pixels = np.full((32, 48), 100 + 10 * r + tile, dtype=np.uint16)
-                if channel == "F-Blue" and tile >= empty_count:
-                    pixels[12:20, 18:26] += 1000
-                acquisition.put_image(
-                    {"z": z, "channel": channel},
-                    pixels,
-                    {
-                        **metadata,
-                        "XPosition_um_Intended": tile * 8.0,
-                        "ZPosition_um_Intended": float(z),
-                    },
-                )
-        acquisition.finish()
-        (raw_path / f"{base}_NDTiffStack.tif").symlink_to("NDTiffStack.tif")
-    (tmp_path / "scan_metadata.csv").write_text(
-        "root_name,num_r,num_xyz,num_ch,blue_active,yellow_active,red_active,"
-        "channels_reversed,z_step_um,yx_pixel_um,binning\n"
-        "acquisition,2,2,3,True,True,True,False,1.0,0.2,1\n"
-    )
-    pd.DataFrame({"round": [1, 2], "bit01": [1, 3], "bit02": [2, 4]}).to_csv(
-        tmp_path / "bit_order.csv", index=False
-    )
-    pd.DataFrame(
-        {"gene_id": ["gene"], **{f"bit{i:02d}": [1] for i in range(1, 5)}}
-    ).to_csv(tmp_path / "codebook.csv", index=False)
+        # The background identifies the round and tile selected for fitting.
+        pixels[r, tile] = 100 + 10 * r + tile
+        for channel in range(3):
+            image = pixels[r, tile, channel]
+            if channel == 0 and tile >= empty_count:
+                image[:, 12:20, 18:26] += 1000
+            datastore.save_local_corrected_image(image, tile, round=r, channel=channel)
 
     samples = []
 
@@ -124,25 +90,19 @@ def test_fiducial_sampling_is_capped_but_corrects_every_tile(
     else:
         context = nullcontext()
     with context:
-        create_datastore.convert_data(
-            tmp_path,
-            save_illuminations=False,
-            max_flatfield_images=limit,
-            noise_map_shape_yx=(32, 48),
-        )
+        imageprocessing.estimate_and_apply_illumination(datastore, limit)
 
-    datastore = istDatastore(tmp_path / "istdatastore")
+    datastore = istDatastore(datastore.datastore_path)
     assert datastore.flatfield_tile_ids == [
         datastore.tile_ids[tile] for tile in range(empty_count, 2)
     ]
     if not available:
         assert samples == []
         return
-    assert not (tmp_path / "illuminations.ome.tif").exists()
     np.testing.assert_array_equal(
         datastore.channel_shading_maps, np.full((3, 32, 48), 0.5, dtype=np.float32)
     )
-    assert len(samples) == len(channels)
+    assert len(samples) == 3
     for channel, sampled in enumerate(samples):
         rounds, tiles = zip(*sampled, strict=True)
         assert len(sampled) == len(set(tiles)) == min(available, limit)
@@ -156,9 +116,6 @@ def test_fiducial_sampling_is_capped_but_corrects_every_tile(
         actual = datastore.load_local_corrected_image(
             tile, round=r, channel=channel, return_future=False
         )
-        expected = np.full((3, 32, 48), 2 * (100 + 10 * r + tile), dtype=np.uint16)
-        if channel == 0 and tile >= empty_count:
-            expected[:, 12:20, 18:26] += 2000
-        np.testing.assert_array_equal(actual, expected)
+        np.testing.assert_array_equal(actual, 2 * pixels[r, tile, channel])
         metadata = datastore.load_local_image_metadata(tile, round=r, channel=channel)
         assert metadata["shading_correction"]
