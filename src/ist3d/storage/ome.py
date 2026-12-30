@@ -261,11 +261,7 @@ def update_chromatic_metadata(
         Tile identifier, bit identifier, and excitation/emission wavelengths
         in micrometers, if updating a readout link.
     """
-    from ist3d.utils.decode_warping import (
-        optimizer_calibration_is_applicable,
-        select_chromatic_affine,
-        validate_chromatic_affine,
-    )
+    from ist3d.utils.decode_warping import optimizer_chromatic_affine
 
     def update(scene: SceneState) -> None:
         """Apply the optimizer estimate to all affected readouts.
@@ -283,7 +279,6 @@ def update_chromatic_metadata(
         if calibration is not None:
             state["chromatic_calibration"] = dict(calibration)
         current_calibration = state.get("chromatic_calibration", {})
-        applicable = optimizer_calibration_is_applicable(current_calibration)
         for name, transform in scene.transforms.items():
             if not name.endswith("/chromatic"):
                 continue
@@ -294,18 +289,12 @@ def update_chromatic_metadata(
                 and (tile, bit) != wavelength[:2]
             ):
                 continue
-            pair = wavelengths.get(f"{tile}/{bit}", [])
-            matrix = None
-            if pair and applicable:
-                try:
-                    matrix = validate_chromatic_affine(
-                        select_chromatic_affine(
-                            current_calibration, wavelength_um=pair[1]
-                        )
-                    )
-                except (TypeError, ValueError, np.linalg.LinAlgError):
-                    # A channel without a usable fit keeps its pending identity.
-                    pass
+            pair = wavelengths.get(f"{tile}/{bit}")
+            matrix = (
+                optimizer_chromatic_affine(current_calibration, pair[1])
+                if pair
+                else None
+            )
             if matrix is None:
                 scene.transforms[name] = v06.IdentityTransformation(
                     name=name, input=transform.input, output=transform.output

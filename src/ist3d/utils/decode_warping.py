@@ -125,6 +125,33 @@ def validate_chromatic_affine(affine: Any) -> np.ndarray | None:
     return affine
 
 
+def optimizer_chromatic_affine(
+    calibration: Mapping[str, Any], wavelength_um: float
+) -> np.ndarray | None:
+    """Select the cumulative optimizer fit shared by the Scene and decoder.
+
+    Parameters
+    ----------
+    calibration : Mapping[str, Any]
+        Chromatic calibration from the iterative decoder.
+    wavelength_um : float
+        Emission wavelength in micrometers.
+
+    Returns
+    -------
+    numpy.ndarray or None
+        Homogeneous ZYX affine in micrometers, or None before a usable fit.
+    """
+    if not optimizer_calibration_is_applicable(calibration):
+        return None
+    try:
+        return validate_chromatic_affine(
+            select_chromatic_affine(calibration, wavelength_um=wavelength_um)
+        )
+    except (TypeError, ValueError, np.linalg.LinAlgError):
+        return None
+
+
 def load_optimizer_chromatic_affine(
     datastore: Any, *, wavelength_um: float
 ) -> np.ndarray:
@@ -142,22 +169,9 @@ def load_optimizer_chromatic_affine(
     numpy.ndarray
         Validated float32 affine, or identity when no applicable estimate exists.
     """
-    identity = np.eye(4, dtype=np.float32)
-    load_metadata = getattr(datastore, "load_chromatic_affine_transforms_zyx_um", None)
-    if load_metadata is None:
-        return identity
-    calibration = load_metadata()
-    if not optimizer_calibration_is_applicable(calibration):
-        return identity
-    try:
-        affine = validate_chromatic_affine(
-            select_chromatic_affine(calibration, wavelength_um=wavelength_um)
-        )
-        if affine is None:
-            return identity
-    except (TypeError, ValueError, np.linalg.LinAlgError):
-        return identity
-    return affine
+    calibration = datastore.load_chromatic_affine_transforms_zyx_um()
+    affine = optimizer_chromatic_affine(calibration, wavelength_um)
+    return np.eye(4, dtype=np.float32) if affine is None else affine
 
 
 def load_bit_round_transform_zyx_um(
@@ -641,6 +655,7 @@ __all__ = [
     "map_reference_points_to_round",
     "map_round_points_to_reference",
     "optimizer_calibration_is_applicable",
+    "optimizer_chromatic_affine",
     "warp_bit_image_to_reference",
     "warp_image_to_reference_frame",
     "warp_image_with_sofima_metadata",
