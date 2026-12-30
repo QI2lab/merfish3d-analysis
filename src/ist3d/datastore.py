@@ -181,7 +181,7 @@ class istDatastore:
         Path or None
             Fused image directory, or None before the image is published.
         """
-        if fusion_type in self.segmentation_sources:
+        if fusion_type in ("cell", "nucleus"):
             fusion_type = self.segmentation_fusion_type(fusion_type)
         scene_path = self.fused_scene_path(fusion_type)
         if not scene_path.exists():
@@ -1346,8 +1346,13 @@ class istDatastore:
         else:
             transform = scene.transforms[f"{key}/stage"]
         model = self._image_model(pixels.shape, self.voxel_size_zyx_um)
+        selection = f"{key}/{name}"
         path = add_scene_image(
-            self._tile_scene_path, f"{key}/{name}", model, target=transform.input
+            self._tile_scene_path,
+            selection,
+            model,
+            target=transform.input,
+            existing_link=scene.transforms.get(selection),
         )
         write_image(
             path,
@@ -2452,13 +2457,13 @@ class istDatastore:
         Parameters
         ----------
         role : {'nucleus', 'cell'}
-            Configured segmentation role.
+            Segmentation role. Roles that share a stain use the cell volume.
         """
         sources = self.segmentation_sources
-        source = sources[role]
+        source = sources.get(role)
         if source == (0, 0):
             return "fiducial"
-        return next(name for name in ("cell", "nucleus") if sources.get(name) == source)
+        return "cell" if source and source == sources.get("cell") else role
 
     def load_global_fused_image(
         self,
