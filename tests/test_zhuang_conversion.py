@@ -114,6 +114,7 @@ def test_zhuang_conversion_estimates_and_applies_real_flatfields(
     with TiffFile(tmp_path / "illuminations.ome.tif") as tif:
         flatfields = tif.asarray()
         assert tif.series[0].axes == "CYX"
+    np.testing.assert_array_equal(datastore.channel_shading_maps, flatfields)
     assert flatfields.shape == (3, 96, 64)
     assert np.all(np.isfinite(flatfields)) and np.all(flatfields > 0)
     np.testing.assert_allclose(

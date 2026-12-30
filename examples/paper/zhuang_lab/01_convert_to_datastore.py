@@ -234,13 +234,12 @@ def convert_data(
                             )
         del raw
 
-    shading = estimate_and_apply_illumination(
+    estimate_and_apply_illumination(
         datastore,
         max_flatfield_images,
         output_path=(root_path if output_path is None else datastore_path.parent)
         / "illuminations.ome.tif",
     )
-    datastore.channel_shading_maps = shading
 
     datastore.datastore_state = {"Corrected": True}
 

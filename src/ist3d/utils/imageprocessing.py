@@ -213,7 +213,7 @@ def estimate_and_apply_illumination(
     *,
     output_path: Path | None = None,
 ) -> np.ndarray:
-    """Estimate optical-channel flatfields and correct all native images.
+    """Estimate and store optical-channel flatfields and correct native images.
 
     Parameters
     ----------
@@ -284,6 +284,7 @@ def estimate_and_apply_illumination(
         gc.collect()
 
     illuminations = np.asarray(maps, dtype=np.float32)
+    datastore.channel_shading_maps = illuminations
     if output_path is not None:
         datastore.save_calibrated_tiff(illuminations, output_path)
     return illuminations

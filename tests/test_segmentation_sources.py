@@ -355,6 +355,7 @@ def test_native_conversion_keeps_nonbarcoded_segmentation_channels(tmp_path) -> 
         cell_source=(1, 2),
     )
     datastore = istDatastore(tmp_path / "istdatastore")
+    np.testing.assert_array_equal(datastore.channel_shading_maps, illuminations)
     assert datastore.num_bits == 1
     assert datastore.num_rounds == 2
     assert datastore.segmentation_sources == {"nucleus": (1, 1), "cell": (1, 2)}

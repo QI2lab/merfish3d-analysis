@@ -132,6 +132,10 @@ def test_fiducial_sampling_is_capped_but_corrects_every_tile(
     if not available:
         assert samples == []
         return
+    assert not (tmp_path / "illuminations.ome.tif").exists()
+    np.testing.assert_array_equal(
+        datastore.channel_shading_maps, np.full((3, 32, 48), 0.5, dtype=np.float32)
+    )
     assert len(samples) == len(channels)
     for sampled in samples:
         assert len(sampled) == len(set(sampled)) == min(available, limit)

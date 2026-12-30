@@ -258,6 +258,10 @@ separately for each optical channel. The converter prints the selected value.
 
 Use `datastore.flatfield_tile_ids` to read all tiles that passed the first-round
 fiducial signal screen, including eligible tiles omitted by subsampling.
+The datastore stores fitted or supplied maps in `datastore.channel_shading_maps`
+in CYX order. The optional `illuminations.ome.tif` export can be reused for
+other acquisitions. Applying a flatfield preserves the native image layout,
+camera corrections, and PSF association.
 
 ## SOFIMA deformable registration convention
 

@@ -161,10 +161,7 @@ def convert(source: Path, output: Path, tissue: bool) -> None:
                         wavelengths[c], tile=tile, round=r, channel=c
                     )
                     del data
-    shading = estimate_and_apply_illumination(
-        ds, output_path=output / "illuminations.ome.tif"
-    )
-    ds.channel_shading_maps = shading
+    estimate_and_apply_illumination(ds, output_path=output / "illuminations.ome.tif")
     ds.datastore_state = {"Corrected": True}
 
 

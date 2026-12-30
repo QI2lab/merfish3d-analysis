@@ -346,9 +346,9 @@ def convert_data(
         Threshold passed to hot-pixel detection when estimating illuminations.
     max_flatfield_images : int, default=100
         Maximum number of unique tiles randomly sampled per flatfield from all
-        tiles with round-1 fiducial signal. Eligible IDs are saved in
-        ``flatfield_tile_ids.json`` in the datastore. Readouts are sampled across
-        the channel's bits, or its segmentation volumes when no bits are present.
+        tiles with round-1 fiducial signal. Read eligible IDs through
+        ``datastore.flatfield_tile_ids``. Readouts sample the channel's bits, or
+        its segmentation volumes when no bits are present.
     nucleus_source : tuple of int or None, default None
         Zero-based acquisition round and optical channel for the nuclear stain.
     cell_source : tuple of int or None, default None
@@ -356,16 +356,12 @@ def convert_data(
         For either role, channel 0 reuses a fiducial and a zero-bit slot
         designates an acquired nonbarcoded channel.
     """
-    # load illuminations if requested
-    # -----------------------------------
-    illuminations = None
-    if use_illuminations:
-        illuminations_path = root_path / "illuminations.ome.tif"
-        if illuminations_path.exists():
-            illuminations = imread(illuminations_path)
-            save_illuminations = False
-        else:
-            use_illuminations = False
+    illuminations_path = root_path / "illuminations.ome.tif"
+    illuminations = (
+        imread(illuminations_path)
+        if use_illuminations and illuminations_path.exists()
+        else None
+    )
 
     # load codebook
     # --------------
@@ -539,7 +535,7 @@ def convert_data(
     if existing_store and sources and datastore.segmentation_sources != sources:
         raise ValueError("Regenerate the datastore to change segmentation sources.")
 
-    if not (existing_store):
+    if not existing_store:
         # required user parameters
         datastore.channels_in_data = channel_names
 
@@ -568,6 +564,8 @@ def convert_data(
         datastore.noise_map = noise_map
         datastore.voxel_size_zyx_um = voxel_size_zyx_um
         datastore.channel_psfs = channel_psfs
+        if illuminations is not None:
+            datastore.channel_shading_maps = illuminations
 
         datastore.initialize_acquisition()
         for round_idx in tqdm(range(num_rounds), desc="rounds"):
@@ -690,14 +688,11 @@ def convert_data(
 
         datastore.datastore_state = {"Corrected": True}
 
-    if not use_illuminations:
-        datastore = istDatastore(datastore_path)
+    if illuminations is None:
         estimate_and_apply_illumination(
             datastore,
             max_flatfield_images,
-            output_path=root_path / "illuminations.ome.tif"
-            if save_illuminations
-            else None,
+            output_path=illuminations_path if save_illuminations else None,
         )
 
 
