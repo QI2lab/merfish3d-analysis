@@ -1,6 +1,7 @@
 """Public image readers and writers must preserve their documented I/O modes."""
 
 import json
+from pathlib import Path
 from typing import Literal
 
 import numpy as np
@@ -46,6 +47,7 @@ def test_decoded_spots_reopen_by_tile_and_run(
     string_dtype : str or None
         Pandas dtype for gene identifiers.
     """
+    assert image_datastore.load_global_filtered_decoded_spots() is None
     features = pd.DataFrame(
         {
             "gene_id": pd.Series(["gene1", "gene2"], dtype=string_dtype),
@@ -90,6 +92,9 @@ def test_calibration_images_reopen_in_channel_order(
         Acquisition with a fiducial channel and one readout.
     """
     datastore = image_datastore
+    assert datastore.noise_map is None
+    assert datastore.channel_shading_maps is None
+    assert datastore.channel_psfs is None
     noise = np.arange(24, dtype=np.uint16).reshape(2, 3, 4)
     shading = np.arange(24, dtype=np.float32).reshape(2, 3, 4) / 10 + 1
     psfs = [
@@ -130,9 +135,12 @@ def test_calibration_images_reopen_in_channel_order(
     assert reopened.datastore_state["Calibrations"]
     assert reopened.voxel_size_zyx_um == [0.316, 0.108, 0.108]
     assert reopened.camera_model == "synthetic"
+    assert reopened.binning == 1
     assert reopened.e_per_ADU == 1.0
+    assert reopened.tile_overlap == 0.1
     assert reopened.microscope_type == "synthetic"
     assert reopened.na == 1.4
+    assert reopened.ri == 1.5
     codebook = reopened.codebook
     order = reopened.experiment_order
     assert codebook is not None and codebook.equals(datastore.codebook)
@@ -148,9 +156,28 @@ def test_calibration_images_reopen_in_channel_order(
     for actual, expected in zip(loaded, psfs, strict=True):
         np.testing.assert_array_equal(actual, expected, strict=True)
     reopened.channel_psfs = psfs[:1]
-    loaded = istDatastore(datastore.datastore_path).channel_psfs
-    assert loaded is not None and len(loaded) == 1
-    np.testing.assert_array_equal(loaded[0], psfs[0])
+    for store in (reopened, istDatastore(datastore.datastore_path)):
+        loaded = store.channel_psfs
+        assert loaded is not None and len(loaded) == 1
+        np.testing.assert_array_equal(loaded[0], psfs[0], strict=True)
+
+
+@pytest.mark.unit
+def test_single_flatfield_reopens_with_a_channel_axis(tmp_path: Path) -> None:
+    """Store one YX flatfield in the same CYX layout as a channel stack.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Directory for the camera calibration.
+    """
+    datastore = istDatastore(tmp_path / "istdatastore")
+    flatfield = np.linspace(0.5, 1, 12, dtype=np.float32).reshape(3, 4)
+    datastore.channel_shading_maps = flatfield
+    reopened = istDatastore(datastore.datastore_path)
+    np.testing.assert_array_equal(
+        reopened.channel_shading_maps, flatfield[None], strict=True
+    )
 
 
 @pytest.mark.unit
@@ -327,6 +354,7 @@ def test_chromatic_calibration_tracks_each_tile_and_late_wavelengths(
     datastore = image_datastore
     red = (0.63, 0.67)
     green = (0.53, 0.58)
+    assert datastore.load_local_wavelengths_um(tile=1, bit=0) is None
     datastore.save_local_wavelengths_um(red, tile=0, bit=0)
     affine = np.eye(4)
     affine[1, 2] = 0.1
@@ -411,11 +439,9 @@ def test_predictor_source_selects_readout_for_decoding_and_fusion(
     deconvolved = np.full_like(corrected, 23)
     datastore.save_local_corrected_image(corrected, tile=0, bit=0)
     datastore.save_local_deconvolved_image(deconvolved, tile=0, bit=0)
+    scores = np.linspace(0, 1, corrected.size).reshape(corrected.shape)
     datastore.save_local_feature_predictor_image(
-        np.full(corrected.shape, 0.5, dtype=np.float32),
-        tile=0,
-        bit=0,
-        source_image=source,
+        scores, tile=0, bit=0, source_image=source
     )
 
     # Replacing the input leaves the prediction associated with the same product.
@@ -431,7 +457,9 @@ def test_predictor_source_selects_readout_for_decoding_and_fusion(
     assert isinstance(readout, TensorStore)
     assert isinstance(prediction, TensorStore)
     np.testing.assert_array_equal(readout[1].read().result(), expected[1])
-    np.testing.assert_array_equal(prediction[1].read().result(), 0.5)
+    np.testing.assert_array_equal(
+        prediction[1].read().result(), scores[1].astype(np.float32), strict=True
+    )
     np.testing.assert_array_equal(
         datastore.load_local_readout_image(0, 0, return_future=False), expected
     )
