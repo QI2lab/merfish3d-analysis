@@ -27,12 +27,10 @@ def test_feature_predictor_spots_preserve_tile_and_bit_on_reopen(
 
     reopened = istDatastore(image_datastore.datastore_path)
     for (tile, bit), frame in expected.items():
-        pd.testing.assert_frame_equal(
-            reopened.load_local_feature_predictor_spots(
-                reopened.tile_ids[tile], reopened.bit_ids[bit]
-            ),
-            frame,
+        saved = reopened.load_local_feature_predictor_spots(
+            reopened.tile_ids[tile], reopened.bit_ids[bit]
         )
+        assert frame.equals(saved)
 
 
 @pytest.mark.integration
@@ -59,12 +57,10 @@ def test_ufish_image_and_spots_can_be_updated_independently(
     store.save_local_feature_predictor_image(
         image / 2, tile=0, bit=0, source_image="corrected_data"
     )
-    pd.testing.assert_frame_equal(store.load_local_feature_predictor_spots(0, 0), spots)
+    assert spots.equals(store.load_local_feature_predictor_spots(0, 0))
     updated = spots.assign(y=4, x=5)
     store.save_local_feature_predictor_spots(updated, tile=0, bit=0)
-    pd.testing.assert_frame_equal(
-        store.load_local_feature_predictor_spots(0, 0), updated
-    )
+    assert updated.equals(store.load_local_feature_predictor_spots(0, 0))
     np.testing.assert_array_equal(
         store.load_local_feature_predictor_image(0, 0, return_future=False), image / 2
     )

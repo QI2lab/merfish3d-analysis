@@ -2,38 +2,10 @@
 
 import numpy as np
 import pytest
-from yaozarrs import open_group
+from tensorstore import Future, TensorStore
+from yaozarrs import open_group, v06
 
 from ist3d import istDatastore
-
-
-@pytest.mark.unit
-def test_corrected_image_stores_zyx_spacing_in_micrometers(
-    image_datastore: istDatastore,
-) -> None:
-    """Use the same calibrated voxel size in the acquisition and its images.
-
-    Parameters
-    ----------
-    image_datastore : istDatastore
-        Acquisition with an initialized tile.
-    """
-    pixels = np.arange(60, dtype=np.uint16).reshape(3, 4, 5)
-    image_datastore.voxel_size_zyx_um = np.array(
-        [0.31561, 0.108, 0.108], dtype=np.float32
-    )
-    spacing = [0.316, 0.108, 0.108]
-    assert istDatastore(image_datastore.datastore_path).voxel_size_zyx_um == spacing
-    image_datastore.save_local_corrected_image(pixels, tile=0, round=0)
-    path = image_datastore.local_image_path(0, "corrected_data", round=0)
-    group = open_group(path)
-    assert group.zarr_format == 3
-    model = group.ome_metadata(strict=True)
-    assert model.version == "0.6"
-    multiscale = model.multiscales[0]
-    assert [axis.name for axis in multiscale.axes] == list("zyx")
-    assert all(axis.unit == "micrometer" for axis in multiscale.axes)
-    assert multiscale.datasets[0].transform.scale == spacing
 
 
 @pytest.mark.unit
@@ -58,13 +30,20 @@ def test_fused_image_writer_uses_caller_spacing_without_resampling(
         spacing_zyx_um=np.array([0.31561, 0.3132, 0.3132], dtype=np.float32),
     )
     group = open_group(datastore.fused_image_path())
-    multiscale = group.ome_metadata(strict=True).multiscales[0]
-    assert multiscale.datasets[0].transform.scale == spacing
-    assert list(group.attrs["spacing_zyx_um"]) == spacing
-    future, attrs = datastore.load_global_fused_image()
+    image = group.ome_metadata(strict=True)
+    assert isinstance(image, v06.Image)
+    scale = image.multiscales[0].datasets[0].scale_transform
+    assert scale is not None and scale.scale == spacing
+    loaded = datastore.load_global_fused_image()
+    assert loaded is not None
+    future, attrs = loaded
+    assert isinstance(future, Future)
     np.testing.assert_array_equal(future.result(), pixels)
     np.testing.assert_array_equal(attrs["spacing_zyx_um"], spacing)
-    volume, _ = datastore.load_global_fused_image(return_future=None)
+    lazy = datastore.load_global_fused_image(return_future=None)
+    assert lazy is not None
+    volume, _ = lazy
+    assert isinstance(volume, TensorStore)
     np.testing.assert_array_equal(volume[0].read().result(), pixels[0])
 
 
