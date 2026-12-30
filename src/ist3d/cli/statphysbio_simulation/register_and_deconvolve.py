@@ -77,13 +77,9 @@ def global_register_data(
     datastore_path = resolve_datastore_path(root_path)
     datastore = istDatastore(datastore_path)
 
-    affine_zyx_px = np.array(
-        [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]], dtype=np.float32
-    )
-
-    origin = np.asarray([0.0, 0.0, 0.0], dtype=np.float32)
-
-    spacing = np.asarray(datastore.voxel_size_zyx_um.copy(), dtype=np.float32)
+    affine_zyx_px = np.eye(4, dtype=np.float32)
+    origin = np.zeros(3, dtype=np.float32)
+    spacing = datastore.voxel_size_zyx_um
 
     datastore.save_global_coord_xforms_um(
         affine_zyx_um=affine_zyx_px,
@@ -115,16 +111,10 @@ def global_register_data(
 
     # Write a TIFF for the Cellpose GUI when requested.
     if create_max_proj_tiff:
-        spacing_zyx_um = spacing
-
-        filename = "fiducial_max_projection.ome.tiff"
-        cellpose_path = datastore.fiducial_projection_tiff_path()
-        cellpose_path.mkdir(parents=True, exist_ok=True)
-        filename_path = cellpose_path / filename
         write_fiducial_projection_tiff(
             fiducial_max_projection,
-            filename_path,
-            spacing_zyx_um,
+            datastore.fiducial_projection_tiff_path(),
+            spacing[1],
             tile_shape_yx=None,
         )
 

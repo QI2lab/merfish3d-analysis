@@ -117,7 +117,7 @@ def image_datastore(tmp_path, request):
         getattr(request, "param", None)
     )
     datastore.channels_in_data = ["fiducial", "readout1", "readout2"]
-    datastore.voxel_size_zyx_um = [0.4, 0.2, 0.4]
+    datastore.voxel_size_zyx_um = [0.4, 0.4, 0.4]
     datastore.num_tiles = shading_tiles or (1 if one_tile else 6 if six_tiles else 2)
     datastore.experiment_order = np.array(
         [[1, 1, 2], [2, 3, 4], [3, 5, 6]]

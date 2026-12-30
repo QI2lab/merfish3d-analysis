@@ -186,7 +186,7 @@ def test_calibration_images_written_before_tiles_reopen_with_channel_order(tmp_p
 
     datastore = istDatastore(tmp_path / "istdatastore")
     datastore.channels_in_data = ["fiducial", "readout"]
-    datastore.voxel_size_zyx_um = [0.4, 0.2, 0.4]
+    datastore.voxel_size_zyx_um = [0.4, 0.4, 0.4]
     datastore.num_tiles = 1
     datastore.experiment_order = np.array([[1, 1]])
     datastore.tile_overlap = 0.1

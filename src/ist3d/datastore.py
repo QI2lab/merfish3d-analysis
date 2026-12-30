@@ -567,8 +567,11 @@ class istDatastore:
         return self._datastore_path / "fused_tiff"
 
     def fiducial_projection_tiff_path(self) -> Path:
-        """Return the optional fiducial-projection TIFF export directory."""
-        return self._datastore_path / "fiducial_projection_tiff"
+        """Return the optional fiducial maximum projection OME-TIFF path."""
+        return (
+            self._datastore_path
+            / "fiducial_projection_tiff/fiducial_max_projection.ome.tiff"
+        )
 
     def shading_flatfield_tile_ids_path(self) -> Path:
         """Return the selected illumination-estimation tiles JSON path."""
@@ -1047,10 +1050,9 @@ class istDatastore:
         self._codebook = value
 
     @property
-    def voxel_size_zyx_um(self) -> list[float] | None:
-        """Native ZYX voxel spacing in micrometers, or None before calibration."""
-        value = self._calibration.get("voxel_size_zyx_um")
-        return None if value is None else value.copy()
+    def voxel_size_zyx_um(self) -> list[float]:
+        """Calibrated Z step and Y, X pixel sizes in micrometers."""
+        return self._calibration["voxel_size_zyx_um"].copy()
 
     @voxel_size_zyx_um.setter
     def voxel_size_zyx_um(self, value: ArrayLike) -> None:

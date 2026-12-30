@@ -23,7 +23,6 @@ from ist3d.DataRegistration import (
 from ist3d.utils.dataio import resolve_datastore_path
 from ist3d.utils.decode_warping import load_bit_round_transform_zyx_um
 from ist3d.utils.multiview_registration import round_to_world_affine_zyx_um
-from ist3d.utils.spacing import round_pixel_size_um, round_spacing_um
 
 app = typer.Typer()
 app.pretty_exceptions_enable = False
@@ -57,7 +56,8 @@ def export_ome_tiffs(
     shape_zyx = tuple(int(array.shape[axes[dim]]) for dim in "zyx")
     dtype = np.dtype(array.dtype.numpy_dtype)
     origin = tuple(map(float, fused_metadata["origin_zyx_um"]))
-    spacing = tuple(round_spacing_um(fused_metadata["spacing_zyx_um"]))
+    z_step, pixel_size, _ = fused_metadata["spacing_zyx_um"]
+    pixels_per_cm = 1e4 / pixel_size
     stage_transform_key = "stage_metadata"
     global_transform_key = "global_registered"
 
@@ -103,7 +103,7 @@ def export_ome_tiffs(
                 shape=shape_zyx,
                 dtype=dtype,
                 tile=(1024, 1024),
-                resolution=(1e4 / spacing[2], 1e4 / spacing[1]),
+                resolution=(pixels_per_cm, pixels_per_cm),
                 compression="zlib",
                 compressionargs={"level": 8},
                 predictor=True,
@@ -112,11 +112,11 @@ def export_ome_tiffs(
                 metadata={
                     "axes": "ZYX",
                     "SignificantBits": int(dtype.itemsize * 8),
-                    "PhysicalSizeX": spacing[2],
+                    "PhysicalSizeX": pixel_size,
                     "PhysicalSizeXUnit": "\N{MICRO SIGN}m",
-                    "PhysicalSizeY": spacing[1],
+                    "PhysicalSizeY": pixel_size,
                     "PhysicalSizeYUnit": "\N{MICRO SIGN}m",
-                    "PhysicalSizeZ": spacing[0],
+                    "PhysicalSizeZ": z_step,
                     "PhysicalSizeZUnit": "\N{MICRO SIGN}m",
                     "Channel": {"Name": [name]},
                     "Plane": {
@@ -125,7 +125,7 @@ def export_ome_tiffs(
                         "PositionY": [origin[1]] * shape_zyx[0],
                         "PositionYUnit": ["\N{MICRO SIGN}m"] * shape_zyx[0],
                         "PositionZ": [
-                            origin[0] + z * spacing[0] for z in range(shape_zyx[0])
+                            origin[0] + z * z_step for z in range(shape_zyx[0])
                         ],
                         "PositionZUnit": ["\N{MICRO SIGN}m"] * shape_zyx[0],
                     },
@@ -256,21 +256,12 @@ def _load_tile_multichannel_msim(
                 for bit_id in bit_ids
             ],
         ]
-    translation = dict(
-        zip(
-            "zyx",
-            np.round(tile_position, 2).astype(float),
-            strict=True,
-        )
-    )
+    translation = dict(zip("zyx", np.round(tile_position, 2), strict=True))
     channel_sims = []
     for channel_id, array in zip(channel_ids, channel_arrays, strict=True):
         channel_sim = _read_fiducial_sim(
             array=array,
-            scale={
-                axis: round_pixel_size_um(value)
-                for axis, value in spacing_zyx_um.items()
-            },
+            scale=spacing_zyx_um,
             translation=translation,
             affine_zyx_px=stage_camera,
             transform_key="stage_metadata",
@@ -409,13 +400,7 @@ def fuse_all_channels(
     datastore = istDatastore(resolve_datastore_path(root_path))
     stage_transform_key = "stage_metadata"
     global_transform_key = "global_registered"
-    output_spacing = dict(
-        zip(
-            "zyx",
-            round_spacing_um(datastore.voxel_size_zyx_um),
-            strict=True,
-        )
-    )
+    output_spacing = dict(zip("zyx", datastore.voxel_size_zyx_um, strict=True))
     channels = ["fiducial", *datastore.bit_ids]
     tile_msims = [
         _load_tile_multichannel_msim(

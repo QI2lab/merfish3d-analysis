@@ -110,7 +110,7 @@ def _corrected_image(
     return image
 
 
-def _write_tiff(path: Path, image: np.ndarray, spacing: np.ndarray) -> None:
+def _write_tiff(path: Path, image: np.ndarray, spacing: list[float]) -> None:
     """Write a ZYX OME-TIFF with physical pixel sizes in microns.
 
     Parameters
@@ -119,7 +119,7 @@ def _write_tiff(path: Path, image: np.ndarray, spacing: np.ndarray) -> None:
         Output TIFF path.
     image : numpy.ndarray
         ZYX image, retaining native dtype or registered float32 values.
-    spacing : numpy.ndarray
+    spacing : list[float]
         ZYX voxel sizes in microns.
     """
     metadata = {"axes": "ZYX"}
@@ -194,9 +194,7 @@ def export_tile(
     rounds, bits = list(datastore.round_ids), list(datastore.bit_ids)
     if not rounds:
         raise ValueError("Datastore has no fiducial rounds.")
-    spacing = np.asarray(datastore.voxel_size_zyx_um, dtype=float)
-    if spacing.shape != (3,) or not np.isfinite(spacing).all() or (spacing <= 0).any():
-        raise ValueError("Expected three positive finite ZYX voxel sizes.")
+    spacing = datastore.voxel_size_zyx_um
     local = datastore.load_local_decoded_spots(tile=tile_id)
     global_spots = datastore.load_global_filtered_decoded_spots()
     if local is None or global_spots is None:

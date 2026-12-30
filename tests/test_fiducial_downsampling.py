@@ -15,18 +15,10 @@ from ist3d.cli.qi2lab_microscopes import segment_fiducial
 
 @pytest.mark.integration
 @pytest.mark.parametrize("image_datastore", ["one_tile"], indirect=True)
-@pytest.mark.parametrize(
-    "native_spacing, expected_spacing",
-    [
-        ([0.315, 0.081, 0.081], [0.315, 0.316, 0.316]),
-        ([0.32, 0.098, 0.112], [0.32, 0.323, 0.325]),
-    ],
-    ids=["simulation-nyquist", "anisotropic-xy"],
-)
 def test_fiducial_fusion_tiff_and_rois_share_downsampled_grid(
-    tmp_path, image_datastore, native_spacing, expected_spacing
-):
-    """Fiducial fusion TIFF and ROIs share downsampled grid.
+    tmp_path, image_datastore: istDatastore
+) -> None:
+    """Map the projection, masks and outlines to the fused pixel grid.
 
     Parameters
     ----------
@@ -34,13 +26,9 @@ def test_fiducial_fusion_tiff_and_rois_share_downsampled_grid(
         Temporary directory for test data.
     image_datastore : istDatastore
         Synthetic acquisition datastore.
-    native_spacing : list[float]
-        Native ZYX voxel spacing in micrometers.
-    expected_spacing : list[float]
-        Expected output ZYX spacing in micrometers.
     """
     datastore = image_datastore
-    datastore.voxel_size_zyx_um = native_spacing
+    datastore.voxel_size_zyx_um = [0.315, 0.081, 0.081]
     data = np.random.default_rng(8).integers(0, 65536, (7, 140, 168), dtype=np.uint16)
     datastore.save_local_stage_position_zyx_um(
         [12, 100, 200], np.eye(4), tile=0, round=0
@@ -58,32 +46,24 @@ def test_fiducial_fusion_tiff_and_rois_share_downsampled_grid(
 
     fused_path = datastore.fused_image_path()
     attributes = datastore.load_image_metadata(fused_path)
-    assert attributes["spacing_zyx_um"] == expected_spacing
+    assert attributes["spacing_zyx_um"] == [0.315, 0.316, 0.316]
     np.testing.assert_allclose(attributes["origin_zyx_um"], [12, 100, 200])
     np.testing.assert_array_equal(attributes["affine_zyx_um"], np.eye(4))
     group = open_group(fused_path)
     dataset = group.ome_metadata(strict=True).multiscales[0].datasets[0].path
     fused = group[dataset].to_tensorstore()
     assert fused.shape[-3] == data.shape[0]
-    for actual, native_size, native_step, fused_step in zip(
-        fused.shape[-2:],
-        data.shape[-2:],
-        native_spacing[1:],
-        expected_spacing[1:],
-        strict=True,
-    ):
-        assert abs(actual - native_size * native_step / fused_step) < 2
-    projection_path = (
-        datastore.fiducial_projection_tiff_path() / "fiducial_max_projection.ome.tiff"
+    np.testing.assert_allclose(
+        fused.shape[-2:], np.asarray(data.shape[-2:]) * 0.081 / 0.316, atol=2
     )
-    with TiffFile(projection_path) as tif:
+    with TiffFile(datastore.fiducial_projection_tiff_path()) as tif:
         projection = tif.asarray()
         np.testing.assert_array_equal(
             projection, fused.read().result().squeeze().max(axis=0)
         )
         pixels = ElementTree.fromstring(tif.ome_metadata).find(".//{*}Pixels")
-        assert float(pixels.attrib["PhysicalSizeY"]) == expected_spacing[1]
-        assert float(pixels.attrib["PhysicalSizeX"]) == expected_spacing[2]
+        assert float(pixels.attrib["PhysicalSizeY"]) == 0.316
+        assert float(pixels.attrib["PhysicalSizeX"]) == 0.316
 
     masks = np.zeros(projection.shape, dtype=np.uint16)
     masks[1:5, 2:6] = 1
@@ -114,15 +94,7 @@ def test_fiducial_fusion_tiff_and_rois_share_downsampled_grid(
     np.testing.assert_array_equal(xy.min(axis=0), [2, 1])
     np.testing.assert_array_equal(xy.max(axis=0), [5, 4])
     # This scene has an identity affine and starts at X=200, Y=100 microns.
-    expected_xy = np.round(
-        np.column_stack(
-            (
-                200 + xy[:, 0] * expected_spacing[2],
-                100 + xy[:, 1] * expected_spacing[1],
-            )
-        ),
-        2,
-    )
+    expected_xy = np.round([200, 100] + xy * 0.316, 2)
     np.testing.assert_allclose(global_roi.coordinates(), expected_xy, atol=2e-5)
 
     # Re-exporting outlines must use exactly the same physical pixel scale.
@@ -490,7 +462,7 @@ def test_two_tile_registration_fuses_directly_to_zarr(
             np.testing.assert_allclose(decoder_spacing.scale, global_spacing)
             local_transform = reopened.load_local_round_transform_zyx_um(tile, 1)
             for actual, expected, tolerance in zip(
-                local_transform[:3, 3], [0.4, 0.4, -0.8], [0.3, 0.2, 0.2], strict=True
+                local_transform[:3, 3], [0.4, 0.8, -0.8], [0.3, 0.2, 0.2], strict=True
             ):
                 assert actual == pytest.approx(expected, abs=tolerance)
             np.testing.assert_allclose(local.affine, np.linalg.inv(local_transform)[:3])
@@ -594,13 +566,13 @@ def test_two_tile_registration_fuses_directly_to_zarr(
     assert fused.max() > 0
     if camera_angle_deg == 0:
         np.testing.assert_allclose(fused_origin, [10, 20, 30])
-        expected = (volume[5:35, 20:160:2, 10:80] * 60000).astype(np.uint16)
+        expected = (volume[5:35, 10:80, 10:80] * 60000).astype(np.uint16)
         np.testing.assert_allclose(fused[5:35, 10:80, 10:80], expected, atol=2, rtol=0)
     else:
         reference_affine, _, _ = image_datastore.load_global_coord_xforms_um(tile=0)
         np.testing.assert_allclose(reference_affine, np.eye(4), atol=1e-6)
         for bead in beads:
-            source_um = np.array([10, 20, 30]) + np.array(bead) * [0.4, 0.2, 0.4]
+            source_um = np.array([10, 20, 30]) + np.array(bead) * 0.4
             expected_um = (camera @ np.r_[source_um, 1])[:3]
             index = np.rint((expected_um - fused_origin) / fused_spacing).astype(int)
             neighborhood = fused[
@@ -611,10 +583,13 @@ def test_two_tile_registration_fuses_directly_to_zarr(
             assert neighborhood.shape == (5, 5, 5)
             assert neighborhood.max() > 50000
     pyramid = group[datasets[1].path].to_tensorstore().read().result()
+    # Rotation can make the fused field tall enough for MVS to reduce Y too.
+    nz, ny, nx = pyramid.shape
+    sy = fused.shape[1] // ny
     expected_pyramid = (
-        fused[..., : pyramid.shape[-1] * 2]
-        .reshape(*fused.shape[:-1], pyramid.shape[-1], 2)
-        .mean(axis=-1)
+        fused[:, : ny * sy, : nx * 2]
+        .reshape(nz, ny, sy, nx, 2)
+        .mean(axis=(2, 4))
         .astype(fused.dtype)
     )
     np.testing.assert_array_equal(pyramid, expected_pyramid)

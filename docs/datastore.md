@@ -42,7 +42,9 @@ To create an `istDatastore`, collect the following metadata.
 - the acquisition order in each tile (channel,z) or (z,channel)
 - the excitation and emission wavelengths for each channel
 
-Physical pixel sizes and voxel spacing are rounded to three decimal places in microns (0.001 µm). Fused image metadata records the spacing of the fused image.
+Camera pixels are square. Set `voxel_size_zyx_um` to `[z_step, pixel_size, pixel_size]`
+before saving images. The datastore records spacing to 0.001 µm. Fiducial
+fusion downsamples both lateral axes by the same factor toward the Z step.
 
 Most of these are straightforward to obtain. The camera orientation and stage direction can be the trickiest. In our experience, one way to figure this out is to load a few tiles in the NDV datastore viewer and compare the image orientation with the recorded stage direction.
 
@@ -396,7 +398,7 @@ segmentation grid. Pass the YX label array to
 `datastore.save_global_cellpose_segmentation_image(masks)`. Labels inherit
 the projection's coordinates. ImageJ ROIs map to world coordinates using
 the fused image metadata and pixel Z=10. An optional TIFF can be exported
-for the Cellpose GUI.
+for the Cellpose GUI at `datastore.fiducial_projection_tiff_path()`.
 
 Processing commands accept either an experiment directory containing
 `istdatastore` or the datastore directory itself.

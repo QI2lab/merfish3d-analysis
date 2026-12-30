@@ -47,6 +47,7 @@ from ist3d.utils.spacing import round_pixel_size_um, round_spacing_um
 
 if TYPE_CHECKING:
     import pandas as pd
+    from numpy.typing import ArrayLike
     from tensorstore import TensorStore
 
 _SPAWN_CONTEXT = mp.get_context("spawn")
@@ -747,21 +748,15 @@ def _read_fiducial_sim(
     from multiview_stitcher import spatial_image_utils as si_utils
 
     metadata = array.metadata.to_dict()
-    dims = tuple(metadata["dimension_names"])
-    if metadata.get("zarr_format") == 3 and "dimension_names" in metadata:
-        metadata.pop("dimension_names")
-        array = zarr.Array(
-            zarr.AsyncArray(metadata=metadata, store_path=array.store_path)
-        )
+    dims = tuple(metadata.pop("dimension_names"))
+    array = zarr.Array(zarr.AsyncArray(metadata=metadata, store_path=array.store_path))
     return si_utils.get_sim_from_array(
-        array,
+        cast("ArrayLike", array),
         dims=dims,
-        scale={axis: round_pixel_size_um(value) for axis, value in scale.items()},
+        scale=scale,
         translation=translation,
         affine=affine_zyx_px,
         transform_key=transform_key,
-        c_coords=None,
-        t_coords=None,
     )
 
 
@@ -1332,12 +1327,7 @@ class DataRegistration:
 
         stage_transform_key = "stage_metadata"
         global_transform_key = "global_registered"
-        voxel_zyx_um = round_spacing_um(self._datastore.voxel_size_zyx_um)
-        scale = {
-            "z": float(voxel_zyx_um[0]),
-            "y": float(voxel_zyx_um[1]),
-            "x": float(voxel_zyx_um[2]),
-        }
+        scale = dict(zip("zyx", self._datastore.voxel_size_zyx_um, strict=True))
         reference_round_id = self._round_ids[0]
         msims = []
 
@@ -1353,18 +1343,15 @@ class DataRegistration:
                     tile_id, reference_round_id
                 )
             )
-            tile_grid_positions = {
-                "z": float(np.round(tile_position_zyx_um[0], 2)),
-                "y": float(np.round(tile_position_zyx_um[1], 2)),
-                "x": float(np.round(tile_position_zyx_um[2], 2)),
-            }
             array = self._datastore.load_local_fusion_image(
                 tile_id, round=reference_round_id, decon_fiducial=self._decon_fiducial
             )
             sim = _read_fiducial_sim(
                 array=array,
                 scale=scale,
-                translation=tile_grid_positions,
+                translation=dict(
+                    zip("zyx", np.round(tile_position_zyx_um, 2), strict=True)
+                ),
                 affine_zyx_px=affine_zyx_px,
                 transform_key=stage_transform_key,
             )
@@ -1418,17 +1405,10 @@ class DataRegistration:
         """
         from multiview_stitcher import misc_utils
 
-        # downsample Y/X toward Z spacing for segmentation and ROI coordinates
-        voxel_zyx_um = round_spacing_um(self._datastore.voxel_size_zyx_um)
-        output_spacing = {
-            "z": voxel_zyx_um[0],
-            "y": round_pixel_size_um(
-                voxel_zyx_um[1] * np.round(voxel_zyx_um[0] / voxel_zyx_um[1], 1)
-            ),
-            "x": round_pixel_size_um(
-                voxel_zyx_um[2] * np.round(voxel_zyx_um[0] / voxel_zyx_um[2], 1)
-            ),
-        }
+        # Downsample square camera pixels toward the Z step in tenths of a pixel.
+        z_step, pixel_size, _ = self._datastore.voxel_size_zyx_um
+        fused_pixel = round_pixel_size_um(pixel_size * np.round(z_step / pixel_size, 1))
+        output_spacing = {"z": z_step, "y": fused_pixel, "x": fused_pixel}
 
         if self._verbose >= 1:
             print(time_stamp(), "Starting global fiducial fusion.")
@@ -1456,9 +1436,6 @@ class DataRegistration:
             if fuse_segmentation and self._datastore.segmentation_sources:
                 self._fuse_segmentation_sources(fused_array, metadata, options)
 
-        affine = np.asarray(metadata["affine_zyx_um"], dtype=np.float32)
-        origin = np.asarray(metadata["origin_zyx_um"], dtype=np.float32)
-        spacing = np.asarray(metadata["spacing_zyx_um"], dtype=np.float32)
         if self._verbose >= 1:
             print(
                 time_stamp(),
@@ -1471,17 +1448,16 @@ class DataRegistration:
         projection = max_projection_from_fused_array(fused_array)
         self._datastore.save_global_fiducial_projection(
             projection,
-            affine_zyx_um=affine,
-            origin_zyx_um=origin,
-            spacing_zyx_um=spacing,
+            affine_zyx_um=metadata["affine_zyx_um"],
+            origin_zyx_um=metadata["origin_zyx_um"],
+            spacing_zyx_um=metadata["spacing_zyx_um"],
         )
 
         if create_max_proj_tiff:
             projection_start_time = timeit.default_timer()
-            cellpose_path = self._datastore.fiducial_projection_tiff_path()
-            cellpose_path.mkdir(parents=True, exist_ok=True)
-            filename_path = cellpose_path / "fiducial_max_projection.ome.tiff"
-            write_fiducial_projection_tiff(projection, filename_path, spacing)
+            write_fiducial_projection_tiff(
+                projection, self._datastore.fiducial_projection_tiff_path(), fused_pixel
+            )
             if self._verbose >= 1:
                 print(
                     time_stamp(),
@@ -1532,9 +1508,7 @@ class DataRegistration:
                 zip("zyx", reference_metadata["spacing_zyx_um"], strict=True)
             ),
         }
-        scale = dict(
-            zip("zyx", round_spacing_um(datastore.voxel_size_zyx_um), strict=True)
-        )
+        scale = dict(zip("zyx", datastore.voxel_size_zyx_um, strict=True))
         fused = {"fiducial"}
         for role, (round_idx, channel) in datastore.segmentation_sources.items():
             product = datastore.segmentation_fusion_type(role)
@@ -1624,7 +1598,7 @@ class DataRegistration:
             self._datastore.save_global_coord_xforms_um(
                 affine_zyx_um=np.eye(4, dtype=np.float32),
                 origin_zyx_um=np.round(origin, 2),
-                spacing_zyx_um=round_spacing_um(self._datastore.voxel_size_zyx_um),
+                spacing_zyx_um=self._datastore.voxel_size_zyx_um,
                 tile=self._tile_ids[0],
             )
             self._datastore.datastore_state = {"GlobalRegistered": True}

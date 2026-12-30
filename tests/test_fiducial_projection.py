@@ -31,7 +31,7 @@ def test_fiducial_view_preserves_generated_pixels_and_physical_coordinates(
     affine[2, 3] = 7
     sim = _read_fiducial_sim(
         array=array,
-        scale={"z": 2.00039, "y": 0.49989, "x": 0.50041},
+        scale={"z": 2.0, "y": 0.5, "x": 0.5},
         translation={"z": 3.0, "y": 4.0, "x": 5.0},
         affine_zyx_px=affine,
         transform_key="stage_metadata",
@@ -59,7 +59,7 @@ def test_fused_projection_and_tiff_preserve_pixels_and_spacing(
     image_datastore,
     tmp_path: Path,
 ) -> None:
-    """Write Zarr max projection TIFF streams spatial tiles.
+    """Write the maximum projection with its calibrated pixel size.
 
     Parameters
     ----------
@@ -83,7 +83,7 @@ def test_fused_projection_and_tiff_preserve_pixels_and_spacing(
     write_fiducial_projection_tiff(
         projection,
         output_path,
-        np.asarray((0.32, 0.098, 0.098), dtype=np.float32),
+        pixel_size_um=0.098,
         tile_shape_yx=(16, 16),
     )
 

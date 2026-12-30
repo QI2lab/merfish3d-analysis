@@ -23,7 +23,7 @@ from ist3d.storage import DATASTORE_STATE_PATH, DEFAULT_DATASTORE_DIR
 def write_fiducial_projection_tiff(
     projection: np.ndarray,
     filename_path: Path,
-    spacing_zyx_um: ArrayLike,
+    pixel_size_um: float,
     tile_shape_yx: tuple[int, int] | None = (1024, 1024),
 ) -> None:
     """Write a calibrated maximum-Z YX OME-TIFF.
@@ -34,22 +34,21 @@ def write_fiducial_projection_tiff(
         Fiducial maximum projection in YX order.
     filename_path : Path
         Destination OME-TIFF.
-    spacing_zyx_um : ArrayLike
-        Source ZYX voxel spacing in micrometers.
+    pixel_size_um : float
+        Projection pixel size in micrometers.
     tile_shape_yx : tuple[int, int] or None, default (1024, 1024)
         TIFF tile shape; None uses strips.
     """
     from tifffile import imwrite
 
-    from ist3d.utils.spacing import round_pixel_size_um
-
-    y, x = (round_pixel_size_um(value) for value in spacing_zyx_um[1:])
+    filename_path.parent.mkdir(parents=True, exist_ok=True)
+    pixels_per_cm = 1e4 / pixel_size_um
     imwrite(
         filename_path,
         projection,
         bigtiff=True,
         tile=tile_shape_yx,
-        resolution=(1e4 / x, 1e4 / y),
+        resolution=(pixels_per_cm, pixels_per_cm),
         compression="zlib",
         compressionargs={"level": 8},
         predictor=True,
@@ -58,9 +57,9 @@ def write_fiducial_projection_tiff(
         metadata={
             "axes": "YX",
             "SignificantBits": int(projection.dtype.itemsize * 8),
-            "PhysicalSizeX": x,
+            "PhysicalSizeX": pixel_size_um,
             "PhysicalSizeXUnit": "µm",
-            "PhysicalSizeY": y,
+            "PhysicalSizeY": pixel_size_um,
             "PhysicalSizeYUnit": "µm",
         },
     )
