@@ -109,8 +109,8 @@ def _load_sofima_flow_field(
 
     Parameters
     ----------
-    datastore : Any
-        qi2lab datastore-like object.
+    datastore : istDatastore
+        Acquisition datastore.
     tile : str
         Tile identifier.
     round_id : str or None
@@ -138,8 +138,8 @@ def _prepare_bit_warp(
 
     Parameters
     ----------
-    datastore : Any
-        qi2lab datastore-like object.
+    datastore : istDatastore
+        Acquisition datastore.
     tile : str
         Tile identifier.
     bit_id : str
@@ -174,8 +174,8 @@ def _fiducial_moving_round(datastore: Any, round_id: str) -> str | None:
 
     Parameters
     ----------
-    datastore : Any
-        qi2lab datastore-like object.
+    datastore : istDatastore
+        Acquisition datastore.
     round_id : str
         Fiducial round identifier.
     """
@@ -196,8 +196,8 @@ def _load_fiducial_round_transform(
 
     Parameters
     ----------
-    datastore : Any
-        qi2lab datastore-like object.
+    datastore : istDatastore
+        Acquisition datastore.
     tile : str
         Tile identifier.
     round_id : str
@@ -231,8 +231,8 @@ def _prepare_fiducial_warp(
 
     Parameters
     ----------
-    datastore : Any
-        qi2lab datastore-like object.
+    datastore : istDatastore
+        Acquisition datastore.
     tile : str
         Tile identifier.
     round_id : str
@@ -307,8 +307,8 @@ def _warp_bit_for_viewer(
     ----------
     image : numpy.ndarray
         Native bit image.
-    datastore : Any
-        qi2lab datastore-like object.
+    datastore : istDatastore
+        Acquisition datastore.
     tile : str
         Tile identifier.
     bit_id : str
@@ -361,8 +361,8 @@ def _warp_fiducial_for_viewer(
     ----------
     image : numpy.ndarray
         Native fiducial image.
-    datastore : Any
-        qi2lab datastore-like object.
+    datastore : istDatastore
+        Acquisition datastore.
     tile : str
         Tile identifier.
     round_id : str
@@ -423,8 +423,8 @@ def _append_local_viewer_channel(
         Destination channel label list.
     warnings : list[str]
         Warning list updated in place.
-    datastore : Any
-        qi2lab datastore-like object.
+    datastore : istDatastore
+        Acquisition datastore.
     tile : str
         Tile identifier.
     local_id : str
@@ -482,8 +482,8 @@ def _load_fiducial_source_image(
 
     Parameters
     ----------
-    datastore : Any
-        qi2lab datastore-like object.
+    datastore : istDatastore
+        Acquisition datastore.
     tile : str
         Tile identifier.
     round_id : str
@@ -519,8 +519,8 @@ def _load_bit_source_image(
 
     Parameters
     ----------
-    datastore : Any
-        qi2lab datastore-like object.
+    datastore : istDatastore
+        Acquisition datastore.
     tile : str
         Tile identifier.
     bit_id : str
@@ -575,8 +575,8 @@ def _append_source_channel(
         Destination channel label list.
     warnings : list[str]
         Warning list updated in place.
-    datastore : Any
-        qi2lab datastore-like object.
+    datastore : istDatastore
+        Acquisition datastore.
     tile : str
         Tile identifier.
     local_id : str
@@ -646,8 +646,8 @@ def _append_fiducial_channels(
         Destination channel label list.
     warnings : list[str]
         Warning list updated in place.
-    datastore : Any
-        qi2lab datastore-like object.
+    datastore : istDatastore
+        Acquisition datastore.
     tile : str
         Tile identifier.
     round_ids : list[str]
@@ -697,8 +697,8 @@ def _append_bit_channels(
         Destination channel label list.
     warnings : list[str]
         Warning list updated in place.
-    datastore : Any
-        qi2lab datastore-like object.
+    datastore : istDatastore
+        Acquisition datastore.
     tile : str
         Tile identifier.
     bit_ids : list[str]
@@ -762,8 +762,8 @@ def load_local_warped_image_channels(
 
     Parameters
     ----------
-    datastore : Any
-        qi2lab datastore-like object.
+    datastore : istDatastore
+        Acquisition datastore.
     tile : str
         Tile identifier.
     fiducial_round_ids : list[str]

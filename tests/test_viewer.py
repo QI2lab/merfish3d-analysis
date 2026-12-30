@@ -534,7 +534,7 @@ def _write_proseg_run(root: Path) -> None:
 
 
 @pytest.mark.unit
-def test_qi2lab_datastore_lists_default_and_nested_proseg_runs(
+def test_datastore_lists_default_and_nested_proseg_runs(
     image_datastore,
 ) -> None:
     """Datastore Proseg discovery finds default and nested 3D run folders.

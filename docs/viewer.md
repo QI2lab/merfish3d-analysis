@@ -1,6 +1,6 @@
 # Datastore Viewer
 
-`viewer` opens a read-only PyQt controller for an existing `qi2labdatastore`.
+`viewer` opens a read-only PyQt controller for an existing ist3d datastore.
 The controller opens NDV windows for image channels and uses VisPy sparse
 overlays for transcript points and cell boundaries.
 
@@ -18,10 +18,21 @@ uv run viewer /path/to/experiment
 or open a datastore directly:
 
 ```bash
-uv run viewer /path/to/experiment/qi2labdatastore
+uv run viewer /path/to/experiment/istdatastore
 ```
 
 The viewer never writes to the datastore.
+
+To launch the same viewer from Python, pass the experiment or datastore path
+to `DatastoreViewer`.
+
+```python
+from pathlib import Path
+
+from ist3d.viewer import DatastoreViewer
+
+DatastoreViewer(Path("/path/to/experiment")).run()
+```
 
 ## View Modes
 
@@ -124,6 +135,15 @@ Common prerequisites are:
 - filtered decoded features, Proseg, or Baysor outputs for transcript overlays
 - Cellpose, Proseg, or Baysor outputs for cell-boundary overlays
 
-![NDV local tile viewer showing corrected, deconvolved, feature predictor, and overlay controls.](images/ndv_viewer_tile.png)
+## Simulated example
 
-![NDV global fused viewer showing polyDT projection, segmentation, selected RNA identities, and global cell outlines.](images/ndv_viewer_global.png)
+In **Local native**, the corrected fiducial for the first round appears in
+gray and the corrected first readout bit appears in cyan.
+
+![Corrected fiducial and readout images in the local tile viewer.](images/ndv_viewer_tile.png)
+
+In **Global fused**, the same cells appear in a maximum projection of the
+polyDT image. White outlines mark cell boundaries and colored points show
+transcripts for the five selected genes.
+
+![Fused polyDT projection with cell boundaries and transcripts colored by gene.](images/ndv_viewer_global.png)

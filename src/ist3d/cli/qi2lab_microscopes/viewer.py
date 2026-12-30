@@ -1,10 +1,10 @@
-"""CLI entry point for the qi2lab datastore viewer."""
+"""CLI entry point for the ist3d datastore viewer."""
 
 from pathlib import Path
 
 import typer
 
-from ist3d.viewer import Qi2labViewer
+from ist3d.viewer import DatastoreViewer
 
 app = typer.Typer()
 app.pretty_exceptions_enable = False
@@ -17,14 +17,14 @@ VIEW_PATH_ARGUMENT = typer.Argument(
 @app.command()
 def view(path: Path | None = VIEW_PATH_ARGUMENT) -> None:
     """
-    Open a view-only ndv GUI for a qi2lab datastore.
+    Open a view-only ndv GUI for an ist3d datastore.
 
     Parameters
     ----------
     path : Path | None
         Experiment or datastore directory. Opens a picker when omitted.
     """
-    Qi2labViewer(path).run()
+    DatastoreViewer(path).run()
 
 
 def main() -> None:

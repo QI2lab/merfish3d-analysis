@@ -1025,8 +1025,8 @@ def global_cell_boundary_geometry(
 
     Parameters
     ----------
-    datastore : Any
-        qi2lab datastore-like object.
+    datastore : istDatastore
+        Acquisition datastore.
     shape_zyx : tuple[int, int, int]
         Global Z, Y, X canvas shape.
     origin_zyx_um : Any
@@ -1106,8 +1106,8 @@ def load_global_image_channels(
 
     Parameters
     ----------
-    datastore : Any
-        qi2lab datastore-like object.
+    datastore : istDatastore
+        Acquisition datastore.
     include_fused_image : bool
         Whether to include the fused polyDT image channel.
     include_segmentation : bool

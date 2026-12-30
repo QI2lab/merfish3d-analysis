@@ -4,8 +4,8 @@ import os
 from pathlib import Path
 
 
-class Qi2labViewer:
-    """View-only ndv/PyQt GUI for qi2lab datastores."""
+class DatastoreViewer:
+    """View-only ndv/PyQt GUI for ist3d datastores."""
 
     def __init__(self, initial_path: Path | None = None) -> None:
         """
@@ -37,7 +37,7 @@ def run_viewer(initial_path: Path | None = None) -> None:
         from qtpy import QtWidgets
     except ImportError as exc:
         raise RuntimeError(
-            "The qi2lab viewer requires GUI dependencies. Run "
+            "The ist3d viewer requires GUI dependencies. Run "
             "`uv sync` to install ndv and Qt support."
         ) from exc
 

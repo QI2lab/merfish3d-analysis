@@ -46,7 +46,7 @@ class ViewerDisplayModel:
         Parameters
         ----------
         datastore : Any
-            qi2lab datastore-like object.
+            Acquisition datastore.
         """
         self.repository.set_datastore(datastore)
 

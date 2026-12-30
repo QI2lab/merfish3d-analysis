@@ -1,8 +1,8 @@
 """Read-only NDV/PyQt datastore viewer."""
 
-from ist3d.viewer.app import Qi2labViewer, run_viewer
+from ist3d.viewer.app import DatastoreViewer, run_viewer
 
 __all__ = [
-    "Qi2labViewer",
+    "DatastoreViewer",
     "run_viewer",
 ]

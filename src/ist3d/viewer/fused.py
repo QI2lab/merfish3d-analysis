@@ -47,7 +47,7 @@ def load_fused_channels(root_path: Path) -> list[LazyGlobalChannelData]:
         if product is None:
             continue
         array, metadata = product
-        # Full-data fusion and earlier fiducial volumes have a singleton time axis.
+        # Full-data fusion has a singleton time axis.
         if array.ndim == 5:
             array = array[0]
         elif array.ndim == 3:

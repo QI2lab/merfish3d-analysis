@@ -373,16 +373,7 @@ class SparseVispyOverlay:
 
     def clear(self) -> None:
         """Remove all sparse visuals from the current canvas."""
-        for visual in [
-            *self._point_visuals,
-            *self._line_visuals,
-        ]:
-            visual.parent = None
-        self._point_visuals.clear()
-        self._line_visuals.clear()
-        self._point_data_cache.clear()
-        self._line_data_cache.clear()
-        self._visual_ndim = None
+        self._clear_visuals()
         self.payload = SparseOverlayPayload()
         self._array_viewer = None
 

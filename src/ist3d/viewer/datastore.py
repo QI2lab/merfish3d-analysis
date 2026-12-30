@@ -73,7 +73,7 @@ def component_summary(datastore: istDatastore) -> dict[str, bool]:
     dict[str, bool]
         Component names mapped to availability flags.
     """
-    state = datastore.datastore_state or {}
+    state = datastore.datastore_state
     return {
         "Calibrations": bool(state.get("Calibrations", False)),
         "Corrected": bool(state.get("Corrected", False)),
@@ -151,7 +151,7 @@ def load_datastore_for_viewer(path: Path) -> ViewerDatastoreLoadResult:
     Parameters
     ----------
     path : Path
-        Experiment root or qi2lab datastore directory.
+        Experiment root or ist3d datastore directory.
 
     Returns
     -------

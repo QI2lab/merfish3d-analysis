@@ -272,7 +272,7 @@ class DatastoreNdvView(QtCore.QObject):
             ),
         )
         widget = self.array_viewer.widget()
-        widget.setWindowTitle("qi2lab NDV view")
+        widget.setWindowTitle("ist3d NDV view")
         widget.resize(1100, 850)
         widget.setWindowModality(QtCore.Qt.WindowModality.NonModal)
         widget.setParent(None)
