@@ -490,6 +490,54 @@ class istDatastore:
             / "fiducial_projection_tiff/fiducial_max_projection.ome.tiff"
         )
 
+    def save_calibrated_tiff(
+        self,
+        image: np.ndarray,
+        path: Path,
+        pixel_size_um: float | None = None,
+        *,
+        tile_shape_yx: tuple[int, int] | None = None,
+    ) -> None:
+        """Write a YX projection or CYX flatfields as calibrated OME-TIFF.
+
+        Parameters
+        ----------
+        image : numpy.ndarray
+            Projection or optical-channel maps in acquisition order.
+        path : Path
+            Output OME-TIFF path.
+        pixel_size_um : float or None, default None
+            Lateral pixel size in micrometers. None uses the native camera grid.
+        tile_shape_yx : tuple of int or None, default None
+            TIFF tile dimensions in pixels, or None for strips.
+        """
+        from tifffile import imwrite
+
+        if pixel_size_um is None:
+            pixel_size_um = float(self.voxel_size_zyx_um[-1])
+        path.parent.mkdir(parents=True, exist_ok=True)
+        pixels_per_cm = 1e4 / pixel_size_um
+        imwrite(
+            path,
+            image,
+            bigtiff=True,
+            tile=tile_shape_yx,
+            resolution=(pixels_per_cm, pixels_per_cm),
+            compression="zlib",
+            compressionargs={"level": 8},
+            predictor=True,
+            photometric="minisblack",
+            resolutionunit="CENTIMETER",
+            metadata={
+                "axes": "YX" if image.ndim == 2 else "CYX",
+                "SignificantBits": int(image.dtype.itemsize * 8),
+                "PhysicalSizeX": pixel_size_um,
+                "PhysicalSizeXUnit": "µm",
+                "PhysicalSizeY": pixel_size_um,
+                "PhysicalSizeYUnit": "µm",
+            },
+        )
+
     def shading_flatfield_tile_ids_path(self) -> Path:
         """Return the selected illumination-estimation tiles JSON path."""
         return self._datastore_path / "shading/shading_metadata/flatfield_tile_ids.json"

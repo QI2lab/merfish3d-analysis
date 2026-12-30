@@ -11,7 +11,7 @@ import typer
 
 from ist3d import istDatastore
 from ist3d.DataRegistration import DataRegistration
-from ist3d.utils.dataio import resolve_datastore_path, write_fiducial_projection_tiff
+from ist3d.utils.dataio import resolve_datastore_path
 
 app = typer.Typer()
 app.pretty_exceptions_enable = False
@@ -111,11 +111,10 @@ def global_register_data(
 
     # Write a TIFF for the Cellpose GUI when requested.
     if create_max_proj_tiff:
-        write_fiducial_projection_tiff(
+        datastore.save_calibrated_tiff(
             fiducial_max_projection,
             datastore.fiducial_projection_tiff_path(),
             spacing[1],
-            tile_shape_yx=None,
         )
 
     # update datastore state

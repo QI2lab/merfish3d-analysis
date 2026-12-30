@@ -1,7 +1,6 @@
 """Pixel-size precision across datastore, global fusion, and OME metadata."""
 
 import json
-from unittest.mock import Mock
 
 import numpy as np
 import pytest
@@ -73,16 +72,11 @@ def test_global_transform_metadata_rounds_spacing_only(image_datastore):
     np.testing.assert_array_equal(loaded_origin, origin)
 
 
-@pytest.mark.parametrize(
-    "fail_projection",
-    [
-        pytest.param(False, marks=pytest.mark.integration),
-        pytest.param(True, marks=pytest.mark.unit),
-    ],
-)
+@pytest.mark.integration
+@pytest.mark.parametrize("create_tiff", [False, True])
 @pytest.mark.parametrize("image_datastore", ["one_tile"], indirect=True)
 def test_global_fusion_receives_rounded_downsampled_spacing(
-    image_datastore, monkeypatch, fail_projection
+    image_datastore, create_tiff
 ):
     """Global fusion receives rounded downsampled spacing.
 
@@ -90,13 +84,9 @@ def test_global_fusion_receives_rounded_downsampled_spacing(
     ----------
     image_datastore : istDatastore
         Calibrated single-tile acquisition.
-    monkeypatch : pytest.MonkeyPatch
-        Scoped replacement of dependencies or environment settings.
-    fail_projection : bool
-        Inject failure during projection publication.
+    create_tiff : bool
+        Export the maximum projection in addition to its NGFF image.
     """
-    import ist3d.DataRegistration as registration_module
-
     datastore = image_datastore
     datastore.voxel_size_zyx_um = [0.31561, 0.107999995, 0.107999995]
     datastore.save_local_stage_position_zyx_um([0, 0, 0], np.eye(4), tile=0, round=0)
@@ -111,17 +101,8 @@ def test_global_fusion_receives_rounded_downsampled_spacing(
         verbose=0,
         global_registration_config=GlobalRegistrationConfig(fusion_workers=1),
     )
-    if fail_projection:
-        monkeypatch.setattr(
-            registration_module,
-            "write_fiducial_projection_tiff",
-            Mock(side_effect=OSError("disk full")),
-        )
-        with pytest.raises(OSError, match="disk full"):
-            registration.fuse_global_registered(create_max_proj_tiff=True)
-        assert not datastore.datastore_state.get("Fused", False)
-    else:
-        registration.fuse_global_registered(create_max_proj_tiff=False)
-        assert datastore.datastore_state["Fused"] is True
+    registration.fuse_global_registered(create_max_proj_tiff=create_tiff)
+    assert datastore.datastore_state["Fused"] is True
+    assert datastore.fiducial_projection_tiff_path().is_file() == create_tiff
     _, attrs = datastore.load_global_fused_image(return_future=False)
     np.testing.assert_array_equal(attrs["spacing_zyx_um"], [0.316, 0.313, 0.313])

@@ -15,7 +15,7 @@ import multiprocessing as mp
 import os
 import warnings
 
-from ist3d.utils.dataio import time_stamp, write_fiducial_projection_tiff
+from ist3d.utils.dataio import time_stamp
 
 warnings.filterwarnings(
     "ignore",
@@ -1306,8 +1306,11 @@ class DataRegistration:
 
         if create_max_proj_tiff:
             projection_start_time = timeit.default_timer()
-            write_fiducial_projection_tiff(
-                projection, self._datastore.fiducial_projection_tiff_path(), fused_pixel
+            self._datastore.save_calibrated_tiff(
+                projection,
+                self._datastore.fiducial_projection_tiff_path(),
+                fused_pixel,
+                tile_shape_yx=(1024, 1024),
             )
             if self._verbose >= 1:
                 print(

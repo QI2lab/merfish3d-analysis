@@ -376,26 +376,5 @@ def estimate_and_apply_illumination(
 
     illuminations = np.asarray(maps, dtype=np.float32)
     if output_path is not None:
-        from tifffile import imwrite
-
-        _, dy, dx = map(float, datastore.voxel_size_zyx_um)
-        imwrite(
-            output_path,
-            illuminations,
-            bigtiff=True,
-            compression="zlib",
-            compressionargs={"level": 8},
-            predictor=True,
-            photometric="minisblack",
-            resolutionunit="CENTIMETER",
-            resolution=(1e4 / dx, 1e4 / dy),
-            metadata={
-                "axes": "CYX",
-                "SignificantBits": 32,
-                "PhysicalSizeX": dx,
-                "PhysicalSizeXUnit": "µm",
-                "PhysicalSizeY": dy,
-                "PhysicalSizeYUnit": "µm",
-            },
-        )
+        datastore.save_calibrated_tiff(illuminations, output_path)
     return illuminations

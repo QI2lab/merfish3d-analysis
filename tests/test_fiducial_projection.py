@@ -8,7 +8,6 @@ from ist3d.DataRegistration import (
     _read_fiducial_sim,
     max_projection_from_fused_array,
 )
-from ist3d.utils.dataio import write_fiducial_projection_tiff
 
 
 @pytest.mark.unit
@@ -80,7 +79,7 @@ def test_fused_projection_and_tiff_preserve_pixels_and_spacing(
 
     projection = max_projection_from_fused_array(array)
     np.testing.assert_array_equal(projection, expected)
-    write_fiducial_projection_tiff(
+    image_datastore.save_calibrated_tiff(
         projection,
         output_path,
         pixel_size_um=0.098,
