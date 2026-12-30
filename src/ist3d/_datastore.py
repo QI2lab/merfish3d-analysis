@@ -360,7 +360,12 @@ class istDatastore:
             return (
                 self._readouts_root_path / tile_id / _acquisition_id(self.bit_ids, bit)
             )
-        r = self.round_ids.index(round) if isinstance(round, str) else round
+        # A native image is selected by bit or by its round and optical channel.
+        r = (
+            self.round_ids.index(round)
+            if isinstance(round, str)
+            else cast("int", round)
+        )
         if channel is None or channel == 0:
             return self._fiducial_root_path / tile_id / self.round_ids[r]
         number = int(self._experiment_order.iloc[r, channel])
@@ -374,7 +379,7 @@ class istDatastore:
             / self._auxiliary_id(r, channel)
         )
 
-    def _image_product(self, root: Path, name: str) -> dict[str, Any] | None:
+    def _image_product(self, root: Path, name: str) -> dict[str, str]:
         """Find the published image path and revision in the acquisition Scene.
 
         Parameters
@@ -383,9 +388,14 @@ class istDatastore:
             Logical tile-and-channel entity path.
         name : str
             Native image product name.
+
+        Returns
+        -------
+        dict of str to str
+            Path, revision, edge and frame, or an empty record before publication.
         """
         products = read_scene(self._tile_scene_path).attrs["ist3d"]["products"]
-        return products.get(f"{root.parent.name}/{root.name}/{name}")
+        return products.get(f"{root.parent.name}/{root.name}/{name}", {})
 
     def _entity_image_path(self, entity_root: Path, image_name: str) -> Path | None:
         """Return the active product path, or None before Scene publication.
@@ -398,7 +408,7 @@ class istDatastore:
             Native image product name.
         """
         product = self._image_product(entity_root, image_name)
-        return self._tile_scene_path / product["path"] if product is not None else None
+        return self._tile_scene_path / product["path"] if product else None
 
     def local_image_path(
         self,
@@ -578,7 +588,7 @@ class istDatastore:
         if revision is None:
             return not for_resume
         source = self._image_product(root, "corrected_data")
-        if source is None or source["revision"] != revision:
+        if source.get("revision") != revision:
             return False
         return not for_resume or self._image_array(group).shape == self.image_shape(
             self._tile_scene_path / source["path"]
@@ -642,7 +652,7 @@ class istDatastore:
             Logical readout entity path.
         """
         predictor = self._image_product(root, self.feature_predictor_image_name)
-        return None if predictor is None else predictor["revision"].encode("utf-8")
+        return predictor["revision"].encode() if predictor else None
 
     def load_local_image_metadata(
         self,
@@ -1688,17 +1698,6 @@ class istDatastore:
             round_id = self.round_ids[r]
         return f"{tile_id}/{round_id}/{entity_id}/native"
 
-    def _corrected_image_attributes(self, root: Path) -> dict[str, Any]:
-        """Load source image metadata without duplicating acquisition associations.
-
-        Parameters
-        ----------
-        root : Path
-            Logical fiducial or readout entity path.
-        """
-        path = self._entity_image_path(root, "corrected_data")
-        return self.load_image_metadata(path) if path is not None else {}
-
     def _save_core_image(
         self,
         image: ArrayLike,
@@ -1728,6 +1727,15 @@ class istDatastore:
         self._validate_core_image_shapes(root, name, pixels.shape)
         if pixels.dtype == np.float64:
             pixels = pixels.astype(np.float32)
+        # Derived images inherit camera corrections and the PSF association.
+        if (
+            name != "corrected_data"
+            and root.parent.parent != self._tile_scene_path / "auxiliary"
+        ):
+            corrected = self._entity_image_path(root, "corrected_data")
+            if corrected is not None:
+                attributes = {**self.load_image_metadata(corrected), **attributes}
+
         previous = self._image_product(root, name)
         publish_image(
             self._tile_scene_path,
@@ -1735,7 +1743,7 @@ class istDatastore:
             self._entity_frame(root),
             self._image_model(pixels.shape, self.voxel_size_zyx_um),
             pixels,
-            expected_revision=None if previous is None else previous["revision"],
+            expected_revision=previous.get("revision"),
             chunks=self._default_chunks(pixels.shape) if chunks is None else chunks,
             shards=shards,
             extra_attributes=attributes,
@@ -2783,10 +2791,7 @@ class istDatastore:
         """
         root = self._local_entity_root(tile, round, bit, channel=channel)
         source = self._image_product(root, "corrected_data")
-        auxiliary = root.parent.parent == self._tile_scene_path / "auxiliary"
-        attributes = {} if auxiliary else self._corrected_image_attributes(root)
-        if source is not None:
-            attributes["source_revision"] = source["revision"]
+        attributes = {"source_revision": source["revision"]} if source else {}
         self._save_core_image(
             image, root, "decon_data", attributes, chunks=chunks, shards=shards
         )
@@ -2910,7 +2915,7 @@ class istDatastore:
 
         """
         entity_root = self._local_entity_root(tile, None, bit)
-        attributes = self._corrected_image_attributes(entity_root)
+        attributes: dict[str, str] = {}
         if source_image is not None:
             attributes["source_image"] = source_image
             attributes["source_revision"] = self._image_product(
@@ -3191,7 +3196,7 @@ class istDatastore:
                     backup = Path(temp) / self._datastore_state_json_path.name
                     moved = []
                     try:
-                        if previous is not None and segmented:
+                        if revision is not None and segmented:
                             boundaries = self._datastore_path / "cell_boundaries"
                             archive = boundaries / "archive" / revision
                             for source in files:
