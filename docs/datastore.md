@@ -268,19 +268,19 @@ sample is normally at half the patch size.
 ## Datastore structure
 
 The datastore root is a directory containing separate NGFF v0.6 Scenes and
-associated product folders. The writer names native image directories with the
-tile, round or bit, product, and revision. The Scene selects the active
-revision, which the datastore API resolves.
+associated product folders. Each image directory includes a unique suffix.
+A lazy TensorStore reader can keep using the previous pixels while a writer
+finishes the next image. The datastore follows the current NGFF Scene link.
 
 ```text
 /experiment
 ├── raw_data/
 └── istdatastore/
     ├── tiles.ome.zarr/                  # acquisition Scene, images and transforms
-    │   ├── image_tile0000_round001_corrected_data_<revision>.ome.zarr/
-    │   ├── image_tile0000_bit001_decon_data_<revision>.ome.zarr/
-    │   ├── image_tile0000_channel009_001_corrected_data_<revision>.ome.zarr/
-    │   └── coordinateTransformations/field_tile0000_round002_<revision>/
+    │   ├── image_tile0000_round001_corrected_data_<id>.ome.zarr/
+    │   ├── image_tile0000_bit001_decon_data_<id>.ome.zarr/
+    │   ├── image_tile0000_channel009_001_corrected_data_<id>.ome.zarr/
+    │   └── coordinateTransformations/field_tile0000_round002_<id>/
     ├── fiducial_fusion.ome.zarr/        # downsampled 3D fiducial and segmentation fusion Scene
     ├── fiducial_projection.ome.zarr/    # projection Scene and Cellpose labels
     ├── fused.ome.zarr/                  # optional full-resolution fusion Scene
@@ -314,7 +314,9 @@ revision, which the datastore API resolves.
 ```
 
 The projection Scene is created during fiducial fusion and holds the Cellpose
-labels. ImageJ ROIs are stored under `cell_boundaries/` in global and pixel
+labels. Replacing a projection archives its outlines and ROIs under
+`cell_boundaries/archive/` using the previous image directory name.
+ImageJ ROIs are stored under `cell_boundaries/` in global and pixel
 coordinates. Per-tile and filtered global codewords are stored under
 `codewords/`; named decode runs use `runs/<run>/` within those folders.
 
@@ -366,17 +368,19 @@ Reading `datastore.datastore_state` returns a copy. Assign a dictionary such
 as `datastore.datastore_state = {"Corrected": True}` to update the specified
 flags. The datastore version is fixed at creation.
 
-Each Scene's `zarr.json` records the path and current revision of each image
-under `attributes.ist3d.products`. For example, `fusion_type="all_channels"`
-selects `fused/full_dataset` in `fused.ome.zarr`. U-FISH saves one Parquet spot
-table per tile and bit in `ufish/localizations/`.
+Each Scene's `zarr.json` stores image paths in the inputs of named NGFF
+coordinate transformations. For example, `fusion_type="all_channels"` selects
+`fused/all_channels` in `fused.ome.zarr`. The transform output identifies the
+image's target frame. An identity transform marks a pending registration.
+A fitted identity is stored as an affine.
 
-Group related tile writes in `with datastore.batch_updates():`. Each image
-has an immutable revision. On successful exit yaozarrs validates the combined
-Scene metadata and atomically replaces the root `zarr.json`. The writer can read
-pending products within the context, while other workers see the committed
-Scene. The datastore preserves concurrent changes to different products and
-rejects conflicting updates to the same revision.
+Group related tile writes in `with datastore.batch_updates():`. The writer
+can read pending images within the context. Other workers see the previous
+Scene until yaozarrs publishes the combined metadata on successful exit.
+Updates to different products are merged. A batch fails if a competing
+writer has changed the same image link or transform.
+
+U-FISH saves one Parquet spot table per tile and bit in `ufish/localizations/`.
 
 ## Image access and coordinates
 

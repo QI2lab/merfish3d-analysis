@@ -106,8 +106,8 @@ Add `--write-ome-tiffs` to export each channel under `istdatastore/fused_tiff/`.
 Fusion uses lossless Blosc-Zstd compression by default. The command also accepts
 `blosc-lz4` and `zstd`, with compression levels from 1 to 9. Choose
 `--output-chunk-zyx` and `--fusion-workers` for the available CPU and memory;
-larger chunks require more memory per worker. Rerunning fusion creates a new
-fused image revision and starts from the beginning.
+larger chunks require more memory per worker. Rerunning fusion writes a new
+image and updates the Scene after all pyramid levels are complete.
 
 ## Pixel decoding
 
