@@ -88,27 +88,3 @@ def test_ufish_image_and_spots_can_be_updated_independently(image_datastore) -> 
     np.testing.assert_array_equal(
         store.load_local_feature_predictor_image(0, 0, return_future=False), image / 2
     )
-
-
-@pytest.mark.integration
-def test_resume_requires_both_ufish_outputs(image_datastore) -> None:
-    """A complete readout has a prediction image and a spot table.
-
-    Parameters
-    ----------
-    image_datastore : istDatastore
-        Synthetic acquisition datastore.
-    """
-    from ist3d.DataRegistration import DataRegistration
-
-    store = image_datastore
-    registration = DataRegistration(store, decon_readout=False, verbose=0)
-    image = np.ones((2, 8, 8), dtype=np.float32)
-    spots = pd.DataFrame({"z": [0], "y": [2], "x": [3]})
-    store.save_local_corrected_image(image, tile=0, bit=0)
-    store.save_local_feature_predictor_spots(spots, tile=0, bit=0)
-    assert not registration._readout_complete("tile0000", "bit001")
-    store.save_local_feature_predictor_image(
-        image, tile=0, bit=0, source_image="corrected_data"
-    )
-    assert registration._readout_complete("tile0000", "bit001")

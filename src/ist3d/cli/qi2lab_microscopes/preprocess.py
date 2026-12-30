@@ -107,8 +107,6 @@ def local_register_data(
         process_readouts=not fiducial_registration_only
     )
 
-    # LocalRegistered also requires complete readout prediction outputs during
-    # datastore validation. Fiducial-only runs preserve the previous state.
     if not fiducial_registration_only:
         datastore.datastore_state = {"LocalRegistered": True}
 

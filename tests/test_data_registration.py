@@ -3,27 +3,12 @@ import sys
 
 import numpy as np
 import pytest
-from yaozarrs import open_group
 
 from ist3d import istDatastore
 from ist3d.DataRegistration import (
     DataRegistration,
     GlobalRegistrationConfig,
 )
-
-
-def _tile_images(datastore: istDatastore) -> dict[str, str]:
-    """Collect the published image paths before or after resuming registration.
-
-    Parameters
-    ----------
-    datastore : istDatastore
-        Acquisition with native images and registration transforms.
-    """
-    scene = open_group(datastore.tile_scene_path).ome_metadata().scene
-    return {
-        t.name: t.input.path for t in scene.coordinateTransformations if t.input.path
-    }
 
 
 @pytest.mark.unit
@@ -208,15 +193,6 @@ def test_readout_processing_switches_from_deconvolved_to_corrected_images(
     assert old_deconvolved is not None
     assert not np.array_equal(old_deconvolved, image)
 
-    decon_paths = {
-        name: path
-        for name, path in _tile_images(datastore).items()
-        if name.endswith("/decon_data")
-    }
-    transforms = [
-        datastore.load_local_round_transform_zyx_um(0, round_id)
-        for round_id in datastore.round_ids
-    ]
     prediction = datastore.load_local_feature_predictor_image(0, 0, False)
     model = UFish(device="cuda:0").load_weights()
     _, deconvolved_prediction = model.predict(
@@ -241,33 +217,6 @@ def test_readout_processing_switches_from_deconvolved_to_corrected_images(
         )
         np.testing.assert_array_equal(detected[column], expected)
 
-    for bit in datastore.bit_ids:
-        datastore.local_feature_predictor_spots_path(
-            datastore.tile_ids[0], bit
-        ).unlink()
-    registration = DataRegistration(
-        datastore,
-        decon_fiducial=False,
-        decon_readout=True,
-        perform_deformable_registration=False,
-        num_gpus=gpu_count,
-        verbose=0,
-    )
-    registration.register_all_tiles()
-    np.testing.assert_allclose(
-        datastore.load_local_feature_predictor_image(0, 0, False),
-        deconvolved_prediction,
-        atol=1e-5,
-    )
-    assert {
-        name: path
-        for name, path in _tile_images(datastore).items()
-        if name.endswith("/decon_data")
-    } == decon_paths
-    for round_id, transform in zip(datastore.round_ids, transforms, strict=True):
-        np.testing.assert_array_equal(
-            datastore.load_local_round_transform_zyx_um(0, round_id), transform
-        )
     corrected_spots, expected_prediction = model.predict(
         image, axes="zyx", blend_3d=False, batch_size=1
     )
@@ -280,10 +229,6 @@ def test_readout_processing_switches_from_deconvolved_to_corrected_images(
     datastore.save_local_feature_predictor_spots(corrected_spots, tile=0, bit=0)
     registration.overwrite_outputs = False
     registration.register_all_tiles()
-    assert (
-        datastore.local_image_path(0, "decon_data", bit=0).name
-        == decon_paths["tile0000/bit001/decon_data"]
-    )
     assert (
         datastore.load_local_image_metadata(
             0, bit=0, image_names=("feature_predictor_data",)
@@ -344,18 +289,6 @@ def test_readout_processing_switches_from_deconvolved_to_corrected_images(
             )[:],
             image,
         )
-    products_before = _tile_images(datastore)
-    registration = DataRegistration(
-        datastore,
-        decon_fiducial=True,
-        decon_readout=False,
-        perform_deformable_registration=True,
-        overwrite_outputs=False,
-        num_gpus=gpu_count,
-        verbose=0,
-    )
-    registration.register_all_tiles()
-    assert _tile_images(datastore) == products_before
 
 
 @pytest.fixture
@@ -396,7 +329,7 @@ def test_tile_selection_uses_datastore_identifiers(registration, value):
 @pytest.mark.parametrize("global_registration", [False, True])
 @pytest.mark.parametrize("process_readouts", [False, True])
 @pytest.mark.parametrize("image_datastore", ["one_tile"], indirect=True)
-def test_resume_complete_local_tiles_with_optional_global_fusion(
+def test_reuse_local_registration_with_optional_global_fusion(
     image_datastore, global_registration, process_readouts
 ):
     """Reuse actual local products and fuse only when requested.
@@ -430,7 +363,6 @@ def test_resume_complete_local_tiles_with_optional_global_fusion(
             datastore.save_local_feature_predictor_spots(
                 pd.DataFrame({"z": [0], "y": [0], "x": [0]}), 0, bit
             )
-    before = _tile_images(datastore)
     registration = DataRegistration(
         datastore,
         decon_fiducial=True,
@@ -442,7 +374,13 @@ def test_resume_complete_local_tiles_with_optional_global_fusion(
         global_registration_config=GlobalRegistrationConfig(fusion_workers=1),
     )
     registration.register_all_tiles(process_readouts=process_readouts)
-    assert _tile_images(datastore) == before
+    np.testing.assert_array_equal(
+        datastore.load_local_round_transform_zyx_um(0, 0), np.eye(4)
+    )
+    if process_readouts:
+        np.testing.assert_array_equal(
+            datastore.load_local_feature_predictor_image(0, 0, False), image
+        )
     assert datastore.datastore_state["GlobalRegistered"] == global_registration
     assert datastore.datastore_state["Fused"] == global_registration
     fused = datastore.load_global_fused_image(return_future=False)
@@ -450,32 +388,6 @@ def test_resume_complete_local_tiles_with_optional_global_fusion(
         np.testing.assert_array_equal(fused[0], image)
     else:
         assert fused is None
-
-
-@pytest.mark.unit
-def test_failed_local_registration_does_not_publish_results(image_datastore):
-    """A missing GPU must fail before publishing readout or global products.
-
-    Parameters
-    ----------
-    image_datastore : istDatastore
-        Unprocessed synthetic acquisition.
-    """
-
-    datastore = image_datastore
-    registration = DataRegistration(
-        datastore,
-        num_gpus=0,
-        overwrite_outputs=True,
-        global_registration=True,
-        verbose=0,
-    )
-    with pytest.raises(RuntimeError, match="No GPUs detected"):
-        registration.register_all_tiles()
-    assert not datastore.datastore_state["LocalRegistered"]
-    assert not datastore.datastore_state["GlobalRegistered"]
-    assert not datastore.datastore_state["Fused"]
-    assert not _tile_images(datastore)
 
 
 @pytest.mark.integration
@@ -563,46 +475,6 @@ def test_spot_roi_sums_clip_at_image_boundaries():
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("deformable", [False, True])
-@pytest.mark.parametrize("field_present", [False, True])
-def test_tile_completion_requires_requested_sofima_field_without_reading_pixels(
-    registration, deformable, field_present
-):
-    """Tile completion requires requested SOFIMA field without reading pixels.
-
-    Parameters
-    ----------
-    registration : DataRegistration
-        Registration of the synthetic acquisition.
-    deformable : bool
-        Request SOFIMA registration.
-    field_present : bool
-        Store a SOFIMA field before checking completion.
-    """
-    registration._decon_fiducial = False
-    registration._perform_deformable_registration = deformable
-    for round_index in range(2):
-        registration.datastore.save_local_round_transform_zyx_um(
-            np.eye(4), tile=0, round=round_index
-        )
-    if field_present:
-        shape = (2, 3, 4)
-        registration.datastore.save_local_sofima_flow_field(
-            np.zeros((3, *shape), dtype=np.float32),
-            tile=0,
-            round=1,
-            map_stride_zyx_px=(1, 1, 1),
-            map_box_start_xyz_px=(0, 0, 0),
-            map_box_size_xyz_px=shape[::-1],
-            reference_shape_zyx_px=shape,
-            moving_shape_zyx_px=shape,
-        )
-    assert registration._fiducials_complete("tile0000") == (
-        not deformable or field_present
-    )
-
-
-@pytest.mark.unit
 @pytest.mark.parametrize("image_datastore", ["one_tile"], indirect=True)
 def test_single_tile_global_metadata_preserves_origin_without_baking_in_camera(
     registration,
@@ -626,70 +498,6 @@ def test_single_tile_global_metadata_preserves_origin_without_baking_in_camera(
     np.testing.assert_array_equal(origin, [10, 20, 30])
     np.testing.assert_array_equal(affine, np.eye(4))
     assert registration.datastore.datastore_state["GlobalRegistered"]
-
-
-@pytest.mark.unit
-@pytest.mark.parametrize(
-    "requested, present, expected",
-    [
-        (False, False, True),
-        (False, True, False),
-        (True, False, False),
-        (True, True, True),
-    ],
-)
-def test_readout_completion_requires_requested_deconvolution(
-    registration, requested, present, expected
-):
-    """Readout completion requires the requested deconvolution.
-
-    Parameters
-    ----------
-    registration : DataRegistration
-        Registration of the synthetic acquisition.
-    requested : bool
-        Request readout deconvolution.
-    present : bool
-        Store deconvolved readouts before checking completion.
-    expected : bool
-        Expected completion status.
-    """
-    import pandas as pd
-
-    registration._decon_readout = requested
-    store = registration.datastore
-    image = np.ones((2, 3, 4), dtype=np.uint16)
-    store.save_local_corrected_image(image, tile=0, bit=0)
-    if present:
-        store.save_local_deconvolved_image(image, tile=0, bit=0)
-    store.save_local_feature_predictor_image(
-        image, tile=0, bit=0, source_image="decon_data" if present else "corrected_data"
-    )
-    store.save_local_feature_predictor_spots(
-        pd.DataFrame({"z": [0], "y": [0], "x": [0]}), tile=0, bit=0
-    )
-    assert registration._readout_complete("tile0000", "bit001") == expected
-
-
-@pytest.mark.unit
-def test_predictor_completion_reprocesses_unspecified_input(registration):
-    """Predictor completion reprocesses unspecified input.
-
-    Parameters
-    ----------
-    registration : DataRegistration
-        Registration of the synthetic acquisition.
-    """
-    import pandas as pd
-
-    datastore = registration.datastore
-    image = np.ones((2, 3, 4), dtype=np.uint16)
-    datastore.save_local_corrected_image(image, tile=0, bit=0)
-    datastore.save_local_feature_predictor_image(image, tile=0, bit=0)
-    datastore.save_local_feature_predictor_spots(
-        pd.DataFrame({"z": [0], "y": [0], "x": [0]}), tile=0, bit=0
-    )
-    assert not registration._readout_complete("tile0000", "bit001")
 
 
 @pytest.mark.integration

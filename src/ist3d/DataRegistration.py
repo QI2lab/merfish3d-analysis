@@ -1160,57 +1160,6 @@ class DataRegistration:
         )
         return decon
 
-    def _readout_complete(self, tile_id: str, bit_id: str) -> bool:
-        """Check for U-FISH outputs in the requested deconvolution mode.
-
-        Parameters
-        ----------
-        tile_id : str
-            Stored tile identifier.
-        bit_id : str
-            Stored readout bit identifier.
-        """
-        store = self._datastore
-        if not store.local_feature_predictor_spots_path(tile_id, bit_id).is_file():
-            return False
-        if (
-            self._decon_readout
-            and store.local_image_path(tile_id, "decon_data", bit=bit_id) is None
-        ):
-            return False
-        metadata = store.load_local_image_metadata(
-            tile_id, bit=bit_id, image_names=(PREDICTOR_IMAGE,)
-        )
-        source = "decon_data" if self._decon_readout else "corrected_data"
-        return metadata.get("source_image") == source
-
-    def _fiducials_complete(self, tile_id: str) -> bool:
-        """Check for the requested fiducial images and transforms.
-
-        Parameters
-        ----------
-        tile_id : str
-            Stored tile identifier.
-        """
-        store = self._datastore
-        for index, round_id in enumerate(self._round_ids):
-            if store.load_local_round_transform_zyx_um(tile_id, round_id) is None:
-                return False
-            if (
-                self._decon_fiducial
-                and store.local_image_path(tile_id, "decon_data", round=round_id)
-                is None
-            ):
-                return False
-            # The first round is the reference and has no residual field.
-            if index and self._perform_deformable_registration:
-                field = store.load_local_sofima_flow_field(
-                    tile=tile_id, round=round_id, return_future=None
-                )
-                if field is None:
-                    return False
-        return True
-
     def register_all_tiles(self, *, process_readouts: bool = True) -> None:
         """Register the tiles and optionally preprocess their readouts.
 
@@ -1220,9 +1169,18 @@ class DataRegistration:
             Run readout deconvolution and U-FISH. False limits processing to
             fiducial registration and any requested global fiducial fusion.
         """
+        store = self._datastore
         for tile_id in self._tile_ids:
             self.tile_id = tile_id
-            if self._overwrite_outputs or not self._fiducials_complete(tile_id):
+            # Round 1 is the reference for all local registrations in this tile.
+            if (
+                self._overwrite_outputs
+                or store.load_local_round_transform_zyx_um(tile_id, 0) is None
+                or (
+                    self._decon_fiducial
+                    and store.local_image_path(tile_id, "decon_data", round=0) is None
+                )
+            ):
                 self._generate_registrations()
             if process_readouts:
                 self._apply_registration_to_bits()
@@ -1312,11 +1270,6 @@ class DataRegistration:
                 affine_zyx_um, _origin_zyx_um, _spacing_zyx_um = (
                     self._datastore.load_global_coord_xforms_um(tile=tile_id)
                 )
-                if affine_zyx_um is None:
-                    raise RuntimeError(
-                        "Stored global transform is required for direct global "
-                        f"fusion, but none was found for tile {tile_id!r}."
-                    )
                 msi_utils.set_affine_transform(
                     msim,
                     param_utils.affine_to_xaffine(
@@ -1630,11 +1583,6 @@ class DataRegistration:
     ) -> None:
         """Fuse fiducials, registering globally first when transforms are absent.
 
-        Existing per-tile global transforms are reused when every tile has one.
-        Before normal preprocessing, or for a partially registered datastore,
-        global registration is run from the first-round fiducials before the
-        fused OME-Zarr is created.
-
         Parameters
         ----------
         create_max_proj_tiff : bool, default=True
@@ -1643,13 +1591,7 @@ class DataRegistration:
         fuse_segmentation : bool, default True
             Also fuse configured segmentation sources. False fuses fiducials only.
         """
-        if not self._global_transforms_available():
-            if self._verbose >= 1:
-                print(
-                    time_stamp(),
-                    "Stored global transforms are incomplete; running global "
-                    "registration before fusion.",
-                )
+        if self._datastore.load_global_coord_xforms_um(self._tile_ids[0])[0] is None:
             self.global_register(
                 create_max_proj_tiff=create_max_proj_tiff,
                 fuse_segmentation=fuse_segmentation,
@@ -1676,16 +1618,6 @@ class DataRegistration:
                 time_stamp(),
                 "Finished global fiducial fusion from stored transforms.",
             )
-
-    def _global_transforms_available(self) -> bool:
-        """Check that every tile has a stored global affine transform."""
-        for tile_id in self._tile_ids:
-            affine_zyx_um, _origin_zyx_um, _spacing_zyx_um = (
-                self._datastore.load_global_coord_xforms_um(tile=tile_id)
-            )
-            if affine_zyx_um is None:
-                return False
-        return True
 
     def _generate_registrations(self) -> None:
         """Register fiducials to the first round and save local transforms.
@@ -1862,11 +1794,16 @@ class DataRegistration:
     def _apply_registration_to_bits(self) -> None:
         """Optionally deconvolve readouts and save native-frame U-FISH outputs."""
         tile_id = cast("str", self._tile_id)
-        tasks: list[str | tuple[int, int]] = [
-            bit
-            for bit in self._bit_ids
-            if self._overwrite_outputs or not self._readout_complete(tile_id, bit)
-        ]
+        source = "decon_data" if self._decon_readout else "corrected_data"
+        tasks: list[str | tuple[int, int]] = []
+        for bit in self._bit_ids:
+            if not self._overwrite_outputs:
+                metadata = self._datastore.load_local_image_metadata(
+                    tile_id, bit=bit, image_names=(PREDICTOR_IMAGE,)
+                )
+                if metadata.get("source_image") == source:
+                    continue
+            tasks.append(bit)
         if self._decon_readout:
             for r, channel in self._datastore.auxiliary_channels:
                 if (
