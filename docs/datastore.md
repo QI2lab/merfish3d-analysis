@@ -17,9 +17,9 @@ Opening the datastore checks `Version` against the installed package version
 and reads the processing flags and acquisition metadata. Each Scene declares
 OME-NGFF version `0.6`. yaozarrs reads its metadata on first use.
 
-The codebook, images, PSFs and processing results are read on demand. Replacing an
-input leaves saved results available. Writes go directly to their
-final paths. After an interrupted run or a change to input pixels or registration
+The codebook, images, PSFs and processing results are read on demand. Each
+product has one path. Saving it again overwrites it and leaves other products
+unchanged. After an interrupted run or a change to input pixels or registration
 settings, rerun preprocessing with `overwrite_outputs=True` or
 `qi2lab-preprocess --overwrite`.
 
@@ -352,8 +352,8 @@ coordinates. Per-tile and filtered global codewords are stored under
   stages run. Use `local_image_path` and the datastore readers to access them.
 - Calibration arrays are NGFF v0.6 images. The `images` list in
   `psfs/psf_metadata/manifest.json` names the files in `psfs/images/` in channel
-  order. Each image's `psf_idx` indexes that list. `channel_psfs` returns the
-  float32 arrays in that order, even when their shapes differ.
+  order. Each corrected image's `psf_idx` indexes that list. `channel_psfs`
+  returns the float32 arrays in that order, even when their shapes differ.
 
 ## Datastore API
 
@@ -404,11 +404,11 @@ A fitted identity is stored as an affine.
 
 The acquisition Scene groups wavelengths and round or bit assignments by
 channel under `ist3d.entity_metadata`. The key matches the image transform
-prefix, such as `tile0000/bit001`. By default, `load_local_image_metadata`
-reads the channel fields and the corrected image's calibration. Pass
-`image_name="decon_data"` or `image_name="feature_predictor_data"` for the
-calibration used to generate that product. The prediction also records its
-`source_image` when available. Use `image_name=None` for channel fields alone.
+prefix, such as `tile0000/bit001`. Only the corrected image stores the camera
+corrections and PSF index. By default, `load_local_image_metadata` reads these
+settings and the channel fields. Pass `image_name="feature_predictor_data"`
+to read the U-FISH input name (`source_image`) with the channel fields, or
+`image_name=None` for channel fields alone.
 
 Serial imports write native pixels directly through TensorStore and update
 the tile Scene once per round or field. Global registration saves all tile

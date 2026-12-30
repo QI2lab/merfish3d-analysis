@@ -347,59 +347,37 @@ def test_native_images_are_published_in_the_acquisition_scene(
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("kind", ["round", "bit"])
-def test_image_metadata_preserves_corrected_and_derived_provenance(
-    image_datastore, kind
-):
-    """Image metadata preserves corrected and derived provenance.
+def test_readout_product_metadata(image_datastore) -> None:
+    """Read the channel fields and each readout product's own attributes.
 
     Parameters
     ----------
     image_datastore : istDatastore
         Synthetic acquisition datastore.
-    kind : str
-        Fiducial round or barcode bit selector.
     """
     from ist3d import istDatastore
 
     datastore = image_datastore
-    selection = {kind: 0}
     wavelengths = (0.561, 0.59)
-    datastore.save_local_wavelengths_um(wavelengths, tile=0, **selection)
+    datastore.save_local_wavelengths_um(wavelengths, tile=0, bit=0)
     pixels = np.ones((2, 3, 4), dtype=np.uint16)
     datastore.save_local_corrected_image(
-        pixels, tile=0, psf_idx=0, shading_correction=False, **selection
+        pixels, tile=0, bit=0, psf_idx=1, shading_correction=True
     )
-    datastore.save_local_deconvolved_image(pixels, tile=0, **selection)
-    derived = ["decon_data"]
-    if kind == "bit":
-        datastore.save_local_feature_predictor_image(
-            pixels.astype(np.float32), tile=0, bit=0, source_image="decon_data"
-        )
-        derived.append("feature_predictor_data")
-    datastore.save_local_corrected_image(
-        pixels, tile=0, psf_idx=1, shading_correction=True, **selection
+    datastore.save_local_deconvolved_image(pixels, tile=0, bit=0)
+    datastore.save_local_feature_predictor_image(
+        pixels.astype(np.float32), tile=0, bit=0, source_image="decon_data"
     )
 
     reopened = istDatastore(datastore.datastore_path)
-    metadata = reopened.load_local_image_metadata(0, **selection)
+    metadata = reopened.load_local_image_metadata(0, bit=0)
     assert metadata["psf_idx"] == 1
     assert metadata["shading_correction"] is True
     assert (metadata["excitation_um"], metadata["emission_um"]) == wavelengths
-
-    # Derived products keep the calibration used when their pixels were computed.
-    for name in derived:
-        path = reopened.local_image_path(0, name, **selection)
-        attributes = reopened.load_image_metadata(path)
-        product = reopened.load_local_image_metadata(0, image_name=name, **selection)
-        assert product["psf_idx"] == attributes["psf_idx"] == 0
-        assert product["shading_correction"] is False
-        assert {
-            "bit_linker",
-            "round_linker",
-            "excitation_um",
-            "emission_um",
-        }.isdisjoint(attributes)
+    decon = reopened.local_image_path(0, "decon_data", bit=0)
+    prediction = reopened.local_image_path(0, "feature_predictor_data", bit=0)
+    assert reopened.load_image_metadata(decon) == {}
+    assert reopened.load_image_metadata(prediction) == {"source_image": "decon_data"}
 
 
 @pytest.mark.unit

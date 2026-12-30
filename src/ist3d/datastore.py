@@ -378,7 +378,7 @@ class istDatastore:
         image_name: str | None = "corrected_data",
         channel: int | None = None,
     ) -> dict[str, Any]:
-        """Read channel metadata and the calibration of one native image.
+        """Read channel fields and the selected image's own metadata.
 
         Parameters
         ----------
@@ -1236,12 +1236,6 @@ class istDatastore:
         if pixels.dtype == np.float64:
             pixels = pixels.astype(np.float32)
         scene = read_scene(self.tile_scene_path)
-        # Derived images inherit camera corrections and the PSF association.
-        if name != "corrected_data":
-            corrected = scene.image_path(f"{key}/corrected_data")
-            if corrected is not None:
-                attributes = {**self.load_image_metadata(corrected), **attributes}
-
         model = self._image_model(pixels.shape, self.voxel_size_zyx_um)
         selection = f"{key}/{name}"
         # YX images add a Z axis. Replacing pixels on the same axes needs no Scene edit.
