@@ -98,9 +98,12 @@ class istDatastore:
         self._order_path = acquisition / "experiment_order/experiment_order.parquet"
         self._codebook_path = acquisition / "codebook/codebook.parquet"
         self._camera_path = self._datastore_path / "camera/camera_metadata/camera.json"
+        self._noise_map_path = self._datastore_path / "camera/camera_noise.ome.zarr"
+        self._shading_maps_path = self._datastore_path / "shading/shading_maps.ome.zarr"
         self._flatfield_tile_ids_path = (
             self._datastore_path / "shading/shading_metadata/flatfield_tile_ids.json"
         )
+        self._psf_images_path = self._datastore_path / "psfs/images"
         self._psf_manifest_path = (
             self._datastore_path / "psfs/psf_metadata/manifest.json"
         )
@@ -734,10 +737,9 @@ class istDatastore:
     @property
     def noise_map(self) -> np.ndarray | None:
         """Camera noise in YX or CYX order, or None before calibration."""
-        if self._noise_map is None:
-            path = self._datastore_path / "camera/camera_noise.ome.zarr"
-            if path.exists():
-                self._noise_map = np.asarray(self._image_array(path).to_tensorstore())
+        if self._noise_map is None and self._noise_map_path.exists():
+            array = self._image_array(self._noise_map_path)
+            self._noise_map = np.asarray(array.to_tensorstore())
         return self._noise_map
 
     @noise_map.setter
@@ -751,7 +753,7 @@ class istDatastore:
         """
         pixels = np.asarray(value)
         self._write_calibration_image(
-            self._datastore_path / "camera/camera_noise.ome.zarr",
+            self._noise_map_path,
             pixels.astype(np.float32) if pixels.dtype == np.float64 else pixels,
             "camera_noise",
         )
@@ -794,12 +796,9 @@ class istDatastore:
     @property
     def channel_shading_maps(self) -> np.ndarray | None:
         """Shading maps in CYX order, or None before calibration."""
-        if self._shading_maps is None:
-            path = self._datastore_path / "shading/shading_maps.ome.zarr"
-            if path.exists():
-                self._shading_maps = np.asarray(
-                    self._image_array(path).to_tensorstore()
-                )
+        if self._shading_maps is None and self._shading_maps_path.exists():
+            array = self._image_array(self._shading_maps_path)
+            self._shading_maps = np.asarray(array.to_tensorstore())
         return self._shading_maps
 
     @channel_shading_maps.setter
@@ -815,9 +814,7 @@ class istDatastore:
         if shading_maps.ndim == 2:
             shading_maps = np.expand_dims(shading_maps, axis=0)
         self._write_calibration_image(
-            self._datastore_path / "shading/shading_maps.ome.zarr",
-            shading_maps,
-            "channel_shading",
+            self._shading_maps_path, shading_maps, "channel_shading"
         )
         self._shading_maps = shading_maps
 
@@ -828,14 +825,11 @@ class istDatastore:
             manifest = self._load_from_json(self._psf_manifest_path)
             if not manifest:
                 return None
-            root = self._datastore_path / "psfs/images"
             self._psfs = [
                 np.asarray(
-                    self._image_array(
-                        root / f"{manifest[key]['id']}.ome.zarr"
-                    ).to_tensorstore()
+                    self._image_array(self._psf_images_path / name).to_tensorstore()
                 )
-                for key in sorted(manifest, key=int)
+                for name in manifest["images"]
             ]
         return self._psfs
 
@@ -849,19 +843,14 @@ class istDatastore:
             One YX or ZYX PSF per channel, in acquisition order. A stacked
             array has channels on its first axis.
         """
-        psf_list = [np.asarray(psf, dtype=np.float32) for psf in value]
-        psf_root_path = self._datastore_path / "psfs/images"
-        psf_manifest: dict[str, dict[str, str]] = {}
-
-        for psf_idx, psf_array in enumerate(psf_list):
-            psf_id = f"psf_{psf_idx:03d}"
-            self._write_calibration_image(
-                psf_root_path / f"{psf_id}.ome.zarr", psf_array, "psf", psf_idx=psf_idx
-            )
-            psf_manifest[str(psf_idx)] = {"id": psf_id}
-
-        self._save_to_json(psf_manifest, self._psf_manifest_path)
-        self._psfs = psf_list
+        psfs = [np.asarray(psf, dtype=np.float32) for psf in value]
+        names = []
+        for index, psf in enumerate(psfs):
+            path = self._psf_images_path / f"psf_{index:03d}.ome.zarr"
+            self._write_calibration_image(path, psf, "psf", psf_idx=index)
+            names.append(path.name)
+        self._save_to_json({"images": names}, self._psf_manifest_path)
+        self._psfs = psfs
 
     @property
     def experiment_order(self) -> pd.DataFrame | None:

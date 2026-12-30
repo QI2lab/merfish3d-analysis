@@ -350,8 +350,10 @@ coordinates. Per-tile and filtered global codewords are stored under
 - Readout corrected images are expected after conversion. Deconvolved and
   feature-predictor images are produced when their corresponding processing
   stages run. Use `local_image_path` and the datastore readers to access them.
-- Calibration arrays are NGFF v0.6 images. `channel_psfs` reads the images in
-  `psfs/images/` as a list of float32 arrays in channel order. Their shapes can differ.
+- Calibration arrays are NGFF v0.6 images. The `images` list in
+  `psfs/psf_metadata/manifest.json` names the files in `psfs/images/` in channel
+  order. Each image's `psf_idx` indexes that list. `channel_psfs` returns the
+  float32 arrays in that order, even when their shapes differ.
 
 ## Datastore API
 
