@@ -2,10 +2,11 @@ import warnings
 
 import numpy as np
 import pytest
+from scipy.ndimage import gaussian_filter, shift
 
 from ist3d.utils.local_registration import (
-    _maximum_overlap_phase_shift_px,
-    _overlap_weighted_translation_score,
+    _overlap_slices,
+    _select_phase_correlation_pull_shift_px,
     register_pair_to_fixed,
     warp_array_to_reference_gpu,
 )
@@ -15,9 +16,6 @@ SPACING_ZYX_UM = (0.32, 0.098, 0.098)
 
 def _low_snr_shifted_fiducials() -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Create correlated broad signal with decorrelated high-frequency noise."""
-    from scipy.ndimage import gaussian_filter
-    from scipy.ndimage import shift as ndi_shift
-
     shape = (24, 128, 128)
     true_pull_shift_px = np.asarray((3.0, 8.0, -6.0), dtype=np.float32)
     rng = np.random.default_rng(0)
@@ -30,7 +28,7 @@ def _low_snr_shifted_fiducials() -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     # Consume the lower-noise realization to preserve the seeded high-noise fixture.
     for noise_scale in (0.02, 0.05):
         fixed = signal + rng.normal(0, noise_scale, shape).astype(np.float32)
-        moving = ndi_shift(
+        moving = shift(
             signal,
             true_pull_shift_px,
             order=1,
@@ -53,27 +51,66 @@ def _cucim_tiny_overlap_alias_images() -> tuple[np.ndarray, np.ndarray]:
     return fixed, moving
 
 
-@pytest.mark.unit
-def test_phase_shift_uses_maximum_overlap_alias_on_every_axis() -> None:
-    """Phase shift uses maximum overlap alias on every axis."""
-    corrected = _maximum_overlap_phase_shift_px(
-        (62.1, -2047.2, 2046.75),
-        (63, 2048, 2048),
-    )
-    np.testing.assert_allclose(corrected, (-0.9, 0.8, -1.25), atol=1e-10)
+@pytest.fixture
+def fiducials() -> np.ndarray:
+    """Generate three fluorescent beads in a ZYX volume."""
+    shape = (24, 48, 48)
+    z, y, x = np.indices(shape)
+    fixed = np.zeros(shape, dtype=np.float32)
+    for z0, y0, x0 in [(7, 12, 14), (12, 30, 27), (18, 22, 38)]:
+        fixed += np.exp(
+            -(((z - z0) / 1.8) ** 2 + ((y - y0) / 3.2) ** 2 + ((x - x0) / 3.2) ** 2)
+        )
+    return fixed
 
 
 @pytest.mark.unit
-def test_overlap_score_favors_the_fiducial_shift_over_a_noise_peak() -> None:
-    """Score a real-space match above a spurious phase-only peak."""
-    from skimage.registration import phase_cross_correlation
+def test_overlap_slices_exclude_fractional_shift_padding(fiducials: np.ndarray) -> None:
+    """The overlap contains exactly the acquired pixels.
 
-    fixed, moving, true_pull = _low_snr_shifted_fiducials()
-    phase_pull = -phase_cross_correlation(fixed, moving, upsample_factor=10)[0]
-    assert np.linalg.norm(phase_pull - true_pull) > 20
-    assert _overlap_weighted_translation_score(fixed, moving, true_pull) > (
-        _overlap_weighted_translation_score(fixed, moving, phase_pull)
+    Parameters
+    ----------
+    fiducials : numpy.ndarray
+        Reference volume with three fluorescent beads.
+    """
+    pull = np.array([3.0, 7.5, -4.9])
+    aligned = shift(fiducials, -pull, order=1, cval=np.nan)
+    overlap = np.zeros(fiducials.shape, dtype=bool)
+    overlap[_overlap_slices(fiducials.shape, pull)] = True
+    np.testing.assert_array_equal(overlap, np.isfinite(aligned))
+
+
+@pytest.mark.unit
+@pytest.mark.gpu
+@pytest.mark.parametrize("projection", [True, False], ids=["YX", "ZYX"])
+def test_gpu_shift_matches_multiview_stitcher(
+    cuda, fiducials: np.ndarray, projection: bool
+) -> None:
+    """Match MVS shift selection on a fractional displacement in YX and ZYX.
+
+    Parameters
+    ----------
+    cuda : module
+        CuPy with an available CUDA device.
+    fiducials : numpy.ndarray
+        Reference volume with three fluorescent beads.
+    projection : bool
+        Use the maximum-Z projection for the lateral estimation stage.
+    """
+    from multiview_stitcher.registration import phase_correlation_registration
+    from xarray import DataArray
+
+    fixed = fiducials
+    moving = shift(fixed, (1.2, 3.3, -4.7), order=1)
+    if projection:
+        fixed, moving = fixed.max(axis=0), moving.max(axis=0)
+    result = phase_correlation_registration(
+        DataArray(fixed), DataArray(moving), upsample_factor=10
     )
+    pull = _select_phase_correlation_pull_shift_px(
+        cuda.asarray(fixed), cuda.asarray(moving)
+    )
+    np.testing.assert_allclose(pull, result["affine_matrix"][:-1, -1], atol=1e-5)
 
 
 @pytest.mark.unit
@@ -119,6 +156,7 @@ def test_register_pair_to_fixed_rejects_known_one_plane_alias(cuda) -> None:
 def test_stored_round_transform_restores_axially_shifted_fiducials(
     cuda,
     image_datastore,
+    fiducials: np.ndarray,
 ) -> None:
     """Warp fiducials back to the reference using the saved physical transform.
 
@@ -128,26 +166,14 @@ def test_stored_round_transform_restores_axially_shifted_fiducials(
         CuPy with an available CUDA device.
     image_datastore : istDatastore
         Synthetic acquisition datastore.
+    fiducials : numpy.ndarray
+        Reference volume with three fluorescent beads.
     """
     pytest.importorskip("cucim")
-    from scipy.ndimage import shift as ndi_shift
 
-    shape = (31, 64, 64)
-    z, y, x = np.indices(shape)
-    fixed = np.zeros(shape, dtype=np.float32)
-    for z0, y0, x0 in [(8, 18, 20), (16, 42, 35), (23, 30, 50)]:
-        fixed += np.exp(
-            -(((z - z0) / 2.0) ** 2 + ((y - y0) / 4.0) ** 2 + ((x - x0) / 4.0) ** 2)
-        )
-
+    fixed = fiducials
     true_shift_zyx_px = (2.0, 0.0, 0.0)
-    moving = ndi_shift(
-        fixed,
-        shift=true_shift_zyx_px,
-        order=1,
-        mode="constant",
-        cval=0.0,
-    ).astype(np.float32)
+    moving = shift(fixed, true_shift_zyx_px, order=1)
     transform = register_pair_to_fixed(
         fixed,
         moving,
@@ -173,33 +199,23 @@ def test_stored_round_transform_restores_axially_shifted_fiducials(
 
 @pytest.mark.unit
 @pytest.mark.gpu
-def test_register_pair_to_fixed_residual_uses_valid_lateral_overlap(cuda) -> None:
-    """Register pair to fixed residual uses valid lateral overlap.
+def test_register_pair_to_fixed_residual_uses_valid_lateral_overlap(
+    cuda, fiducials: np.ndarray
+) -> None:
+    """Estimate axial motion from the overlapping region after lateral alignment.
 
     Parameters
     ----------
     cuda : module
         CuPy with an available CUDA device.
+    fiducials : numpy.ndarray
+        Reference volume with three fluorescent beads.
     """
     pytest.importorskip("cucim")
-    from scipy.ndimage import shift as ndi_shift
 
-    shape = (24, 48, 48)
-    z, y, x = np.indices(shape)
-    fixed = np.zeros(shape, dtype=np.float32)
-    for z0, y0, x0 in [(7, 12, 14), (12, 30, 27), (18, 22, 38)]:
-        fixed += np.exp(
-            -(((z - z0) / 1.8) ** 2 + ((y - y0) / 3.2) ** 2 + ((x - x0) / 3.2) ** 2)
-        )
-
+    fixed = fiducials
     true_shift_zyx_px = (1.0, 8.0, -7.0)
-    moving = ndi_shift(
-        fixed,
-        shift=true_shift_zyx_px,
-        order=1,
-        mode="constant",
-        cval=0.0,
-    ).astype(np.float32)
+    moving = shift(fixed, true_shift_zyx_px, order=1)
 
     with warnings.catch_warnings():
         warnings.simplefilter("error", UserWarning)

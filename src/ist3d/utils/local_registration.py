@@ -2,11 +2,11 @@
 
 import timeit
 from collections.abc import Sequence
-from math import ceil
+from itertools import product
+from math import ceil, prod
 from typing import TYPE_CHECKING
 
 import numpy as np
-from numpy.typing import ArrayLike
 
 from ist3d.utils.dataio import time_stamp
 from ist3d.utils.spacing import round_spacing_um
@@ -30,7 +30,7 @@ def _registration_diag(message: str, *, enabled: bool) -> None:
 
 
 def _overlap_slices(
-    shape: Sequence[int], pull_shift_px: np.ndarray
+    shape: Sequence[int], pull_shift_px: Sequence[float] | np.ndarray
 ) -> tuple[slice, ...]:
     """Crop the reference grid to samples inside the moving image.
 
@@ -38,7 +38,7 @@ def _overlap_slices(
     ----------
     shape : sequence of int
         Common YX or ZYX image dimensions.
-    pull_shift_px : numpy.ndarray
+    pull_shift_px : sequence of float or numpy.ndarray
         Reference-to-moving offset in pixels. Fractional shifts exclude any
         output pixel that would sample padding.
     """
@@ -48,51 +48,10 @@ def _overlap_slices(
     )
 
 
-def _maximum_overlap_phase_shift_px(
-    shift_px: ArrayLike, shape: Sequence[int]
-) -> np.ndarray:
-    """Choose the periodic FFT shift closest to zero on each axis.
-
-    Parameters
-    ----------
-    shift_px : array_like
-        Translation in YX or ZYX pixels.
-    shape : sequence of int
-        Image dimensions defining the period on each axis.
-    """
-    shift = np.asarray(shift_px, dtype=np.float64)
-    period = np.asarray(shape, dtype=np.float64)
-    return (shift + period / 2) % period - period / 2
-
-
-def _overlap_weighted_translation_score(
-    fixed: "np.ndarray | cp.ndarray",
-    moving: "np.ndarray | cp.ndarray",
-    pull_shift_px: np.ndarray,
-) -> float:
-    """Weight Pearson correlation by the fraction of overlapping pixels.
-
-    Parameters
-    ----------
-    fixed : numpy.ndarray or cupy.ndarray
-        Reference image in YX or ZYX order.
-    moving : numpy.ndarray or cupy.ndarray
-        Moving image on the same grid.
-    pull_shift_px : numpy.ndarray
-        Reference-to-moving shift in pixels, rounded only for scoring.
-    """
-    shift = np.rint(pull_shift_px)
-    a = fixed[_overlap_slices(fixed.shape, shift)]
-    b = moving[_overlap_slices(moving.shape, -shift)]
-    # CuPy dispatches corrcoef on the device. Only the score returns to the CPU.
-    correlation = float(np.corrcoef(a.ravel(), b.ravel(), dtype=np.float32)[0, 1])
-    return correlation * (a.size / fixed.size) if np.isfinite(correlation) else -np.inf
-
-
 def _select_phase_correlation_pull_shift_px(
     fixed: "cp.ndarray", moving: "cp.ndarray", *, diagnostics: bool = False
 ) -> np.ndarray:
-    """Select a subpixel pull translation using real-space overlap.
+    """Select a pull shift by multiview-stitcher's structural similarity score.
 
     Parameters
     ----------
@@ -103,41 +62,57 @@ def _select_phase_correlation_pull_shift_px(
     diagnostics : bool, default False
         Report candidate shifts and scores.
     """
+    from cucim.skimage.exposure import rescale_intensity
+    from cucim.skimage.metrics import structural_similarity
     from cucim.skimage.registration import phase_cross_correlation
     from cupyx.scipy.fft import fftn
+    from cupyx.scipy.ndimage import shift
 
-    # Phase normalization can amplify noise. Both estimates use the same spectra.
+    fixed = rescale_intensity(fixed, out_range=(0, 1))
+    moving = rescale_intensity(moving, out_range=(0, 1))
     fixed_fft = fftn(fixed)
     moving_fft = fftn(moving)
-    candidates = {"identity": np.zeros(fixed.ndim, dtype=np.float32)}
+    candidates: list[tuple[float, ...]] = []
     for normalization in ("phase", None):
-        shift, _, _ = phase_cross_correlation(
+        estimate, _, _ = phase_cross_correlation(
             fixed_fft,
             moving_fft,
             space="fourier",
             upsample_factor=10,
             normalization=normalization,
         )
-        # cuCIM reports the shift to apply to the moving image. Sampling uses its inverse.
-        pull = _maximum_overlap_phase_shift_px(-np.asarray(shift), fixed.shape).astype(
-            np.float32
-        )
-        if not any(np.allclose(pull, other) for other in candidates.values()):
-            candidates[normalization or "unnormalized"] = pull
+        # MVS tries both signs and the periodic alternatives on each axis.
+        offsets = [
+            (s, -s, size - s, -size - s) if s else (0.0,)
+            for s, size in zip(map(float, estimate), fixed.shape, strict=True)
+        ]
+        for pull in product(*offsets):
+            # The finite native grids give the exact overlap without warping a mask.
+            overlap = _overlap_slices(fixed.shape, pull)
+            pixels = prod(max(0, axis.stop - axis.start) for axis in overlap)
+            if pixels >= 0.1 * fixed.size and pull not in candidates:
+                candidates.append(pull)
     del fixed_fft, moving_fft
 
-    scores = {
-        label: _overlap_weighted_translation_score(fixed, moving, pull)
-        for label, pull in candidates.items()
-    }
-    best = max(scores, key=scores.__getitem__)
-    if diagnostics:
-        details = ", ".join(
-            f"{label}:pull_px={tuple(pull.tolist())}:score={scores[label]:.6f}"
-            for label, pull in candidates.items()
+    # MVS scores the union of the two images, filling uncovered pixels with zero.
+    extent = min(fixed.shape)
+    window = min(7, extent if extent % 2 else extent - 1)
+    scores: dict[tuple[float, ...], float] = {}
+    for pull in candidates:
+        # ndimage.shift moves the image, so negate the reference-to-moving offset.
+        aligned = shift(
+            moving, tuple(-s for s in pull), order=1, mode="constant", cval=0
         )
-        _registration_diag(f"phase_candidates {details} selected={best}", enabled=True)
-    return candidates[best]
+        if window >= 3 and aligned.max() > 0:
+            scores[pull] = float(
+                structural_similarity(fixed, aligned, data_range=1.0, win_size=window)
+            )
+    best = max(scores, key=scores.__getitem__, default=(0.0,) * fixed.ndim)
+    if diagnostics:
+        _registration_diag(
+            f"phase_candidates ssim={scores} selected={best}", enabled=True
+        )
+    return np.asarray(best, dtype=np.float32)
 
 
 def round_to_world_affine_zyx_um(
@@ -185,10 +160,9 @@ def register_pair_to_fixed(
     The input arrays are interpreted as Z, Y, X images with physical spacing in
     microns. The registration first estimates lateral translation from maximum
     Z projections, warps the moving volume by that lateral estimate, then runs
-    phase correlation on the full volume to estimate the residual translation.
-    At both stages, phase-normalized, unnormalized, and identity candidates are
-    scored in real space so decorrelated noise cannot promote a large
-    half-period displacement. The returned affine maps fixed/reference
+    phase correlation on the overlap to estimate the residual translation.
+    Both stages compare phase-normalized and unnormalized shifts, their signs,
+    and periodic alternatives by structural similarity. The affine maps fixed
     physical coordinates to moving-image physical coordinates, matching the
     convention expected by :func:`warp_array_to_reference_gpu`.
 
@@ -224,14 +198,15 @@ def register_pair_to_fixed(
     spacing = round_spacing_um(spacing_zyx_um).astype(np.float32)
     fixed_gpu = cp.asarray(fixed, dtype=cp.float32)
     moving_gpu = cp.asarray(moving)
-    xy_pull_shift_px = _select_phase_correlation_pull_shift_px(
+    lateral_shift_px = np.zeros(3, dtype=np.float32)
+    lateral_shift_px[1:] = _select_phase_correlation_pull_shift_px(
         fixed_gpu.max(axis=0),
         moving_gpu.max(axis=0).astype(cp.float32, copy=False),
         diagnostics=diagnostics,
     )
 
     xy_transform = np.eye(4, dtype=np.float32)
-    xy_transform[1:3, 3] = xy_pull_shift_px * spacing[1:]
+    xy_transform[:3, 3] = lateral_shift_px * spacing
     moving_gpu = warp_array_to_reference_gpu(
         moving_gpu,
         transform_zyx_um=xy_transform,
@@ -243,24 +218,20 @@ def register_pair_to_fixed(
     )
 
     # Estimate the residual only where the lateral warp sampled acquired pixels.
-    overlap = _overlap_slices(fixed.shape, np.r_[0, xy_pull_shift_px])
+    overlap = _overlap_slices(fixed.shape, lateral_shift_px)
     residual_pull_shift_px = _select_phase_correlation_pull_shift_px(
         fixed_gpu[overlap],
         moving_gpu[overlap].astype(cp.float32, copy=False),
         diagnostics=diagnostics,
     )
     del fixed_gpu, moving_gpu
-    total_shift_px = residual_pull_shift_px.copy()
-    total_shift_px[1:] += xy_pull_shift_px
-    total_shift_px = _maximum_overlap_phase_shift_px(
-        total_shift_px, fixed.shape
-    ).astype(np.float32)
+    total_shift_px = residual_pull_shift_px + lateral_shift_px
 
     transform = np.eye(4, dtype=np.float32)
     transform[:3, 3] = total_shift_px * spacing
     _registration_diag(
         "register_pair_to_fixed_done "
-        f"xy_pull_shift_px=(0.000, {float(xy_pull_shift_px[0]):.3f}, {float(xy_pull_shift_px[1]):.3f}) "
+        f"xy_pull_shift_px={tuple(float(v) for v in lateral_shift_px)} "
         f"residual_pull_shift_px={tuple(float(v) for v in residual_pull_shift_px)} "
         f"total_pull_shift_px={tuple(float(v) for v in total_shift_px)} "
         f"elapsed_s={timeit.default_timer() - start_time:.2f}",
