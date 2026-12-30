@@ -2051,23 +2051,15 @@ class istDatastore:
         """
         from ist3d.storage.ome import publish_acquisition_scene
 
-        order = self._experiment_order.to_numpy().tolist()
-        linkers = {
-            name: list(map(int, row[1:]))
-            for name, row in zip(self.round_ids, order, strict=True)
-        }
-        bits_by_round = {
-            name: [self.bit_ids[bit - 1] for bit in bits if bit > 0]
-            for name, bits in linkers.items()
-        }
-        auxiliary = {}
+        rows = self._experiment_order.to_numpy(dtype=int).tolist()
+        order = dict(zip(self.round_ids, rows, strict=True))
+        auxiliary: dict[str, list[str]] = {}
         for r, c in self.auxiliary_channels:
             auxiliary.setdefault(self.round_ids[r], []).append(self._auxiliary_id(r, c))
         publish_acquisition_scene(
             self._tile_scene_path,
             self.tile_ids,
-            bits_by_round,
-            linkers,
+            self.bit_ids,
             order,
             self._channels_in_data,
             auxiliary_by_round=auxiliary,

@@ -228,9 +228,8 @@ def initialize_scene(path: str | Path) -> None:
 def publish_acquisition_scene(
     path: str | Path,
     tile_ids: Sequence[str],
-    bits_by_round: Mapping[str, Sequence[str]],
-    bit_linkers_by_round: Mapping[str, Sequence[int]],
-    experiment_order: Sequence[Sequence[int]],
+    bit_ids: Sequence[str],
+    experiment_order: Mapping[str, list[int]],
     channels_in_data: Sequence[str | int],
     auxiliary_by_round: Mapping[str, Sequence[str]] | None = None,
 ) -> None:
@@ -242,17 +241,22 @@ def publish_acquisition_scene(
         Existing initialized Scene path.
     tile_ids : Sequence[str]
         Stored tile identifiers.
-    bits_by_round : Mapping[str, Sequence[str]]
-        Ordered round-to-readout identifier mapping.
-    bit_linkers_by_round : Mapping[str, Sequence[int]]
-        Per-round bit linkers to store for each tile.
-    experiment_order : Sequence[Sequence[int]]
-        Acquisition order, including empty channel slots.
+    bit_ids : Sequence[str]
+        Bit identifiers in barcode order.
+    experiment_order : Mapping[str, list[int]]
+        Round identifiers mapped to rows of one-based round and bit numbers.
+        Zero marks a channel without a readout bit.
     channels_in_data : Sequence[str | int]
         Acquisition channel identifiers in order.
     auxiliary_by_round : Mapping of str to sequence of str or None, default None
         Nonbarcoded optical-channel identifiers with native round relationships.
     """
+    # Retain zero slots for channel lookup. Only acquired bits get readout frames.
+    bits_by_round = {
+        name: [bit_ids[bit - 1] for bit in row[1:] if bit > 0]
+        for name, row in experiment_order.items()
+    }
+    order = list(experiment_order.values())
     auxiliary = auxiliary_by_round or {}
     scene, statuses = build_acquisition_scene(
         tile_ids,
@@ -276,7 +280,7 @@ def publish_acquisition_scene(
             # A second worker may have published this acquisition first.
             if (
                 state["tile_ids"] == tile_ids
-                and state["experiment_order"] == experiment_order
+                and state["experiment_order"] == order
                 and state["channels_in_data"] == channels_in_data
             ):
                 return current
@@ -299,9 +303,9 @@ def publish_acquisition_scene(
             }
         )
         entity_metadata = {
-            f"fiducial/{tile}/{round_id}": {"bit_linker": list(values)}
+            f"fiducial/{tile}/{round_id}": {"bit_linker": row[1:]}
             for tile in tile_ids
-            for round_id, values in bit_linkers_by_round.items()
+            for round_id, row in experiment_order.items()
         }
         round_links: dict[str, str] = {}
         for tile in tile_ids:
@@ -313,8 +317,8 @@ def publish_acquisition_scene(
             transform_versions=dict.fromkeys(statuses, 0),
             reference_round=next(iter(bits_by_round)),
             tile_ids=list(tile_ids),
-            bits_by_round={key: list(value) for key, value in bits_by_round.items()},
-            experiment_order=[list(row) for row in experiment_order],
+            bits_by_round=bits_by_round,
+            experiment_order=order,
             channels_in_data=list(channels_in_data),
             entity_metadata=entity_metadata,
             round_links=round_links,
