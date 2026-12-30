@@ -13,51 +13,6 @@ from ist3d.storage._scene_update import read_scene
 
 
 @pytest.mark.unit
-def test_decoded_codewords_and_normalization_remain_isolated_by_run(image_datastore):
-    """Decoded codewords and normalization remain isolated by run.
-
-    Parameters
-    ----------
-    image_datastore : istDatastore
-        Synthetic acquisition datastore.
-    """
-    datastore = image_datastore
-    for run, gene in ((None, "default"), ("run1", "named")):
-        frame = pd.DataFrame({"gene_id": [gene], "global_x": [1.0]})
-        datastore.save_local_decoded_spots(frame, tile=0, decode_run_key=run)
-        datastore.save_global_filtered_decoded_spots(frame, decode_run_key=run)
-        datastore.save_decode_normalization_vectors(
-            run, "cosid", np.ones(4), np.full(4, 0.5), metadata={"run": gene}
-        )
-
-    root = datastore.datastore_path / "codewords"
-    for path in (
-        "tiles/tile0000.parquet",
-        "tiles/runs/run1/tile0000.parquet",
-        "global_filtered/decoded_features.parquet",
-        "global_filtered/decoded_features.csv.gz",
-        "global_filtered/runs/run1/decoded_features.parquet",
-        "global_filtered/runs/run1/decoded_features.csv.gz",
-        "normalization/default.json",
-        "normalization/runs/run1.json",
-    ):
-        assert (root / path).is_file()
-
-    reopened = istDatastore(datastore.datastore_path)
-    for run, gene in ((None, "default"), ("run1", "named")):
-        assert reopened.load_local_decoded_spots(0, run).iloc[0]["gene_id"] == gene
-        assert (
-            reopened.load_global_filtered_decoded_spots(run).iloc[0]["gene_id"] == gene
-        )
-        histogram, cosine, metadata = reopened.load_decode_normalization_vectors(
-            run, "cosid"
-        )
-        assert metadata == {"run": gene}
-        np.testing.assert_array_equal(histogram, np.ones(4))
-        np.testing.assert_array_equal(cosine, np.full(4, 0.5))
-
-
-@pytest.mark.unit
 @pytest.mark.parametrize("run", [".", "..", "../outside"])
 def test_decoded_run_name_cannot_escape_its_product_folder(image_datastore, run):
     """Decoded run name cannot escape its product folder.
@@ -78,10 +33,10 @@ def test_decoded_run_name_cannot_escape_its_product_folder(image_datastore, run)
 
 @pytest.mark.unit
 @pytest.mark.parametrize("string_dtype", [None, "string"])
-def test_named_decoding_run_preserves_spot_columns_on_reopen(
-    image_datastore, string_dtype
-):
-    """Read complete and filtered spot tables from a named decoding run.
+def test_decoded_spots_reopen_by_tile_and_run(
+    image_datastore: istDatastore, string_dtype: str | None
+) -> None:
+    """Read complete and filtered spot tables from default and named runs.
 
     Parameters
     ----------
@@ -92,30 +47,39 @@ def test_named_decoding_run_preserves_spot_columns_on_reopen(
     """
     features = pd.DataFrame(
         {
-            "gene_id": pd.Series(["gene", "gene2"], dtype=string_dtype),
+            "gene_id": pd.Series(["gene1", "gene2"], dtype=string_dtype),
             "global_x": [1.0, 2.0],
             "cell_id": pd.Series([1, pd.NA], dtype="Int64"),
         }
     )
-    for tile in range(image_datastore.num_tiles):
-        image_datastore.save_local_decoded_spots(features, tile, decode_run_key="run1")
-    image_datastore.save_global_filtered_decoded_spots(features, decode_run_key="run1")
-    image_datastore.datastore_state = {"DecodedSpots": True, "FilteredSpots": True}
+    tables = {None: features, "run1": features.assign(global_x=[3.0, 4.0])}
+    for run, features in tables.items():
+        for tile in range(image_datastore.num_tiles):
+            image_datastore.save_local_decoded_spots(features.iloc[[tile]], tile, run)
+        image_datastore.save_global_filtered_decoded_spots(features, run)
 
     reopened = istDatastore(image_datastore.datastore_path)
-    for tile in range(reopened.num_tiles):
+    for run, features in tables.items():
+        for tile in range(reopened.num_tiles):
+            pd.testing.assert_frame_equal(
+                reopened.load_local_decoded_spots(tile, run),
+                features.iloc[[tile]].reset_index(drop=True),
+            )
         pd.testing.assert_frame_equal(
-            reopened.load_local_decoded_spots(tile, "run1"), features
+            reopened.load_global_filtered_decoded_spots(run), features
         )
-    pd.testing.assert_frame_equal(
-        reopened.load_global_filtered_decoded_spots("run1"), features
+        selected = reopened.load_global_filtered_decoded_spots(
+            run, gene_ids=["gene2"], columns=["global_x"]
+        )
+        pd.testing.assert_frame_equal(
+            selected, features.loc[[1], ["global_x"]].reset_index(drop=True)
+        )
+
+    export = (
+        reopened.datastore_path
+        / "codewords/global_filtered/runs/run1/decoded_features.csv.gz"
     )
-    selected = reopened.load_global_filtered_decoded_spots(
-        "run1", gene_ids=["gene2"], columns=["global_x"]
-    )
-    pd.testing.assert_frame_equal(
-        selected, features.loc[[1], ["global_x"]].reset_index(drop=True)
-    )
+    assert pd.read_csv(export).global_x.tolist() == [3.0, 4.0]
 
 
 @pytest.mark.unit
@@ -636,7 +600,11 @@ def test_normalizations_reopen_by_run_and_method(image_datastore: istDatastore) 
     for run, scale in runs.items():
         for kind, (first, second) in profiles.items():
             image_datastore.save_decode_normalization_vectors(
-                run, kind, first * scale, second * scale, metadata={"method": kind}
+                run,
+                kind,
+                first * scale,
+                second * scale,
+                metadata={"method": kind, "scale": scale},
             )
 
     reopened = istDatastore(image_datastore.datastore_path)
@@ -647,42 +615,7 @@ def test_normalizations_reopen_by_run_and_method(image_datastore: istDatastore) 
             )
             np.testing.assert_array_equal(foreground, first * scale)
             np.testing.assert_array_equal(background, second * scale)
-            assert metadata == {"method": kind}
-
-
-@pytest.mark.unit
-@pytest.mark.parametrize("kind", ["global", "iterative"])
-def test_normalization_update_keeps_settings(
-    image_datastore: istDatastore, kind: str
-) -> None:
-    """A second handle can update fitted vectors without replacing the settings.
-
-    Parameters
-    ----------
-    image_datastore : istDatastore
-        Synthetic four-bit acquisition.
-    kind : str
-        Global or iterative normalization stage.
-    """
-    image_datastore.save_decode_normalization_vectors(
-        None,
-        kind,
-        np.ones(4),
-        np.zeros(4),
-        decode_mode="2d",
-        metadata={"source": "cells"},
-    )
-    second = istDatastore(image_datastore.datastore_path)
-    second.save_decode_normalization_vectors(None, kind, np.full(4, 2), np.full(4, 0.5))
-
-    foreground, background, metadata = (
-        image_datastore.load_decode_normalization_vectors(None, kind)
-    )
-    np.testing.assert_array_equal(foreground, np.full(4, 2))
-    np.testing.assert_array_equal(background, np.full(4, 0.5))
-    assert metadata == {"source": "cells"}
-    path = image_datastore.datastore_path / "codewords/normalization/default.json"
-    assert json.loads(path.read_text())["decode_mode"] == "2d"
+            assert metadata == {"method": kind, "scale": scale}
 
 
 @pytest.mark.integration
@@ -702,25 +635,33 @@ def test_concurrent_normalization_writers_preserve_both_updates(
         "global": (np.full(4, 10), np.ones(4)),
         "iterative": (np.ones(4), np.full(4, 10)),
     }
+    for kind in fits:
+        image_datastore.save_decode_normalization_vectors(
+            None,
+            kind,
+            np.ones(4),
+            np.zeros(4),
+            decode_mode="2d",
+            metadata={"source": kind},
+        )
     with ThreadPoolExecutor(max_workers=2) as executor:
-        writes = [
-            executor.submit(
-                istDatastore(
-                    image_datastore.datastore_path
-                ).save_decode_normalization_vectors,
-                None,
-                kind,
-                *vectors,
+        writes = []
+        for kind, vectors in fits.items():
+            store = istDatastore(image_datastore.datastore_path)
+            writes.append(
+                executor.submit(
+                    store.save_decode_normalization_vectors, None, kind, *vectors
+                )
             )
-            for kind, vectors in fits.items()
-        ]
         for write in writes:
             write.result()
 
-    for kind, expected in fits.items():
+    for kind, (first, second) in fits.items():
         foreground, background, metadata = (
             image_datastore.load_decode_normalization_vectors(None, kind)
         )
-        np.testing.assert_array_equal(foreground, expected[0])
-        np.testing.assert_array_equal(background, expected[1])
-        assert metadata is None
+        np.testing.assert_array_equal(foreground, first)
+        np.testing.assert_array_equal(background, second)
+        assert metadata == {"source": kind}
+    path = image_datastore.datastore_path / "codewords/normalization/default.json"
+    assert json.loads(path.read_text())["decode_mode"] == "2d"
