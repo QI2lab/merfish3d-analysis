@@ -54,7 +54,7 @@ dependencies = [
     "joblib",
     "matplotlib",
     # Pin the upstream NGFF 0.6 implementation for reproducible storage behavior.
-    "yaozarrs[write-tensorstore,io] @ git+https://github.com/imaging-formats/yaozarrs.git@89291804971b4165c5963d21a7379a80c0ae35cd",
+    "yaozarrs[write-tensorstore,io] @ git+https://github.com/imaging-formats/yaozarrs.git@a014ea4b198a7ea9cb84d3db242e300e37003a58",
 ]
 
 [tool.uv.sources]
