@@ -7,9 +7,10 @@ TensorStore for array I/O and [Parquet](https://parquet.apache.org/) for tables.
 
 ## Datastore version
 
-Regenerate earlier datastores from the original acquisition data. For qi2lab
-microscopes, run `uv run ist-datastore /path/to/experiment`. The command
-creates `/path/to/experiment/istdatastore/` by default.
+Regenerate earlier datastores from the original acquisition data, including
+development stores created before the 0.16.0 channel metadata layout changed.
+For qi2lab microscopes, run `uv run ist-datastore /path/to/experiment` with
+a fresh output directory. The default is `/path/to/experiment/istdatastore/`.
 
 ist3d records its version at creation in `datastore_state/state.json`.
 Opening the datastore checks `Version` against the installed package version
@@ -273,11 +274,12 @@ The array has shape `(3, z, y, x)`, with `X, Y, Z` displacement channels and
 pixels. Adding the interpolated field to a first-round reference coordinate gives
 the coordinate in the affine-initialized moving image.
 
-The associated metadata records the flow-map spacing (`map_stride_zyx_px`),
-the first sample's reference coordinate (`map_box_start_xyz_px`), the lattice
-extent (`map_box_size_xyz_px`), and the output grid shape
-(`reference_shape_zyx_px`). SOFIMA vectors are patch-centered, so the first
-sample is normally at half the patch size.
+The datastore reads the spatial and vector axis orders from the NGFF coordinate
+systems. The dataset scale gives the sample spacing (`map_stride_zyx_px`) and
+its translation gives the first sample's location (`map_box_start_xyz_px`).
+SOFIMA vectors are patch-centered, so the first sample is normally at half
+the patch size. The field also records the lattice extent
+(`map_box_size_xyz_px`) and the output grid shape (`reference_shape_zyx_px`).
 
 ## Datastore structure
 
@@ -385,6 +387,12 @@ coordinate transformations. For example, `fusion_type="all_channels"` selects
 `fused/all_channels` in `fused.ome.zarr`. The transform output identifies the
 image's target frame. An identity transform marks a pending registration.
 A fitted identity is stored as an affine.
+
+The acquisition Scene groups wavelengths and round or bit assignments by
+channel under `ist3d.entity_metadata`. The key matches the image transform
+prefix, such as `tile0000/bit001`. Use `load_local_image_metadata` to read
+the channel and image attributes together. Pass `image_names=()` to read only
+the channel attributes.
 
 Serial imports write native pixels directly through TensorStore and update
 the tile Scene once per round or field. Global registration saves all tile
