@@ -1569,39 +1569,6 @@ class istDatastore:
         self._save_to_json(self._datastore_state, self._datastore_state_json_path)
 
     @staticmethod
-    def _normalize_transform(
-        values: Sequence[float] | None, ndim: int, fill: float
-    ) -> list[float]:
-        """
-        Normalize transform vectors to match array dimensionality.
-
-        Parameters
-        ----------
-        values : Sequence[float] | None
-            Optional transform vector.
-        ndim : int
-            Target array dimensionality.
-        fill : float
-            Fill value for missing leading dimensions.
-
-        Returns
-        -------
-        list[float]
-            Transform vector with one value per array dimension.
-        """
-        if values is None:
-            return [fill] * ndim
-        cast = [float(v) for v in values]
-        if len(cast) == ndim:
-            return cast
-        if len(cast) == 3:
-            if ndim == 2:
-                return cast[1:]
-            if ndim >= 3:
-                return [fill] * (ndim - 3) + cast
-        raise ValueError(f"Cannot map {len(cast)} transform values onto {ndim} axes.")
-
-    @staticmethod
     def _default_chunks(
         shape: tuple[int, ...], *, fused: bool = False
     ) -> tuple[int, ...]:
@@ -1638,28 +1605,24 @@ class istDatastore:
         axes : str or None
             Camera axes YX or CYX. Other products use the trailing TCZYX axes.
         """
-        ndim = len(shape)
-        if not 2 <= ndim <= 5:
-            raise ValueError(f"Unsupported array ndim for image write: {ndim}")
-        names = axes if axes is not None else "tczyx"[-ndim:]
-        scale = istDatastore._normalize_transform(spacing, ndim, 1.0)
-        translation = istDatastore._normalize_transform(origin, ndim, 0.0)
-        dims = [
-            DimSpec(
-                name=axis,
-                size=size,
-                scale=round_pixel_size_um(step) if axis in "zyx" else step,
-                translation=offset,
-                unit="micrometer"
-                if axis in "zyx"
-                else "second"
-                if axis == "t"
-                else None,
-            )
-            for axis, size, step, offset in zip(
-                names, shape, scale, translation, strict=True
-            )
-        ]
+        names = axes or "tczyx"[-len(shape) :]
+        dims = []
+        for i, (axis, size) in enumerate(zip(names, shape, strict=True), -len(shape)):
+            if axis in "zyx":
+                dim = DimSpec(
+                    name=axis,
+                    size=size,
+                    unit="micrometer",
+                    scale=round_pixel_size_um(spacing[i])
+                    if spacing is not None
+                    else 1.0,
+                    translation=float(origin[i]) if origin is not None else 0.0,
+                )
+            else:
+                dim = DimSpec(
+                    name=axis, size=size, unit="second" if axis == "t" else None
+                )
+            dims.append(dim)
         return v06.Image(multiscales=[v06.Multiscale.from_dims(dims)])
 
     @staticmethod
@@ -2152,11 +2115,6 @@ class istDatastore:
         validate : bool
             Check stored image grids, transforms, and associated products.
         """
-        if not self._tile_scene_path.is_dir():
-            raise ValueError(
-                "This datastore does not contain tiles.ome.zarr; regenerate it "
-                "from the acquisition data for the current layout."
-            )
         self._datastore_state = self._load_from_json(self._datastore_state_json_path)
         if self._datastore_state.get("Version") != __version__:
             raise ValueError(
@@ -2497,10 +2455,6 @@ class istDatastore:
         if any(statuses.get(name) != "calculated" for name in names):
             return None
         stage, camera = (group.transforms[name] for name in names)
-        if not isinstance(stage, v06.TranslationTransformation) or not isinstance(
-            camera, v06.AffineTransformation
-        ):
-            raise ValueError("Stage and camera transforms have unexpected NGFF types.")
         affine = np.eye(4, dtype=np.float32)
         affine[:3] = np.asarray(camera.affine, dtype=np.float32)
         return np.asarray(stage.translation, dtype=np.float32), affine
@@ -2787,8 +2741,6 @@ class istDatastore:
         transform = group.transforms[name]
         if isinstance(transform, v06.IdentityTransformation):
             return np.eye(4, dtype=np.float32)
-        if not isinstance(transform, v06.AffineTransformation):
-            raise ValueError("Local registration has an unexpected NGFF type.")
         forward = np.eye(4, dtype=np.float32)
         forward[:3] = np.asarray(transform.affine, dtype=np.float32)
         return np.linalg.inv(forward)
@@ -3301,12 +3253,6 @@ class istDatastore:
         if any(statuses.get(name) != "calculated" for name in names):
             return None, None, None
         affine, origin, spacing = (group.transforms[name] for name in names)
-        if not (
-            isinstance(affine, v06.AffineTransformation)
-            and isinstance(origin, v06.TranslationTransformation)
-            and isinstance(spacing, v06.ScaleTransformation)
-        ):
-            raise ValueError("Global coordinate transforms have unexpected NGFF types.")
         matrix = np.eye(4, dtype=np.float32)
         matrix[:3] = np.asarray(affine.affine, dtype=np.float32)
         return (

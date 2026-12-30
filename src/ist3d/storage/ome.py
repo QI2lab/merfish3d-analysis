@@ -430,26 +430,6 @@ def publish_transforms(
     provenance : Mapping[str, Any] or None
         Optional provenance stored with each replacement.
     """
-    names = [transform.name for transform in expected]
-    if not names or any(not name for name in names) or len(set(names)) != len(names):
-        raise ValueError("Expected uniquely named transforms.")
-    if (
-        len(expected) != len(replacements)
-        or set(expected_statuses) != set(names)
-        or set(expected_revisions) != set(names)
-    ):
-        raise ValueError("Every transform needs a replacement, status, and revision.")
-    if any(
-        replacement.name != original.name
-        or replacement.input != original.input
-        or replacement.output != original.output
-        for original, replacement in zip(expected, replacements, strict=True)
-    ):
-        raise ValueError("A replacement must preserve the transform name and frames.")
-    if any(name.endswith("/chromatic") for name in names):
-        raise ValueError(
-            "Use an optimizer batch to update all applicable chromatic relationships."
-        )
 
     def update(
         scene: v06.Scene, attributes: dict[str, Any]
@@ -874,8 +854,6 @@ def publish_image(
     str
         Published revision.
     """
-    if not selection:
-        raise ValueError("An image selection is required.")
     current = read_scene(path)
     current_scene = current.metadata
     _check_revision(current.attrs["ist3d"]["products"], selection, expected_revision)

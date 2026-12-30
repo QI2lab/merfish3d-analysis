@@ -22,19 +22,6 @@ if TYPE_CHECKING:
     from os import PathLike
 
 
-def _local_scene_path(dest: str | PathLike) -> Path:
-    """Restrict atomic publication to local POSIX paths and canonicalize aliases.
-
-    Parameters
-    ----------
-    dest : str or os.PathLike
-        Existing local Scene directory, which may be reached through a symlink.
-    """
-    if os.name != "posix" or "://" in str(dest):
-        raise ValueError("Scene updates require a local POSIX filesystem.")
-    return Path(dest).resolve(strict=True)
-
-
 def _scene_lock(path: Path) -> FileLock:
     """Serialize independent workers updating the same Scene.
 
@@ -99,8 +86,6 @@ def _load_scene(path: Path | ZarrGroup) -> SceneState:
     """
     group = open_group(path)
     metadata = group.ome_metadata(strict=True)
-    if not isinstance(metadata, v06.Scene):
-        raise ValueError("Expected an OME-NGFF 0.6 Scene.")
     attributes = dict(group.attrs)
     attributes.pop("ome", None)
     if attributes.get("ist3d", {}).get("schema_version") != __version__:
@@ -147,10 +132,7 @@ def _apply_update(state: SceneState, update: SceneUpdate) -> SceneState:
     update : callable
         Pure metadata update; does not write pixels or other files.
     """
-    scene, attributes = update(state.metadata, dict(state.attrs))
-    if not isinstance(scene, v06.Scene) or "ome" in attributes:
-        raise ValueError("Update must return a Scene and non-OME attributes.")
-    return SceneState(scene, attributes)
+    return SceneState(*update(state.metadata, dict(state.attrs)))
 
 
 @dataclass
@@ -189,7 +171,7 @@ def read_scene(dest: str | PathLike | ZarrGroup) -> SceneState:
     """
     if isinstance(dest, ZarrGroup):
         return _load_scene(dest)
-    path = _local_scene_path(dest)
+    path = Path(dest).resolve(strict=True)
     batches = _BATCHES.get()
     if batches is not None and path in batches:
         return batches[path].state
@@ -217,7 +199,7 @@ def batch_scene_updates(dest: str | PathLike) -> Iterator[None]:
     and checks the native expected product and transform revisions. The lock
     is not held during GPU processing or array writes.
     """
-    path = _local_scene_path(dest)
+    path = Path(dest).resolve(strict=True)
     active = _BATCHES.get() or {}
     if path in active:
         yield
@@ -276,7 +258,7 @@ def update_scene(
     local POSIX filesystems only; the caller must ensure that file locking,
     symlinks and atomic rename have the expected semantics on that filesystem.
     """
-    path = _local_scene_path(dest)
+    path = Path(dest).resolve(strict=True)
     batches = _BATCHES.get()
     if batches is not None and path in batches:
         batch = batches[path]
