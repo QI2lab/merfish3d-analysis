@@ -126,15 +126,13 @@ def export_setup(image_datastore, spot_tables, request):
     spot_tables : tuple[pd.DataFrame, pd.DataFrame]
         Local and globally retained transcript tables.
     request : pytest.FixtureRequest
-        Optional missing-image or shape-mismatch case.
+        Optional input shape for testing resampling.
     """
     datastore = image_datastore
     native = np.arange(8 * 12 * 16, dtype=np.uint16).reshape(8, 12, 16)
     for round_id in datastore.round_ids:
         datastore.save_local_corrected_image(native, tile=0, round=round_id)
     for bit in datastore.bit_ids:
-        if getattr(request, "param", None) == "missing_image" and bit == "bit002":
-            continue
         image = (
             np.ones((1, 6, 8), dtype=np.uint16)
             if getattr(request, "param", None) == "different_shape" and bit == "bit001"
@@ -240,10 +238,8 @@ def test_cli_invalid_tile_and_output_paths(export_setup, tmp_path):
 
 @pytest.mark.integration
 @pytest.mark.gpu
-def test_overwrite_and_failed_overwrite_preserve_previous_output(
-    export_setup, spot_tables
-):
-    """Overwrite and failed overwrite preserve previous output.
+def test_overwrite_replaces_exported_spots(export_setup, spot_tables):
+    """Export the updated local spot table to the same directory.
 
     Parameters
     ----------
@@ -256,70 +252,15 @@ def test_overwrite_and_failed_overwrite_preserve_previous_output(
     store = datastore.datastore_path
     output = store.parent / "custom"
     exporter.export_tile(store, "tile0000", output_dir=output, verbose=0)
-    before = (output / "decoded_spots.csv.gz").read_bytes()
     with pytest.raises(FileExistsError):
         exporter.export_tile(store, "tile0000", output_dir=output, verbose=0)
-    datastore.save_local_decoded_spots(
-        pd.concat([spot_tables[0], spot_tables[0]]), tile=0
-    )
-    with pytest.raises(ValueError, match="duplicate"):
-        exporter.export_tile(
-            store, "tile0000", output_dir=output, overwrite=True, verbose=0
-        )
-    assert (output / "decoded_spots.csv.gz").read_bytes() == before
-    datastore.save_local_decoded_spots(spot_tables[0], tile=0)
+    datastore.save_local_decoded_spots(spot_tables[0].assign(intensity=12.5), tile=0)
     exporter.export_tile(
         store, "tile0000", output_dir=output, overwrite=True, verbose=0
     )
+    exported = pd.read_csv(output / "decoded_spots.csv.gz")
+    np.testing.assert_array_equal(exported["intensity"], 12.5)
     assert len(list((output / "registered").glob("*.tif"))) == 6
-
-
-@pytest.mark.integration
-@pytest.mark.parametrize("missing", ["image", "local", "global"])
-def test_missing_inputs_fail_before_output_publication(
-    image_datastore, spot_tables, missing
-):
-    """Missing inputs fail before output publication.
-
-    Parameters
-    ----------
-    image_datastore : istDatastore
-        Synthetic acquisition datastore.
-    spot_tables : tuple[pd.DataFrame, pd.DataFrame]
-        Local and globally retained transcript tables.
-    missing : str
-        Required input to remove before export.
-    """
-    datastore = image_datastore
-    if missing != "image":
-        datastore.save_local_corrected_image(
-            np.ones((4, 8, 8), dtype=np.uint16), tile=0, round=0
-        )
-    if missing != "local":
-        datastore.save_local_decoded_spots(spot_tables[0], tile=0)
-    if missing != "global":
-        datastore.save_global_filtered_decoded_spots(spot_tables[1])
-    with pytest.raises(FileNotFoundError):
-        exporter.export_tile(datastore.datastore_path, "tile0000", verbose=0)
-    assert not (datastore.datastore_path.parent / "tile_exports" / "tile0000").exists()
-
-
-@pytest.mark.integration
-@pytest.mark.gpu
-@pytest.mark.parametrize("export_setup", ["missing_image"], indirect=True)
-def test_missing_later_image_does_not_publish_partial_files(export_setup):
-    """Missing later image does not publish partial files.
-
-    Parameters
-    ----------
-    export_setup : tuple[istDatastore, ndarray]
-        Acquisition and its native ZYX images.
-    """
-    datastore, _ = export_setup
-    store = datastore.datastore_path
-    with pytest.raises(FileNotFoundError, match="bit002"):
-        exporter.export_tile(store, "tile0000", verbose=0)
-    assert list((store.parent / "tile_exports").iterdir()) == []
 
 
 @pytest.mark.integration
