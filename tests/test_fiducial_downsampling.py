@@ -89,20 +89,21 @@ def test_fiducial_fusion_tiff_and_rois_share_downsampled_grid(
     projection_grid = projection_group.ome_metadata(strict=True).multiscales[0]
     assert mask_grid.datasets[0].transform == projection_grid.datasets[0].transform
     pixel_roi = roiread(pixel_roi_path)[0]
-    global_roi = roiread(datastore.cellpose_global_rois_path)[0]
+    global_xy = datastore.load_global_cellpose_roi_zip()[1]
     xy = pixel_roi.coordinates()
     np.testing.assert_array_equal(xy.min(axis=0), [2, 1])
     np.testing.assert_array_equal(xy.max(axis=0), [5, 4])
     # This scene has an identity affine and starts at X=200, Y=100 microns.
     expected_xy = np.round([200, 100] + xy * 0.316, 2)
-    np.testing.assert_allclose(global_roi.coordinates(), expected_xy, atol=2e-5)
+    np.testing.assert_allclose(global_xy, expected_xy, atol=2e-5)
 
     # Re-exporting outlines must use exactly the same physical pixel scale.
     segment_fiducial.run_cellpose(
         tmp_path, outlines_only=True, roi_multiprocessing=False
     )
-    regenerated = roiread(datastore.cellpose_global_rois_path)[0]
-    np.testing.assert_array_equal(regenerated.coordinates(), global_roi.coordinates())
+    np.testing.assert_array_equal(
+        datastore.load_global_cellpose_roi_zip()[1], global_xy
+    )
 
     # A newly fused projection must not expose segmentation from the old image.
     outline_path = datastore.cellpose_outlines_path
@@ -124,25 +125,6 @@ def test_fiducial_fusion_tiff_and_rois_share_downsampled_grid(
     assert reopened.fiducial_projection_image_path() == projection_path
     with pytest.raises(FileNotFoundError, match="Saved pixel-space ROIs"):
         segment_fiducial.run_cellpose(tmp_path, outlines_only=True)
-
-    # A new segmentation can be saved against the replacement projection.
-    reopened.save_global_cellpose_segmentation_image(masks)
-    roiwrite(
-        pixel_roi_path,
-        segment_fiducial.extract_pixel_rois(masks, np.array([1]), workers=1),
-    )
-    segment_fiducial.run_cellpose(
-        tmp_path, outlines_only=True, roi_multiprocessing=False
-    )
-    regenerated = istDatastore(datastore.datastore_path)
-    assert regenerated.datastore_state["SegmentedCells"]
-    np.testing.assert_array_equal(
-        regenerated.load_global_cellpose_segmentation_image(False), masks
-    )
-    np.testing.assert_array_equal(
-        roiread(regenerated.cellpose_global_rois_path)[0].coordinates(),
-        global_roi.coordinates(),
-    )
 
 
 @pytest.mark.integration

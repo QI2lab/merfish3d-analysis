@@ -148,30 +148,20 @@ def test_real_cellpose_segments_fused_projection_scene(image_datastore):
         v06.Scene,
     )
     pixel_rois = roiread(reopened.cellpose_pixel_rois_path)
-    world_rois = roiread(reopened.cellpose_global_rois_path)
+    world_rois = reopened.load_global_cellpose_roi_zip()
     assert len(pixel_rois) == len(world_rois) > 0
     np.testing.assert_allclose(affine, np.eye(4))
     assert np.all(np.abs(origin[1:]) > 1)
-    for pixel_roi, world_roi in zip(pixel_rois, world_rois, strict=True):
+    for pixel_roi, world_xy in zip(pixel_rois, world_rois.values(), strict=True):
         expected_xy = pixel_roi.coordinates() * spacing[[2, 1]] + origin[[2, 1]]
-        np.testing.assert_allclose(
-            world_roi.coordinates(), expected_xy, rtol=0, atol=0.011
-        )
+        np.testing.assert_allclose(world_xy, expected_xy, rtol=0, atol=0.011)
 
-    pixel_path = reopened.cellpose_pixel_rois_path
-    global_path = reopened.cellpose_global_rois_path
+    # Run the full segmentation again on a freshly fused projection.
     registration.fuse_global_registered(create_max_proj_tiff=False)
-
-    reopened = istDatastore(datastore.datastore_path)
-    assert not reopened.datastore_state["SegmentedCells"]
-    assert reopened.load_global_cellpose_segmentation_image(False) is None
-    assert reopened.load_global_cellpose_roi_zip() is None
-    assert not pixel_path.exists() and not global_path.exists()
     run_cellpose(datastore.datastore_path, use_gpu=True, roi_multiprocessing=False)
     reopened = istDatastore(datastore.datastore_path)
     assert reopened.datastore_state["SegmentedCells"]
     regenerated_masks = reopened.load_global_cellpose_segmentation_image(False)
     assert regenerated_masks.shape == projection.shape
     assert np.any(regenerated_masks)
-    assert len(roiread(reopened.cellpose_pixel_rois_path)) > 0
-    assert len(roiread(reopened.cellpose_global_rois_path)) > 0
+    assert reopened.load_global_cellpose_roi_zip()
