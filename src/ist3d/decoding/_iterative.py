@@ -760,6 +760,61 @@ class _IterativeDecoder(PixelDecoder):
             cp.get_default_memory_pool().free_all_blocks()
             cp.get_default_pinned_memory_pool().free_all_blocks()
 
+    def _normalization_tail_median(
+        self,
+        images: np.ndarray,
+        cell_masks: Sequence[np.ndarray | None],
+        percentile: float,
+        *,
+        background: cp.ndarray | None = None,
+    ) -> cp.ndarray | int:
+        """Pool pixels beyond each tile's percentile and return their median.
+
+        Parameters
+        ----------
+        images : numpy.ndarray
+            Filtered intensities for one bit in tile, Z, Y, X order.
+        cell_masks : sequence of numpy.ndarray or None
+            Boolean YX mask for each tile, or None to use every voxel.
+        percentile : float
+            Per-tile cutoff percentile, from 0 to 100.
+        background : cupy.ndarray or None, default None
+            None selects the lower tail for background estimation. A scalar
+            background is subtracted before clipping at zero and selecting
+            the upper tail for foreground normalization.
+        """
+        lower = background is None
+        tails = []
+        for index in trange(
+            len(images),
+            desc="background est." if lower else "normalization est.",
+            leave=False,
+            disable=self._verbose < 1,
+        ):
+            image = cp.asarray(images[index], dtype=cp.float32)
+            if not lower:
+                image = image - background
+                image[image < 0] = 0
+            mask = cell_masks[index]
+            pixels = self._normalization_pixels(
+                image, None if mask is None else cp.asarray(mask)
+            )
+            if pixels.size == 0:
+                del image, pixels
+                continue
+            cutoff = cp.percentile(pixels, percentile)
+            tail = pixels[pixels < cutoff] if lower else pixels[pixels > cutoff]
+            tails.append(tail.astype(cp.float32))
+            del image, pixels, tail
+            cp.get_default_memory_pool().free_all_blocks()
+            gc.collect()
+
+        if tails:
+            pooled = cp.concatenate(tails, axis=0)
+            if pooled.size:
+                return cp.median(pooled)
+        return 0 if lower else 1
+
     def _global_normalization_vectors(
         self,
         low_percentile_cut: float = 10.0,
@@ -852,95 +907,18 @@ class _IterativeDecoder(PixelDecoder):
 
                 all_images = np.array(all_images)
 
-                if self._verbose >= 1:
-                    iterable_tiles = enumerate(
-                        tqdm(random_tiles, desc="background est.", leave=False)
-                    )
-                else:
-                    iterable_tiles = enumerate(random_tiles)
-
-                low_pixels = []
-                for tile_idx, _ in iterable_tiles:
-                    current_image = cp.asarray(
-                        all_images[tile_idx, :], dtype=cp.float32
-                    )
-                    cell_mask = all_cell_masks[tile_idx]
-                    selected_pixels = self._normalization_pixels(
-                        current_image,
-                        None if cell_mask is None else cp.asarray(cell_mask),
-                    )
-                    if selected_pixels.size == 0:
-                        del current_image, selected_pixels
-                        continue
-                    low_cutoff = cp.percentile(selected_pixels, low_percentile_cut)
-                    low_pixels.append(
-                        selected_pixels[selected_pixels < low_cutoff].astype(cp.float32)
-                    )
-                    del current_image, selected_pixels
-                    cp.get_default_memory_pool().free_all_blocks()
-                    gc.collect()
-
-                low_pixels = (
-                    cp.concatenate(low_pixels, axis=0)
-                    if low_pixels
-                    else cp.empty((0,), dtype=cp.float32)
+                background_vector[bit_idx] = self._normalization_tail_median(
+                    all_images, all_cell_masks, low_percentile_cut
                 )
-                if low_pixels.size > 0:
-                    background_vector[bit_idx] = cp.median(low_pixels)
-                else:
-                    background_vector[bit_idx] = 0
-
-                del low_pixels
                 cp.get_default_memory_pool().free_all_blocks()
                 gc.collect()
 
-                if self._verbose >= 1:
-                    iterable_tiles = enumerate(
-                        tqdm(random_tiles, desc="normalization est.", leave=False)
-                    )
-                else:
-                    iterable_tiles = enumerate(random_tiles)
-
-                high_pixels = []
-                for tile_idx, _ in iterable_tiles:
-                    current_image = (
-                        cp.asarray(all_images[tile_idx, :], dtype=cp.float32)
-                        - background_vector[bit_idx]
-                    )
-                    current_image[current_image < 0] = 0
-                    cell_mask = all_cell_masks[tile_idx]
-                    selected_pixels = self._normalization_pixels(
-                        current_image,
-                        None if cell_mask is None else cp.asarray(cell_mask),
-                    )
-                    if selected_pixels.size == 0:
-                        del current_image, selected_pixels
-                        continue
-                    high_cutoff = cp.percentile(
-                        selected_pixels,
-                        high_percentile_cut,
-                    )
-                    high_pixels.append(
-                        selected_pixels[selected_pixels > high_cutoff].astype(
-                            cp.float32
-                        )
-                    )
-
-                    del current_image, selected_pixels
-                    cp.get_default_memory_pool().free_all_blocks()
-                    gc.collect()
-
-                high_pixels = (
-                    cp.concatenate(high_pixels, axis=0)
-                    if high_pixels
-                    else cp.empty((0,), dtype=cp.float32)
+                normalization_vector[bit_idx] = self._normalization_tail_median(
+                    all_images,
+                    all_cell_masks,
+                    high_percentile_cut,
+                    background=background_vector[bit_idx],
                 )
-                if high_pixels.size > 0:
-                    normalization_vector[bit_idx] = cp.median(high_pixels)
-                else:
-                    normalization_vector[bit_idx] = 1
-
-                del high_pixels
                 cp.get_default_memory_pool().free_all_blocks()
                 gc.collect()
 
