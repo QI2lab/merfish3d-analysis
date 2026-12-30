@@ -29,12 +29,14 @@ def test_projection_scene_reopens_with_cellpose_labels(
     origin = np.array([12, 21, 34], dtype=np.float32)
     spacing = np.array([0.315, 0.316, 0.316])
 
+    assert datastore.load_global_cellpose_segmentation_image() is None
     datastore.save_global_fiducial_projection(
         projection,
         affine_zyx_um=affine,
         origin_zyx_um=origin,
         spacing_zyx_um=spacing,
     )
+    assert datastore.load_global_cellpose_segmentation_image() is None
     datastore.save_global_cellpose_segmentation_image(masks)
 
     reopened = istDatastore(datastore.datastore_path)

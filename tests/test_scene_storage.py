@@ -5,7 +5,7 @@ from multiprocessing import get_context
 
 import numpy as np
 import pytest
-from tensorstore import TensorStore
+from tensorstore import Future, TensorStore
 from yaozarrs import open_group, v06
 
 from ist3d import __version__, istDatastore
@@ -298,7 +298,9 @@ def test_native_image_supports_lazy_reads_and_overwrite(image_datastore, shards)
 
 
 @pytest.mark.unit
-def test_sofima_field_uses_xyz_pixels_and_patch_centered_lattice(image_datastore):
+def test_sofima_field_uses_xyz_pixels_and_patch_centered_lattice(
+    image_datastore: istDatastore,
+) -> None:
     """Publish and reopen a named SOFIMA field on its native lattice.
 
     Parameters
@@ -326,6 +328,7 @@ def test_sofima_field_uses_xyz_pixels_and_patch_centered_lattice(image_datastore
         map_box_size_xyz_px=(8, 4, 2),
         reference_shape_zyx_px=(8, 10, 12),
         moving_shape_zyx_px=(8, 10, 12),
+        valid_flow_vectors=18,
     )
 
     open_group(path).validate(strict=True)
@@ -352,7 +355,10 @@ def test_sofima_field_uses_xyz_pixels_and_patch_centered_lattice(image_datastore
     assert dataset.translation_transform == v06.TranslationTransformation(
         translation=[0, 1, 1, 2]
     )
-    restored, metadata = image_datastore.load_local_sofima_flow_field(tile=0, round=1)
+    result = image_datastore.load_local_sofima_flow_field(tile=0, round=1)
+    assert result is not None
+    restored, metadata = result
+    assert isinstance(restored, Future)
     actual = restored.result()
     np.testing.assert_array_equal(actual, flow)
     to_pixels = transforms[f"{name}/to_pixels"]
@@ -373,6 +379,7 @@ def test_sofima_field_uses_xyz_pixels_and_patch_centered_lattice(image_datastore
     np.testing.assert_array_equal(metadata["map_stride_zyx_px"], [2, 2, 4])
     np.testing.assert_array_equal(metadata["map_box_start_xyz_px"], [2, 1, 1])
     assert metadata["reference_shape_zyx_px"] == [8, 10, 12]
+    assert metadata["valid_flow_vectors"] == 18
 
     # Reprocessing updates both the vectors and their sampling lattice.
     replacement = -flow
