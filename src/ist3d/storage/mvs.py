@@ -1,11 +1,11 @@
 """Lazy TensorStore-backed array view for multiview-stitcher."""
 
 from collections.abc import Sequence
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING
 
 import numpy as np
+import tensorstore as ts
 import zarr
-from tensorstore import TensorStore
 from zarr.abc.store import ByteRequest
 from zarr.core.buffer import Buffer, BufferPrototype, default_buffer_prototype
 from zarr.core.chunk_key_encodings import DefaultChunkKeyEncoding
@@ -23,11 +23,8 @@ class _TensorStoreChunkView(MemoryStore):
     ----------
     source : tensorstore.TensorStore
         Lazily opened source image array.
-    metadata : dict[str, Any]
-        Zarr v3 source array metadata, including shape and fill value.
-    chunks : Sequence[int] or None, default None
-        Requested view chunk shape in array-axis order, or None to use the
-        source's inner read chunks.
+    chunks : tuple of int
+        Read chunk shape in source axis order.
     """
 
     supports_writes = False
@@ -38,31 +35,18 @@ class _TensorStoreChunkView(MemoryStore):
     _supports_sync_io = False
     __hash__ = object.__hash__
 
-    def __init__(
-        self,
-        source: TensorStore,
-        metadata: dict[str, Any],
-        chunks: Sequence[int] | None = None,
-    ) -> None:
-        """Initialize a read-only TensorStore chunk view.
+    def __init__(self, source: ts.TensorStore, chunks: tuple[int, ...]) -> None:
+        """Expose source pixels as uncompressed Zarr chunks.
 
         Parameters
         ----------
         source : tensorstore.TensorStore
-            Lazily opened source image array.
-        metadata : dict[str, Any]
-            Zarr v3 source array metadata, including shape and fill value.
-        chunks : Sequence[int] or None, default None
-            Requested view chunk shape in array-axis order, or None to use the
-            source's inner read chunks.
+            Native image or lazy channel stack.
+        chunks : tuple of int
+            Read chunk shape in source axis order.
         """
         self.source = source
-        self.chunks = (
-            tuple(chunks)
-            if chunks is not None
-            else cast("tuple[int, ...]", source.chunk_layout.read_chunk.shape)
-        )
-        self.fill_value = metadata["fill_value"]
+        self.chunks = chunks
         self.dtype = np.dtype(source.dtype.numpy_dtype).newbyteorder("<")
         # Let Zarr describe a plain, uncompressed array with the inner read grid.
         view = zarr.create_array(
@@ -70,8 +54,7 @@ class _TensorStoreChunkView(MemoryStore):
             shape=source.shape,
             dtype=self.dtype,
             chunks=self.chunks,
-            fill_value=self.fill_value,
-            dimension_names=metadata.get("dimension_names"),
+            dimension_names=source.domain.labels,
             compressors=None,
         )
         super().__init__(
@@ -118,7 +101,7 @@ class _TensorStoreChunkView(MemoryStore):
         pixels = await self.source[slices].read()
         if pixels.shape != self.chunks:
             # Zarr decodes complete chunks even at the image boundary.
-            padded = np.full(self.chunks, self.fill_value, dtype=self.dtype)
+            padded = np.zeros(self.chunks, dtype=self.dtype)
             padded[tuple(slice(0, size) for size in pixels.shape)] = pixels
             pixels = padded
 
@@ -140,46 +123,25 @@ class _TensorStoreChunkView(MemoryStore):
         return key.startswith("c/") or await super().exists(key)
 
 
-def mvs_array(array: "ZarrArray", chunks: Sequence[int] | None = None) -> zarr.Array:
-    """Adapt sharded yaozarrs arrays for MVS singleton-axis and channel views.
+def mvs_array(arrays: Sequence["ZarrArray"]) -> zarr.Array:
+    """Expose a native image or a lazy channel stack to multiview-stitcher.
 
     Parameters
     ----------
-    array : yaozarrs._zarr.ZarrArray
-        Native image dataset in acquisition axis order.
-    chunks : Sequence[int] or None
-        Requested view chunk shape, or None to use the native layout.
-
-    Returns
-    -------
-    zarr.Array
-        Lazy MVS-compatible view of the array.
+    arrays : sequence of yaozarrs ZarrArray
+        One native image, or the fiducial followed by readouts in bit order.
     """
-    metadata = array.metadata.model_dump(mode="json")
-    if chunks is None and not any(
-        codec["name"] == "sharding_indexed" for codec in metadata["codecs"]
-    ):
-        return array.to_zarr_python()
-    return zarr.open_array(
-        store=_TensorStoreChunkView(array.to_tensorstore(), metadata, chunks), mode="r"
-    )
+    if len(arrays) == 1:
+        codecs = arrays[0].metadata.model_dump()["codecs"]
+        if not any(codec["name"] == "sharding_indexed" for codec in codecs):
+            return arrays[0].to_zarr_python()
 
-
-def shared_mvs_chunks(arrays: Sequence[zarr.Array]) -> tuple[int, ...] | None:
-    """Match mixed channel views so MVS can concatenate them without loading them.
-
-    Parameters
-    ----------
-    arrays : Sequence[zarr.Array]
-        Native or TensorStore-backed image arrays to combine.
-
-    Returns
-    -------
-    tuple[int, ...] or None
-        Minimum chunk size along each axis, or None for native Zarr inputs.
-    """
-    if not any(isinstance(array.store, _TensorStoreChunkView) for array in arrays):
-        return None
-    return tuple(
-        min(chunks) for chunks in zip(*(array.chunks for array in arrays), strict=True)
-    )
+    sources = [array.to_tensorstore() for array in arrays]
+    # MVS reads one channel at a time, even when native shard grids differ.
+    grids = [source.chunk_layout.read_chunk.shape for source in sources]
+    chunks = tuple(map(min, zip(*grids, strict=True)))
+    source = sources[0]
+    if len(sources) > 1:
+        source = ts.stack(sources)[ts.d[0].label["c"]]
+        chunks = (1, *chunks)
+    return zarr.open_array(store=_TensorStoreChunkView(source, chunks), mode="r")

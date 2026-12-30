@@ -17,10 +17,7 @@ from yaozarrs.write.v06 import LabelsBuilder, write_image
 
 from ist3d import __version__
 from ist3d.storage import DATASTORE_STATE_PATH, NATIVE_IMAGES, PREDICTOR_IMAGE
-from ist3d.storage._scene_update import (
-    edit_scene,
-    read_scene,
-)
+from ist3d.storage._scene_update import edit_scene, read_scene
 from ist3d.storage.ome import (
     ImageRead,
     add_scene_image,
@@ -257,27 +254,6 @@ class istDatastore:
         )
         return f"{tile_id}/{channel_id}"
 
-    def _native_sources(self, key: str) -> tuple[Path | None, ZarrGroup | None]:
-        """Find the native intensity image and its optional prediction.
-
-        Parameters
-        ----------
-        key : str
-            Tile and acquisition channel in the Scene.
-        """
-        scene = read_scene(self._tile_scene_path)
-        path = scene.image_path(f"{key}/{PREDICTOR_IMAGE}")
-        prediction = open_group(path) if path else None
-        source = (
-            prediction.attrs.get("source_image") if prediction is not None else None
-        )
-        if source:
-            return scene.image_path(f"{key}/{source}"), prediction
-        image = scene.image_path(f"{key}/decon_data") or scene.image_path(
-            f"{key}/corrected_data"
-        )
-        return image, prediction
-
     def local_image_path(
         self,
         tile: int | str,
@@ -317,11 +293,13 @@ class istDatastore:
         round: int | str | None = None,
         bit: int | str | None = None,
         channel: int | None = None,
-        chunks: Sequence[int] | None = None,
         decon_fiducial: bool = True,
         decon_readout: bool | None = None,
     ) -> "zarr.Array":
-        """Open native pixels lazily for direct-Zarr MVS fusion.
+        """Open one native image or the full tile for lazy MVS fusion.
+
+        Omit both round and bit to stack the first fiducial and all readouts
+        in bit order along a leading channel axis.
 
         Parameters
         ----------
@@ -333,8 +311,6 @@ class istDatastore:
             Zero-based bit index or identifier in place of a round.
         channel : int or None
             Zero-based optical channel in the round. None selects the fiducial.
-        chunks : sequence of int or None
-            Chunk shape for MVS's lazy TensorStore-backed view.
         decon_fiducial : bool, default True
             Prefer saved deconvolved fiducials over corrected pixels.
         decon_readout : bool or None, default None
@@ -345,20 +321,33 @@ class istDatastore:
         Returns
         -------
         zarr.Array
-            Lazy MVS input in native axis order, including sharded acquisitions.
+            Lazy ZYX image or CZYX tile, with YX spatial axes for 2D data.
         """
         from ist3d.storage.mvs import mvs_array
 
-        key = self._local_key(tile, round, bit, channel=channel)
-        fiducial = bit is None and not channel
-        if (fiducial and decon_fiducial) or ("/bit" in key and decon_readout is None):
-            path, _ = self._native_sources(key)
+        if round is None and bit is None:
+            tile_id = _acquisition_id(self.tile_ids, tile)
+            keys = [f"{tile_id}/{name}" for name in (self.round_ids[0], *self.bit_ids)]
         else:
-            name = "decon_data" if not fiducial and decon_readout else "corrected_data"
-            path = read_scene(self._tile_scene_path).image_path(f"{key}/{name}")
-        if path is None:
-            raise FileNotFoundError(f"Missing fusion input for {key}.")
-        return mvs_array(self._image_array(path), chunks)
+            keys = [self._local_key(tile, round, bit, channel=channel)]
+
+        scene = read_scene(self._tile_scene_path)
+        arrays = []
+        for key in keys:
+            fiducial = "/round" in key
+            if (fiducial and decon_fiducial) or (
+                "/bit" in key and decon_readout is None
+            ):
+                path, _ = scene.native_sources(key)
+            else:
+                name = (
+                    "decon_data" if not fiducial and decon_readout else "corrected_data"
+                )
+                path = scene.image_path(f"{key}/{name}")
+            if path is None:
+                raise FileNotFoundError(f"Missing fusion input for {key}.")
+            arrays.append(self._image_array(path))
+        return mvs_array(arrays)
 
     def local_feature_predictor_spots_path(
         self, tile: int | str, bit: int | str
@@ -2103,7 +2092,8 @@ class istDatastore:
         numpy.ndarray or tensorstore.Future or tensorstore.TensorStore or None
             Native ZYX pixels, or None if neither product exists.
         """
-        path, _ = self._native_sources(self._local_key(tile, round))
+        scene = read_scene(self._tile_scene_path)
+        path, _ = scene.native_sources(self._local_key(tile, round))
         return self._read_native_image(path, return_future)
 
     def load_local_readout_image(
@@ -2131,7 +2121,8 @@ class istDatastore:
         numpy.ndarray or tensorstore.Future or tensorstore.TensorStore or None
             The feature predictor input, or the best available readout image.
         """
-        path, _ = self._native_sources(self._local_key(tile, bit=bit))
+        scene = read_scene(self._tile_scene_path)
+        path, _ = scene.native_sources(self._local_key(tile, bit=bit))
         return self._read_native_image(path, return_future)
 
     def load_local_decode_images(
@@ -2148,7 +2139,8 @@ class istDatastore:
         return_future : bool or None, default True
             True returns futures, False NumPy arrays and None lazy TensorStores.
         """
-        source, prediction = self._native_sources(self._local_key(tile, bit=bit))
+        scene = read_scene(self._tile_scene_path)
+        source, prediction = scene.native_sources(self._local_key(tile, bit=bit))
         return (
             self._read_native_image(source, return_future),
             self._read_native_image(prediction, return_future),

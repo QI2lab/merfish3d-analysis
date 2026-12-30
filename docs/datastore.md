@@ -446,6 +446,7 @@ Native image, calibration, label and displacement field writes use the
 yaozarrs TensorStore writer. Multiview-stitcher writes the unsharded fused
 images and pyramid levels directly to Zarr.
 
-For sharded inputs, the datastore exposes a lazy TensorStore view to
-multiview-stitcher. This lets it add singleton axes and combine channels
-without rewriting the native arrays or loading entire images into memory.
+For multiview-stitcher, `load_local_fusion_image(tile)` stacks the first
+fiducial and all readouts in bit order along the channel axis. Pass `round=`
+or `bit=` to open one image. TensorStore reads the requested regions lazily
+even when the channels have different chunk and shard layouts.

@@ -11,7 +11,6 @@ import numpy as np
 import typer
 import xarray as xr
 from multiview_stitcher import msi_utils
-from multiview_stitcher import spatial_image_utils as si_utils
 from tqdm import tqdm
 
 from ist3d import istDatastore
@@ -233,47 +232,16 @@ def _load_tile_multichannel_msim(
     RuntimeError
         If the tile has no stored global refinement transform.
     """
-    reference_round = datastore.round_ids[0]
-    tile_position, stage_camera = datastore.load_local_stage_position_zyx_um(
-        tile_id,
-        reference_round,
-    )
+    tile_position, stage_camera = datastore.load_local_stage_position_zyx_um(tile_id, 0)
     bit_ids = channel_ids[1:]
-    channel_arrays = [
-        datastore.load_local_fusion_image(tile_id, round=reference_round),
-        *[datastore.load_local_fusion_image(tile_id, bit=bit_id) for bit_id in bit_ids],
-    ]
-    from ist3d.storage.mvs import shared_mvs_chunks
-
-    chunks = shared_mvs_chunks(channel_arrays)
-    if chunks is not None:
-        channel_arrays = [
-            datastore.load_local_fusion_image(
-                tile_id, round=reference_round, chunks=chunks
-            ),
-            *[
-                datastore.load_local_fusion_image(tile_id, bit=bit_id, chunks=chunks)
-                for bit_id in bit_ids
-            ],
-        ]
-    translation = dict(zip("zyx", np.round(tile_position, 2), strict=True))
-    channel_sims = []
-    for channel_id, array in zip(channel_ids, channel_arrays, strict=True):
-        channel_sim = _read_fiducial_sim(
-            array=array,
-            scale=spacing_zyx_um,
-            translation=translation,
-            affine_zyx_px=stage_camera,
-            transform_key="stage_metadata",
-        )
-        channel_sims.append(channel_sim.assign_coords(c=[channel_id]))
-
-    sim = si_utils.concat(channel_sims, dim="c")
-    msim = msi_utils.get_msim_from_sim(sim, scale_factors=[])
-    stage_transform = msi_utils.get_transform_from_msim(
-        msim,
+    sim = _read_fiducial_sim(
+        array=datastore.load_local_fusion_image(tile_id),
+        scale=spacing_zyx_um,
+        translation=dict(zip("zyx", np.round(tile_position, 2), strict=True)),
+        affine_zyx_px=stage_camera,
         transform_key="stage_metadata",
-    )
+    ).assign_coords(c=channel_ids)
+    msim = msi_utils.get_msim_from_sim(sim, scale_factors=[])
     global_refinement, _origin, _spacing = datastore.load_global_coord_xforms_um(
         tile=tile_id
     )
@@ -285,17 +253,13 @@ def _load_tile_multichannel_msim(
         tile_id=tile_id,
         bit_ids=bit_ids,
         tile_position_zyx_um=tile_position,
-        stage_camera_zyx_um=np.asarray(stage_transform).squeeze(),
+        stage_camera_zyx_um=stage_camera,
         global_refinement_zyx_um=global_refinement,
     )
     transform_data = xr.DataArray(
         transforms,
         dims=("c", "x_in", "x_out"),
-        coords={
-            "c": channel_ids,
-            "x_in": stage_transform.coords["x_in"],
-            "x_out": stage_transform.coords["x_out"],
-        },
+        coords={"c": channel_ids},
     )
     msi_utils.set_affine_transform(
         msim,

@@ -20,6 +20,7 @@ def test_fuseall_writes_tiffs_in_fused_directory_after_fiducial_fusion(
     sharded : bool
         Store native images in sharded Zarr arrays.
     """
+    from multiview_stitcher import msi_utils, spatial_image_utils
     from yaozarrs import open_group, v06
 
     from ist3d.DataRegistration import (
@@ -67,8 +68,8 @@ def test_fuseall_writes_tiffs_in_fused_directory_after_fiducial_fusion(
             channel_ids=["fiducial", *datastore.bit_ids],
             spacing_zyx_um=dict(zip("zyx", datastore.voxel_size_zyx_um, strict=True)),
         )
-        sim = fuseall.msi_utils.get_sim_from_msim(msim)
-        assert fuseall.si_utils.is_xarray_zarr_backed(sim)
+        sim = msi_utils.get_sim_from_msim(msim)
+        assert spatial_image_utils.is_xarray_zarr_backed(sim)
         roi = (slice(1, 4), slice(3, 11), slice(5, 16))
         expected = [
             datastore.load_local_deconvolved_image(0, round=0, return_future=None),

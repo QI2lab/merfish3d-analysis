@@ -7,8 +7,10 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, cast
 
 from filelock import FileLock
-from yaozarrs import open_group, v06
+from yaozarrs import ZarrGroup, open_group, v06
 from yaozarrs.write._common._groups import _write_group_json
+
+from ist3d.storage import PREDICTOR_IMAGE
 
 if TYPE_CHECKING:
     from collections.abc import Generator
@@ -68,6 +70,26 @@ class SceneState:
         if link and link.input and link.input.path:
             return self.path / link.input.path
         return None
+
+    def native_sources(self, key: str) -> tuple[Path | None, ZarrGroup | None]:
+        """Find the native intensity image and its optional prediction.
+
+        Parameters
+        ----------
+        key : str
+            Tile and acquisition channel in the Scene.
+        """
+        path = self.image_path(f"{key}/{PREDICTOR_IMAGE}")
+        prediction = open_group(path) if path else None
+        source = (
+            prediction.attrs.get("source_image") if prediction is not None else None
+        )
+        if source:
+            return self.image_path(f"{key}/{source}"), prediction
+        image = self.image_path(f"{key}/decon_data") or self.image_path(
+            f"{key}/corrected_data"
+        )
+        return image, prediction
 
 
 # Keep up to four Scenes per process, enough for all products in one IST run.
