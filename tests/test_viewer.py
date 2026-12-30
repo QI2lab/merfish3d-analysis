@@ -166,108 +166,107 @@ def test_global_viewer_uses_fused_scene_world_coordinates(image_datastore):
     np.testing.assert_allclose(result.origin_zyx_um, [10, 20, 30])
     np.testing.assert_allclose(result.spacing_zyx_um, [0.4, 0.2, 0.2])
     np.testing.assert_allclose(result.stack.data.coords["z_um"], [10, 10.4, 10.8, 11.2])
-    transcript = pd.DataFrame({"z": [10.4], "y": [20.4], "x": [30.6], "gene": ["G"]})
-    indexed = build_transcript_index(
-        transcript,
-        result.full_shape_zyx,
-        result.origin_zyx_um,
-        result.spacing_zyx_um,
-        source="proseg",
-    )
-    np.testing.assert_allclose(indexed.coords_sorted, [[1, 2, 3]], atol=1e-5)
     np.testing.assert_array_equal(result.stack.data[0, :, :, :], pixels)
 
 
 @pytest.mark.integration
-def test_ndv_transcript_and_boundary_align_with_fused_image(image_datastore, view):
-    """Align NDV transcripts and boundaries with the fused and native images.
+def test_ndv_transcript_and_boundary_align_with_fused_image(
+    image_datastore: "istDatastore", window: "DatastoreViewerWindow"
+) -> None:
+    """Align a decoded spot and Cellpose boundary with fused and native images.
 
     Parameters
     ----------
     image_datastore : istDatastore
         Synthetic acquisition datastore.
-    view : DatastoreNdvView
-        Offscreen datastore view.
+    window : DatastoreViewerWindow
+        Viewer controller for both display grids.
     """
+    from roifile import ImagejRoi, roiwrite
+
+    from ist3d.utils.cellpose_rois import global_rois
 
     datastore = image_datastore
     pixels = np.zeros((3, 4, 5), dtype=np.uint16)
     pixels[1, 2, 3] = 500
-    datastore.save_global_fused_image(pixels, np.eye(4), [10, 20, 30], [2, 0.5, 0.5])
-    result = load_global_image_channels(datastore, include_segmentation=False)
-    transcripts = pd.DataFrame({"z": [12], "y": [21], "x": [31.5], "gene": ["G"]})
-    index = build_transcript_index(
-        transcripts,
-        result.full_shape_zyx,
-        result.origin_zyx_um,
-        result.spacing_zyx_um,
-        source="proseg",
+    origin = np.array([10, 20, 30])
+    spacing = np.array([2, 0.5, 0.5])
+    datastore.save_global_fused_image(pixels, np.eye(4), origin, spacing)
+    # Both grids place pixel ZYX (1, 2, 3) at (12, 21, 31.5) micrometers.
+    datastore.voxel_size_zyx_um = [1, 0.25, 0.25]
+    datastore.save_local_corrected_image(pixels, tile=0, round=0)
+    datastore.save_global_coord_xforms_um(
+        np.eye(4), [11, 20.5, 30.75], datastore.voxel_size_zyx_um, tile=0
     )
-    np.testing.assert_array_equal(index.coords_sorted, [[1, 2, 3]])
-    points = SparsePointLayer(index, ("G",), 10, tuple(result.spacing_zyx_um), "point")
-    lines = SparseLineLayer(
-        (np.array([[2, 3], [2, 4]], dtype=float),),
-        shape=result.full_shape_zyx,
-        width=1,
-        color="white",
-        spacing_zyx_um=tuple(result.spacing_zyx_um),
-        label="boundary",
+    datastore.save_global_filtered_decoded_spots(
+        pd.DataFrame(
+            {
+                "global_z": [12.0],
+                "global_y": [21.0],
+                "global_x": [31.5],
+                "gene_id": ["gene"],
+            }
+        )
     )
-    view.show_stack(
-        result.stack,
-        spacing_zyx_um=result.spacing_zyx_um,
-        origin_zyx_um=result.origin_zyx_um,
+    roi = ImagejRoi.frompoints([[3, 2], [4, 2], [4, 3], [3, 3]])
+    datastore.cellpose_global_rois_path.parent.mkdir(parents=True, exist_ok=True)
+    roiwrite(
+        datastore.cellpose_global_rois_path,
+        global_rois([roi], spacing, origin, np.eye(4), min_cell_area_um2=0),
     )
-    view.set_sparse_payload(SparseOverlayPayload(points=(points,), lines=(lines,)))
 
-    def check_marker_alignment() -> np.ndarray:
-        """Locate the bright pixel and its transcript in the active VisPy canvas."""
+    window._finish_display_worker(load_datastore_for_viewer(datastore.datastore_path))
+    window.view_mode_combo.setCurrentText("Global fused")
+    window.global_fused_image_checkbox.setChecked(True)
+    window.cellpose_boundaries_checkbox.setChecked(True)
+    window.datastore_transcripts_checkbox.setChecked(True)
+    window._select_all_transcripts()
+    fused = window.display_model.build_global(
+        window._global_display_request(window._viewer_state())
+    )
+    window.view_mode_combo.setCurrentText("Local native")
+    window.fiducial_corrected.setChecked(True)
+    window.bit_feature.setChecked(False)
+    local = window.display_model.build_local(
+        window._local_display_request(window._viewer_state())
+    )
+
+    view = window.view
+    for result, reuse_window in ((fused, False), (local, True), (local, False)):
+        view.show_stack(
+            result.stack,
+            spacing_zyx_um=result.spacing_zyx_um,
+            origin_zyx_um=result.origin_zyx_um,
+            reuse_window=reuse_window,
+        )
+        view.set_sparse_payload(result.sparse_payload)
         view._apply_sparse_overlay_update()
         process_events()
-        canvas = view.array_viewer._canvas
+        viewer = view.array_viewer
+        assert viewer is not None
+        if result is fused:
+            coords = viewer.data_wrapper.coords
+            np.testing.assert_array_equal(
+                [coords[axis][0] for axis in ("z_um", "y_um", "x_um")], origin
+            )
+        assert result.stack.data[0, 1, 2, 3] == 500
+        assert result.sparse_payload is not None
+        (points,) = result.sparse_payload.points
+        np.testing.assert_allclose(points.index.coords_sorted, [[1, 2, 3]])
+
+        # Compare the rendered positions after NDV and VisPy apply their transforms.
         image = next(
-            h._visual for h in canvas._elements.values() if hasattr(h, "_visual")
+            h._visual
+            for h in viewer._canvas._elements.values()
+            if hasattr(h, "_visual")
         )
         image_position = image.transform.map([3, 2, 0, 1])[:2]
         marker = view._sparse_overlay._point_visuals[0]
         marker_position = marker.transform.map([*marker._data["a_position"][0], 1])[:2]
         np.testing.assert_allclose(marker_position, image_position)
-        return image_position
-
-    image_position = check_marker_alignment()
-    boundary = view._sparse_overlay._line_visuals[0]
-    boundary_position = boundary.transform.map([*boundary._pos[0], 0, 1])[:2]
-    np.testing.assert_allclose(boundary_position, image_position)
-    np.testing.assert_array_equal(
-        [
-            view.array_viewer.data_wrapper.coords[axis][0]
-            for axis in ("z_um", "y_um", "x_um")
-        ],
-        [10, 20, 30],
-    )
-
-    local_spacing = np.array([1, 0.2, 0.2])
-    local_transcripts = pd.DataFrame({"z": [1], "y": [0.4], "x": [0.6], "gene": ["G"]})
-    local_index = build_transcript_index(
-        local_transcripts,
-        shape_zyx=pixels.shape,
-        affine_zyx_um=np.eye(4),
-        origin_zyx_um=np.zeros(3),
-        spacing_zyx_um=local_spacing,
-        source="proseg",
-    )
-    local_points = SparsePointLayer(
-        local_index, ("G",), 10, tuple(local_spacing), "point"
-    )
-    for reuse_window in (True, False):
-        view.show_stack(
-            ChannelStack(pixels[None], ["local"]),
-            spacing_zyx_um=local_spacing,
-            origin_zyx_um=None,
-            reuse_window=reuse_window,
-        )
-        view.set_sparse_payload(SparseOverlayPayload(points=(local_points,)))
-        check_marker_alignment()
+        boundary = view._sparse_overlay._line_visuals[0]
+        boundary_position = boundary.transform.map([*boundary._pos[0], 0, 1])[:2]
+        np.testing.assert_allclose(boundary_position, image_position)
 
 
 @pytest.mark.unit
