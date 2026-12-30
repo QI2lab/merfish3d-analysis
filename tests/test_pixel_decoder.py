@@ -11,7 +11,7 @@ from ist3d.PixelDecoder import PixelDecoder
 @pytest.mark.gpu
 @pytest.mark.parametrize("minimum", [0.75, 1.0])
 @pytest.mark.parametrize("resident", [False, True])
-@pytest.mark.parametrize("image_datastore", ["six_bits"], indirect=True)
+@pytest.mark.parametrize("image_datastore", ["three_genes"], indirect=True)
 def test_cosine_pixel_decoding_uses_distance_and_minimum_magnitude(
     cuda, image_datastore, minimum, resident
 ):
@@ -28,10 +28,6 @@ def test_cosine_pixel_decoding_uses_distance_and_minimum_magnitude(
     resident : bool
         Keep the input and decoding intermediates on the GPU.
     """
-    image_datastore.codebook = pd.DataFrame(
-        [["A", 1, 1, 1, 1, 0, 0], ["B", 1, 1, 0, 0, 1, 1], ["C", 0, 0, 1, 1, 1, 1]],
-        columns=["gene_id", "bit1", "bit2", "bit3", "bit4", "bit5", "bit6"],
-    )
     decoder = PixelDecoder(image_datastore, merfish_bits=6, verbose=0, decoder="cosid")
     a, b, c = decoder._codebook_matrix
     traces = np.stack(
@@ -225,10 +221,6 @@ def test_default_duplicate_radius_allows_lateral_drift_between_planes(
     """
     datastore = image_datastore
     datastore.voxel_size_zyx_um = [1.5, 0.081, 0.081]
-    datastore.codebook = pd.DataFrame(
-        [["A", 1, 1, 1, 1, 0, 0], ["B", 1, 1, 0, 0, 1, 1]],
-        columns=["gene_id", "bit1", "bit2", "bit3", "bit4", "bit5", "bit6"],
-    )
     table = pd.DataFrame(
         [
             (0, "A", 0, 0.0, 0.00, 0.2),
@@ -388,10 +380,6 @@ def test_decode_and_extract_generated_transcripts_with_physical_coordinates(
     empty : bool
         Exclude all simulated transcripts from the image.
     """
-    image_datastore.codebook = pd.DataFrame(
-        [["A", 1, 1, 1, 1, 0, 0], ["B", 1, 1, 0, 0, 1, 1]],
-        columns=["gene_id", "bit1", "bit2", "bit3", "bit4", "bit5", "bit6"],
-    )
     decoder = PixelDecoder(
         image_datastore,
         merfish_bits=6,
@@ -562,7 +550,7 @@ def test_readout_prediction_precedes_warp_and_crop(
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("image_datastore", ["six_bits"], indirect=True)
+@pytest.mark.parametrize("image_datastore", ["with_blank"], indirect=True)
 @pytest.mark.parametrize(
     "decoder_method", [pytest.param("iterative", marks=pytest.mark.gpu), "cosid"]
 )
@@ -576,24 +564,14 @@ def test_unit_codebook_excludes_single_bit_targets(decoder_method, image_datasto
     image_datastore : istDatastore
         Initialized six-bit datastore for two Hamming-distance-four codewords.
     """
-    image_datastore.codebook = pd.DataFrame(
-        [
-            ["A", 1, 1, 1, 1, 0, 0],
-            ["Blank1", 1, 1, 0, 0, 1, 1],
-            ["single", 1, 0, 0, 0, 0, 0],
-        ],
-        columns=["gene_id", "bit1", "bit2", "bit3", "bit4", "bit5", "bit6"],
-    )
-    codebook = image_datastore.codebook
-    assert codebook["gene_id"].tolist() == ["A", "Blank1", "single"]
-    np.testing.assert_array_equal(
-        codebook.iloc[:, 1:].to_numpy(),
-        [[1, 1, 1, 1, 0, 0], [1, 1, 0, 0, 1, 1], [1, 0, 0, 0, 0, 0]],
-    )
+    codebook = image_datastore.codebook.copy()
+    codebook.loc[2] = ["single", 1, 0, 0, 0, 0, 0]
+    image_datastore.codebook = codebook
     decoder = PixelDecoder(
         image_datastore, merfish_bits=6, num_gpus=0, verbose=0, decoder=decoder_method
     )
 
+    pd.testing.assert_frame_equal(image_datastore.codebook, codebook)
     assert decoder._gene_ids == ["A", "Blank1"]
     assert decoder._blank_count == 1
     if decoder_method == "iterative":
@@ -601,13 +579,9 @@ def test_unit_codebook_excludes_single_bit_targets(decoder_method, image_datasto
         assert distance == 0.5176
         assert decoder._pixel_assignment_threshold == distance
         assert decoder._transcript_distance_threshold == distance
-    else:
-        np.testing.assert_allclose(
-            decoder._normalize_codebook(), decoder._codebook_matrix / 2
-        )
-    np.testing.assert_array_equal(
-        decoder._codebook_matrix, [[1, 1, 1, 1, 0, 0], [1, 1, 0, 0, 1, 1]]
-    )
+    expected = codebook.iloc[:2, 1:].to_numpy()
+    np.testing.assert_array_equal(decoder._codebook_matrix, expected)
+    np.testing.assert_array_equal(decoder._decoding_matrix, expected / 2)
 
 
 @pytest.mark.unit
@@ -615,6 +589,7 @@ def test_unit_codebook_excludes_single_bit_targets(decoder_method, image_datasto
 @pytest.mark.parametrize(
     "target, expected_ids", [(0.1, [0, 1]), (0.5, [0, 1, 2, 3]), (2.0, list(range(5)))]
 )
+@pytest.mark.parametrize("image_datastore", ["with_blank"], indirect=True)
 def test_blank_fraction_histogram_includes_upper_edges_and_matches_known_counts(
     cuda, image_datastore, target, expected_ids
 ):
@@ -631,12 +606,8 @@ def test_blank_fraction_histogram_includes_upper_edges_and_matches_known_counts(
     expected_ids : list[int]
         Expected retained detection indices.
     """
-    image_datastore.codebook = pd.DataFrame(
-        [["A", 1, 1, 1, 1], ["Blank1", 1, 1, 1, 1]],
-        columns=["gene_id", "bit1", "bit2", "bit3", "bit4"],
-    )
     decoder = PixelDecoder(
-        image_datastore, merfish_bits=4, num_gpus=1, verbose=0, decoder="cosid"
+        image_datastore, merfish_bits=6, num_gpus=1, verbose=0, decoder="cosid"
     )
     decoder._df_barcodes_loaded = pd.DataFrame(
         {
@@ -674,6 +645,7 @@ def test_blank_fraction_histogram_includes_upper_edges_and_matches_known_counts(
     "target, retained, reached",
     [(0.05, 8, False), (0.55, 8, True), (0.65, 10, True)],
 )
+@pytest.mark.parametrize("image_datastore", ["with_blank"], indirect=True)
 def test_blank_fraction_groups_equal_bin_scores(
     cuda, image_datastore, target, retained, reached
 ):
@@ -692,11 +664,7 @@ def test_blank_fraction_groups_equal_bin_scores(
     reached : bool
         Whether the target is achievable.
     """
-    image_datastore.codebook = pd.DataFrame(
-        [["A", 1, 1, 1, 1], ["Blank1", 1, 1, 1, 1]],
-        columns=["gene_id", "bit1", "bit2", "bit3", "bit4"],
-    )
-    decoder = PixelDecoder(image_datastore, merfish_bits=4, verbose=0, decoder="cosid")
+    decoder = PixelDecoder(image_datastore, merfish_bits=6, verbose=0, decoder="cosid")
     decoder._df_barcodes_loaded = pd.DataFrame(
         {
             "gene_id": ["A", "A", "A", "Blank1"] * 2 + ["A", "Blank1"],
@@ -725,6 +693,7 @@ def test_blank_fraction_groups_equal_bin_scores(
 
 @pytest.mark.unit
 @pytest.mark.gpu
+@pytest.mark.parametrize("image_datastore", ["with_blank"], indirect=True)
 def test_blank_fraction_handles_constant_features(cuda, image_datastore):
     """Use one occupied bin when all component features are identical.
 
@@ -735,11 +704,7 @@ def test_blank_fraction_handles_constant_features(cuda, image_datastore):
     image_datastore : istDatastore
         Acquisition with one coding and one blank barcode.
     """
-    image_datastore.codebook = pd.DataFrame(
-        [["A", 1, 1, 1, 1], ["Blank1", 1, 1, 1, 1]],
-        columns=["gene_id", "bit1", "bit2", "bit3", "bit4"],
-    )
-    decoder = PixelDecoder(image_datastore, merfish_bits=4, verbose=0, decoder="cosid")
+    decoder = PixelDecoder(image_datastore, merfish_bits=6, verbose=0, decoder="cosid")
     decoder._df_barcodes_loaded = pd.DataFrame(
         {
             "gene_id": ["A"] * 9 + ["Blank1"],
@@ -981,6 +946,7 @@ def test_bits_decode_in_round_one_before_world_mapping(
 @pytest.mark.integration
 @pytest.mark.gpu
 @pytest.mark.parametrize("decoder_method", ["iterative", "cosid"])
+@pytest.mark.parametrize("image_datastore", ["with_blank"], indirect=True)
 def test_blank_fraction_uses_collapsed_transcript_population(
     decoder_method, image_datastore
 ):
@@ -996,10 +962,6 @@ def test_blank_fraction_uses_collapsed_transcript_population(
     datastore = image_datastore
     datastore.microscope_type = "2D"
     datastore.voxel_size_zyx_um = [1.0, 0.1, 0.1]
-    datastore.codebook = pd.DataFrame(
-        [["A", 1, 1, 1, 1], ["Blank1", 1, 1, 1, 1]],
-        columns=["gene_id", "bit1", "bit2", "bit3", "bit4"],
-    )
     table = pd.DataFrame(
         [
             ("A", 0, 0.0, 0.0, 0.1, 2.0, 12),
@@ -1022,7 +984,7 @@ def test_blank_fraction_uses_collapsed_transcript_population(
     table["global_y"] = 0.0
     for tile in range(2):
         datastore.save_local_decoded_spots(table.loc[table.tile_idx == tile], tile)
-    decoder = PixelDecoder(datastore, merfish_bits=4, verbose=0, decoder=decoder_method)
+    decoder = PixelDecoder(datastore, merfish_bits=6, verbose=0, decoder=decoder_method)
     decoder.optimize_filtering(assign_to_cells=False)
     diagnostics = decoder._blank_fraction_filter_results
     assert diagnostics["all_histogram"].sum() == 2

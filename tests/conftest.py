@@ -1,3 +1,4 @@
+import numpy as np
 import pytest
 
 
@@ -82,7 +83,13 @@ def pytest_collection_modifyitems(
 
 
 @pytest.fixture
-def image_datastore(tmp_path, request):
+def six_bit_codewords() -> np.ndarray:
+    """Three weight-four codewords with pairwise Hamming distance four."""
+    return np.array([[1, 1, 1, 1, 0, 0], [1, 1, 0, 0, 1, 1], [0, 0, 1, 1, 1, 1]])
+
+
+@pytest.fixture
+def image_datastore(tmp_path, request, six_bit_codewords):
     """A synthetic multi-round acquisition using public APIs.
 
     Parameters
@@ -91,6 +98,8 @@ def image_datastore(tmp_path, request):
         Temporary directory for the synthetic datastore.
     request : pytest.FixtureRequest
         Acquisition configuration selected by the parametrized test.
+    six_bit_codewords : np.ndarray
+        Binary readout patterns for six-bit acquisitions.
     """
     import pandas as pd
 
@@ -122,6 +131,9 @@ def image_datastore(tmp_path, request):
         "segmentation_cell_first_round": (1, [[1, 1, 0], [2, 2, 3], [3, 4, 0]]),
         "moving_readouts": (1, [[1, 3, 4], [2, 1, 2]]),
         "six_bits": (2, six_bits),
+        "three_genes": (2, six_bits),
+        "with_blank": (2, six_bits),
+        "one_tile_with_blank": (1, six_bits),
         "six_bits_one_tile": (1, six_bits),
         "alternating_bits": (1, [[1, 1, 3, 5], [2, 2, 4, 6]]),
         "six_bits_two_rounds": (1, [[1, 1, 2, 3], [2, 4, 5, 6]]),
@@ -142,9 +154,14 @@ def image_datastore(tmp_path, request):
     datastore.microscope_type = "synthetic"
     datastore.camera_model = "synthetic"
     if datastore.num_bits == 6:
-        datastore.codebook = pd.DataFrame(
-            [["A", 1, 1, 1, 1, 0, 0], ["B", 1, 1, 0, 0, 1, 1]]
-        )
+        genes = ["A", "B"]
+        if case == "three_genes":
+            genes.append("C")
+        elif case in {"with_blank", "one_tile_with_blank"}:
+            genes[1] = "Blank1"
+        codebook = pd.DataFrame(six_bit_codewords[: len(genes)])
+        codebook.insert(0, "gene_id", genes)
+        datastore.codebook = codebook
     else:
         datastore.codebook = pd.DataFrame([["gene", *([1] * datastore.num_bits)]])
     datastore.initialize_acquisition()

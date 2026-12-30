@@ -231,42 +231,8 @@ class _CoSiDDecoder(PixelDecoder):
         self._normalization_loaded = False
         self._active_gpu_id = 0
         self._cosine_config = cosine_config or CosineOptimizationConfig()
-        self._load_codebook()
-        self._decoding_matrix = self._normalize_codebook()
-        self._barcode_count = self._decoding_matrix.shape[0]
-
-    def _load_codebook(self) -> None:
-        """Load MERFISH codewords, excluding single-bit targets."""
-        self._df_codebook = self._datastore.codebook.copy()
-        self._df_codebook.fillna(0, inplace=True)
-        bit_columns = self._df_codebook.columns[1 : self._n_merfish_bits + 1]
-        matrix = self._df_codebook[bit_columns].to_numpy()
-        if matrix.shape[1] != self._n_merfish_bits or not np.all(
-            np.isin(matrix, [0, 1])
-        ):
-            raise ValueError("Decoding requires a binary MERFISH codebook.")
-        # Single-bit targets and targets outside the selected readouts are not
-        # MERFISH codewords.
-        selected = matrix.sum(axis=1) > 1
-        self._df_codebook = self._df_codebook.loc[selected].reset_index(drop=True)
-        self._codebook_matrix = matrix[selected].astype(np.int32)
-        if not len(self._codebook_matrix) or not np.all(
-            self._codebook_matrix.sum(axis=1) == 4
-        ):
-            raise ValueError("Decoding requires weight-four MERFISH codewords.")
-        self._gene_ids = self._df_codebook.iloc[:, 0].tolist()
-        self._blank_count = int(
-            self._df_codebook["gene_id"]
-            .astype("string")
-            .str.lower()
-            .str.startswith("blank")
-            .sum()
-        )
-
-    def _normalize_codebook(self) -> np.ndarray:
-        """Normalize the codebook to unit L2 magnitude."""
         matrix = self._codebook_matrix.astype(np.float32)
-        return matrix / np.linalg.norm(matrix, axis=1, keepdims=True)
+        self._decoding_matrix = matrix / np.linalg.norm(matrix, axis=1, keepdims=True)
 
     def _load_cosine_normalization_vectors(self) -> None:
         """Load the learned histogram and cosine divisors."""

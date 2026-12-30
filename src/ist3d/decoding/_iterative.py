@@ -287,13 +287,17 @@ class _IterativeDecoder(PixelDecoder):
         if normalization_features not in {"all", "cells"}:
             raise ValueError("normalization_features must be 'all' or 'cells'.")
         self._normalization_features = normalization_features
-        self._load_codebook()
         (
             self._optimization_excluded_gene_ids,
             self._excluded_codeword_indices,
         ) = self._resolve_excluded_gene_ids(excluded_gene_ids)
-        self._decoding_matrix = self._normalize_codebook(include_errors=False)
-        self._barcode_count = self._decoding_matrix.shape[0]
+        self._pixel_assignment_threshold = DEFAULT_DECODE_DISTANCE_THRESHOLD
+        self._transcript_distance_threshold = DEFAULT_DECODE_DISTANCE_THRESHOLD
+        with cp.cuda.Device(0):
+            matrix = cp.asarray(self._codebook_matrix)
+            magnitudes = cp.linalg.norm(matrix, axis=1, keepdims=True)
+            magnitudes[magnitudes == 0] = 1
+            self._decoding_matrix = cp.asnumpy(matrix / magnitudes)
         self._optimize_normalization_weights = False
         self._global_normalization_loaded = False
         self._iterative_normalization_loaded = False
@@ -456,33 +460,6 @@ class _IterativeDecoder(PixelDecoder):
         )
         return barcodes.loc[inside].copy()
 
-    def _load_codebook(self) -> None:
-        """Load the MERFISH codebook and the HW4/HD4 distance cutoff."""
-        self._df_codebook = self._datastore.codebook.copy()
-        self._df_codebook.fillna(0, inplace=True)
-        bit_columns = self._df_codebook.columns[1 : self._n_merfish_bits + 1]
-        on_counts = (
-            self._df_codebook.loc[:, bit_columns]
-            .to_numpy(dtype=np.int8, copy=False)
-            .sum(axis=1)
-        )
-        self._df_codebook = self._df_codebook.loc[on_counts != 1].reset_index(drop=True)
-
-        self._codebook_matrix = self._df_codebook.loc[:, bit_columns].to_numpy(
-            dtype=int, copy=False
-        )
-        self._pixel_assignment_threshold = DEFAULT_DECODE_DISTANCE_THRESHOLD
-        self._transcript_distance_threshold = DEFAULT_DECODE_DISTANCE_THRESHOLD
-
-        self._blank_count = int(
-            self._df_codebook["gene_id"]
-            .astype("string")
-            .str.lower()
-            .str.startswith("blank", na=False)
-            .sum()
-        )
-        self._gene_ids = self._df_codebook.iloc[:, 0].tolist()
-
     def _resolve_excluded_gene_ids(
         self,
         excluded_gene_ids: Sequence[str] | None,
@@ -583,61 +560,6 @@ class _IterativeDecoder(PixelDecoder):
             dtype=codebook_index_trace.dtype,
         )
         decoded_trace[array_module.isin(codebook_index_trace, excluded_indices)] = -1
-
-    def _normalize_codebook(
-        self, gpu_id: int = 0, include_errors: bool = False
-    ) -> np.ndarray:
-        """Normalize each codeword by L2 norm.
-
-        Parameters
-        ----------
-        gpu_id : int, default = 0
-            CUDA device index used for this operation.
-        include_errors : bool, default False
-            Append normalized single-bit errors to the decoding matrix.
-
-        Returns
-        -------
-        all_barcodes : np.ndarray
-            normalized codebook
-        """
-        with cp.cuda.Device(gpu_id):
-            barcode_set = cp.asarray(self._codebook_matrix[:, 0 : self._n_merfish_bits])
-            magnitudes = cp.linalg.norm(barcode_set, axis=1, keepdims=True)
-            magnitudes[magnitudes == 0] = 1
-
-            if not include_errors:
-                # Normalize directly using broadcasting
-                normalized_barcodes = barcode_set / magnitudes
-                return cp.asnumpy(normalized_barcodes)
-            else:
-                # Pre-compute the normalized barcodes
-                normalized_barcodes = barcode_set / magnitudes
-
-                # Initialize an empty list to hold all barcodes with single errors
-                barcodes_with_single_errors = [normalized_barcodes]
-
-                # Generate single-bit errors
-                for bit_index in range(barcode_set.shape[1]):
-                    flipped_barcodes = barcode_set.copy()
-                    flipped_barcodes[:, bit_index] = 1 - flipped_barcodes[:, bit_index]
-                    flipped_magnitudes = cp.sqrt(
-                        cp.sum(flipped_barcodes**2, axis=1, keepdims=True)
-                    )
-                    flipped_magnitudes = cp.where(
-                        flipped_magnitudes == 0, 1, flipped_magnitudes
-                    )
-                    normalized_flipped = flipped_barcodes / flipped_magnitudes
-                    barcodes_with_single_errors.append(normalized_flipped)
-
-                # Stack all barcodes (original normalized + with single errors)
-                all_barcodes = cp.vstack(barcodes_with_single_errors)
-
-                cp.cuda.Stream.null.synchronize()
-                cp.get_default_memory_pool().free_all_blocks()
-                cp.get_default_pinned_memory_pool().free_all_blocks()
-
-                return cp.asnumpy(all_barcodes)
 
     def _validated_normalization_vectors(
         self, normalization_vector: np.ndarray, background_vector: np.ndarray

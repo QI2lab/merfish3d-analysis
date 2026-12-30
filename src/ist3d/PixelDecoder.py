@@ -263,8 +263,36 @@ class PixelDecoder:
         self._z_crop = z_range is not None
         self._z_range = [0, None] if z_range is None else list(z_range)
         self._z_slice = slice(*self._z_range)
+        self._load_codebook()
         self._initialize_decoder(
             excluded_gene_ids, normalization_features, cosine_config
+        )
+
+    def _load_codebook(self) -> None:
+        """Select the MERFISH bits and keep gene IDs in decoding order."""
+        codebook = cast("pd.DataFrame", self._datastore.codebook).fillna(0)
+        bits = codebook.iloc[:, 1 : self._n_merfish_bits + 1].to_numpy()
+        if self._decoder == "cosid":
+            if bits.shape[1] != self._n_merfish_bits or not np.all(
+                np.isin(bits, [0, 1])
+            ):
+                raise ValueError("Decoding requires a binary MERFISH codebook.")
+            # CoSiD excludes targets entirely outside the selected readouts.
+            counts = bits.sum(axis=1)
+            selected = counts > 1
+            if not selected.any() or not np.all(counts[selected] == 4):
+                raise ValueError("Decoding requires weight-four MERFISH codewords.")
+            self._codebook_matrix = bits[selected].astype(np.int32)
+        else:
+            # Iterative decoding drops only single-bit targets.
+            selected = bits.astype(np.int8, copy=False).sum(axis=1) != 1
+            self._codebook_matrix = bits[selected].astype(int, copy=False)
+
+        genes = codebook.loc[selected, "gene_id"]
+        self._gene_ids = genes.tolist()
+        self._barcode_count = len(genes)
+        self._blank_count = int(
+            genes.astype("string").str.lower().str.startswith("blank", na=False).sum()
         )
 
     @property

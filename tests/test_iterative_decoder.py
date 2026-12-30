@@ -1,5 +1,3 @@
-from math import sqrt
-
 import numpy as np
 import pandas as pd
 import pytest
@@ -9,40 +7,9 @@ from ist3d.PixelDecoder import PixelDecoder
 
 @pytest.mark.unit
 @pytest.mark.gpu
-@pytest.mark.parametrize("image_datastore", ["six_bits"], indirect=True)
-def test_codebook_single_bit_errors_are_normalized_per_codeword(cuda, image_datastore):
-    """Codebook single bit errors are normalized per codeword.
-
-    Parameters
-    ----------
-    cuda : module
-        CuPy with an available CUDA device.
-    image_datastore : istDatastore
-        Synthetic acquisition datastore.
-    """
-    image_datastore.codebook = pd.DataFrame(
-        [["A", 1, 1, 1, 1, 0, 0], ["B", 1, 1, 0, 0, 1, 1], ["C", 0, 0, 1, 1, 1, 1]],
-        columns=["gene_id", "bit1", "bit2", "bit3", "bit4", "bit5", "bit6"],
-    )
-    decoder = PixelDecoder(image_datastore, merfish_bits=6, num_gpus=1, verbose=0)
-    # Each original has four on bits. Flipping one bit leaves three or five.
-    expected = (decoder._codebook_matrix / 2).tolist()
-    for bit in range(6):
-        for codeword in decoder._codebook_matrix.tolist():
-            codeword[bit] = 1 - codeword[bit]
-            expected.append([value / sqrt(sum(codeword)) for value in codeword])
-
-    observed = decoder._normalize_codebook(include_errors=True)
-
-    np.testing.assert_allclose(observed, expected, rtol=0, atol=1e-7)
-    np.testing.assert_allclose(np.linalg.norm(observed, axis=1), 1, atol=1e-7)
-
-
-@pytest.mark.unit
-@pytest.mark.gpu
 @pytest.mark.parametrize("normalization", ["none", "global", "iterative"])
 @pytest.mark.parametrize("filter_type", [None, "lp"])
-@pytest.mark.parametrize("image_datastore", ["six_bits"], indirect=True)
+@pytest.mark.parametrize("image_datastore", ["three_genes"], indirect=True)
 def test_decode_pixels_matches_known_codewords_magnitudes_and_rejections(
     cuda, image_datastore, normalization, filter_type
 ):
@@ -59,10 +26,6 @@ def test_decode_pixels_matches_known_codewords_magnitudes_and_rejections(
     filter_type : str or None
         Optional low-pass filter selection.
     """
-    image_datastore.codebook = pd.DataFrame(
-        [["A", 1, 1, 1, 1, 0, 0], ["B", 1, 1, 0, 0, 1, 1], ["C", 0, 0, 1, 1, 1, 1]],
-        columns=["gene_id", "bit1", "bit2", "bit3", "bit4", "bit5", "bit6"],
-    )
     decoder = PixelDecoder(
         image_datastore, merfish_bits=6, num_gpus=1, verbose=0, excluded_gene_ids=["C"]
     )
@@ -133,7 +96,7 @@ def test_decode_pixels_matches_known_codewords_magnitudes_and_rejections(
 @pytest.mark.unit
 @pytest.mark.gpu
 @pytest.mark.parametrize("empty", [False, True])
-@pytest.mark.parametrize("image_datastore", ["six_bits"], indirect=True)
+@pytest.mark.parametrize("image_datastore", ["three_genes"], indirect=True)
 def test_iterative_normalization_saves_and_keeps_memory_consistent(
     cuda, image_datastore, empty
 ):
@@ -148,17 +111,6 @@ def test_iterative_normalization_saves_and_keeps_memory_consistent(
     empty : bool
         Supply no valid decoded training features.
     """
-    image_datastore.codebook = pd.DataFrame(
-        {
-            "gene_id": ["A", "B"],
-            **{
-                f"bit{index + 1:02}": values
-                for index, values in enumerate(
-                    [[1, 0], [1, 0], [1, 1], [1, 1], [0, 1], [0, 1]]
-                )
-            },
-        }
-    )
     decoder = PixelDecoder(
         image_datastore,
         merfish_bits=6,
@@ -179,7 +131,7 @@ def test_iterative_normalization_saves_and_keeps_memory_consistent(
     decoder._df_barcodes_loaded = pd.DataFrame(
         [
             ["A", 1, 2, 3, 4, 20, 30, 40, 50, 5, 6],
-            ["B", 3, 4, 5, 6, 1, 2, 60, 70, 80, 90],
+            ["C", 3, 4, 5, 6, 1, 2, 60, 70, 80, 90],
         ],
         columns=["gene_id", "on_bit_1", "on_bit_2", "on_bit_3", "on_bit_4"]
         + [f"bit{i:02d}_mean_intensity" for i in range(1, 7)],

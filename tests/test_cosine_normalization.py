@@ -35,10 +35,16 @@ def test_positive_histogram_ignores_masked_background():
 
 @pytest.mark.unit
 @pytest.mark.gpu
-def test_cosine_derivative_includes_relative_entropy_normalization():
-    """Verify the published objective, training-pixel scaling and gradient."""
+def test_cosine_derivative_includes_relative_entropy_normalization(six_bit_codewords):
+    """Verify the published objective, training-pixel scaling and gradient.
+
+    Parameters
+    ----------
+    six_bit_codewords : np.ndarray
+        Weight-four MERFISH readout patterns.
+    """
     rng = np.random.default_rng(4)
-    codebook = np.array([[1, 1, 1, 1, 0, 0], [1, 1, 0, 0, 1, 1]]) / 2
+    codebook = six_bit_codewords[:2] / 2
     traces = [rng.uniform(0.1, 3, (42, 6)), rng.uniform(0.1, 3, (87, 6))]
     assignments = [rng.integers(0, 2, len(batch)) for batch in traces]
     divisors = rng.uniform(0.5, 2, 6)
@@ -65,18 +71,15 @@ def test_cosine_derivative_includes_relative_entropy_normalization():
 
 @pytest.mark.unit
 @pytest.mark.gpu
-def test_cosine_fit_recovers_relative_readout_gains():
-    """Cosine fit recovers relative readout gains."""
-    codebook = (
-        np.array(
-            [
-                [1, 1, 1, 1, 0, 0],
-                [1, 1, 0, 0, 1, 1],
-                [0, 0, 1, 1, 1, 1],
-            ]
-        )
-        / 2
-    )
+def test_cosine_fit_recovers_relative_readout_gains(six_bit_codewords):
+    """Cosine fit recovers relative readout gains.
+
+    Parameters
+    ----------
+    six_bit_codewords : np.ndarray
+        Weight-four MERFISH readout patterns.
+    """
+    codebook = six_bit_codewords / 2
     gains = np.array([0.7, 1.3, 0.9, 1.7, 0.8, 1.1])
     assignments = np.repeat(np.arange(3), 20)
     traces = (
@@ -150,7 +153,6 @@ def _populate_masked_acquisition(datastore, shape=(2, 32, 32)):
         Readout shape in ZYX order.
     """
     datastore.microscope_type = "2D"
-    datastore.codebook = datastore.codebook.assign(gene_id=["A", "Blank1"])
     codebook = datastore.codebook.iloc[:, 1:].to_numpy()
     gains = np.array([80, 100, 120, 160, 200, 240])
     images = np.full((6, *shape), 900, dtype=np.float32)
@@ -179,7 +181,7 @@ def _populate_masked_acquisition(datastore, shape=(2, 32, 32)):
 
 @pytest.mark.integration
 @pytest.mark.gpu
-@pytest.mark.parametrize("image_datastore", ["six_bits"], indirect=True)
+@pytest.mark.parametrize("image_datastore", ["with_blank"], indirect=True)
 def test_cosine_fit_and_decode_masked_readout_acquisition(image_datastore, gpu_count):
     """Fit and decode masked readouts including blank components.
 
@@ -242,7 +244,7 @@ def test_cosine_fit_and_decode_masked_readout_acquisition(image_datastore, gpu_c
 @pytest.mark.unit
 @pytest.mark.gpu
 @pytest.mark.parametrize("cap", [None, 8])
-@pytest.mark.parametrize("image_datastore", ["six_bits_one_tile"], indirect=True)
+@pytest.mark.parametrize("image_datastore", ["one_tile_with_blank"], indirect=True)
 def test_training_pixel_selection_uses_area_magnitude_and_blank_codewords(
     image_datastore, cap
 ):
@@ -255,17 +257,9 @@ def test_training_pixel_selection_uses_area_magnitude_and_blank_codewords(
     cap : int or None
         Requested maximum number of sampled pixels per plane.
     """
-    import pandas as pd
-
     from ist3d.PixelDecoder import PixelDecoder
 
-    codebook = np.array([[1, 1, 1, 1, 0, 0], [1, 1, 0, 0, 1, 1]])
-    image_datastore.codebook = pd.DataFrame(
-        {
-            "gene_id": ["A", "Blank1"],
-            **{f"bit{i + 1:02}": codebook[:, i] for i in range(6)},
-        }
-    )
+    codebook = image_datastore.codebook.iloc[:, 1:].to_numpy()
     decoder = PixelDecoder(
         image_datastore,
         merfish_bits=6,
@@ -300,9 +294,15 @@ def test_training_pixel_selection_uses_area_magnitude_and_blank_codewords(
 
 @pytest.mark.unit
 @pytest.mark.gpu
-def test_cosine_stationarity_uses_inner_solver_tolerances():
-    """Distinguish an actual fit from negligible further optimization."""
-    codebook = cp.array([[1, 1, 1, 1, 0, 0], [1, 1, 0, 0, 1, 1]], dtype=cp.float64) / 2
+def test_cosine_stationarity_uses_inner_solver_tolerances(six_bit_codewords):
+    """Distinguish an actual fit from negligible further optimization.
+
+    Parameters
+    ----------
+    six_bit_codewords : np.ndarray
+        Weight-four MERFISH readout patterns.
+    """
+    codebook = cp.asarray(six_bit_codewords[:2] / 2)
     assignments = cp.repeat(cp.arange(2), 20)
     traces = codebook[assignments] * cp.array([0.7, 1.4, 0.8, 1.2, 1.1, 0.9])
     config = CosineOptimizationConfig(penalty_entropy=0, penalty_l2=0)
@@ -322,7 +322,7 @@ def test_cosine_stationarity_uses_inner_solver_tolerances():
 
 @pytest.mark.integration
 @pytest.mark.gpu
-@pytest.mark.parametrize("image_datastore", ["six_bits"], indirect=True)
+@pytest.mark.parametrize("image_datastore", ["with_blank"], indirect=True)
 def test_cosine_releases_each_fov_before_loading_the_next(image_datastore):
     """Load only one native registered FOV at a time on the GPU.
 
@@ -359,7 +359,7 @@ def test_cosine_releases_each_fov_before_loading_the_next(image_datastore):
 @pytest.mark.integration
 @pytest.mark.gpu
 @pytest.mark.parametrize(
-    "image_datastore", ["six_bits_one_tile", "six_bits"], indirect=True
+    "image_datastore", ["one_tile_with_blank", "with_blank"], indirect=True
 )
 def test_cosine_falls_back_to_one_host_fov_under_existing_memory_budget(
     image_datastore,
