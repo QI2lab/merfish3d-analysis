@@ -8,7 +8,7 @@ from contextlib import AbstractContextManager, contextmanager
 from copy import deepcopy
 from itertools import product
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, ClassVar, Literal
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, cast
 
 import numpy as np
 import pandas as pd
@@ -26,6 +26,7 @@ from ist3d.utils.spacing import (
 )
 
 if TYPE_CHECKING:
+    from roifile import ImagejRoi
     from tensorstore import Future, TensorStore
     from yaozarrs._zarr import ZarrArray
 
@@ -3467,15 +3468,13 @@ class istDatastore:
         )
         filtered_decoded_df.to_csv(root / "decoded_features.csv.gz", index=False)
 
-    def load_global_cellpose_outlines(
-        self,
-    ) -> dict | None:
-        """Load Cellpose max projection cell outlines.
+    def load_global_cellpose_outlines(self) -> dict[int, np.ndarray] | None:
+        """Load Cellpose projection outlines from GeoJSON.
 
         Returns
         -------
-        cellpose_outlines : dict or None
-            Cellpose cell mask outlines.
+        dict of int to numpy.ndarray or None
+            Global XY vertices by cell ID, or None if the file is absent.
         """
         try:
             with self.cellpose_outlines_path().open(encoding="utf-8") as file:
@@ -3491,15 +3490,14 @@ class istDatastore:
         except (IndexError, KeyError, TypeError, ValueError):
             return {}
 
-    def load_global_cellpose_roi_zip(
-        self,
-    ) -> dict[int, ArrayLike] | None:
+    def load_global_cellpose_roi_zip(self) -> dict[int, np.ndarray] | None:
         """Load global Cellpose outlines from an ImageJ ROI zip.
 
         Returns
         -------
-        cellpose_outlines : dict[int, ArrayLike] or None
-            Cellpose ROI outlines with global X, Y coordinates.
+        dict of int to numpy.ndarray or None
+            Global XY vertices keyed by one-based ROI index. An existing empty
+            archive represents an empty segmentation.
         """
         roi_path = self.cellpose_global_rois_path()
         if not roi_path.exists():
@@ -3509,42 +3507,31 @@ class istDatastore:
         from roifile import roiread
 
         try:
+            rois = cast("list[ImagejRoi]", roiread(roi_path))
             return {
                 idx: np.asarray(roi.coordinates(), dtype=float)
-                for idx, roi in enumerate(roiread(roi_path), start=1)
+                for idx, roi in enumerate(rois, start=1)
             }
         except (OSError, ValueError) as exc:
             print(exc)
             print("Error loading Cellpose ROI zip.")
             return None
 
-    def load_global_cellpose_boundaries(self) -> dict | None:
-        """Load preferred global ROI outlines, falling back only if unavailable."""
+    def load_global_cellpose_boundaries(self) -> dict[int, np.ndarray] | None:
+        """Load global XY outlines from the ROI archive, falling back to GeoJSON."""
         outlines = self.load_global_cellpose_roi_zip()
         return self.load_global_cellpose_outlines() if outlines is None else outlines
 
-    def _proseg_3d_root(self) -> Path:
-        """Return the root path for Proseg 3D outputs."""
-        return self._datastore_path / Path("proseg") / Path("3D")
-
-    def _proseg_3d_run_root(self, run_name: str | None = None) -> Path:
-        """
-        Return one Proseg 3D run root path.
+    def _proseg_3d_root(self, run_name: str | None = None) -> Path:
+        """Locate one Proseg 3D run.
 
         Parameters
         ----------
-        run_name : str or None, default None
-            Proseg run name. ``None`` or ``"default"`` selects ``proseg/3D``.
-
-        Returns
-        -------
-        Path
-            Proseg run root path.
+        run_name : str or None
+            Run subdirectory. None or "default" selects the top-level output.
         """
-        proseg_root = self._proseg_3d_root()
-        if run_name is None or run_name == "default":
-            return proseg_root
-        return proseg_root / Path(run_name)
+        root = self._datastore_path / "proseg/3D"
+        return root if run_name in (None, "default") else root / run_name
 
     def list_proseg_3d_runs(self) -> list[str]:
         """List available Proseg 3D output runs.
@@ -3555,21 +3542,13 @@ class istDatastore:
             Available Proseg 3D run names. The direct ``proseg/3D`` output is
             named ``"default"``.
         """
-        proseg_root = self._proseg_3d_root()
-        if not proseg_root.exists():
-            return []
-
-        run_names: list[str] = []
-        candidate_roots = [proseg_root]
-        candidate_roots.extend(
-            path for path in sorted(proseg_root.iterdir()) if path.is_dir()
+        root = self._proseg_3d_root()
+        return sorted(
+            "default" if run == root else run.name
+            for run in (root, *root.glob("*/"))
+            if (run / "transcript_metadata_3D.csv.gz").is_file()
+            and (run / "cell_polygons_3D.geojson.gz").is_file()
         )
-        for root in candidate_roots:
-            transcript_path = root / Path("transcript_metadata_3D.csv.gz")
-            polygon_path = root / Path("cell_polygons_3D.geojson.gz")
-            if transcript_path.exists() and polygon_path.exists():
-                run_names.append("default" if root == proseg_root else root.name)
-        return sorted(run_names)
 
     def load_proseg_transcripts_3d(
         self,
@@ -3587,23 +3566,13 @@ class istDatastore:
         transcripts : pandas.DataFrame or None
             Proseg transcript metadata.
         """
-        transcript_path = self._proseg_3d_run_root(run_name) / Path(
-            "transcript_metadata_3D.csv.gz"
-        )
-        if not transcript_path.exists():
-            print("Proseg transcript metadata not found.")
-            return None
-        try:
-            return pd.read_csv(transcript_path)
-        except (OSError, ValueError) as exc:
-            print(exc)
-            print("Error loading Proseg transcript metadata.")
-            return None
+        path = self._proseg_3d_root(run_name) / "transcript_metadata_3D.csv.gz"
+        return pd.read_csv(path) if path.is_file() else None
 
     def load_proseg_cell_polygons_3d(
         self,
         run_name: str | None = None,
-    ) -> dict[Any, ArrayLike] | None:
+    ) -> dict[int | str, np.ndarray] | None:
         """Load Proseg 3D refined cell polygons.
 
         Parameters
@@ -3613,25 +3582,16 @@ class istDatastore:
 
         Returns
         -------
-        polygons : dict[Any, ArrayLike] or None
-            Cell identifiers mapped to polygon vertices in X, Y order.
+        polygons : dict[int | str, np.ndarray] or None
+            XY vertices of the ring with the most points for each cell.
         """
-        polygon_path = self._proseg_3d_run_root(run_name) / Path(
-            "cell_polygons_3D.geojson.gz"
-        )
-        if not polygon_path.exists():
-            print("Proseg cell polygons not found.")
+        path = self._proseg_3d_root(run_name) / "cell_polygons_3D.geojson.gz"
+        if not path.is_file():
             return None
+        with gzip.open(path, "rt", encoding="utf-8") as file:
+            geojson = json.load(file)
 
-        try:
-            with gzip.open(polygon_path, "rt", encoding="utf-8") as file:
-                geojson = json.load(file)
-        except (OSError, json.JSONDecodeError) as exc:
-            print(exc)
-            print("Error loading Proseg cell polygons.")
-            return None
-
-        polygons: dict[Any, ArrayLike] = {}
+        polygons: dict[int | str, np.ndarray] = {}
         for idx, feature in enumerate(geojson.get("features", [])):
             properties = feature.get("properties", {})
             cell_id = properties.get("cell", idx)
@@ -3651,9 +3611,9 @@ class istDatastore:
     def baysor_3d_available(self) -> bool:
         """Return whether Baysor 3D molecules and cell boundaries are present."""
         baysor_root = self._datastore_path / "baysor/3D"
-        return (baysor_root / Path("molecules.parquet")).exists() and (
-            baysor_root / Path("cell_boundaries_3d.parquet")
-        ).exists()
+        return (baysor_root / "molecules.parquet").is_file() and (
+            baysor_root / "cell_boundaries_3d.parquet"
+        ).is_file()
 
     def load_baysor_molecules_3d(self) -> pd.DataFrame | None:
         """
@@ -3664,16 +3624,8 @@ class istDatastore:
         pandas.DataFrame or None
             Baysor molecule table, if present.
         """
-        molecules_path = self._datastore_path / "baysor/3D/molecules.parquet"
-        if not molecules_path.exists():
-            print("Baysor molecules not found.")
-            return None
-        try:
-            return pd.read_parquet(molecules_path)
-        except (OSError, ValueError) as exc:
-            print(exc)
-            print("Error loading Baysor molecules.")
-            return None
+        path = self._datastore_path / "baysor/3D/molecules.parquet"
+        return pd.read_parquet(path) if path.is_file() else None
 
     def load_baysor_cell_boundaries_3d(self) -> pd.DataFrame | None:
         """
@@ -3684,16 +3636,8 @@ class istDatastore:
         pandas.DataFrame or None
             Baysor cell boundary table, if present.
         """
-        boundaries_path = self._datastore_path / "baysor/3D/cell_boundaries_3d.parquet"
-        if not boundaries_path.exists():
-            print("Baysor cell boundaries not found.")
-            return None
-        try:
-            return pd.read_parquet(boundaries_path)
-        except (OSError, ValueError) as exc:
-            print(exc)
-            print("Error loading Baysor cell boundaries.")
-            return None
+        path = self._datastore_path / "baysor/3D/cell_boundaries_3d.parquet"
+        return pd.read_parquet(path) if path.is_file() else None
 
     def load_global_cellpose_segmentation_image(
         self,
