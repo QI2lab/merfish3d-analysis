@@ -50,28 +50,20 @@ def convert_data(
         ``root_path / "additional_files" / "codebook.csv"``.
     max_flatfield_images : int, default 100
         Maximum number of distinct tiles randomly sampled per channel from all
-        tiles with round-1 fiducial signal, as in ``ist-datastore``. Eligible IDs
-        are saved in ``flatfield_tile_ids.json`` in the datastore. Estimated CYX
-        flatfields are saved beside an explicit output datastore, or in the
+        tiles with round-1 fiducial signal. The datastore exposes eligible IDs
+        through ``flatfield_tile_ids`` and CYX maps through ``channel_shading_maps``.
+        The TIFF export goes beside an explicit output datastore or in the
         acquisition directory when using the default location.
     """
-    if max_flatfield_images < 1:
-        raise ValueError("max_flatfield_images must be at least 1.")
-
     # codebook
     if channel_names is None:
         channel_names = ["alexa488", "cy5", "alexa750"]
     if codebook_path is None:
-        codebook_path = root_path / Path("additional_files") / Path("codebook.csv")
-    codebook = pd.read_csv(codebook_path)
-    codebook.drop(columns=["id"], inplace=True)
-    codebook.rename(columns={"name": "gene_id"}, inplace=True)
-    # Identify "RS" columns and rename them to "bitXX"
-    rs_columns = [col for col in codebook.columns if col.startswith("RS")]
-    bit_mapping = {
-        rs_columns[i]: f"bit{str(i + 1).zfill(2)}" for i in range(len(rs_columns))
-    }
-    codebook.rename(columns=bit_mapping, inplace=True)
+        codebook_path = root_path / "additional_files" / "codebook.csv"
+    codebook = pd.read_csv(codebook_path).drop(columns="id")
+    rs_columns = [col for col in codebook if col.startswith("RS")]
+    bit_mapping = {col: f"bit{i:02d}" for i, col in enumerate(rs_columns, start=1)}
+    codebook = codebook.rename(columns={"name": "gene_id", **bit_mapping})
 
     # The BIL stack includes 16 sequential FISH channels outside the codebook.
     aligned = len(rs_columns) == 22
