@@ -19,6 +19,7 @@ from ist3d.cli.qi2lab_microscopes.create_datastore import (
     _match_acquisition_shape,
 )
 from ist3d.storage import DEFAULT_DATASTORE_DIR
+from ist3d.storage.ome import edit_scene
 from ist3d.utils.dataio import read_metadatafile
 from ist3d.utils.spacing import round_spacing_um
 
@@ -377,100 +378,101 @@ def convert_data(
             position_list.append(np.asarray(temp))
         position_list = np.asarray(position_list)
 
-        for tile_idx in tqdm(range(num_tiles), desc="tile", leave=False):
-            # load raw image
-            image_path = (
-                root_path
-                / Path(
-                    root_name
-                    + "_r"
-                    + str(round_idx + 1).zfill(4)
-                    + "_tile"
-                    + str(tile_idx).zfill(4)
-                    + "_1"
-                )
-                / Path(
-                    "data_r"
-                    + str(round_idx + 1).zfill(4)
-                    + "_tile"
-                    + str(tile_idx).zfill(4)
-                    + ".tif"
-                )
-            )
-
-            # load raw data and make sure it is the right shape. If not, write
-            # zeros for this round/stage position.
-            raw_image = imread(image_path)
-            if tile_idx == 0 and round_idx == 0:
-                raw_correct_shape = raw_image.shape
-                correct_shape = (
-                    raw_image.shape[0],
-                    output_z_planes,
-                    raw_image.shape[2],
-                    raw_image.shape[3],
-                )
-            else:
-                raw_image = _match_acquisition_shape(
-                    raw_image, raw_correct_shape, round_idx, tile_idx
-                )
-
-            # Correct if channels were acquired in reverse order (red->purple)
-            if channel_order == "reversed":
-                raw_image = np.flip(raw_image, axis=0)
-            raw_image = raw_image[:, ::z_step, :, :]
-
-            # Correct for known camera gain and offset
-            raw_image = _camera_corrected_counts(raw_image, offset, e_per_ADU)
-            gain_corrected = True
-            hot_pixel_corrected = False
-
-            # load stage position
-            corrected_y = position_list[tile_idx, 1]
-            corrected_x = position_list[tile_idx, 2]
-
-            corrected_x = np.round(corrected_x, 2)
-            corrected_y = np.round(corrected_y, 2)
-            stage_z = np.round(position_list[tile_idx, 0], 2)
-
-            stage_pos_zyx_um = np.asarray(
-                [stage_z, corrected_y, corrected_x], dtype=np.float32
-            )
-
-            datastore.save_local_stage_position_zyx_um(
-                stage_pos_zyx_um, affine_zyx_px, tile=tile_idx, round=round_idx
-            )
-            for channel_idx in range(3):
-                image = np.squeeze(raw_image[channel_idx, :]).astype(np.uint16)
-                if channel_idx and synthetic_chromatic_aberration:
-                    image = _apply_synthetic_chromatic_aberration(
-                        image,
-                        emission_wavelength_um=em_wavelengths_um[channel_idx],
-                        voxel_size_zyx_um=voxel_size_zyx_um,
-                        emission_wavelengths_um=em_wavelengths_um[1:],
-                        shift_scale=synthetic_chromatic_aberration_scale,
-                        edge_shifts_px=synthetic_chromatic_edge_shifts_px,
-                        z_shifts_px=synthetic_chromatic_z_shifts_px,
-                        max_z_shifts_px=synthetic_chromatic_max_z_shifts_px,
+        with edit_scene(datastore.tile_scene_path):
+            for tile_idx in tqdm(range(num_tiles), desc="tile", leave=False):
+                # load raw image
+                image_path = (
+                    root_path
+                    / Path(
+                        root_name
+                        + "_r"
+                        + str(round_idx + 1).zfill(4)
+                        + "_tile"
+                        + str(tile_idx).zfill(4)
+                        + "_1"
                     )
-                datastore.save_local_corrected_image(
-                    image,
-                    tile=tile_idx,
-                    round=round_idx,
-                    channel=channel_idx,
-                    psf_idx=channel_idx,
-                    gain_correction=gain_corrected,
-                    hotpixel_correction=hot_pixel_corrected,
-                    shading_correction=False,
+                    / Path(
+                        "data_r"
+                        + str(round_idx + 1).zfill(4)
+                        + "_tile"
+                        + str(tile_idx).zfill(4)
+                        + ".tif"
+                    )
                 )
-                datastore.save_local_wavelengths_um(
-                    (
-                        ex_wavelengths_um[channel_idx],
-                        em_wavelengths_um[channel_idx],
-                    ),
-                    tile=tile_idx,
-                    round=round_idx,
-                    channel=channel_idx,
+
+                # load raw data and make sure it is the right shape. If not, write
+                # zeros for this round/stage position.
+                raw_image = imread(image_path)
+                if tile_idx == 0 and round_idx == 0:
+                    raw_correct_shape = raw_image.shape
+                    correct_shape = (
+                        raw_image.shape[0],
+                        output_z_planes,
+                        raw_image.shape[2],
+                        raw_image.shape[3],
+                    )
+                else:
+                    raw_image = _match_acquisition_shape(
+                        raw_image, raw_correct_shape, round_idx, tile_idx
+                    )
+
+                # Correct if channels were acquired in reverse order (red->purple)
+                if channel_order == "reversed":
+                    raw_image = np.flip(raw_image, axis=0)
+                raw_image = raw_image[:, ::z_step, :, :]
+
+                # Correct for known camera gain and offset
+                raw_image = _camera_corrected_counts(raw_image, offset, e_per_ADU)
+                gain_corrected = True
+                hot_pixel_corrected = False
+
+                # load stage position
+                corrected_y = position_list[tile_idx, 1]
+                corrected_x = position_list[tile_idx, 2]
+
+                corrected_x = np.round(corrected_x, 2)
+                corrected_y = np.round(corrected_y, 2)
+                stage_z = np.round(position_list[tile_idx, 0], 2)
+
+                stage_pos_zyx_um = np.asarray(
+                    [stage_z, corrected_y, corrected_x], dtype=np.float32
                 )
+
+                datastore.save_local_stage_position_zyx_um(
+                    stage_pos_zyx_um, affine_zyx_px, tile=tile_idx, round=round_idx
+                )
+                for channel_idx in range(3):
+                    image = np.squeeze(raw_image[channel_idx, :]).astype(np.uint16)
+                    if channel_idx and synthetic_chromatic_aberration:
+                        image = _apply_synthetic_chromatic_aberration(
+                            image,
+                            emission_wavelength_um=em_wavelengths_um[channel_idx],
+                            voxel_size_zyx_um=voxel_size_zyx_um,
+                            emission_wavelengths_um=em_wavelengths_um[1:],
+                            shift_scale=synthetic_chromatic_aberration_scale,
+                            edge_shifts_px=synthetic_chromatic_edge_shifts_px,
+                            z_shifts_px=synthetic_chromatic_z_shifts_px,
+                            max_z_shifts_px=synthetic_chromatic_max_z_shifts_px,
+                        )
+                    datastore.save_local_corrected_image(
+                        image,
+                        tile=tile_idx,
+                        round=round_idx,
+                        channel=channel_idx,
+                        psf_idx=channel_idx,
+                        gain_correction=gain_corrected,
+                        hotpixel_correction=hot_pixel_corrected,
+                        shading_correction=False,
+                    )
+                    datastore.save_local_wavelengths_um(
+                        (
+                            ex_wavelengths_um[channel_idx],
+                            em_wavelengths_um[channel_idx],
+                        ),
+                        tile=tile_idx,
+                        round=round_idx,
+                        channel=channel_idx,
+                    )
 
     datastore.noise_map = np.zeros(
         (3, correct_shape[1], correct_shape[2]), dtype=np.float32

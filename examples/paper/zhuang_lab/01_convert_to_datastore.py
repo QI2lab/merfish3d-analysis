@@ -21,6 +21,7 @@ from tqdm import tqdm
 
 from ist3d import istDatastore
 from ist3d.storage import DEFAULT_DATASTORE_DIR
+from ist3d.storage.ome import edit_scene
 from ist3d.utils.imageprocessing import estimate_and_apply_illumination
 
 app = typer.Typer(pretty_exceptions_enable=False)
@@ -198,38 +199,39 @@ def convert_data(
             raw = imread(path).swapaxes(-1, -2)
             origin = stage_positions[tile]
 
-        for i, volume in enumerate(raw):
-            fiducial = i == len(rs_columns)
-            channel = 0 if fiducial else 1 + int(colors[i] == 750)
-            corrected = (
-                np.maximum(volume.astype(np.float32) - offset, 0) * e_per_ADU
-            ).astype(np.uint16)
-            selections = (
-                [{"round": r} for r in datastore.round_ids]
-                if fiducial
-                else [{"bit": i}]
-            )
-            for selection in selections:
-                datastore.save_local_corrected_image(
-                    corrected,
-                    tile=tile,
-                    psf_idx=channel,
-                    gain_correction=True,
-                    hotpixel_correction=False,
-                    shading_correction=False,
-                    **selection,
+        with edit_scene(datastore.tile_scene_path):
+            for i, volume in enumerate(raw):
+                fiducial = i == len(rs_columns)
+                channel = 0 if fiducial else 1 + int(colors[i] == 750)
+                corrected = (
+                    np.maximum(volume.astype(np.float32) - offset, 0) * e_per_ADU
+                ).astype(np.uint16)
+                selections = (
+                    [{"round": r} for r in datastore.round_ids]
+                    if fiducial
+                    else [{"bit": i}]
                 )
-                datastore.save_local_wavelengths_um(
-                    tuple(wavelengths_um[channel]), tile=tile, **selection
-                )
-                if fiducial:
-                    datastore.save_local_stage_position_zyx_um(
-                        origin, camera, tile=tile, **selection
+                for selection in selections:
+                    datastore.save_local_corrected_image(
+                        corrected,
+                        tile=tile,
+                        psf_idx=channel,
+                        gain_correction=True,
+                        hotpixel_correction=False,
+                        shading_correction=False,
+                        **selection,
                     )
-                    if aligned:
-                        datastore.save_local_round_transform_zyx_um(
-                            np.eye(4, dtype=np.float32), tile=tile, **selection
+                    datastore.save_local_wavelengths_um(
+                        tuple(wavelengths_um[channel]), tile=tile, **selection
+                    )
+                    if fiducial:
+                        datastore.save_local_stage_position_zyx_um(
+                            origin, camera, tile=tile, **selection
                         )
+                        if aligned:
+                            datastore.save_local_round_transform_zyx_um(
+                                np.eye(4, dtype=np.float32), tile=tile, **selection
+                            )
         del raw
 
     shading = estimate_and_apply_illumination(

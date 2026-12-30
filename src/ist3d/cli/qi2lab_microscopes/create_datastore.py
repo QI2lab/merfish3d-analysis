@@ -17,6 +17,7 @@ from tqdm import tqdm
 
 from ist3d import istDatastore
 from ist3d.storage import DEFAULT_DATASTORE_DIR
+from ist3d.storage.ome import edit_scene
 from ist3d.utils.dataio import read_metadatafile, resolve_datastore_path
 from ist3d.utils.imageprocessing import (
     _apply_illumination,
@@ -612,85 +613,86 @@ def convert_data(
                 del dataset
             position_list = np.asarray(position_list)
 
-            for tile_idx in tqdm(range(num_tiles), desc="tile", leave=False):
-                raw_image = imread(
-                    _first_stack_path(root_path, root_name, round_idx, tile_idx)
-                )
-                if camera == "orcav3":
-                    raw_image = np.swapaxes(raw_image, 0, 1)
-                    if tile_idx == 0 and round_idx == 0:
-                        correct_shape = raw_image.shape
-                elif camera == "flir":
-                    if tile_idx == 0 and round_idx == 0:
-                        correct_shape = raw_image.shape
-                raw_image = _match_acquisition_shape(
-                    raw_image, correct_shape, round_idx, tile_idx
-                )
-
-                # Correct if channels were acquired in reverse order (red->purple)
-                if channel_order == "reversed":
-                    raw_image = np.flip(raw_image, axis=0)
-
-                # Correct for known camera gain and offset
-                raw_image = _camera_corrected_counts(raw_image, offset, e_per_ADU)
-                gain_corrected = True
-
-                # Correct for known hot pixel map
-                if camera == "flir":
-                    raw_image = replace_hot_pixels(noise_map, raw_image)
-                    raw_image = replace_hot_pixels(
-                        np.max(raw_image, axis=0),
-                        raw_image,
-                        threshold=hot_pixel_threshold,
+            with edit_scene(datastore.tile_scene_path):
+                for tile_idx in tqdm(range(num_tiles), desc="tile", leave=False):
+                    raw_image = imread(
+                        _first_stack_path(root_path, root_name, round_idx, tile_idx)
                     )
-                    hot_pixel_corrected = True
-                else:
-                    hot_pixel_corrected = False
-
-                stage_pos_zyx_um = _stage_position_zyx_um(
-                    position_list, tile_idx, ndtiff_metadata
-                )
-
-                datastore.save_local_stage_position_zyx_um(
-                    stage_pos_zyx_um, affine_zyx_px, tile=tile_idx, round=round_idx
-                )
-
-                for channel_idx in range(num_ch):
-                    slot = (round_idx, channel_idx)
-                    bit_number = int(experiment_order[slot])
-                    if (
-                        channel_idx
-                        and bit_number == 0
-                        and slot not in datastore.auxiliary_channels
-                    ):
-                        continue
-                    data_camera_corrected = _correct_channel_image(
-                        raw_image, channel_idx, illuminations
+                    if camera == "orcav3":
+                        raw_image = np.swapaxes(raw_image, 0, 1)
+                        if tile_idx == 0 and round_idx == 0:
+                            correct_shape = raw_image.shape
+                    elif camera == "flir":
+                        if tile_idx == 0 and round_idx == 0:
+                            correct_shape = raw_image.shape
+                    raw_image = _match_acquisition_shape(
+                        raw_image, correct_shape, round_idx, tile_idx
                     )
-                    wavelengths_um = (
-                        ex_wavelengths_um[channel_idx],
-                        em_wavelengths_um[channel_idx],
-                    )
-                    if slot in datastore.auxiliary_channels:
-                        data_camera_corrected = data_camera_corrected.reshape(
-                            raw_image[channel_idx].shape
+
+                    # Correct if channels were acquired in reverse order (red->purple)
+                    if channel_order == "reversed":
+                        raw_image = np.flip(raw_image, axis=0)
+
+                    # Correct for known camera gain and offset
+                    raw_image = _camera_corrected_counts(raw_image, offset, e_per_ADU)
+                    gain_corrected = True
+
+                    # Correct for known hot pixel map
+                    if camera == "flir":
+                        raw_image = replace_hot_pixels(noise_map, raw_image)
+                        raw_image = replace_hot_pixels(
+                            np.max(raw_image, axis=0),
+                            raw_image,
+                            threshold=hot_pixel_threshold,
                         )
-                    datastore.save_local_corrected_image(
-                        data_camera_corrected,
-                        tile=tile_idx,
-                        round=round_idx,
-                        channel=channel_idx,
-                        psf_idx=channel_idx,
-                        gain_correction=gain_corrected,
-                        hotpixel_correction=hot_pixel_corrected,
-                        shading_correction=illuminations is not None,
+                        hot_pixel_corrected = True
+                    else:
+                        hot_pixel_corrected = False
+
+                    stage_pos_zyx_um = _stage_position_zyx_um(
+                        position_list, tile_idx, ndtiff_metadata
                     )
-                    datastore.save_local_wavelengths_um(
-                        wavelengths_um,
-                        tile=tile_idx,
-                        round=round_idx,
-                        channel=channel_idx,
+
+                    datastore.save_local_stage_position_zyx_um(
+                        stage_pos_zyx_um, affine_zyx_px, tile=tile_idx, round=round_idx
                     )
+
+                    for channel_idx in range(num_ch):
+                        slot = (round_idx, channel_idx)
+                        bit_number = int(experiment_order[slot])
+                        if (
+                            channel_idx
+                            and bit_number == 0
+                            and slot not in datastore.auxiliary_channels
+                        ):
+                            continue
+                        data_camera_corrected = _correct_channel_image(
+                            raw_image, channel_idx, illuminations
+                        )
+                        wavelengths_um = (
+                            ex_wavelengths_um[channel_idx],
+                            em_wavelengths_um[channel_idx],
+                        )
+                        if slot in datastore.auxiliary_channels:
+                            data_camera_corrected = data_camera_corrected.reshape(
+                                raw_image[channel_idx].shape
+                            )
+                        datastore.save_local_corrected_image(
+                            data_camera_corrected,
+                            tile=tile_idx,
+                            round=round_idx,
+                            channel=channel_idx,
+                            psf_idx=channel_idx,
+                            gain_correction=gain_corrected,
+                            hotpixel_correction=hot_pixel_corrected,
+                            shading_correction=illuminations is not None,
+                        )
+                        datastore.save_local_wavelengths_um(
+                            wavelengths_um,
+                            tile=tile_idx,
+                            round=round_idx,
+                            channel=channel_idx,
+                        )
 
         datastore.datastore_state = {"Corrected": True}
 

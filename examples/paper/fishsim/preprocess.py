@@ -10,6 +10,7 @@ from spot_data import readouts
 from ist3d import istDatastore
 from ist3d.DataRegistration import DataRegistration, _sum_pixels_in_roi
 from ist3d.storage import DEFAULT_DATASTORE_DIR
+from ist3d.storage.ome import edit_scene
 from ist3d.utils.rlgc import chunked_rlgc
 
 
@@ -46,18 +47,21 @@ def convert(folder: Path, output: Path) -> istDatastore:
     ds.ri = None
     ds.channel_psfs = [np.load(folder.parent / "psf_yx.npy")[None]]
     ds.initialize_acquisition()
-    for r, pair in enumerate(order.to_numpy()):
-        images = counts[pair - 1]
-        ds.save_local_stage_position_zyx_um(np.zeros(3), np.eye(4), tile=0, round=r)
-        ds.save_local_round_transform_zyx_um(np.eye(4), tile=0, round=r)
-        for channel, bit, image in zip(order.columns, pair, images, strict=True):
-            ds.save_local_corrected_image(
-                image[None], tile=0, bit=int(bit - 1), hotpixel_correction=False
-            )
-            ds.save_local_wavelengths_um(
-                (0.0, channel / 1000), tile=0, bit=int(bit - 1)
-            )
-    ds.save_global_coord_xforms_um(np.eye(4), np.zeros(3), ds.voxel_size_zyx_um, tile=0)
+    with edit_scene(ds.tile_scene_path):
+        for r, pair in enumerate(order.to_numpy()):
+            images = counts[pair - 1]
+            ds.save_local_stage_position_zyx_um(np.zeros(3), np.eye(4), tile=0, round=r)
+            ds.save_local_round_transform_zyx_um(np.eye(4), tile=0, round=r)
+            for channel, bit, image in zip(order.columns, pair, images, strict=True):
+                ds.save_local_corrected_image(
+                    image[None], tile=0, bit=int(bit - 1), hotpixel_correction=False
+                )
+                ds.save_local_wavelengths_um(
+                    (0.0, channel / 1000), tile=0, bit=int(bit - 1)
+                )
+        ds.save_global_coord_xforms_um(
+            np.eye(4), np.zeros(3), ds.voxel_size_zyx_um, tile=0
+        )
     return ds
 
 
@@ -107,21 +111,22 @@ def save_references(ds: istDatastore) -> None:
     ds : istDatastore
         Single field with aligned readouts and no acquired fiducials.
     """
-    for r, pair in enumerate(ds.experiment_order.to_numpy()[:, 1:]):
-        predictions = [
-            ds.load_local_feature_predictor_image(
-                0, bit=int(b - 1), return_future=False
+    with edit_scene(ds.tile_scene_path):
+        for r, pair in enumerate(ds.experiment_order.to_numpy()[:, 1:]):
+            predictions = [
+                ds.load_local_feature_predictor_image(
+                    0, bit=int(b - 1), return_future=False
+                )
+                for b in pair
+            ]
+            ds.save_local_corrected_image(
+                np.maximum(*predictions),
+                tile=0,
+                round=r,
+                gain_correction=False,
+                hotpixel_correction=False,
             )
-            for b in pair
-        ]
-        ds.save_local_corrected_image(
-            np.maximum(*predictions),
-            tile=0,
-            round=r,
-            gain_correction=False,
-            hotpixel_correction=False,
-        )
-        ds.save_local_wavelengths_um((0.0, 0.0), tile=0, round=r)
+            ds.save_local_wavelengths_um((0.0, 0.0), tile=0, round=r)
 
 
 if __name__ == "__main__":
