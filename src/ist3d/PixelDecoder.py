@@ -50,7 +50,6 @@ from ist3d.utils.decode_warping import (
     warp_bit_image_to_reference,
 )
 from ist3d.utils.imageprocessing import image_has_signal
-from ist3d.utils.spacing import round_spacing_um
 
 if TYPE_CHECKING:
     from tensorstore import TensorStore
@@ -613,57 +612,43 @@ class PixelDecoder:
             float(emission),
         )
 
+    def _tile_grid(
+        self, tile: int | str
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        """Read the grid shared by decoding and cell-mask rasterization.
+
+        Parameters
+        ----------
+        tile : int or str
+            Zero-based tile index or identifier.
+
+        Returns
+        -------
+        tuple of numpy.ndarray
+            Global affine, ZYX origin and spacing in micrometers, and camera
+            affine. Before registration use the first-round stage and native grid.
+        """
+        stage, camera = self._datastore.load_local_stage_position_zyx_um(tile, 0) or (
+            np.zeros(3, dtype=np.float32),
+            np.eye(4, dtype=np.float32),
+        )
+        grid = self._datastore.load_global_coord_xforms_um(tile)
+        if grid[0] is not None:
+            return (*grid, camera)
+        spacing = np.asarray(self._datastore.voxel_size_zyx_um)
+        return np.eye(4, dtype=np.float32), stage, spacing, camera
+
     def _load_tile_coordinates(self) -> None:
-        """Load the physical coordinates of the current registered tile."""
+        """Load the physical coordinates of the current tile."""
         if self._decode_mode == "3d" and self._image_data.shape[1] < 2:
             raise ValueError(
                 "decode_mode='3d' requires at least two z planes after applying "
                 "z_range."
             )
-        voxel_size_zyx_um = self._datastore.voxel_size_zyx_um
-        self._pixel_size = voxel_size_zyx_um[1]
-        self._axial_step = voxel_size_zyx_um[0]
-
-        stage_metadata = self._datastore.load_local_stage_position_zyx_um(
-            tile=self._tile_idx, round=0
+        self._affine, self._origin, spacing, self._camera_to_stage_affine = (
+            self._tile_grid(self._tile_idx)
         )
-        stage_origin = None
-        camera_to_stage_affine = np.eye(4, dtype=np.float32)
-        if stage_metadata is not None:
-            stage_origin, camera_to_stage_affine = stage_metadata
-            stage_origin = np.asarray(stage_origin, dtype=np.float32)
-            camera_to_stage_affine = np.asarray(
-                camera_to_stage_affine, dtype=np.float32
-            )
-
-        affine, origin, spacing = self._datastore.load_global_coord_xforms_um(
-            tile=self._tile_idx
-        )
-        if affine is None or origin is None or spacing is None:
-            if self._is_3D:
-                affine = np.eye(4)
-                origin = (
-                    stage_origin
-                    if stage_origin is not None
-                    else np.zeros(3, dtype=np.float32)
-                )
-                spacing = self._datastore.voxel_size_zyx_um
-            else:
-                affine = np.eye(4)
-                if stage_origin is None:
-                    origin = np.zeros(3, dtype=np.float32)
-                elif stage_origin.size == 2:
-                    origin = np.asarray(
-                        [0, stage_origin[0], stage_origin[1]], dtype=np.float32
-                    )
-                else:
-                    origin = stage_origin
-                spacing = self._datastore.voxel_size_zyx_um
-
-        self._affine = np.asarray(affine, dtype=np.float32)
-        self._origin = np.asarray(origin, dtype=np.float32)
-        self._spacing = round_spacing_um(spacing).astype(np.float32)
-        self._camera_to_stage_affine = camera_to_stage_affine
+        self._spacing = spacing.astype(np.float32)
 
     def _chromatic_pairs_from_barcodes(
         self, tile_idx: int, table: pd.DataFrame, gpu_id: int = 0

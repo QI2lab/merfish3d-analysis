@@ -40,7 +40,6 @@ from ist3d.utils.decode_warping import (
     optimizer_calibration_is_applicable,
 )
 from ist3d.utils.rlgc import _gpu_memory_budget
-from ist3d.utils.spacing import round_spacing_um
 
 warnings.filterwarnings(
     "ignore",
@@ -363,41 +362,13 @@ class _IterativeDecoder(PixelDecoder):
         if cache_key in mask_cache:
             return mask_cache[cache_key]
 
-        stage_metadata = self._datastore.load_local_stage_position_zyx_um(
-            tile=tile_id,
-            round=0,
-        )
-        stage_origin = np.zeros(3, dtype=np.float64)
-        camera_to_stage = np.eye(4, dtype=np.float64)
-        if stage_metadata is not None:
-            stage_origin, camera_to_stage = stage_metadata
-            stage_origin = np.asarray(stage_origin, dtype=np.float64)
-            if stage_origin.size == 2:
-                stage_origin = np.asarray(
-                    [0.0, stage_origin[0], stage_origin[1]],
-                    dtype=np.float64,
-                )
-            camera_to_stage = np.asarray(camera_to_stage, dtype=np.float64)
-
-        affine, origin, spacing = self._datastore.load_global_coord_xforms_um(
-            tile=tile_id
-        )
-        if affine is None:
-            affine = np.eye(4, dtype=np.float64)
-        if origin is None:
-            origin = stage_origin
-        if spacing is None:
-            spacing = self._datastore.voxel_size_zyx_um
-        affine = np.asarray(affine, dtype=np.float64)
-        origin = np.asarray(origin, dtype=np.float64)
-        spacing = round_spacing_um(spacing)
-        if origin.size == 2:
-            origin = np.asarray([0.0, origin[0], origin[1]], dtype=np.float64)
-
+        affine, origin, spacing, camera_to_stage = self._tile_grid(tile_id)
         pixel_to_physical = np.eye(4, dtype=np.float64)
         pixel_to_physical[:3, :3] = np.diag(spacing)
         pixel_to_physical[:3, 3] = origin
-        pixel_to_global = affine @ camera_to_stage @ pixel_to_physical
+        pixel_to_global = (
+            affine.astype(np.float64) @ camera_to_stage @ pixel_to_physical
+        )
         global_to_pixel = np.linalg.inv(pixel_to_global)
 
         source_z = float(self._z_range[0]) + (shape_zyx[0] - 1) / 2.0
@@ -2003,7 +1974,7 @@ class _IterativeDecoder(PixelDecoder):
                 "magnitude": self._magnitude_image,
                 "distance": self._distance_image,
             },
-            [self._axial_step, self._pixel_size, self._pixel_size],
+            self._datastore.voxel_size_zyx_um,
         )
 
     def _cleanup(self) -> None:
