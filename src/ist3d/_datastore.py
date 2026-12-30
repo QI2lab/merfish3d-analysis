@@ -2144,7 +2144,7 @@ class istDatastore:
         tile: int | str,
         bit: int | str,
     ) -> None:
-        """Save fiducial round linker attribute to readout bit for one tile.
+        """Move a readout and its chromatic transform to another fiducial round.
 
         Parameters
         ----------
@@ -2174,44 +2174,38 @@ class istDatastore:
             state : dict[str, Any]
                 Private copy of the ist3d attributes.
             """
-            transforms = list(scene.coordinateTransformations)
-            chromatic = next(
-                t
-                for t in transforms
-                if t.name
-                and t.name.startswith(f"{tile_id}/")
-                and t.name.endswith(f"/{bit_id}/chromatic")
-            )
-            old_native = chromatic.input.name
-            old_name = chromatic.name
-            if old_name == target_chromatic:
+            links = dict(state["round_links"])
+            previous_round = links[f"{tile_id}/{bit_id}"]
+            if previous_round == target_round:
                 return scene
+            old_native = f"{tile_id}/{previous_round}/{bit_id}/native"
+            old_name = f"{tile_id}/{previous_round}/{bit_id}/chromatic"
+            old_ref = v06.CoordinateSystemRef(name=old_native)
+            new_ref = v06.CoordinateSystemRef(name=target_native)
+
+            # The pixels keep their revision. Move the native frame and both
+            # ends of its image-to-round path together.
             systems = [
                 system.model_copy(update={"name": target_native})
                 if system.name == old_native
                 else system
-                for system in scene.coordinateSystems
+                for system in scene.coordinateSystems or ()
             ]
-            new_transforms = []
-            for transform in transforms:
+            transforms = list(scene.coordinateTransformations)
+            for index, transform in enumerate(transforms):
                 if transform.name == old_name:
-                    transform = transform.model_copy(
+                    transforms[index] = transform.model_copy(
                         update={
                             "name": target_chromatic,
-                            "input": v06.CoordinateSystemRef(name=target_native),
+                            "input": new_ref,
                             "output": v06.CoordinateSystemRef(
                                 name=f"{tile_id}/{target_round}/moving"
                             ),
                         }
                     )
-                elif (
-                    transform.output.name == old_native
-                    and transform.output.path is None
-                ):
-                    transform = transform.model_copy(
-                        update={"output": v06.CoordinateSystemRef(name=target_native)}
-                    )
-                new_transforms.append(transform)
+                elif transform.output == old_ref:
+                    transforms[index] = transform.model_copy(update={"output": new_ref})
+
             for key in (
                 "transform_status",
                 "transform_versions",
@@ -2229,16 +2223,12 @@ class istDatastore:
                 else product
                 for name, product in state["products"].items()
             }
-            links = dict(state.get("round_links", {}))
             links[f"{tile_id}/{bit_id}"] = target_round
-            state.update(
-                products=products,
-                round_links=links,
-            )
+            state.update(products=products, round_links=links)
             return scene.model_copy(
                 update={
                     "coordinateSystems": systems,
-                    "coordinateTransformations": new_transforms,
+                    "coordinateTransformations": transforms,
                 }
             )
 
@@ -2263,29 +2253,29 @@ class istDatastore:
         tile: int | str,
         round: int | str,
     ) -> tuple[np.ndarray, np.ndarray] | None:
-        """Load tile stage position for one tile.
+        """Load the measured stage translation and camera orientation.
 
         Parameters
         ----------
         tile : int or str
-            Tile index or tile id.
+            Zero-based tile index or identifier.
         round : int or str
-            Round index or round id.
+            Zero-based round index or identifier.
 
         Returns
         -------
-        stage_zyx_um : ArrayLike or None
-            Tile stage position in Z, Y, X microns.
-        affine_zyx_um: ArrayLike or None
-            Affine transformation between stage and camera
+        tuple of numpy.ndarray or None
+            ZYX translation in micrometers and the 4x4 camera affine applied
+            after translation. Both are absent until the position is recorded.
         """
-        group = read_scene(self._tile_scene_path)
+        transforms = read_scene(self._tile_scene_path).transforms
         prefix = self._round_key(tile, round)
-        names = [f"{prefix}/stage", f"{prefix}/camera"]
-        statuses = group.attrs["ist3d"]["transform_status"]
-        if any(statuses.get(name) != "calculated" for name in names):
+        stage = transforms[f"{prefix}/stage"]
+        camera = transforms[f"{prefix}/camera"]
+        if not isinstance(stage, v06.TranslationTransformation) or not isinstance(
+            camera, v06.AffineTransformation
+        ):
             return None
-        stage, camera = (group.transforms[name] for name in names)
         affine = np.eye(4, dtype=np.float32)
         affine[:3] = camera.affine
         return np.asarray(stage.translation, dtype=np.float32), affine
@@ -2527,9 +2517,8 @@ class istDatastore:
         self,
         tile: int | str,
         round: int | str,
-    ) -> ArrayLike | None:
-        """
-        Load the local fiducial round transform for one tile.
+    ) -> np.ndarray | None:
+        """Load the local fiducial round transform for one tile.
 
         Parameters
         ----------
@@ -2540,18 +2529,20 @@ class istDatastore:
 
         Returns
         -------
-        ArrayLike or None
+        numpy.ndarray or None
             Homogeneous 4x4 affine transform in physical Z, Y, X microns. The
             transform maps first-round reference coordinates to coordinates in
             the requested moving round. Returns None when the transform is not
             present.
         """
-        group = read_scene(self._tile_scene_path)
         name = f"{self._round_key(tile, round)}/local"
-        if group.attrs["ist3d"]["transform_status"][name] != "calculated":
+        transform = read_scene(self._tile_scene_path).transforms[name]
+        # A pending edge is an NGFF identity. A fitted identity is an affine.
+        if not isinstance(transform, v06.AffineTransformation):
             return None
+        # The Scene maps moving to reference. Sampling requires the inverse.
         forward = np.eye(4, dtype=np.float32)
-        forward[:3] = group.transforms[name].affine
+        forward[:3] = transform.affine
         return np.linalg.inv(forward)
 
     def save_local_round_transform_zyx_um(
@@ -3010,35 +3001,35 @@ class istDatastore:
     def load_global_coord_xforms_um(
         self,
         tile: int | str,
-    ) -> tuple[ArrayLike | None, ArrayLike | None, ArrayLike | None] | None:
-        """Load global registration transform for one tile.
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray] | tuple[None, None, None]:
+        """Load the tile's world correction and decoder grid.
 
         Parameters
         ----------
         tile : int or str
-            Tile index or tile id.
+            Zero-based tile index or identifier.
 
         Returns
         -------
-        affine_zyx_um : ArrayLike or None
-            Global affine registration transform for one tile.
-        origin_zyx_um : ArrayLike or None
-            Global origin registration transform for one tile.
-        spacing_zyx_um : ArrayLike or None
-            Global spacing registration transform for one tile.
+        affine_zyx_um : numpy.ndarray or None
+            Homogeneous 4x4 correction after stage and camera mapping.
+        origin_zyx_um : numpy.ndarray or None
+            Native grid origin in ZYX micrometers before camera mapping.
+        spacing_zyx_um : numpy.ndarray or None
+            Native voxel spacing in ZYX micrometers. All three results are
+            None until global registration is complete for this tile.
         """
         tile_id = _acquisition_id(self.tile_ids, tile)
-
-        group = read_scene(self._tile_scene_path)
-        names = [
-            f"{tile_id}/global",
-            f"{tile_id}/decoder_origin",
-            f"{tile_id}/decoder_spacing",
-        ]
-        statuses = group.attrs["ist3d"]["transform_status"]
-        if any(statuses.get(name) != "calculated" for name in names):
+        transforms = read_scene(self._tile_scene_path).transforms
+        affine = transforms[f"{tile_id}/global"]
+        origin = transforms[f"{tile_id}/decoder_origin"]
+        spacing = transforms[f"{tile_id}/decoder_spacing"]
+        if not (
+            isinstance(affine, v06.AffineTransformation)
+            and isinstance(origin, v06.TranslationTransformation)
+            and isinstance(spacing, v06.ScaleTransformation)
+        ):
             return None, None, None
-        affine, origin, spacing = (group.transforms[name] for name in names)
         matrix = np.eye(4, dtype=np.float32)
         matrix[:3] = affine.affine
         return (
