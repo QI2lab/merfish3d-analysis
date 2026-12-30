@@ -8,7 +8,7 @@ from uuid import uuid4
 
 import numpy as np
 from tensorstore import Future, TensorStore
-from yaozarrs import open_group, v06, validate_zarr_store
+from yaozarrs import open_group, v06
 from yaozarrs.write.v06 import write_image, write_scene
 
 from ist3d import __version__
@@ -822,8 +822,6 @@ def publish_projection_labels(path: str | Path, labels: ArrayLike) -> None:
     labels : ArrayLike
         Integer YX labels on the projection grid.
     """
-    import os
-    import shutil
     from tempfile import TemporaryDirectory
 
     from yaozarrs.write._common._groups import _update_zarr3_group
@@ -844,16 +842,9 @@ def publish_projection_labels(path: str | Path, labels: ArrayLike) -> None:
     )
     name = f"cellpose_{uuid4().hex}.ome.zarr"
     with TemporaryDirectory(prefix=f".{path.name}.labels-", dir=path.parent) as temp:
-        staged_image = Path(temp) / "image"
-        staged_image.mkdir()
-        shutil.copy2(image_path / "zarr.json", staged_image / "zarr.json")
-        for child in image_path.iterdir():
-            if child.name not in {"zarr.json", "labels"}:
-                (staged_image / child.name).symlink_to(child.resolve())
-        staged_labels = staged_image / "labels"
+        staged_labels = Path(temp) / "labels"
         builder = LabelsBuilder(staged_labels, writer="tensorstore")
         builder.write_label(name, label_model, np.asarray(labels))
-        validate_zarr_store(staged_image, strict=True)
 
         with _scene_lock(path.resolve()):
             current = read_scene(path).attrs["ist3d"]["products"]["projection/fiducial"]
@@ -863,13 +854,13 @@ def publish_projection_labels(path: str | Path, labels: ArrayLike) -> None:
             if current_labels != previous_labels:
                 raise ConcurrentSceneUpdateError("The projection labels have changed.")
             if not target.exists():
-                os.rename(staged_labels, target)
+                staged_labels.rename(target)
             else:
                 names = [
                     item for item in current_labels if not item.startswith("cellpose_")
                 ]
                 names.append(name)
-                os.rename(staged_labels / name, target / name)
+                (staged_labels / name).rename(target / name)
                 _update_zarr3_group(target, v06.LabelsGroup(labels=names))
                 _sync_path(target / "zarr.json")
                 _sync_path(target)

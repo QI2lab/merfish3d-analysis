@@ -368,8 +368,8 @@ selects `fused/full_dataset` in `fused.ome.zarr`. U-FISH saves one Parquet spot
 table per tile and bit in `ufish/localizations/`.
 
 Group related tile writes in `with datastore.batch_updates():`. Each image
-has an immutable revision. On successful exit the datastore validates and
-publishes the combined Scene metadata once. The writing worker can read
+has an immutable revision. On successful exit yaozarrs validates the combined
+Scene metadata and atomically replaces the root `zarr.json`. The writer can read
 pending products within the context, while other workers see the committed
 Scene. The datastore preserves concurrent changes to different products and
 rejects conflicting updates to the same revision.

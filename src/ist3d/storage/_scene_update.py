@@ -1,4 +1,4 @@
-"""Fill yaozarrs' gap for atomic updates to an existing local Scene."""
+"""Coordinate workers updating the same local yaozarrs Scene."""
 
 from __future__ import annotations
 
@@ -9,12 +9,11 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from functools import cached_property, lru_cache
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Any, cast
 
 from filelock import FileLock
-from yaozarrs import open_group, v06, validate_zarr_store
-from yaozarrs.write._common._groups import _create_zarr3_group
+from yaozarrs import open_group, v06, validate_ome_object
+from yaozarrs.write._common._groups import _write_group_json
 
 from ist3d import __version__
 
@@ -241,10 +240,8 @@ def update_scene(
 
     Notes
     -----
-    Validation runs against a staged root linked to existing child groups. Child
-    groups referenced by a committed Scene must be immutable while readers use
-    them. This operation does not create arrays or write image data. It supports
-    local POSIX filesystems with file locking, symlinks and atomic rename.
+    The high-level Scene writer creates a hierarchy. The yaozarrs group
+    writer replaces just the root metadata, including the ist3d attributes.
     """
     path = Path(dest).resolve(strict=True)
     batches = _BATCHES.get()
@@ -256,17 +253,9 @@ def update_scene(
 
     with _scene_lock(path):
         state = _apply_update(read_scene(path), update)
-        with TemporaryDirectory(
-            prefix=f".{path.name}.validate-", dir=path.parent
-        ) as temp:
-            candidate = Path(temp) / path.name
-            _create_zarr3_group(candidate, state.metadata, extra_attributes=state.attrs)
-            # Validate the new root against the same immutable images readers see.
-            for child in path.iterdir():
-                if child.name != "zarr.json":
-                    (candidate / child.name).symlink_to(child.resolve())
-            candidate_metadata = candidate / "zarr.json"
-            _sync_path(candidate_metadata)
-            validate_zarr_store(candidate, strict=True)
-            os.replace(candidate_metadata, path / "zarr.json")
-            _sync_path(path)
+        # Batched model_copy edits bypass validation. Validate the final Scene once.
+        ome = state.metadata.model_dump(mode="json", exclude_none=True)
+        validate_ome_object(ome, v06.Scene, strict=True)
+        _write_group_json(path, {"ome": ome, **state.attrs}, indent=2)
+        _sync_path(path / "zarr.json")
+        _sync_path(path)
