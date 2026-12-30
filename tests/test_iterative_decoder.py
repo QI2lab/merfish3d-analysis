@@ -118,6 +118,8 @@ def test_iterative_normalization_saves_and_keeps_memory_consistent(
         verbose=0,
         decode_mode="3d",
         normalization_features="all",
+        excluded_gene_ids=["B"],
+        decode_run_key="fit",
     )
     decoder._iterative_background_vector = None
     decoder._iterative_normalization_vector = None
@@ -141,9 +143,11 @@ def test_iterative_normalization_saves_and_keeps_memory_consistent(
 
     decoder._iterative_normalization_vectors()
 
-    normalization, background, _ = image_datastore.load_decode_normalization_vectors(
-        None, "iterative"
+    normalization, background, metadata = (
+        image_datastore.load_decode_normalization_vectors("fit", "iterative")
     )
+    assert metadata["excluded_gene_ids"] == ["B"]
+    assert metadata["normalization_features"] == "all"
     # Per-bit on/off medians, with no off-bit samples for bits 3 and 4.
     expected_norm = [10, 20, 30, 40, 50, 60] if empty else [20, 30, 50, 60, 80, 90]
     expected_background = [1, 2, 3, 4, 5, 6] if empty else [1, 2, 0, 0, 5, 6]

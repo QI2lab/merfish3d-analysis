@@ -1,6 +1,5 @@
 """Select the ist3d decoder and share transcript postprocessing."""
 
-import hashlib
 import itertools
 import multiprocessing as mp
 import os
@@ -1042,18 +1041,6 @@ class PixelDecoder:
             )
         transform = xp.asarray(affine)
         return physical_space_point @ transform[:3, :3].T + transform[:3, 3]
-
-    def _codebook_fingerprint(self) -> str:
-        """Return a deterministic fingerprint of active codebook IDs and bits."""
-        digest = hashlib.sha256()
-        matrix = np.ascontiguousarray(self._codebook_matrix, dtype=np.int8)
-        digest.update(np.asarray(matrix.shape, dtype=np.int64).tobytes())
-        for gene_id in self._gene_ids:
-            encoded = str(gene_id).encode("utf-8")
-            digest.update(len(encoded).to_bytes(8, byteorder="little"))
-            digest.update(encoded)
-        digest.update(matrix.tobytes())
-        return digest.hexdigest()
 
     def _default_minimum_pixels(self) -> int:
         """Return the default final component size."""

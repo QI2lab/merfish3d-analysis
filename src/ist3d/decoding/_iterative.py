@@ -513,7 +513,6 @@ class _IterativeDecoder(PixelDecoder):
         return {
             "scope": "iterative_optimization",
             "excluded_gene_ids": list(self._optimization_excluded_gene_ids),
-            "codebook_sha256": self._codebook_fingerprint(),
             "normalization_features": self._normalization_features,
         }
 
@@ -836,17 +835,6 @@ class _IterativeDecoder(PixelDecoder):
                     self._decode_run_key, "iterative"
                 )
             )
-            expected_fingerprint = (
-                metadata.get("codebook_sha256") if isinstance(metadata, dict) else None
-            )
-            if (
-                expected_fingerprint is not None
-                and expected_fingerprint != self._codebook_fingerprint()
-            ):
-                raise ValueError(
-                    "Cached iterative normalization vectors were fitted with a "
-                    "different active codebook. Re-run iterative optimization."
-                )
             if normalization_vector is not None and background_vector is not None:
                 if not self._normalization_features_match_metadata(metadata):
                     raise ValueError(

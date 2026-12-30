@@ -254,19 +254,14 @@ class _CoSiDDecoder(PixelDecoder):
                 raise ValueError(
                     "Cosine divisors must be finite, positive, and match the codebook."
                 )
-        if metadata is not None:
-            fingerprint = metadata.get("codebook_sha256")
-            if fingerprint is not None and fingerprint != self._codebook_fingerprint():
-                raise ValueError(
-                    "The saved cosine normalization uses a different codebook."
-                )
-            if (
-                metadata.get("ufish_threshold", self._ufish_threshold)
-                != self._ufish_threshold
-            ):
-                raise ValueError(
-                    "Refit cosine normalization for the requested U-FISH threshold."
-                )
+        if (
+            metadata
+            and metadata.get("ufish_threshold", self._ufish_threshold)
+            != self._ufish_threshold
+        ):
+            raise ValueError(
+                "Refit cosine normalization for the requested U-FISH threshold."
+            )
         self._histogram_divisors = prescaling
         self._cosine_divisors = divisors
         self._normalization_loaded = True
@@ -617,7 +612,6 @@ class _CoSiDDecoder(PixelDecoder):
                     self._histogram_divisors,
                     self._cosine_divisors,
                     metadata={
-                        "codebook_sha256": self._codebook_fingerprint(),
                         "ufish_threshold": self._ufish_threshold,
                         "config": asdict(config),
                         "training_tiles": tiles,

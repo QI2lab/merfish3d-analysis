@@ -6,7 +6,6 @@ import pandas as pd
 import pytest
 import typer
 
-from ist3d import istDatastore
 from ist3d.cli.qi2lab_microscopes.pixeldecode import (
     _load_optimization_exclusions_file,
     _optimization_exclusions_path,
@@ -187,37 +186,3 @@ def test_exclusion_indices_are_converted_for_array_module() -> None:
 
     assert decoded.dtype == nearest.dtype
     np.testing.assert_array_equal(cp.asnumpy(decoded), np.asarray([0, -1, 2]))
-
-
-@pytest.mark.unit
-def test_run_scoped_normalization_metadata_round_trips(image_datastore) -> None:
-    """Run scoped normalization metadata round trips.
-
-    Parameters
-    ----------
-    image_datastore : istDatastore
-        Synthetic acquisition datastore.
-    """
-    datastore = image_datastore
-    metadata = {
-        "scope": "iterative_optimization",
-        "excluded_gene_ids": ["GeneB"],
-        "codebook_sha256": "abc123",
-    }
-
-    datastore.save_decode_normalization_vectors(
-        "run1",
-        "iterative",
-        np.ones(4, dtype=np.float32),
-        np.zeros(4, dtype=np.float32),
-        decode_mode="3d",
-        metadata=metadata,
-    )
-
-    reopened = istDatastore(datastore.datastore_path)
-    norm, background, stored = reopened.load_decode_normalization_vectors(
-        "run1", "iterative"
-    )
-    assert stored == metadata
-    np.testing.assert_array_equal(norm, np.ones(4))
-    np.testing.assert_array_equal(background, np.zeros(4))
