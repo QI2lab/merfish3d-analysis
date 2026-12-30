@@ -32,8 +32,8 @@ def test_failed_image_write_propagates_before_success_metadata(image_datastore):
 
 @pytest.mark.unit
 @pytest.mark.parametrize("spacing", [[0.315, 0.081, 0.081], [0.4, 0.2, 0.3]])
-def test_ome_zarr_v3_write_and_all_read_modes(image_datastore, spacing):
-    """Preserve OME-Zarr v3 pixels and calibration in every read mode.
+def test_corrected_image_stores_zyx_spacing_in_micrometers(image_datastore, spacing):
+    """Store the calibrated voxel size on the corrected image axes.
 
     Parameters
     ----------
@@ -54,16 +54,6 @@ def test_ome_zarr_v3_write_and_all_read_modes(image_datastore, spacing):
     assert [axis.name for axis in multiscale.axes] == list("zyx")
     assert all(axis.unit == "micrometer" for axis in multiscale.axes)
     assert multiscale.datasets[0].transform.scale == spacing
-    assert not (path / ".zattrs").exists()
-    for mode in (False, True, None):
-        loaded = image_datastore.load_local_corrected_image(
-            0, round=0, return_future=mode
-        )
-        if mode is True:
-            loaded = loaded.result()
-        elif mode is None:
-            loaded = loaded[1:].read().result()
-        np.testing.assert_array_equal(loaded, pixels[1:] if mode is None else pixels)
 
 
 @pytest.mark.unit

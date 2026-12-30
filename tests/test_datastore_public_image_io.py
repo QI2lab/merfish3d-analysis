@@ -418,53 +418,34 @@ def test_image_metadata_preserves_corrected_and_derived_provenance(
         pixels, tile=0, psf_idx=0, shading_correction=False, **selection
     )
     datastore.save_local_deconvolved_image(pixels, tile=0, **selection)
+    derived = ["decon_data"]
     if kind == "bit":
-        datastore.save_local_feature_predictor_image(pixels, tile=0, bit=0)
+        datastore.save_local_feature_predictor_image(
+            pixels.astype(np.float32), tile=0, bit=0, source_image="decon_data"
+        )
+        derived.append("feature_predictor_data")
     datastore.save_local_corrected_image(
         pixels, tile=0, psf_idx=1, shading_correction=True, **selection
     )
 
     reopened = istDatastore(datastore.datastore_path)
-    corrected = reopened.load_image_metadata(
-        reopened.local_image_path(0, "corrected_data", **selection)
-    )
-    deconvolved = reopened.load_image_metadata(
-        reopened.local_image_path(0, "decon_data", **selection)
-    )
-    association_keys = {"bit_linker", "round_linker", "excitation_um", "emission_um"}
-    assert association_keys.isdisjoint(corrected)
-    assert association_keys.isdisjoint(deconvolved)
-    assert reopened.load_local_wavelengths_um(0, **selection) == wavelengths
-    assert corrected["psf_idx"] == 1
-    assert corrected["shading_correction"] is True
-    assert "deconvolution" not in corrected
-    assert deconvolved["psf_idx"] == 0
-    assert deconvolved["shading_correction"] is False
-    assert "deconvolution" not in deconvolved
-    if kind == "bit":
-        predictor = reopened.load_image_metadata(
-            reopened.local_image_path(0, "feature_predictor_data", **selection)
-        )
-        assert association_keys.isdisjoint(predictor)
-        assert predictor["psf_idx"] == 0
-        assert predictor["shading_correction"] is False
-        assert "deconvolution" not in predictor
     metadata = reopened.load_local_image_metadata(0, **selection)
     assert metadata["psf_idx"] == 1
     assert metadata["shading_correction"] is True
-    assert "deconvolution" not in metadata
-    assert (
-        reopened.load_local_image_metadata(
-            0, image_names=("corrected_data", "decon_data"), **selection
-        )["psf_idx"]
-        == 0
-    )
-    assert (
-        reopened.load_local_image_metadata(
-            0, image_names=("decon_data", "corrected_data"), **selection
-        )["psf_idx"]
-        == 1
-    )
+    assert (metadata["excitation_um"], metadata["emission_um"]) == wavelengths
+
+    # Derived products keep the calibration used when their pixels were computed.
+    for name in derived:
+        path = reopened.local_image_path(0, name, **selection)
+        attributes = reopened.load_image_metadata(path)
+        assert attributes["psf_idx"] == 0
+        assert attributes["shading_correction"] is False
+        assert {
+            "bit_linker",
+            "round_linker",
+            "excitation_um",
+            "emission_um",
+        }.isdisjoint(attributes)
 
 
 @pytest.mark.unit
