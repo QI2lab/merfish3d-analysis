@@ -158,18 +158,6 @@ def image_datastore(tmp_path, request):
 
 
 @pytest.fixture
-def pending_scene(image_datastore):
-    """Use the acquisition Scene initialized by the datastore API.
-
-    Parameters
-    ----------
-    image_datastore : istDatastore
-        Synthetic acquisition datastore.
-    """
-    return image_datastore.tile_scene_path
-
-
-@pytest.fixture
 def cuda():
     """Return CuPy when a CUDA device is available."""
     cp = pytest.importorskip("cupy")

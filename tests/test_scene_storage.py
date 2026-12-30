@@ -12,7 +12,6 @@ from ist3d.storage.ome import (
     ConcurrentSceneUpdateError,
     initialize_scene,
     publish_image,
-    publish_transforms,
 )
 
 
@@ -218,7 +217,7 @@ def test_public_local_registration_updates_scene_transform(image_datastore):
     assert statuses["tile0001/round002/local"] == "pending"
 
 
-@pytest.mark.unit
+@pytest.mark.integration
 def test_conflicting_stage_batch_does_not_replace_committed_pair(image_datastore):
     """Conflicting stage batch does not replace committed pair.
 
@@ -227,46 +226,20 @@ def test_conflicting_stage_batch_does_not_replace_committed_pair(image_datastore
     image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
-    path = image_datastore.tile_scene_path
-    group = open_group(path)
-    transforms = {
-        t.name: t
-        for t in group.ome_metadata(strict=True).scene.coordinateTransformations
-    }
-    names = ["tile0000/round001/stage", "tile0000/round001/camera"]
-    original = [transforms[name] for name in names]
-    replacement = [
-        v06.TranslationTransformation(
-            name=names[0],
-            input=original[0].input,
-            output=original[0].output,
-            translation=[4, 5, 6],
-        ),
-        v06.AffineTransformation(
-            name=names[1],
-            input=original[1].input,
-            output=original[1].output,
-            affine=np.eye(4)[:3].tolist(),
-        ),
-    ]
+    store = image_datastore
     camera = np.diag([1, -1, 1, 1])
-    image_datastore.save_local_stage_position_zyx_um([1, 2, 3], camera, tile=0, round=0)
+    with ProcessPoolExecutor(max_workers=1, mp_context=get_context("spawn")) as pool:
+        with pytest.raises(ConcurrentSceneUpdateError), store.batch_updates():
+            store.save_local_stage_position_zyx_um([4, 5, 6], np.eye(4), 0, 0)
+            pool.submit(
+                store.save_local_stage_position_zyx_um, [1, 2, 3], camera, 0, 0
+            ).result()
 
-    with pytest.raises(ConcurrentSceneUpdateError):
-        publish_transforms(
-            path,
-            original,
-            replacement,
-            expected_statuses=dict.fromkeys(names, "pending"),
-            expected_revisions=dict.fromkeys(names, 0),
-        )
-
-    reopened = open_group(path).validate(strict=True)
+    reopened = open_group(store.tile_scene_path).validate(strict=True)
     statuses = reopened.attrs["ist3d"]["transform_status"]
-    assert statuses[names[0]] == statuses[names[1]] == "calculated"
-    stored_stage, stored_camera = image_datastore.load_local_stage_position_zyx_um(
-        tile=0, round=0
-    )
+    assert statuses["tile0000/round001/stage"] == "calculated"
+    assert statuses["tile0000/round001/camera"] == "calculated"
+    stored_stage, stored_camera = store.load_local_stage_position_zyx_um(0, 0)
     np.testing.assert_array_equal(stored_stage, [1, 2, 3])
     np.testing.assert_array_equal(stored_camera, camera)
 
@@ -398,60 +371,30 @@ def test_scene_preserves_nominal_channel_slots_and_linker_overrides(image_datast
     )
 
 
-@pytest.mark.unit
-def test_stale_update_does_not_replace_a_completed_transform(pending_scene):
-    """Stale update does not replace a completed transform.
+@pytest.mark.integration
+def test_concurrent_local_registration_updates(image_datastore):
+    """Detect competing writes even when a worker repeats the same affine.
 
     Parameters
     ----------
-    pending_scene : Path
-        Initialized acquisition Scene.
+    image_datastore : istDatastore
+        Synthetic acquisition datastore.
     """
-    scene = open_group(pending_scene).ome_metadata(strict=True)
-    original = next(
-        transform
-        for transform in scene.scene.coordinateTransformations
-        if transform.name == "tile0000/round002/local"
-    )
-    first = v06.AffineTransformation(
-        name=original.name,
-        input=original.input,
-        output=original.output,
-        affine=[[1, 0, 0, 1], [0, 1, 0, 2], [0, 0, 1, 3]],
-    )
-    second = first.model_copy(
-        update={"affine": [[1, 0, 0, 4], [0, 1, 0, 5], [0, 0, 1, 6]]}
-    )
-    with ProcessPoolExecutor(max_workers=2, mp_context=get_context("spawn")) as pool:
-        futures = [
-            pool.submit(
-                publish_transforms,
-                pending_scene,
-                [original],
-                [replacement],
-                expected_statuses={original.name: "pending"},
-                expected_revisions={original.name: 0},
+    store = image_datastore
+    committed = np.eye(4)
+    committed[:3, 3] = [1, 2, 3]
+    pending = np.eye(4)
+    pending[:3, 3] = [4, 5, 6]
+    with ProcessPoolExecutor(max_workers=1, mp_context=get_context("spawn")) as pool:
+        for _ in range(2):
+            with pytest.raises(ConcurrentSceneUpdateError), store.batch_updates():
+                store.save_local_round_transform_zyx_um(pending, 0, 1)
+                pool.submit(
+                    store.save_local_round_transform_zyx_um, committed, 0, 1
+                ).result()
+            np.testing.assert_array_equal(
+                store.load_local_round_transform_zyx_um(0, 1), committed
             )
-            for replacement in (first, second)
-        ]
-        committed = []
-        conflicts = 0
-        for replacement, future in zip((first, second), futures, strict=True):
-            try:
-                future.result()
-                committed.append(replacement)
-            except ConcurrentSceneUpdateError:
-                conflicts += 1
-    assert len(committed) == conflicts == 1
-
-    group = open_group(pending_scene).validate(strict=True)
-    observed = next(
-        transform
-        for transform in group.ome_metadata().scene.coordinateTransformations
-        if transform.name == original.name
-    )
-    assert observed == committed[0]
-    assert group.attrs["ist3d"]["transform_status"][original.name] == "calculated"
 
 
 @pytest.mark.unit
@@ -463,45 +406,24 @@ def test_calculated_identity_is_distinct_from_pending_identity(image_datastore):
     image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
-    path = image_datastore.tile_scene_path
-    scene = open_group(path).ome_metadata(strict=True)
-    original = next(
-        transform
-        for transform in scene.scene.coordinateTransformations
-        if transform.name == "tile0000/round001/local"
+    store = image_datastore
+    assert store.load_local_round_transform_zyx_um(0, 0) is None
+    store.save_local_round_transform_zyx_um(np.eye(4), 0, 0)
+    np.testing.assert_array_equal(
+        store.load_local_round_transform_zyx_um(0, 0), np.eye(4)
     )
-    image_datastore.save_local_round_transform_zyx_um(np.eye(4), tile=0, round=0)
-    with pytest.raises(ConcurrentSceneUpdateError):
-        publish_transforms(
-            path,
-            [original],
-            [original],
-            expected_statuses={original.name: "pending"},
-            expected_revisions={original.name: 0},
-        )
+    assert store.load_local_round_transform_zyx_um(1, 0) is None
+
+    group = open_group(store.tile_scene_path).validate(strict=True)
     calculated = next(
         transform
-        for transform in open_group(path).ome_metadata().scene.coordinateTransformations
-        if transform.name == original.name
+        for transform in group.ome_metadata().scene.coordinateTransformations
+        if transform.name == "tile0000/round001/local"
     )
     assert isinstance(calculated, v06.AffineTransformation)
-    np.testing.assert_array_equal(calculated.affine, np.eye(4)[:3])
-    image_datastore.save_local_round_transform_zyx_um(np.eye(4), tile=0, round=0)
-    with pytest.raises(ConcurrentSceneUpdateError):
-        publish_transforms(
-            path,
-            [calculated],
-            [calculated],
-            expected_statuses={calculated.name: "calculated"},
-            expected_revisions={calculated.name: 1},
-        )
-
-    reopened = open_group(path).validate(strict=True)
-    assert reopened.attrs["ist3d"]["transform_status"][original.name] == "calculated"
-    assert (
-        reopened.attrs["ist3d"]["transform_status"]["tile0001/round001/local"]
-        == "pending"
-    )
+    statuses = group.attrs["ist3d"]["transform_status"]
+    assert statuses["tile0000/round001/local"] == "calculated"
+    assert statuses["tile0001/round001/local"] == "pending"
 
 
 @pytest.mark.unit
