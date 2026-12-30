@@ -88,8 +88,8 @@ def global_register_data(
         tile=0,
     )
 
-    fiducial_fused = datastore.load_local_fiducial_image(
-        tile=0, round=0, return_future=False
+    fiducial_fused = np.asarray(
+        datastore.load_local_fiducial_image(tile=0, round=0, return_future=False)
     )
     datastore.save_global_fused_image(
         fused_image=fiducial_fused,
