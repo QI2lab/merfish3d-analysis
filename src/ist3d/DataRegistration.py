@@ -37,7 +37,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from ist3d.qi2labDataStore import qi2labDataStore
+from ist3d import istDatastore
 from ist3d.utils.sofima_registration import SofimaRegistrationConfig
 from ist3d.utils.spacing import round_pixel_size_um, round_spacing_um
 
@@ -208,7 +208,7 @@ def _direct_zarr_fusion_kwargs(
 
 
 def _fuse_views_to_scene(
-    datastore: qi2labDataStore,
+    datastore: istDatastore,
     msims: list[Any],
     *,
     fusion_type: str,
@@ -225,7 +225,7 @@ def _fuse_views_to_scene(
 
     Parameters
     ----------
-    datastore : qi2labDataStore
+    datastore : istDatastore
         Datastore receiving the fused image and its NGFF v0.6 metadata.
     msims : list
         Multiscale tile images with stored ``global_registered`` transforms.
@@ -1253,7 +1253,7 @@ class DataRegistration:
 
     Parameters
     ----------
-    datastore : qi2labDataStore
+    datastore : istDatastore
         Datastore containing corrected images, PSFs, metadata, and outputs.
     decon_fiducial : bool, default True
         Deconvolve fiducial images before registration. If False, use the
@@ -1288,7 +1288,7 @@ class DataRegistration:
 
     def __init__(
         self,
-        datastore: qi2labDataStore,
+        datastore: istDatastore,
         decon_fiducial: bool = True,
         decon_readout: bool = False,
         overwrite_outputs: bool = False,
@@ -1306,7 +1306,7 @@ class DataRegistration:
 
         Parameters
         ----------
-        datastore : qi2labDataStore
+        datastore : istDatastore
             Datastore containing corrected images, PSFs, metadata, and outputs.
         decon_fiducial : bool, default True
             Deconvolve fiducial images before registration. If False, use the
@@ -1362,13 +1362,13 @@ class DataRegistration:
     # property access for class variables
     # -----------------------------------
     @property
-    def datastore(self) -> qi2labDataStore:
-        """Return the qi2labDataStore object.
+    def datastore(self) -> istDatastore:
+        """Return the istDatastore object.
 
         Returns
         -------
-        qi2labDataStore
-            qi2labDataStore object
+        istDatastore
+            istDatastore object
         """
         return self._datastore
 

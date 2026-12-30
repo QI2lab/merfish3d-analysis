@@ -16,12 +16,12 @@ from cucim.skimage.measure import label
 from cuvs.distance import pairwise_distance
 from tqdm.auto import trange
 
+from ist3d import istDatastore
 from ist3d.PixelDecoder import (
     PixelDecoder,
     _join_gpu_workers,
     _start_gpu_worker_process,
 )
-from ist3d.qi2labDataStore import qi2labDataStore
 from ist3d.utils.chromatic import ChromaticAffineEstimationConfig
 from ist3d.utils.cosine import (
     DEFAULT_DECODE_DISTANCE_THRESHOLD,
@@ -92,7 +92,7 @@ def _cosine_fit_worker(
     """
     cp.cuda.Device(gpu_id).use()
     decoder = PixelDecoder(
-        datastore=qi2labDataStore(datastore_path, validate=False),
+        datastore=istDatastore(datastore_path, validate=False),
         decoder="cosid",
         merfish_bits=merfish_bits,
         num_gpus=1,
@@ -177,7 +177,7 @@ def _cosine_decode_worker(
     """
     cp.cuda.Device(gpu_id).use()
     decoder = PixelDecoder(
-        datastore=qi2labDataStore(datastore_path, validate=False),
+        datastore=istDatastore(datastore_path, validate=False),
         decoder="cosid",
         merfish_bits=merfish_bits,
         num_gpus=1,

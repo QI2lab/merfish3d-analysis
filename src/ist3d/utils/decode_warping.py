@@ -171,8 +171,8 @@ def load_bit_round_transform_zyx_um(
 
     Parameters
     ----------
-    datastore : Any
-        qi2lab datastore-like object.
+    datastore : istDatastore
+        Acquisition datastore.
     tile : int or str
         Tile index or identifier.
     bit_id : str
@@ -511,7 +511,7 @@ def warp_bit_image_to_reference(
     image : numpy.ndarray or cupy.ndarray
         Readout image in the bit's native Z, Y, X grid.
     datastore : Any
-        qi2lab datastore-like object used to load round, chromatic, and SOFIMA
+        Datastore used to load round, chromatic, and SOFIMA
         metadata.
     tile : int or str
         Tile index or identifier.

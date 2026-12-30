@@ -21,7 +21,7 @@ from scipy.spatial import cKDTree
 from shapely.geometry import Point, Polygon
 from tqdm import tqdm
 
-from ist3d.qi2labDataStore import qi2labDataStore
+from ist3d import istDatastore
 from ist3d.utils.chromatic import (
     ChromaticAffineEstimationConfig as ChromaticAffineEstimationConfig,
 )
@@ -116,7 +116,7 @@ def _join_gpu_workers(processes: Sequence[mp.Process], label: str) -> None:
 
 
 class PixelDecoder:
-    """Decode a preprocessed qi2lab datastore with ist3d-iterative or ist3d-cosid.
+    """Decode a preprocessed ist3d datastore with ist3d-iterative or ist3d-cosid.
 
     Both methods use the same registered acquisition, chromatic estimator,
     duplicate collapse, blank-fraction filter, and output format. Their
@@ -125,7 +125,7 @@ class PixelDecoder:
 
     Parameters
     ----------
-    datastore : qi2labDataStore
+    datastore : istDatastore
         Datastore containing preprocessed images, transforms, and codebook.
     merfish_bits : int, default 16
         Number of MERFISH readout bits.
@@ -186,7 +186,7 @@ class PixelDecoder:
 
     def __init__(
         self,
-        datastore: qi2labDataStore,
+        datastore: istDatastore,
         merfish_bits: int = 16,
         num_gpus: int = 1,
         verbose: int = 1,
@@ -206,7 +206,7 @@ class PixelDecoder:
 
         Parameters
         ----------
-        datastore : qi2labDataStore
+        datastore : istDatastore
             Preprocessed acquisition and codebook.
         merfish_bits : int, default 16
             Number of MERFISH readout bits.

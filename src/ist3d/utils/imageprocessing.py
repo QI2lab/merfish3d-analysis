@@ -22,7 +22,7 @@ if TYPE_CHECKING:
 
     from tensorstore import Future
 
-    from ist3d.qi2labDataStore import qi2labDataStore
+    from ist3d import istDatastore
 
 
 def replace_hot_pixels(
@@ -280,7 +280,7 @@ def _apply_illumination(
 
 
 def estimate_and_apply_illumination(
-    datastore: "qi2labDataStore",
+    datastore: "istDatastore",
     max_flatfield_images: int = 100,
     *,
     output_path: Path | None = None,
@@ -289,7 +289,7 @@ def estimate_and_apply_illumination(
 
     Parameters
     ----------
-    datastore : qi2labDataStore
+    datastore : istDatastore
         Camera-corrected acquisition.
     max_flatfield_images : int, default 100
         Maximum distinct signal-containing tiles sampled per optical channel.

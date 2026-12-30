@@ -25,6 +25,7 @@ from skimage.draw import polygon as rasterize_polygon
 from skimage.measure import regionprops_table
 from tqdm.auto import tqdm, trange
 
+from ist3d import istDatastore
 from ist3d.PixelDecoder import (
     DEFAULT_DECODE_DISTANCE_THRESHOLD,
     DEFAULT_DECODE_LOWPASS_SIGMA,
@@ -33,7 +34,6 @@ from ist3d.PixelDecoder import (
     _join_gpu_workers,
     _start_gpu_worker_process,
 )
-from ist3d.qi2labDataStore import qi2labDataStore
 from ist3d.utils.cosine import CosineOptimizationConfig
 from ist3d.utils.dataio import time_stamp
 from ist3d.utils.decode_warping import (
@@ -108,7 +108,7 @@ def decode_tiles_worker(
         visible_devices.split(",")[gpu_id].strip() if visible_devices else str(gpu_id)
     )
 
-    local_datastore = qi2labDataStore(datastore_path, validate=False)
+    local_datastore = istDatastore(datastore_path, validate=False)
     local_decoder = PixelDecoder(
         datastore=local_datastore,
         merfish_bits=merfish_bits,
@@ -218,7 +218,7 @@ def _optimize_norm_worker(
     cp.cuda.Device(gpu_id).use()
     cp.cuda.Stream.null.synchronize()
 
-    local_datastore = qi2labDataStore(datastore_path, validate=False)
+    local_datastore = istDatastore(datastore_path, validate=False)
     local_decoder = PixelDecoder(
         datastore=local_datastore,
         merfish_bits=merfish_bits,
