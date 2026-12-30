@@ -868,161 +868,60 @@ class _IterativeDecoder(PixelDecoder):
             CUDA device index used for this operation.
         """
         with cp.cuda.Device(gpu_id):
-            keep = ~(
-                self._df_barcodes_loaded["gene_id"]
-                .astype("string")
-                .str.lower()
-                .str.startswith("blank", na=False)
-            )
-
-            df_barcodes_loaded_no_blanks = self._df_barcodes_loaded[keep]
-
-            if (
-                self._iterative_background_vector is None
-                and self._iterative_normalization_vector is None
-            ):
-                old_iterative_background_vector = np.round(
-                    cp.asnumpy(
-                        self._global_background_vector[0 : self._n_merfish_bits]
-                    ),
-                    1,
-                )
-                old_iterative_normalization_vector = np.round(
-                    cp.asnumpy(
-                        self._global_normalization_vector[0 : self._n_merfish_bits]
-                    ),
-                    1,
-                )
+            if self._iterative_normalization_vector is None:
+                bits = slice(self._n_merfish_bits)
+                previous = cp.asnumpy(self._global_normalization_vector[bits]).round(1)
+                previous_background = cp.asnumpy(
+                    self._global_background_vector[bits]
+                ).round(1)
             else:
-                old_iterative_background_vector = cp.asnumpy(
-                    self._iterative_background_vector
-                )
-                old_iterative_normalization_vector = cp.asnumpy(
-                    self._iterative_normalization_vector
-                )
+                previous = cp.asnumpy(self._iterative_normalization_vector)
+                previous_background = cp.asnumpy(self._iterative_background_vector)
 
-            bit_columns = [
-                col
-                for col in df_barcodes_loaded_no_blanks.columns
-                if col.startswith("bit") and col.endswith("_mean_intensity")
-            ]
+        # Keep the previous fit when no coding transcripts were detected.
+        barcodes = self._df_barcodes_loaded
+        genes = barcodes["gene_id"].astype("string")
+        coding = barcodes.loc[~genes.str.lower().str.startswith("blank")]
+        normalization, background = previous, previous_background
+        if not coding.empty:
+            intensities = coding[self._bit_columns]
+            on_bits = coding[self._on_bit_columns].to_numpy(dtype=int) - 1
+            active = np.zeros(intensities.shape, dtype=bool)
+            np.put_along_axis(active, on_bits, True, axis=1)
 
-            if df_barcodes_loaded_no_blanks.empty or not bit_columns:
-                self._datastore.save_decode_normalization_vectors(
-                    self._decode_run_key,
-                    "iterative",
-                    old_iterative_normalization_vector,
-                    old_iterative_background_vector,
-                    decode_mode=self._effective_decode_mode,
-                    metadata=self._iterative_normalization_metadata(),
-                )
-                self._iterative_normalization_vector = (
-                    old_iterative_normalization_vector
-                )
-                self._iterative_background_vector = old_iterative_background_vector
-                self._iterative_normalization_loaded = True
-                return
-
-            barcode_intensities = []
-            barcode_background = []
-            for _index, row in df_barcodes_loaded_no_blanks.iterrows():
-                selected_columns = [
-                    f"bit{int(row['on_bit_1']):02d}_mean_intensity",
-                    f"bit{int(row['on_bit_2']):02d}_mean_intensity",
-                    f"bit{int(row['on_bit_3']):02d}_mean_intensity",
-                    f"bit{int(row['on_bit_4']):02d}_mean_intensity",
-                ]
-
-                selected_dict = {
-                    col: (row[col] if col in selected_columns else None)
-                    for col in bit_columns
-                }
-                not_selected_dict = {
-                    col: (row[col] if col not in selected_columns else None)
-                    for col in bit_columns
-                }
-
-                barcode_intensities.append(selected_dict)
-                barcode_background.append(not_selected_dict)
-
-            df_barcode_intensities = pd.DataFrame(barcode_intensities)
-            df_barcode_background = pd.DataFrame(barcode_background)
-
-            df_barcode_intensities = df_barcode_intensities.reindex(
-                sorted(df_barcode_intensities.columns), axis=1
+            # Estimate foreground and background separately for each readout.
+            normalization = (
+                intensities.where(active).median().to_numpy(dtype=np.float32).round(1)
             )
-            df_barcode_background = df_barcode_background.reindex(
-                sorted(df_barcode_background.columns), axis=1
+            background = (
+                intensities.mask(active).median().to_numpy(dtype=np.float32).round(1)
             )
-
-            barcode_based_normalization_vector = np.round(
-                df_barcode_intensities.median(skipna=True).to_numpy(
-                    dtype=np.float32, copy=True
-                ),
-                1,
-            )
-            barcode_based_background_vector = np.round(
-                df_barcode_background.median(skipna=True).to_numpy(
-                    dtype=np.float32, copy=True
-                ),
-                1,
-            )
-
-            barcode_based_normalization_vector = np.nan_to_num(
-                barcode_based_normalization_vector, 1.0
-            )
-            barcode_based_normalization_vector = np.where(
-                barcode_based_normalization_vector == 0.0,
-                1.0,
-                barcode_based_normalization_vector,
-            )
-            barcode_based_background_vector = np.nan_to_num(
-                barcode_based_background_vector, 0.0
-            )
-
-            diff_iterative_background_vector = np.round(
-                np.abs(
-                    barcode_based_background_vector - old_iterative_background_vector
-                ),
-                1,
-            )
-            diff_iterative_normalization_vector = np.round(
-                np.abs(
-                    barcode_based_normalization_vector
-                    - old_iterative_normalization_vector
-                ),
-                1,
-            )
-            self._datastore.save_decode_normalization_vectors(
-                self._decode_run_key,
-                "iterative",
-                barcode_based_normalization_vector,
-                barcode_based_background_vector,
-                decode_mode=self._effective_decode_mode,
-                metadata=self._iterative_normalization_metadata(),
-            )
+            normalization = np.nan_to_num(normalization, nan=1.0)
+            normalization[normalization == 0] = 1
+            background = np.nan_to_num(background)
 
             if self._verbose > 1:
                 print(time_stamp(), "Normalizations updated.")
-                print("---")
-                print(f"Background delta: {diff_iterative_background_vector}")
-                print(f"Background estimate: {barcode_based_background_vector}")
-                print("---")
-                print(f"Foreground delta: {diff_iterative_normalization_vector}")
-                print(f"Foreground estimate: {barcode_based_normalization_vector}")
-                print("---")
-                print(f"Num. barcodes: {len(df_barcodes_loaded_no_blanks)}")
-                print("---")
+                print(
+                    "Background delta:",
+                    np.abs(background - previous_background).round(1),
+                )
+                print("Background estimate:", background)
+                print("Foreground delta:", np.abs(normalization - previous).round(1))
+                print("Foreground estimate:", normalization)
+                print("Num. barcodes:", len(coding))
 
-            self._iterative_normalization_vector = barcode_based_normalization_vector
-            self._iterative_background_vector = barcode_based_background_vector
-            self._iterative_normalization_loaded = True
-
-            del df_barcodes_loaded_no_blanks
-            gc.collect()
-            cp.cuda.Stream.null.synchronize()
-            cp.get_default_memory_pool().free_all_blocks()
-            cp.get_default_pinned_memory_pool().free_all_blocks()
+        self._datastore.save_decode_normalization_vectors(
+            self._decode_run_key,
+            "iterative",
+            normalization,
+            background,
+            decode_mode=self._effective_decode_mode,
+            metadata=self._iterative_normalization_metadata(),
+        )
+        self._iterative_normalization_vector = normalization
+        self._iterative_background_vector = background
+        self._iterative_normalization_loaded = True
 
     def _load_bit_data(
         self,
@@ -1659,22 +1558,11 @@ class _IterativeDecoder(PixelDecoder):
             ]
             df_barcode["tile_idx"] = self._tile_idx
 
-            # Precompute on-bits per codeword once (vectorized)
-            # Assumes codebook_matrix is shape (n_codewords, n_bits), bool or 0/1
-            codebook_bool = self._codebook_matrix.astype(bool, copy=False)
-            _n_codewords, _n_bits = codebook_bool.shape
-
-            # Exactly 4 on-bits per codeword after codebook validation.
-            on_bits_0based = np.argsort(~codebook_bool, axis=1)[:, :4].astype(np.int32)
-            on_bits_1based = on_bits_0based + 1
-            sel = df_barcode["decoded_id"].to_numpy(dtype=np.int32)
-            on_sel = on_bits_1based[sel]  # shape (n_regions, 4)
-
-            df_barcode["on_bit_1"] = on_sel[:, 0]
-            df_barcode["on_bit_2"] = on_sel[:, 1]
-            df_barcode["on_bit_3"] = on_sel[:, 2]
-            df_barcode["on_bit_4"] = on_sel[:, 3]
-            n_on = 4
+            # Use zero-based indices for selecting intensities and one-based
+            # readout numbers in the transcript table.
+            on_bits = np.argsort(~self._codebook_matrix.astype(bool), axis=1)[:, :4]
+            selected = on_bits[df_barcode["decoded_id"].to_numpy()].astype(np.int32)
+            df_barcode[self._on_bit_columns] = selected + 1
 
             df_barcode = df_barcode.rename(
                 columns={"centroid-0": "z", "centroid-1": "y", "centroid-2": "x"}
@@ -1700,32 +1588,20 @@ class _IterativeDecoder(PixelDecoder):
             df_barcode["global_y"] = np.round(pts[:, 1], 2)
             df_barcode["global_x"] = np.round(pts[:, 2], 2)
 
-            for i in range(1, self._n_merfish_bits + 1):
-                src = f"intensity_mean-{i - 1}"
-                dst = f"bit{i:02d}_mean_intensity"
-                if src in df_barcode.columns:
-                    df_barcode = df_barcode.rename(columns={src: dst})
-
-            # Build a dense matrix of bit means: shape (n_regions, n_bits)
-            bit_cols = [
-                f"bit{i:02d}_mean_intensity" for i in range(1, self._n_merfish_bits + 1)
-            ]
-            bit_means = df_barcode[bit_cols].to_numpy(dtype=np.float64, copy=False)
-
-            total_sum = bit_means.sum(axis=1)
-
-            on0 = (
-                df_barcode[["on_bit_1", "on_bit_2", "on_bit_3", "on_bit_4"]].to_numpy(
-                    dtype=np.int32
-                )
-                - 1
-            )  # shape (n_regions, 4)
-            signal_vals = np.take_along_axis(bit_means, on0, axis=1)  # (n_regions, 4)
-            signal_sum = signal_vals.sum(axis=1)
-            denom = float(self._n_merfish_bits - 4)
-
-            df_barcode["signal_mean"] = signal_sum / float(n_on)
-            df_barcode["bkd_mean"] = (total_sum - signal_sum) / denom
+            df_barcode = df_barcode.rename(
+                columns={
+                    f"intensity_mean-{i}": name
+                    for i, name in enumerate(self._bit_columns)
+                }
+            )
+            bit_means = df_barcode[self._bit_columns].to_numpy(
+                dtype=np.float64, copy=False
+            )
+            signal_sum = np.take_along_axis(bit_means, selected, axis=1).sum(axis=1)
+            df_barcode["signal_mean"] = signal_sum / 4
+            df_barcode["bkd_mean"] = (bit_means.sum(axis=1) - signal_sum) / (
+                self._n_merfish_bits - 4
+            )
             df_barcode["s-b_mean"] = df_barcode["signal_mean"] - df_barcode["bkd_mean"]
             df_barcode = df_barcode.drop(columns=["label", "decoded_id"])
             df_barcode = df_barcode[

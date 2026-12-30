@@ -1047,8 +1047,8 @@ class _CoSiDDecoder(PixelDecoder):
             columns = {
                 "area": area,
                 **{
-                    f"bit{bit + 1:02d}_mean_intensity": bit_means[:, bit]
-                    for bit in range(self._n_merfish_bits)
+                    name: bit_means[:, bit]
+                    for bit, name in enumerate(self._bit_columns)
                 },
                 **{
                     f"inertia_tensor_eigvals-{axis}": eigenvalues[:, axis]
@@ -1060,7 +1060,10 @@ class _CoSiDDecoder(PixelDecoder):
                 "magnitude_mean": magnitude_mean,
                 "magnitude_max": magnitude_max,
                 "barcode_id": codes + 1,
-                **{f"on_bit_{index + 1}": on_bits[:, index] + 1 for index in range(4)},
+                **{
+                    name: on_bits[:, index] + 1
+                    for index, name in enumerate(self._on_bit_columns)
+                },
                 **{
                     f"tile_{axis}": cp.rint(points[:, index]).astype(cp.int64)
                     for index, axis in enumerate("zyx")

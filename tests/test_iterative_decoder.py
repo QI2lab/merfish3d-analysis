@@ -135,8 +135,7 @@ def test_iterative_normalization_saves_and_keeps_memory_consistent(
             ["A", 1, 2, 3, 4, 20, 30, 40, 50, 5, 6],
             ["C", 3, 4, 5, 6, 1, 2, 60, 70, 80, 90],
         ],
-        columns=["gene_id", "on_bit_1", "on_bit_2", "on_bit_3", "on_bit_4"]
-        + [f"bit{i:02d}_mean_intensity" for i in range(1, 7)],
+        columns=["gene_id", *decoder._on_bit_columns, *decoder._bit_columns],
     )
     if empty:
         decoder._df_barcodes_loaded = decoder._df_barcodes_loaded.iloc[:0]

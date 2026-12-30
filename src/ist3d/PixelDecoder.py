@@ -262,6 +262,11 @@ class PixelDecoder:
         self._z_crop = z_range is not None
         self._z_range = [0, None] if z_range is None else list(z_range)
         self._z_slice = slice(*self._z_range)
+        # Transcript tables number readouts from one and store four active bits.
+        self._bit_columns = [
+            f"bit{i:02d}_mean_intensity" for i in range(1, merfish_bits + 1)
+        ]
+        self._on_bit_columns = [f"on_bit_{i}" for i in range(1, 5)]
         self._load_codebook()
         self._initialize_decoder(
             excluded_gene_ids, normalization_features, cosine_config
@@ -719,12 +724,7 @@ class PixelDecoder:
             spacing = cp.asarray(self._datastore.voxel_size_zyx_um, dtype=cp.float64)
             radius = cp.asarray(radii, dtype=cp.float64)
             positions = cp.asarray(table[["z", "y", "x"]].to_numpy()) * spacing
-            on_bits = (
-                cp.asarray(
-                    table[[f"on_bit_{index + 1}" for index in range(4)]].to_numpy()
-                )
-                - 1
-            )
+            on_bits = cp.asarray(table[self._on_bit_columns].to_numpy()) - 1
             wavelengths = cp.asarray(bit_wavelengths)[on_bits]
             mixed = (wavelengths == reference).any(axis=1) & (
                 wavelengths != reference
