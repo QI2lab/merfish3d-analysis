@@ -3080,9 +3080,8 @@ class istDatastore:
     ) -> None:
         """Publish the fused YX projection in its own NGFF 0.6 Scene.
 
-        The projection has no measured Z. Its world link uses the existing ROI
-        convention of pixel Z=10; the original 3D grid remains available for
-        the library's ROI calculations.
+        The projection has no measured Z. Its world link uses pixel Z=10
+        on the original 3D grid, matching the ROI coordinate calculation.
 
         Replacing a segmented projection archives its active ROI files under
         ``cell_boundaries/archive/<projection revision>`` and clears the
@@ -3098,7 +3097,6 @@ class istDatastore:
             Original fused-grid origin in ZYX micrometers.
         spacing_zyx_um : ArrayLike
             Original fused-grid spacing in ZYX micrometers.
-
         """
         import os
         from tempfile import TemporaryDirectory
@@ -3156,67 +3154,58 @@ class istDatastore:
                                 "Projection Scene was created by another worker."
                             )
                         os.rename(candidate, path)
-            else:
-                products = read_scene(path).attrs["ist3d"]["products"]
-                previous = products.get("projection/fiducial")
-                revision = None if previous is None else previous["revision"]
-                state = self._load_from_json(self._datastore_state_json_path)
-                self._datastore_state = state.copy()
-                files = (
+                return
+
+            # Labels stay with their immutable projection. Only the sidecar files
+            # and the active segmentation flag need to move with a new revision.
+            products = read_scene(path).attrs["ist3d"]["products"]
+            revision = products["projection/fiducial"]["revision"]
+            boundaries = self._datastore_path / "cell_boundaries"
+            archive = boundaries / "archive" / revision
+            files = [
+                (source, archive / source.relative_to(boundaries))
+                for source in (
                     self.cellpose_pixel_rois_path(),
                     self.cellpose_global_rois_path(),
                     self.cellpose_outlines_path(),
                 )
-                segmented = (
-                    bool(state.get("SegmentedCells"))
-                    or (self.load_global_cellpose_segmentation_image(None) is not None)
-                    or any(source.exists() or source.is_symlink() for source in files)
-                )
-                with TemporaryDirectory(
-                    prefix=".segmentation-state.",
-                    dir=self._datastore_state_json_path.parent,
-                ) as temp:
-                    backup = Path(temp) / self._datastore_state_json_path.name
-                    moved = []
-                    try:
-                        if revision is not None and segmented:
-                            boundaries = self._datastore_path / "cell_boundaries"
-                            archive = boundaries / "archive" / revision
-                            for source in files:
-                                target = archive / source.relative_to(boundaries)
-                                if (source.exists() or source.is_symlink()) and (
-                                    target.exists() or target.is_symlink()
-                                ):
-                                    raise FileExistsError(
-                                        f"Segmentation archive already contains {target}"
-                                    )
-                            if state.get("SegmentedCells"):
-                                # Preserve the old bytes without another write on rollback.
-                                os.link(self._datastore_state_json_path, backup)
-                                self.datastore_state = {"SegmentedCells": False}
-                            for source in files:
-                                if source.exists() or source.is_symlink():
-                                    target = archive / source.relative_to(boundaries)
-                                    target.parent.mkdir(parents=True, exist_ok=True)
-                                    source.replace(target)
-                                    moved.append((source, target))
-                        publish(path, revision)
-                    except Exception:
-                        current = (
-                            read_scene(path)
-                            .attrs["ist3d"]["products"]
-                            .get("projection/fiducial")
-                        )
-                        if (
-                            None if current is None else current["revision"]
-                        ) == revision:
-                            for source, target in reversed(moved):
-                                source.parent.mkdir(parents=True, exist_ok=True)
-                                target.replace(source)
-                            if self.datastore_state != state:
-                                os.replace(backup, self._datastore_state_json_path)
-                                self._datastore_state = state
-                        raise
+                if source.exists() or source.is_symlink()
+            ]
+            for _, target in files:
+                if target.exists() or target.is_symlink():
+                    raise FileExistsError(
+                        f"Segmentation archive already contains {target}"
+                    )
+
+            state_path = self._datastore_state_json_path
+            state = self._load_from_json(state_path)
+            self._datastore_state = state
+            with TemporaryDirectory(
+                prefix=".segmentation-state.", dir=state_path.parent
+            ) as temp:
+                backup = Path(temp) / state_path.name
+                moved: list[tuple[Path, Path]] = []
+                try:
+                    if state["SegmentedCells"]:
+                        # A hard link keeps the exact previous state for rollback.
+                        os.link(state_path, backup)
+                        self.datastore_state = {"SegmentedCells": False}
+                    for source, target in files:
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        source.replace(target)
+                        moved.append((source, target))
+                    publish(path, revision)
+                except Exception:
+                    # A failure after the root was replaced must leave the new
+                    # projection active, without reinstating the previous labels.
+                    current = read_scene(path).attrs["ist3d"]["products"]
+                    if current["projection/fiducial"]["revision"] == revision:
+                        for source, target in reversed(moved):
+                            target.replace(source)
+                        if self._datastore_state != state:
+                            os.replace(backup, state_path)
+                            self._datastore_state = state
+                    raise
 
     def load_global_fiducial_projection(
         self, return_future: bool | None = True
