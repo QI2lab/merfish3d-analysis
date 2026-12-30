@@ -8,7 +8,7 @@ from uuid import uuid4
 
 import numpy as np
 from tensorstore import Future, TensorStore
-from yaozarrs import v06
+from yaozarrs import DimSpec, v06
 from yaozarrs.write.v06 import write_image, write_scene
 
 from ist3d import __version__
@@ -326,8 +326,6 @@ def publish_sofima_field(
     """
     field = np.asarray(field_xyz_px, dtype=np.float32)
     spacing = np.asarray(spacing_zyx_um, dtype=np.float64)
-    stride = np.asarray(stride_zyx_px, dtype=np.float64)
-    start = np.asarray(start_xyz_px, dtype=np.float64)
 
     group = read_scene(path)
     previous = group.transforms[transform_name]
@@ -335,62 +333,34 @@ def publish_sofima_field(
     to_physical_name = f"{transform_name}/to_physical"
     input_pixels = f"{transform_name}/input_xyz_px"
     output_pixels = f"{transform_name}/output_xyz_px"
-    if isinstance(previous, v06.IdentityTransformation):
-        physical_input, physical_output = previous.input, previous.output
-    else:
-        physical_input = group.transforms[to_pixels_name].input
-        physical_output = group.transforms[to_physical_name].output
+    # On replacement the existing pixel transforms still point to the round frames.
+    physical_input = group.transforms.get(to_pixels_name, previous).input
+    physical_output = group.transforms.get(to_physical_name, previous).output
 
-    # Axis 0 holds XYZ displacement components. Reverse only the ZYX grid
-    # axes when mapping the stored lattice to SOFIMA pixel coordinates.
-    system = v06.CoordinateSystem(
-        name="intrinsic",
-        axes=[
-            v06.Axis(name="d", type="displacement", discrete=True),
-            *[v06.SpaceAxis(name=axis) for axis in "zyx"],
-        ],
-    )
-    xyz_system = v06.CoordinateSystem(
-        name="xyz_lattice",
-        axes=[
-            v06.Axis(name="d", type="displacement", discrete=True),
-            *[v06.SpaceAxis(name=axis) for axis in "xyz"],
-        ],
-    )
-    dataset_path = "field"
-    image = v06.Image(
-        multiscales=[
-            v06.Multiscale(
-                coordinateSystems=[system, xyz_system],
-                coordinateTransformations=[
-                    v06.MapAxisTransformation(
-                        input=v06.CoordinateSystemRef(name=system.name),
-                        output=v06.CoordinateSystemRef(name=xyz_system.name),
-                        mapAxis=[0, 3, 2, 1],
-                    )
-                ],
-                datasets=[
-                    v06.Dataset(
-                        path=dataset_path,
-                        coordinateTransformations=[
-                            v06.SequenceTransformation(
-                                input=v06.CoordinateSystemRef(path=dataset_path),
-                                output=v06.CoordinateSystemRef(name=system.name),
-                                transformations=[
-                                    v06.ScaleTransformation(
-                                        scale=[1, *stride.tolist()]
-                                    ),
-                                    v06.TranslationTransformation(
-                                        translation=[0, *start[::-1].tolist()]
-                                    ),
-                                ],
-                            )
-                        ],
-                    )
-                ],
-            )
+    # The SOFIMA vector components are XYZ, sampled on a ZYX grid.
+    stride_z, stride_y, stride_x = stride_zyx_px
+    start_x, start_y, start_z = start_xyz_px
+    lattice = v06.Multiscale.from_dims(
+        [
+            DimSpec(name="d", type="displacement"),
+            DimSpec(name="z", scale=stride_z, translation=start_z),
+            DimSpec(name="y", scale=stride_y, translation=start_y),
+            DimSpec(name="x", scale=stride_x, translation=start_x),
         ]
     )
+    component, z, y, x = lattice.axes
+    component.discrete = True
+    intrinsic = lattice.intrinsic_coordinate_system
+    xyz = v06.CoordinateSystem(name="xyz_lattice", axes=[component, x, y, z])
+    lattice.coordinateSystems = [intrinsic, xyz]
+    lattice.coordinateTransformations = [
+        v06.MapAxisTransformation(
+            input=v06.CoordinateSystemRef(name=intrinsic.name),
+            output=v06.CoordinateSystemRef(name=xyz.name),
+            mapAxis=[0, 3, 2, 1],
+        )
+    ]
+
     from yaozarrs.write._common._groups import _ensure_parent_groups
 
     round_name = transform_name.removesuffix("/deformable").replace("/", "_")
@@ -398,7 +368,7 @@ def publish_sofima_field(
     _ensure_parent_groups(path, relative_path)
     write_image(
         path / relative_path,
-        image,
+        v06.Image(multiscales=[lattice]),
         field,
         writer="tensorstore",
         extra_attributes=extra_attributes,
@@ -442,9 +412,7 @@ def publish_sofima_field(
                 f"Transform {transform_name!r} has changed."
             )
         for name in (input_pixels, output_pixels):
-            scene.systems[name] = v06.CoordinateSystem(
-                name=name, axes=[v06.SpaceAxis(name=axis) for axis in "xyz"]
-            )
+            scene.systems[name] = v06.CoordinateSystem(name=name, axes=[x, y, z])
         scene.transforms[to_pixels_name] = to_pixels
         scene.transforms[transform_name] = deformation
         scene.transforms[to_physical_name] = to_physical

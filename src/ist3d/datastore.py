@@ -2043,10 +2043,13 @@ class istDatastore:
 
         # The stored lattice is DZYX. SOFIMA takes ZYX stride and XYZ origin.
         scale = cast("v06.ScaleTransformation", dataset.scale_transform)
-        shift = cast("v06.TranslationTransformation", dataset.translation_transform)
+        shift = dataset.translation_transform
         metadata = self.load_image_metadata(field)
         metadata["map_stride_zyx_px"] = scale.scale[1:]
-        metadata["map_box_start_xyz_px"] = shift.translation[:0:-1]
+        # yaozarrs omits the translation for a lattice starting at the origin.
+        metadata["map_box_start_xyz_px"] = (
+            shift.translation[:0:-1] if shift else [0, 0, 0]
+        )
         return read_array(array, return_future), metadata
 
     def save_local_sofima_flow_field(
