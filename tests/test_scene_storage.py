@@ -80,44 +80,48 @@ def test_scene_initialization_cannot_replace_existing_data(tmp_path):
 
 
 @pytest.mark.unit
-def test_pending_scene_covers_every_tile_round_and_readout(image_datastore):
-    """Pending scene covers every tile round and readout.
+def test_pending_scene_covers_every_tile_round_and_readout(
+    image_datastore: istDatastore,
+) -> None:
+    """Connect each readout to its own round, tile reference and shared world.
 
     Parameters
     ----------
     image_datastore : istDatastore
-        Synthetic acquisition datastore.
+        Two tiles with interleaved readouts across two rounds.
     """
-    datastore = image_datastore
-    open_group(datastore.tile_scene_path).validate(strict=True)
-    transforms = read_scene(datastore.tile_scene_path).transforms
-    for tile in datastore.tile_ids:
-        for step in ("global", "decoder_origin", "decoder_spacing"):
-            assert f"{tile}/{step}" in transforms
-        for r, bits in enumerate(datastore.experiment_order.to_numpy()[:, 1:]):
-            prefix = f"{tile}/{datastore.round_ids[r]}"
-            for step in ("stage", "camera", "deformable", "local"):
-                assert f"{prefix}/{step}" in transforms
-            for bit in bits:
-                if bit:
-                    bit_id = datastore.bit_ids[bit - 1]
-                    assert datastore.channel_rounds[bit_id] == datastore.round_ids[r]
-                    assert f"{prefix}/{bit_id}/chromatic" in transforms
+    path = image_datastore.tile_scene_path
+    open_group(path).validate(strict=True)
+    transforms = read_scene(path).transforms
     assert all(isinstance(t, v06.IdentityTransformation) for t in transforms.values())
 
-    # The reference pixel-to-world chain adds stage before camera and global.
-    stage = transforms["tile0000/round001/stage"]
-    camera = transforms["tile0000/round001/camera"]
-    global_transform = transforms["tile0000/global"]
-    assert stage.output == camera.input
-    assert camera.output == global_transform.input
+    rounds = {"round001": ("bit001", "bit003"), "round002": ("bit002", "bit004")}
+    for tile in ("tile0000", "tile0001"):
+        reference = v06.CoordinateSystemRef(name=f"{tile}/reference")
+        camera = transforms[f"{tile}/round001/camera"]
+        placement = transforms[f"{tile}/global"]
+        assert camera.output == placement.input
+        assert placement.output == v06.CoordinateSystemRef(name="world")
+        origin = transforms[f"{tile}/decoder_origin"]
+        assert transforms[f"{tile}/decoder_spacing"].output == origin.input
+        assert origin.output == camera.input
 
-    # Native readouts pass through chromatic and local registration toward round 0.
-    deformation = transforms["tile0000/round002/deformable"]
-    local = transforms["tile0000/round002/local"]
-    chromatic = transforms["tile0000/round002/bit002/chromatic"]
-    assert chromatic.output == local.input
-    assert local.output == deformation.output
+        for round_id, bits in rounds.items():
+            prefix = f"{tile}/{round_id}"
+            stage = transforms[f"{prefix}/stage"]
+            local = transforms[f"{prefix}/local"]
+            deformation = transforms[f"{prefix}/deformable"]
+            assert stage.input == (reference if round_id == "round001" else local.input)
+            assert stage.output == transforms[f"{prefix}/camera"].input
+            assert deformation.input == reference
+            assert deformation.output == local.output
+            for bit in bits:
+                assert image_datastore.channel_rounds[bit] == round_id
+                chromatic = transforms[f"{prefix}/{bit}/chromatic"]
+                assert chromatic.input == v06.CoordinateSystemRef(
+                    name=f"{prefix}/{bit}/native"
+                )
+                assert chromatic.output == local.input
 
 
 @pytest.mark.unit
@@ -227,11 +231,11 @@ def test_scene_preserves_empty_channel_slots(image_datastore: istDatastore) -> N
 
     reopened = istDatastore(datastore.datastore_path)
     order = reopened.experiment_order
-    assert order is not None and order.equals(datastore.experiment_order)
-    assert reopened.channels_in_data == datastore.channels_in_data
+    assert order is not None
+    np.testing.assert_array_equal(order, [[1, 1, 0], [2, 2, 3]])
+    assert reopened.channels_in_data == ["fiducial", "readout1", "readout2"]
     assert reopened.num_rounds == 2
     assert reopened.num_bits == 3
-    assert order.iloc[0].tolist() == [1, 1, 0]
     assert reopened.load_local_corrected_image(0, round=0, channel=2) is None
     np.testing.assert_array_equal(
         reopened.load_local_corrected_image(0, round=1, channel=2, return_future=False),
@@ -263,7 +267,9 @@ def test_calculated_identity_is_distinct_from_pending_identity(image_datastore):
 
 @pytest.mark.unit
 @pytest.mark.parametrize("shards", [None, (4, 32, 32)])
-def test_native_image_supports_lazy_reads_and_overwrite(image_datastore, shards):
+def test_native_image_supports_lazy_reads_and_overwrite(
+    image_datastore: istDatastore, shards: tuple[int, int, int] | None
+) -> None:
     """Read a region across chunk boundaries before and after replacing pixels.
 
     Parameters
@@ -277,19 +283,35 @@ def test_native_image_supports_lazy_reads_and_overwrite(image_datastore, shards)
     region = np.s_[1:3, 24:40, 24:40]
     for image in (pixels, pixels + 1):
         image_datastore.save_local_corrected_image(
-            image, tile=0, bit=1, chunks=(2, 16, 16), shards=shards
+            image,
+            tile=0,
+            bit=1,
+            psf_idx=1,
+            hotpixel_correction=False,
+            chunks=(2, 16, 16),
+            shards=shards,
         )
         lazy = image_datastore.load_local_corrected_image(0, bit=1, return_future=None)
         assert isinstance(lazy, TensorStore)
         np.testing.assert_array_equal(lazy[region].read().result(), image[region])
 
-    metadata = image_datastore.load_local_image_metadata(0, bit=1)
+    metadata = {
+        "excitation_um": 0.63,
+        "emission_um": 0.67,
+        "psf_idx": 1,
+        "gain_correction": True,
+        "hotpixel_correction": False,
+        "shading_correction": False,
+    }
+    assert image_datastore.load_local_image_metadata(0, bit=1) == metadata
     shaded = pixels * 2
     image_datastore.save_local_shaded_image(shaded, tile=0, round=1, channel=1)
-    updated = image_datastore.load_local_corrected_image(0, bit=1, return_future=None)
+    reopened = istDatastore(image_datastore.datastore_path)
+    updated = reopened.load_local_corrected_image(0, bit=1, return_future=None)
+    assert isinstance(updated, TensorStore)
     assert updated.chunk_layout == lazy.chunk_layout
     np.testing.assert_array_equal(updated[region].read().result(), shaded[region])
-    assert image_datastore.load_local_image_metadata(0, bit=1) == {
+    assert reopened.load_local_image_metadata(0, bit=1) == {
         **metadata,
         "shading_correction": True,
     }
@@ -309,6 +331,7 @@ def test_sofima_field_uses_xyz_pixels_and_patch_centered_lattice(
         Datastore fixture with a reference and moving fiducial round.
     """
     image_datastore.voxel_size_zyx_um = (2, 1, 1)
+    assert image_datastore.load_local_sofima_flow_field(tile=0, round=1) is None
     image_datastore.save_local_corrected_image(
         np.zeros((8, 10, 12), dtype=np.uint16), tile=0, round=0
     )
@@ -365,6 +388,10 @@ def test_sofima_field_uses_xyz_pixels_and_patch_centered_lattice(
     to_physical = transforms[f"{name}/to_physical"]
     assert isinstance(to_pixels, v06.SequenceTransformation)
     assert isinstance(to_physical, v06.SequenceTransformation)
+    assert to_pixels.input == transforms["tile0000/round001/stage"].input
+    assert to_pixels.output == deformation.input
+    assert to_physical.input == deformation.output
+    assert to_physical.output == transforms["tile0000/round002/local"].output
     xyz, pixel_scale = to_pixels.transformations
     physical_scale, zyx = to_physical.transformations
     assert isinstance(xyz, v06.MapAxisTransformation)
@@ -378,7 +405,11 @@ def test_sofima_field_uses_xyz_pixels_and_patch_centered_lattice(
     np.testing.assert_array_equal(displaced_xyz_um[zyx.mapAxis], [3, 0, 3])
     np.testing.assert_array_equal(metadata["map_stride_zyx_px"], [2, 2, 4])
     np.testing.assert_array_equal(metadata["map_box_start_xyz_px"], [2, 1, 1])
+    assert metadata["map_box_size_xyz_px"] == [8, 4, 2]
     assert metadata["reference_shape_zyx_px"] == [8, 10, 12]
+    assert metadata["moving_shape_zyx_px"] == [8, 10, 12]
+    assert metadata["flow_spatial_order"] == "zyx"
+    assert metadata["flow_channel_order"] == "xyz"
     assert metadata["valid_flow_vectors"] == 18
 
     # Reprocessing updates both the vectors and their sampling lattice.
@@ -403,9 +434,10 @@ def test_sofima_field_uses_xyz_pixels_and_patch_centered_lattice(
     np.testing.assert_array_equal(updated, replacement)
     np.testing.assert_array_equal(metadata["map_stride_zyx_px"], [1, 3, 2])
     np.testing.assert_array_equal(metadata["map_box_start_xyz_px"], [4, 3, 2])
+    assert metadata["map_box_size_xyz_px"] == [4, 6, 1]
 
     open_group(path).validate(strict=True)
     transforms = read_scene(path).transforms
     assert transforms[name] == deformation
-    assert transforms[f"{name}/to_pixels"].output == deformation.input
-    assert transforms[f"{name}/to_physical"].input == deformation.output
+    assert transforms[f"{name}/to_pixels"] == to_pixels
+    assert transforms[f"{name}/to_physical"] == to_physical
