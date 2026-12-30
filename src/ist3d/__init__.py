@@ -10,7 +10,7 @@ from types import ModuleType
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from ist3d._datastore import istDatastore
+    from ist3d.datastore import istDatastore
 
 __version__ = "0.16.0"
 __author__ = "Douglas Shepherd"
@@ -19,6 +19,7 @@ __email__ = "douglas.shepherd@asu.edu"
 __all__ = [
     "DataRegistration",
     "PixelDecoder",
+    "datastore",
     "decoding",
     "istDatastore",
     "storage",
@@ -44,7 +45,7 @@ def __getattr__(name: str) -> ModuleType | type:
         raise AttributeError(f"module '{__name__}' has no attribute '{name}'")
     value: ModuleType | type
     if name == "istDatastore":
-        from ist3d._datastore import istDatastore
+        from ist3d.datastore import istDatastore
 
         value = istDatastore
     else:
