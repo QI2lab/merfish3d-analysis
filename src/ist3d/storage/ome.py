@@ -79,31 +79,6 @@ def _check_revision(
         raise ConcurrentSceneUpdateError(f"Image {selection!r} has changed.")
 
 
-def _image_frame(
-    scene: v06.SceneDef, image: v06.Image, frame: str
-) -> v06.CoordinateSystem:
-    """Verify that an image can be linked to its requested Scene frame.
-
-    Parameters
-    ----------
-    scene : yaozarrs.v06.SceneDef
-        Scene containing the target coordinate system.
-    image : yaozarrs.v06.Image
-        Image metadata whose spatial axes must match the target frame.
-    frame : str
-        Name of the target Scene coordinate system.
-    """
-    systems = {system.name: system for system in scene.coordinateSystems or []}
-    if frame not in systems:
-        raise ValueError(f"Unknown image frame {frame!r}.")
-    intrinsic = image.multiscales[0].intrinsic_coordinate_system
-    axes = [(axis.name, axis.type, axis.unit) for axis in intrinsic.axes]
-    target_axes = [(axis.name, axis.type, axis.unit) for axis in systems[frame].axes]
-    spatial = [axis for axis in axes if axis[0] not in ("t", "c")]
-    if spatial != target_axes and spatial != target_axes[1:]:
-        raise ValueError("Image and target coordinate systems must have matching axes.")
-    return intrinsic
-
 
 def build_acquisition_scene(
     tile_ids: Sequence[str], bits_by_round: Mapping[str, Sequence[str]]
@@ -743,16 +718,17 @@ def publish_image(
     """
     current = read_scene(path)
     _check_revision(current.attrs["ist3d"]["products"], selection, expected_revision)
-    _image_frame(current.metadata.scene, image, frame)
     revision = uuid4().hex
     relative_path = _image_revision_path(selection, revision)
-    options = {
-        "writer": "tensorstore",
-        "chunks": tuple(chunks) if chunks is not None else "auto",
-        "shards": tuple(shards) if shards is not None else None,
-        "extra_attributes": dict(extra_attributes) if extra_attributes else None,
-    }
-    write_image(Path(path) / relative_path, image, pixels, **options)
+    write_image(
+        Path(path) / relative_path,
+        image,
+        pixels,
+        writer="tensorstore",
+        chunks=tuple(chunks) if chunks is not None else "auto",
+        shards=tuple(shards) if shards is not None else None,
+        extra_attributes=dict(extra_attributes) if extra_attributes else None,
+    )
 
     publish_completed_image(
         path,
@@ -815,7 +791,7 @@ def publish_completed_image(
         products = dict(state["products"])
         previous = products.get(selection)
         _check_revision(products, selection, expected_revision)
-        intrinsic = _image_frame(scene, image, frame)
+        intrinsic = image.multiscales[0].intrinsic_coordinate_system
         transforms = list(scene.coordinateTransformations)
         if previous is not None:
             transforms = [t for t in transforms if t.name != previous["edge"]]
@@ -823,10 +799,8 @@ def publish_completed_image(
         target = v06.CoordinateSystemRef(name=frame)
         axes = [axis.name for axis in intrinsic.axes]
         dropped = [index for index, axis in enumerate(axes) if axis in ("t", "c")]
-        target_axes = next(
-            system.axes for system in scene.coordinateSystems if system.name == frame
-        )
-        created = [0] if "z" not in axes and target_axes[0].name == "z" else None
+        # All acquisition and world frames are ZYX, including for YX projections.
+        created = [0] if "z" not in axes else None
         steps: list[v06.CoordinateTransformation] = []
         if dropped or created:
             steps.append(
