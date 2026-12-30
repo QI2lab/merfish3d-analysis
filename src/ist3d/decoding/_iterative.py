@@ -2243,7 +2243,7 @@ class _IterativeDecoder(PixelDecoder):
                 p = _start_gpu_worker_process(
                     target=_optimize_norm_worker,
                     args=(
-                        self._datastore_path,
+                        self._datastore.datastore_path,
                         subset,
                         0,
                         self._n_merfish_bits,
@@ -2367,7 +2367,7 @@ class _IterativeDecoder(PixelDecoder):
             p = _start_gpu_worker_process(
                 target=decode_tiles_worker,
                 args=(
-                    self._datastore_path,
+                    self._datastore.datastore_path,
                     subset,
                     0,
                     self._n_merfish_bits,

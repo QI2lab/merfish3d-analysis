@@ -6,7 +6,6 @@ import multiprocessing as mp
 import os
 import warnings
 from collections.abc import Iterable, Sequence
-from pathlib import Path
 from random import sample
 from typing import TYPE_CHECKING, Any, Literal, cast
 
@@ -239,7 +238,6 @@ class PixelDecoder:
         """
         self._decoder = decoder
         self._datastore = datastore
-        self._datastore_path = Path(datastore.datastore_path)
         self._n_merfish_bits = merfish_bits
         self._num_gpus = num_gpus
         self._verbose = verbose

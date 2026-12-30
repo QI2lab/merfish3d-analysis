@@ -430,7 +430,7 @@ class _CoSiDDecoder(PixelDecoder):
                     _start_gpu_worker_process(
                         target=_cosine_fit_worker,
                         args=(
-                            self._datastore_path,
+                            self._datastore.datastore_path,
                             indices,
                             0,
                             self._n_merfish_bits,
@@ -1299,7 +1299,7 @@ class _CoSiDDecoder(PixelDecoder):
                 _start_gpu_worker_process(
                     target=_cosine_decode_worker,
                     args=(
-                        self._datastore_path,
+                        self._datastore.datastore_path,
                         indices,
                         0,
                         self._n_merfish_bits,
