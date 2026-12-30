@@ -19,7 +19,6 @@ from ist3d.DataRegistration import (
     _read_fiducial_sim,
 )
 from ist3d.utils.dataio import resolve_datastore_path
-from ist3d.utils.decode_warping import load_bit_round_transform_zyx_um
 from ist3d.utils.local_registration import round_to_world_affine_zyx_um
 
 if TYPE_CHECKING:
@@ -78,65 +77,6 @@ def export_ome_tiffs(datastore: istDatastore) -> None:
         )
 
 
-def _channel_global_transforms_zyx_um(
-    *,
-    datastore: istDatastore,
-    tile_id: str,
-    bit_ids: list[str],
-    tile_position_zyx_um: Any,
-    stage_camera_zyx_um: np.ndarray,
-    global_refinement_zyx_um: np.ndarray,
-) -> np.ndarray:
-    """Compose native channel coordinates into the refined world frame.
-
-    The stored local-round affine maps round-1 reference coordinates to the
-    moving round, so native-to-reference uses its inverse. The known stage-camera
-    affine is used as stored, followed by global refinement. Chromatic correction
-    is applied only in decoding; SOFIMA fields are not loaded here.
-
-    Parameters
-    ----------
-    datastore : istDatastore
-        Datastore containing local transform metadata.
-    tile_id : str
-        Tile identifier.
-    bit_ids : list[str]
-        Ordered readout bit identifiers.
-    tile_position_zyx_um : Any
-        Tile stage origin in physical Z, Y, X coordinates.
-    stage_camera_zyx_um : numpy.ndarray
-        Known stage-camera affine, used without inversion.
-    global_refinement_zyx_um : numpy.ndarray
-        Stored multiview-stitcher world refinement.
-
-    Returns
-    -------
-    numpy.ndarray
-        One forward 4x4 affine per channel, ordered as fiducial then bits.
-    """
-    global_stage = np.asarray(global_refinement_zyx_um, dtype=np.float32) @ np.asarray(
-        stage_camera_zyx_um, dtype=np.float32
-    )
-    channel_transforms = [global_stage]
-
-    for bit_id in bit_ids:
-        _round_id, round_transform = load_bit_round_transform_zyx_um(
-            datastore,
-            tile=tile_id,
-            bit_id=bit_id,
-        )
-        channel_transforms.append(
-            round_to_world_affine_zyx_um(
-                tile_position_zyx_um,
-                stage_camera_zyx_um,
-                global_refinement_zyx_um,
-                round_transform,
-            )
-        )
-
-    return np.asarray(channel_transforms, dtype=np.float32)
-
-
 def _load_tile_multichannel_msim(
     *,
     datastore: istDatastore,
@@ -144,8 +84,7 @@ def _load_tile_multichannel_msim(
     channel_ids: list[str],
     spacing_zyx_um: dict[str, float],
 ) -> Any:
-    """
-    Build a Zarr-backed multichannel tile with per-channel world affines.
+    """Build a lazy multichannel tile with a world affine for each round.
 
     Parameters
     ----------
@@ -160,19 +99,13 @@ def _load_tile_multichannel_msim(
 
     Returns
     -------
-    Any
-        MultiscaleSpatialImage whose first channel is the fiducial and whose
-        remaining channels are the ordered bits.
-
-    Raises
-    ------
-    FileNotFoundError
-        If a required channel image is absent.
-    RuntimeError
-        If the tile has no stored global refinement transform.
+    MultiscaleSpatialImage
+        First-round fiducial followed by the ordered bit images.
     """
-    tile_position, stage_camera = datastore.load_local_stage_position_zyx_um(tile_id, 0)
-    bit_ids = channel_ids[1:]
+    tile_position, stage_camera = cast(
+        "tuple[np.ndarray, np.ndarray]",
+        datastore.load_local_stage_position_zyx_um(tile_id, 0),
+    )
     sim = _read_fiducial_sim(
         array=datastore.load_local_fusion_image(tile_id),
         scale=spacing_zyx_um,
@@ -181,22 +114,28 @@ def _load_tile_multichannel_msim(
         transform_key="stage_metadata",
     ).assign_coords(c=channel_ids)
     msim = msi_utils.get_msim_from_sim(sim, scale_factors=[])
-    global_refinement, _origin, _spacing = datastore.load_global_coord_xforms_um(
-        tile=tile_id
-    )
+    global_refinement, _, _ = datastore.load_global_coord_xforms_um(tile_id)
     if global_refinement is None:
         raise RuntimeError(f"Missing global transform for tile={tile_id}.")
 
-    transforms = _channel_global_transforms_zyx_um(
-        datastore=datastore,
-        tile_id=tile_id,
-        bit_ids=bit_ids,
-        tile_position_zyx_um=tile_position,
-        stage_camera_zyx_um=stage_camera,
-        global_refinement_zyx_um=global_refinement,
-    )
+    # Bits in a round share a rigid transform. SOFIMA and chromatic corrections
+    # are applied during decoding, outside this native-channel fusion.
+    by_round = {1: global_refinement @ stage_camera}
+    transforms = [by_round[1]]
+    for bit in channel_ids[1:]:
+        number = datastore.load_local_round_linker(tile_id, bit)
+        if number not in by_round:
+            local = datastore.load_local_round_transform_zyx_um(tile_id, number - 1)
+            if local is None:
+                raise RuntimeError(
+                    f"Missing local transform for {tile_id}, round {number}."
+                )
+            by_round[number] = round_to_world_affine_zyx_um(
+                tile_position, stage_camera, global_refinement, local
+            )
+        transforms.append(by_round[number])
     transform_data = xr.DataArray(
-        transforms,
+        np.stack(transforms),
         dims=("c", "x_in", "x_out"),
         coords={"c": channel_ids},
     )

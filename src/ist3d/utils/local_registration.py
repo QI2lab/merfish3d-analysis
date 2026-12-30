@@ -116,7 +116,7 @@ def _select_phase_correlation_pull_shift_px(
 
 
 def round_to_world_affine_zyx_um(
-    tile_position_zyx_um: Sequence[float],
+    tile_position_zyx_um: Sequence[float] | np.ndarray,
     stage_camera_zyx_um: np.ndarray,
     global_refinement_zyx_um: np.ndarray,
     round_transform_zyx_um: np.ndarray,
@@ -125,7 +125,7 @@ def round_to_world_affine_zyx_um(
 
     Parameters
     ----------
-    tile_position_zyx_um : sequence of float
+    tile_position_zyx_um : sequence of float or numpy.ndarray
         First-round stage origin in physical ZYX micrometers.
     stage_camera_zyx_um : numpy.ndarray
         Forward camera-to-stage affine.

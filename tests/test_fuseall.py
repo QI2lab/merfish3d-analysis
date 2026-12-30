@@ -1,6 +1,7 @@
 import numpy as np
 import pytest
 import tifffile
+from multiview_stitcher import msi_utils, spatial_image_utils
 from typer.testing import CliRunner
 
 from ist3d.cli.qi2lab_microscopes import fuseall
@@ -20,7 +21,6 @@ def test_fuseall_writes_tiffs_in_fused_directory_after_fiducial_fusion(
     sharded : bool
         Store native images in sharded Zarr arrays.
     """
-    from multiview_stitcher import msi_utils, spatial_image_utils
     from yaozarrs import open_group, v06
 
     from ist3d.DataRegistration import (
@@ -187,7 +187,7 @@ def test_fuseall_writes_tiffs_in_fused_directory_after_fiducial_fusion(
 def test_channel_global_transforms_follow_repository_conventions(
     image_datastore,
 ) -> None:
-    """Channel global transforms follow repository conventions.
+    """Bits from the same round share the rigid world transform in MVS.
 
     Parameters
     ----------
@@ -201,6 +201,14 @@ def test_channel_global_transforms_follow_repository_conventions(
     refinement[2, 3] = 4.0
     moving = np.eye(4, dtype=np.float32)
     moving[1, 3] = 1.5
+    datastore.save_local_stage_position_zyx_um(tile_position, stage_camera, 0, 0)
+    datastore.save_global_coord_xforms_um(
+        refinement, tile_position, datastore.voxel_size_zyx_um, 0
+    )
+    pixels = np.ones((4, 12, 16), dtype=np.uint16)
+    datastore.save_local_corrected_image(pixels, tile=0, round=0)
+    for bit in datastore.bit_ids:
+        datastore.save_local_corrected_image(pixels, tile=0, bit=bit)
     datastore.save_local_round_transform_zyx_um(np.eye(4), tile=0, round=0)
     datastore.save_local_round_transform_zyx_um(moving, tile=0, round=1)
     chromatic = np.eye(4, dtype=np.float32)
@@ -212,27 +220,20 @@ def test_channel_global_transforms_follow_repository_conventions(
             "channels": {"red": {"wavelength_um": 0.67, "affine_zyx_um": chromatic}},
         }
     )
-    transforms = fuseall._channel_global_transforms_zyx_um(
+    msim = fuseall._load_tile_multichannel_msim(
         datastore=datastore,
-        tile_id="tile0000",
-        bit_ids=["bit001", "bit002"],
-        tile_position_zyx_um=tile_position,
-        stage_camera_zyx_um=stage_camera,
-        global_refinement_zyx_um=refinement,
+        tile_id=datastore.tile_ids[0],
+        channel_ids=["fiducial", *datastore.bit_ids],
+        spacing_zyx_um=dict(zip("zyx", datastore.voxel_size_zyx_um, strict=True)),
     )
+    transforms = msi_utils.get_transform_from_msim(msim, "global_registered")
     tile_origin = np.eye(4, dtype=np.float32)
     tile_origin[:3, 3] = tile_position
-    expected = np.stack(
-        [
-            refinement @ stage_camera,
-            refinement @ stage_camera,
-            refinement
-            @ stage_camera
-            @ tile_origin
-            @ np.linalg.inv(moving)
-            @ np.linalg.inv(tile_origin),
-        ]
+    reference = refinement @ stage_camera
+    shifted = (
+        reference @ tile_origin @ np.linalg.inv(moving) @ np.linalg.inv(tile_origin)
     )
+    expected = np.stack([reference, reference, shifted, reference, shifted])
     np.testing.assert_allclose(transforms, expected, atol=1e-6)
 
 
