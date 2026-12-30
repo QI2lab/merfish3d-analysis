@@ -497,6 +497,7 @@ def test_concurrent_normalization_writers_preserve_both_updates(
         Synthetic four-bit acquisition.
     """
     from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
 
     fits: dict[Literal["global", "iterative"], tuple[np.ndarray, np.ndarray]] = {
         "global": (np.full(4, 10), np.ones(4)),
@@ -511,15 +512,15 @@ def test_concurrent_normalization_writers_preserve_both_updates(
             decode_mode="2d",
             metadata={"source": kind},
         )
-    with ThreadPoolExecutor(max_workers=2) as executor:
-        writes = []
-        for kind, vectors in fits.items():
-            store = istDatastore(image_datastore.datastore_path)
-            writes.append(
-                executor.submit(
-                    store.save_decode_normalization_vectors, None, kind, *vectors
-                )
+    # Open both stores before the workers start their short JSON updates.
+    stores = (image_datastore, istDatastore(image_datastore.datastore_path))
+    with ThreadPoolExecutor(max_workers=2, initializer=Barrier(2).wait) as executor:
+        writes = [
+            executor.submit(
+                store.save_decode_normalization_vectors, None, kind, *fits[kind]
             )
+            for store, kind in zip(stores, fits, strict=True)
+        ]
         for write in writes:
             write.result()
 
