@@ -57,9 +57,9 @@ def zhuang_conversion(tmp_path):
 @pytest.mark.integration
 @pytest.mark.gpu
 def test_zhuang_conversion_estimates_and_applies_real_flatfields(
-    cuda, zhuang_conversion, tmp_path
+    cuda, zhuang_conversion, tmp_path, capsys
 ):
-    """Convert varied TIFF tiles through signal screening and real BaSiC fitting.
+    """Autotune and fit BaSiCPy for every channel of a TIFF acquisition.
 
     Parameters
     ----------
@@ -69,6 +69,8 @@ def test_zhuang_conversion_estimates_and_applies_real_flatfields(
         Zhuang TIFF conversion function.
     tmp_path : Path
         Temporary directory for test data.
+    capsys : pytest.CaptureFixture[str]
+        Reports of the smoothness selected by BaSiCPy for each channel.
     """
     pytest.importorskip("basicpy")
 
@@ -108,6 +110,9 @@ def test_zhuang_conversion_estimates_and_applies_real_flatfields(
     with pytest.warns(UserWarning, match="fiducial tiles contain signal"):
         zhuang_conversion(tmp_path, output_path=output)
 
+    assert capsys.readouterr().out.count("Best smoothness_flatfield") == len(
+        expected_flatfields
+    )
     datastore = istDatastore(output)
     assert datastore.datastore_state["Corrected"] is True
     assert datastore.flatfield_tile_ids == datastore.tile_ids[:signal_tiles]
