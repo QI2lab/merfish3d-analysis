@@ -17,6 +17,13 @@ must match the installed package version. Opening with `validate=False`
 skips image checks and still enforces these versions. The OME-NGFF version
 remains `0.6`.
 
+## Selecting images
+
+Pass a zero-based index or a stored identifier for each tile, round, or bit.
+For example, `tile=0, round=0` and `tile="tile0000", round="round001"`
+select the same acquisition. Invalid selections raise `ValueError`. Native
+image readers return `None` when the selected product has yet to be written.
+
 ## Important considerations
 
 To create an `istDatastore`, collect the following metadata.

@@ -315,9 +315,7 @@ class istDatastore:
         update_scene(path, update)
 
     @staticmethod
-    def _resolve_id(
-        identifier: int | str, ids: Sequence[str], kind: str, *, strict: bool = False
-    ) -> str | None:
+    def _resolve_id(identifier: int | str, ids: Sequence[str], kind: str) -> str:
         """Resolve a zero-based index or stored identifier.
 
         Parameters
@@ -328,18 +326,12 @@ class istDatastore:
             Identifiers in acquisition order.
         kind : str
             Entity name used in error messages.
-        strict : bool, default False
-            Raise ValueError on invalid input instead of returning None.
         """
         if isinstance(identifier, int) and 0 <= identifier < len(ids):
             return ids[identifier]
         if isinstance(identifier, str) and identifier in ids:
             return identifier
-        message = f"Invalid {kind}: {identifier}"
-        if strict:
-            raise ValueError(message)
-        print(message)
-        return None
+        raise ValueError(f"Invalid {kind}: {identifier}")
 
     def _local_entity_root(
         self,
@@ -348,8 +340,7 @@ class istDatastore:
         bit: int | str | None,
         *,
         channel: int | None = None,
-        strict: bool = False,
-    ) -> Path | None:
+    ) -> Path:
         """Resolve a native acquisition image entity.
 
         Parameters
@@ -362,45 +353,33 @@ class istDatastore:
             Bit index or identifier; excludes round.
         channel : int or None, default None
             Optical channel in the selected round. None or 0 selects its fiducial.
-        strict : bool, default False
-            Raise ValueError instead of returning None on invalid selection.
         """
-        try:
-            if (round is None) == (bit is None) or (
-                channel is not None and round is None
-            ):
-                raise ValueError("Specify one round (optionally with channel) or bit.")
-            tile_id = self._resolve_id(tile, self._tile_ids, "tile", strict=True)
-            if bit is not None:
-                entity_id = self._resolve_id(bit, self._bit_ids, "bit", strict=True)
-                return self._readouts_root_path / tile_id / entity_id
-            round_id = self._resolve_id(round, self._round_ids, "round", strict=True)
-            if channel is None:
-                return self._fiducial_root_path / tile_id / round_id
-            if (
-                not isinstance(channel, (int, np.integer))
-                or not 0 <= channel < self.experiment_order.shape[1]
-            ):
-                raise ValueError(f"Invalid optical channel: {channel}")
-            if channel == 0:
-                return self._fiducial_root_path / tile_id / round_id
-            r = self._round_ids.index(round_id)
-            number = int(self.experiment_order.iloc[r, channel])
-            if number > 0:
-                return self._readouts_root_path / tile_id / self._bit_ids[number - 1]
-            if (r, channel) in self.auxiliary_channels:
-                return (
-                    self._tile_scene_path
-                    / "auxiliary"
-                    / tile_id
-                    / self._auxiliary_id(r, channel)
-                )
-            raise ValueError(f"No acquired image at round {r}, channel {channel}.")
-        except ValueError as error:
-            if strict:
-                raise
-            print(error)
-            return None
+        if (round is None) == (bit is None) or (channel is not None and round is None):
+            raise ValueError("Specify one round (optionally with channel) or bit.")
+        tile_id = self._resolve_id(tile, self._tile_ids, "tile")
+        if bit is not None:
+            entity_id = self._resolve_id(bit, self._bit_ids, "bit")
+            return self._readouts_root_path / tile_id / entity_id
+        round_id = self._resolve_id(round, self._round_ids, "round")
+        if channel is None or channel == 0:
+            return self._fiducial_root_path / tile_id / round_id
+        if (
+            not isinstance(channel, (int, np.integer))
+            or not 0 < channel < self.experiment_order.shape[1]
+        ):
+            raise ValueError(f"Invalid optical channel: {channel}")
+        r = self._round_ids.index(round_id)
+        number = int(self.experiment_order.iloc[r, channel])
+        if number > 0:
+            return self._readouts_root_path / tile_id / self._bit_ids[number - 1]
+        if (r, channel) in self.auxiliary_channels:
+            return (
+                self._tile_scene_path
+                / "auxiliary"
+                / tile_id
+                / self._auxiliary_id(r, channel)
+            )
+        raise ValueError(f"No acquired image at round {r}, channel {channel}.")
 
     def _image_product(self, root: Path, name: str) -> dict[str, Any] | None:
         """Find the published image path and revision in the acquisition Scene.
@@ -458,7 +437,7 @@ class istDatastore:
         Path
             Image path without loading pixels or creating directories.
         """
-        root = self._local_entity_root(tile, round, bit, channel=channel, strict=True)
+        root = self._local_entity_root(tile, round, bit, channel=channel)
         return (
             self._entity_image_path(root, image_name) or root / f"{image_name}.ome.zarr"
         )
@@ -497,7 +476,7 @@ class istDatastore:
         """
         from ist3d.storage.mvs import mvs_array
 
-        root = self._local_entity_root(tile, round, bit, channel=channel, strict=True)
+        root = self._local_entity_root(tile, round, bit, channel=channel)
         fiducial = root.parent.parent == self._fiducial_root_path
         if fiducial:
             names = (
@@ -566,7 +545,7 @@ class istDatastore:
         ValueError
             A recorded predictor source is invalid or no longer current.
         """
-        root = self._local_entity_root(tile, None, bit, strict=True)
+        root = self._local_entity_root(tile, None, bit)
         predictor = self._entity_image_path(root, self.feature_predictor_image_name)
         if predictor is not None:
             attributes = self.load_image_metadata(predictor)
@@ -610,7 +589,7 @@ class istDatastore:
         channel : int or None
             Zero-based optical channel in the selected round.
         """
-        root = self._local_entity_root(tile, round, bit, channel=channel, strict=True)
+        root = self._local_entity_root(tile, round, bit, channel=channel)
         return self._deconvolution_is_current(root, for_resume=True)
 
     def _deconvolution_is_current(
@@ -690,7 +669,7 @@ class istDatastore:
         revision = metadata.get(self._FEATURE_PREDICTOR_REVISION_KEY)
         if revision is None:
             return None
-        root = self._local_entity_root(tile, None, bit, strict=True)
+        root = self._local_entity_root(tile, None, bit)
         return revision == self._feature_predictor_revision(root)
 
     def _feature_predictor_revision(self, root: Path) -> bytes | None:
@@ -735,7 +714,7 @@ class istDatastore:
         dict[str, Any]
             Merged image metadata, with Scene entity values taking precedence.
         """
-        root = self._local_entity_root(tile, round, bit, channel=channel, strict=True)
+        root = self._local_entity_root(tile, round, bit, channel=channel)
         return self._load_entity_attributes(root, image_names=image_names)
 
     @property
@@ -2413,8 +2392,7 @@ class istDatastore:
             print("Assign number of tiles before creating tiles.")
             return None
 
-        if self._resolve_id(tile, self._tile_ids, "tile") is None:
-            return None
+        self._resolve_id(tile, self._tile_ids, "tile")
 
         if not getattr(self, "_scene_acquisition_initialized", False):
             from ist3d.storage.ome import (
@@ -2482,8 +2460,6 @@ class istDatastore:
             Readout bits linked to fiducial round for one tile.
         """
         entity_root = self._local_entity_root(tile, round, None)
-        if entity_root is None:
-            return None
         tile_id, round_id = entity_root.parts[-2:]
 
         try:
@@ -2517,8 +2493,6 @@ class istDatastore:
             Round index or round id.
         """
         entity_root = self._local_entity_root(tile, round, None)
-        if entity_root is None:
-            return None
         tile_id, round_id = entity_root.parts[-2:]
 
         try:
@@ -2551,8 +2525,6 @@ class istDatastore:
             One-based fiducial round number linked to this readout.
         """
         entity_root = self._local_entity_root(tile, None, bit)
-        if entity_root is None:
-            return None
         tile_id, bit_id = entity_root.parts[-2:]
 
         try:
@@ -2586,8 +2558,6 @@ class istDatastore:
             Bit index or bit id.
         """
         entity_root = self._local_entity_root(tile, None, bit)
-        if entity_root is None:
-            return None
         tile_id, bit_id = entity_root.parts[-2:]
 
         try:
@@ -2714,8 +2684,6 @@ class istDatastore:
             Affine transformation between stage and camera
         """
         entity_root = self._local_entity_root(tile, round, None)
-        if entity_root is None:
-            return None
         tile_id, round_id = entity_root.parts[-2:]
 
         group = read_scene(self._tile_scene_path)
@@ -2755,8 +2723,6 @@ class istDatastore:
             Round index or round id.
         """
         entity_root = self._local_entity_root(tile, round, None)
-        if entity_root is None:
-            return None
         tile_id, round_id = entity_root.parts[-2:]
 
         stage_zyx_um = self._normalize_stage_position_zyx_um(stage_zyx_um)
@@ -2811,8 +2777,6 @@ class istDatastore:
             Wavelengths for one acquisition channel.
         """
         entity_root = self._local_entity_root(tile, round, bit, channel=channel)
-        if entity_root is None:
-            return None
         tile_id, local_id = entity_root.parts[-2:]
 
         try:
@@ -2855,8 +2819,6 @@ class istDatastore:
             Zero-based optical channel in the selected round.
         """
         entity_root = self._local_entity_root(tile, round, bit, channel=channel)
-        if entity_root is None:
-            return None
         tile_id, local_id = entity_root.parts[-2:]
 
         if entity_root.parent.parent == self._tile_scene_path / "auxiliary" and (
@@ -2890,29 +2852,23 @@ class istDatastore:
             return None
 
     def _read_native_image(
-        self, root: Path | None, name: str, return_future: bool | None
+        self, root: Path, name: str, return_future: bool | None
     ) -> "np.ndarray | Future | TensorStore | None":
-        """Read the published tile image if its acquisition and pixels exist.
+        """Read the native image, returning None before publication.
 
         Parameters
         ----------
-        root : Path or None
-            Resolved acquisition entity, or None for an invalid selection.
+        root : Path
+            Resolved acquisition entity.
         name : str
             Corrected, deconvolved, or feature predictor product name.
         return_future : bool or None
             True for a future, False for pixels, or None for a TensorStore handle.
         """
-        if root is None:
-            return None
         path = self._entity_image_path(root, name)
         if path is None:
             return None
-        try:
-            return read_array(self._image_array(path), return_future)
-        except (OSError, ValueError) as error:
-            print(f"Error loading {path}: {error}")
-            return None
+        return read_array(self._image_array(path), return_future)
 
     def load_local_corrected_image(
         self,
@@ -2991,8 +2947,6 @@ class istDatastore:
 
         """
         entity_root = self._local_entity_root(tile, round, bit, channel=channel)
-        if entity_root is None:
-            return None
         auxiliary = entity_root.parent.parent == self._tile_scene_path / "auxiliary"
         if auxiliary:
             pixels = np.asarray(image)
@@ -3050,8 +3004,6 @@ class istDatastore:
             present.
         """
         entity_root = self._local_entity_root(tile, round, None)
-        if entity_root is None:
-            return None
         tile_id, round_id = entity_root.parts[-2:]
         group = read_scene(self._tile_scene_path)
         name = f"{tile_id}/{round_id}/local"
@@ -3087,8 +3039,6 @@ class istDatastore:
             Fiducial round index or round identifier.
         """
         entity_root = self._local_entity_root(tile, round, None)
-        if entity_root is None:
-            return None
         tile_id, round_id = entity_root.parts[-2:]
         matrix = np.asarray(transform_zyx_um, dtype=np.float32)
         if (
@@ -3138,8 +3088,6 @@ class istDatastore:
             coordinate, not the image corner.
         """
         entity_root = self._local_entity_root(tile, round, None)
-        if entity_root is None:
-            return None
         tile_id, round_id = entity_root.parts[-2:]
 
         from ist3d.storage.ome import load_sofima_field
@@ -3212,15 +3160,11 @@ class istDatastore:
 
         """
         entity_root = self._local_entity_root(tile, round, None)
-        if entity_root is None:
-            return None
         tile_id, round_id = entity_root.parts[-2:]
 
         reference_round_id = self._resolve_id(
             reference_round, self._round_ids, "reference round"
         )
-        if reference_round_id is None:
-            return None
         if reference_round_id != self._round_ids[0]:
             print("SOFIMA reference round must be the first round")
             return None
@@ -3303,8 +3247,7 @@ class istDatastore:
         """
         root = self._local_entity_root(tile, round, bit, channel=channel)
         if (
-            root is not None
-            and root.parent.parent == self._tile_scene_path / "auxiliary"
+            root.parent.parent == self._tile_scene_path / "auxiliary"
             and not self._deconvolution_is_current(root, for_resume=True)
         ):
             return None
@@ -3339,8 +3282,6 @@ class istDatastore:
             Inner chunk and outer shard shapes; None uses default chunks or no sharding.
         """
         root = self._local_entity_root(tile, round, bit, channel=channel)
-        if root is None:
-            return
         source = self._image_product(root, "corrected_data")
         auxiliary = root.parent.parent == self._tile_scene_path / "auxiliary"
         if auxiliary and (
@@ -3388,12 +3329,11 @@ class istDatastore:
         numpy.ndarray or tensorstore.Future or tensorstore.TensorStore or None
             Deconvolved fiducial image if available, otherwise corrected image.
         """
-        root = self._local_entity_root(tile, round, None, strict=True)
-        if self._deconvolution_is_current(root):
-            image = self._read_native_image(root, "decon_data", return_future)
-            if image is not None:
-                return image
-        return self._read_native_image(root, "corrected_data", return_future)
+        root = self._local_entity_root(tile, round, None)
+        name = (
+            "decon_data" if self._deconvolution_is_current(root) else "corrected_data"
+        )
+        return self._read_native_image(root, name, return_future)
 
     def load_local_readout_image(
         self,
@@ -3422,7 +3362,7 @@ class istDatastore:
             The feature predictor input, or the best available readout image.
         """
         name = self.local_readout_image_name(tile, bit)
-        root = self._local_entity_root(tile, None, bit, strict=True)
+        root = self._local_entity_root(tile, None, bit)
         return self._read_native_image(root, name, return_future)
 
     def load_local_feature_predictor_image(
@@ -3482,8 +3422,6 @@ class istDatastore:
 
         """
         entity_root = self._local_entity_root(tile, None, bit)
-        if entity_root is None:
-            return None
         try:
             attributes = self._corrected_image_attributes(entity_root)
             if source_image is not None:
@@ -3529,8 +3467,6 @@ class istDatastore:
             The predictor image or its input changed after the table was written.
         """
         entity_root = self._local_entity_root(tile, None, bit)
-        if entity_root is None:
-            return None
         tile_id, bit_id = entity_root.parts[-2:]
         path = self.local_feature_predictor_spots_path(tile_id, bit_id)
         if not path.exists():
@@ -3567,8 +3503,6 @@ class istDatastore:
             Bit index or bit id.
         """
         entity_root = self._local_entity_root(tile, None, bit)
-        if entity_root is None:
-            return None
         tile_id, bit_id = entity_root.parts[-2:]
         path = self.local_feature_predictor_spots_path(tile_id, bit_id)
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -3606,8 +3540,6 @@ class istDatastore:
             Global spacing registration transform for one tile.
         """
         tile_id = self._resolve_id(tile, self._tile_ids, "tile")
-        if tile_id is None:
-            return None
 
         group = read_scene(self._tile_scene_path)
         names = [
@@ -3655,8 +3587,6 @@ class istDatastore:
             Tile index or tile id.
         """
         tile_id = self._resolve_id(tile, self._tile_ids, "tile")
-        if tile_id is None:
-            return None
 
         matrix = np.asarray(affine_zyx_um, dtype=np.float32)
         origin = np.asarray(origin_zyx_um, dtype=np.float32)
@@ -4006,8 +3936,6 @@ class istDatastore:
             Decoded spots and features for one tile.
         """
         tile_id = self._resolve_id(tile, self._tile_ids, "tile")
-        if tile_id is None:
-            return None
 
         path = self._decode_path("tiles", decode_run_key) / f"{tile_id}.parquet"
         if not path.exists():
@@ -4033,8 +3961,6 @@ class istDatastore:
             Optional decoded-output run key.
         """
         tile_id = self._resolve_id(tile, self._tile_ids, "tile")
-        if tile_id is None:
-            return None
 
         root = self._decode_path("tiles", decode_run_key)
         root.mkdir(parents=True, exist_ok=True)
