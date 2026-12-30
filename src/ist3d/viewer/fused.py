@@ -5,7 +5,7 @@ from pathlib import Path
 import numpy as np
 import tensorstore as ts
 
-from ist3d.qi2labDataStore import qi2labDataStore
+from ist3d import istDatastore
 from ist3d.utils.dataio import resolve_datastore_path
 from ist3d.viewer.models import LazyGlobalChannelData
 
@@ -32,7 +32,7 @@ def load_fused_channels(root_path: Path) -> list[LazyGlobalChannelData]:
         No datastore or fused image is found at the supplied path.
     """
     datastore_path = resolve_datastore_path(root_path)
-    datastore = qi2labDataStore(datastore_path, validate=False)
+    datastore = istDatastore(datastore_path)
     stacks = []
     sources = datastore.segmentation_sources
     segmentation_products = [
@@ -47,7 +47,7 @@ def load_fused_channels(root_path: Path) -> list[LazyGlobalChannelData]:
         if product is None:
             continue
         array, metadata = product
-        # Full-data fusion and earlier fiducial volumes have a singleton time axis.
+        # Full-data fusion has a singleton time axis.
         if array.ndim == 5:
             array = array[0]
         elif array.ndim == 3:
@@ -57,13 +57,9 @@ def load_fused_channels(root_path: Path) -> list[LazyGlobalChannelData]:
         spacing = metadata["spacing_zyx_um"]
         channel_names = metadata.get("channel_names", [])
         image_name = (
-            f"fused_{datastore.fiducial_folder_name}_zyx"
-            if fusion_type == "fiducial"
+            "full_dataset"
+            if fusion_type == "all_channels" and channel_names
             else f"fused_{fusion_type}_zyx"
-            if fusion_type in {"nucleus", "cell"}
-            else "full_dataset"
-            if channel_names
-            else "fused_all_channels_zyx"
         )
         labels = [
             f"{image_name}: {channel_names[index] if index < len(channel_names) else index}"
@@ -107,20 +103,14 @@ def view_fused_channels(root_path: Path) -> None:
     root_path : pathlib.Path
         Datastore root or experiment directory containing it.
     """
-    import os
-
     import ndv
     from ndv.models import ArrayDisplayModel, LUTModel
-    from qtpy import QtWidgets
 
-    from ist3d.viewer.ndv import (
-        apply_lut_channel_labels,
-    )
+    from ist3d.viewer.app import _qt_application
+    from ist3d.viewer.ndv import apply_lut_channel_labels
 
     stacks = load_fused_channels(root_path)
-    os.environ["NDV_GUI_FRONTEND"] = "qt"
-    os.environ["NDV_CANVAS_BACKEND"] = "vispy"
-    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    app = _qt_application()
     colors = [
         "cmap:white",
         "cmap:magenta",

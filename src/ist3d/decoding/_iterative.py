@@ -1,15 +1,14 @@
 """Foreground/background normalization and soft-decision pixel decoding."""
 
 import gc
-import operator
 import os
-import shutil
 import tempfile
 import warnings
 from collections.abc import Sequence
+from functools import cached_property
 from pathlib import Path
 from random import sample
-from typing import Literal
+from typing import Literal, cast
 
 import cupy as cp
 import numpy as np
@@ -25,6 +24,7 @@ from skimage.draw import polygon as rasterize_polygon
 from skimage.measure import regionprops_table
 from tqdm.auto import tqdm, trange
 
+from ist3d import istDatastore
 from ist3d.PixelDecoder import (
     DEFAULT_DECODE_DISTANCE_THRESHOLD,
     DEFAULT_DECODE_LOWPASS_SIGMA,
@@ -33,14 +33,12 @@ from ist3d.PixelDecoder import (
     _join_gpu_workers,
     _start_gpu_worker_process,
 )
-from ist3d.qi2labDataStore import qi2labDataStore
 from ist3d.utils.cosine import CosineOptimizationConfig
 from ist3d.utils.dataio import time_stamp
 from ist3d.utils.decode_warping import (
     optimizer_calibration_is_applicable,
 )
 from ist3d.utils.rlgc import _gpu_memory_budget
-from ist3d.utils.spacing import round_spacing_um
 
 warnings.filterwarnings(
     "ignore",
@@ -70,7 +68,7 @@ def decode_tiles_worker(
     Parameters
     ----------
     datastore_path : Path
-        Path to the qi2lab datastore containing the tiles to decode.
+        Path to the ist3d datastore containing the tiles to decode.
     tile_indices : Sequence[int]
         Datastore tile indices assigned to this worker.
     gpu_id : int
@@ -108,7 +106,7 @@ def decode_tiles_worker(
         visible_devices.split(",")[gpu_id].strip() if visible_devices else str(gpu_id)
     )
 
-    local_datastore = qi2labDataStore(datastore_path, validate=False)
+    local_datastore = istDatastore(datastore_path)
     local_decoder = PixelDecoder(
         datastore=local_datastore,
         merfish_bits=merfish_bits,
@@ -126,7 +124,6 @@ def decode_tiles_worker(
         )
     if normalization_method == "iterative":
         local_decoder._load_iterative_normalization_vectors(gpu_id=gpu_id)
-    local_decoder._optimize_normalization_weights = False
 
     for tile_tracker, tile_idx in enumerate(tile_indices):
         if verbose >= 1:
@@ -218,7 +215,7 @@ def _optimize_norm_worker(
     cp.cuda.Device(gpu_id).use()
     cp.cuda.Stream.null.synchronize()
 
-    local_datastore = qi2labDataStore(datastore_path, validate=False)
+    local_datastore = istDatastore(datastore_path)
     local_decoder = PixelDecoder(
         datastore=local_datastore,
         merfish_bits=merfish_bits,
@@ -235,10 +232,8 @@ def _optimize_norm_worker(
         lowpass_sigma=lowpass_sigma,
     )
     local_decoder._optimize_normalization_weights = True
-    local_decoder._temp_dir = temp_dir
 
     # Seed the first iteration from global normalization, then refine iteratively.
-    use_norm = iteration > 0
     for tile_idx in tile_indices:
         local_decoder.decode_one_tile(
             tile_idx=tile_idx,
@@ -247,12 +242,12 @@ def _optimize_norm_worker(
             lowpass_sigma=lowpass_sigma,
             magnitude_threshold=magnitude_threshold,
             minimum_pixels=minimum_pixels,
-            normalization_method="iterative" if use_norm else "global",
+            normalization_method="iterative" if iteration else "global",
             gpu_id=gpu_id,
         )
-        local_decoder._save_barcodes()
-
-    local_decoder._optimize_normalization_weights = False
+        local_decoder.decoded_barcodes.to_parquet(
+            temp_dir / f"tile{tile_idx:04d}.parquet"
+        )
 
     cp.cuda.Stream.null.synchronize()
     cp.get_default_memory_pool().free_all_blocks()
@@ -287,41 +282,35 @@ class _IterativeDecoder(PixelDecoder):
         if normalization_features not in {"all", "cells"}:
             raise ValueError("normalization_features must be 'all' or 'cells'.")
         self._normalization_features = normalization_features
-        self._load_codebook()
         (
             self._optimization_excluded_gene_ids,
             self._excluded_codeword_indices,
         ) = self._resolve_excluded_gene_ids(excluded_gene_ids)
-        self._decoding_matrix = self._normalize_codebook(include_errors=False)
-        self._barcode_count = self._decoding_matrix.shape[0]
+        self._pixel_assignment_threshold = DEFAULT_DECODE_DISTANCE_THRESHOLD
+        self._transcript_distance_threshold = DEFAULT_DECODE_DISTANCE_THRESHOLD
+        with cp.cuda.Device(0):
+            matrix = cp.asarray(self._codebook_matrix)
+            magnitudes = cp.linalg.norm(matrix, axis=1, keepdims=True)
+            magnitudes[magnitudes == 0] = 1
+            self._decoding_matrix = cp.asnumpy(matrix / magnitudes)
         self._optimize_normalization_weights = False
         self._global_normalization_loaded = False
         self._iterative_normalization_loaded = False
-        self._normalization_cell_polygons: list[Polygon] | None = None
-        self._normalization_cell_segmentation_present = False
         self._normalization_cell_mask_cache: dict[
             tuple[str, tuple[int, ...], int], np.ndarray
         ] = {}
 
-    def _load_normalization_cell_polygons(self) -> list[Polygon]:
-        """Load valid global Cellpose polygons once for normalization masking."""
+    @cached_property
+    def _normalization_cell_polygons(self) -> list[Polygon] | None:
+        """Return None for unrestricted normalization and [] for an empty mask."""
         if self._normalization_features == "all":
-            self._normalization_cell_segmentation_present = False
-            return []
-        if self._normalization_cell_polygons is not None:
-            return self._normalization_cell_polygons
-
-        outlines = None
-        segmentation_geometry_exists = (
-            self._datastore.cellpose_global_rois_path().exists()
-            or self._datastore.cellpose_outlines_path().exists()
-        )
-
-        if segmentation_geometry_exists:
-            outlines = self._datastore.load_global_cellpose_boundaries()
+            return None
+        outlines = self._datastore.load_global_cellpose_boundaries()
+        if outlines is None:
+            return None
 
         polygons = []
-        for coordinates in (outlines or {}).values():
+        for coordinates in outlines.values():
             coordinate_array = np.asarray(coordinates, dtype=np.float64)
             if coordinate_array.ndim != 2 or coordinate_array.shape[1] < 2:
                 continue
@@ -329,8 +318,6 @@ class _IterativeDecoder(PixelDecoder):
             if not polygon.is_empty and polygon.is_valid and polygon.area > 0:
                 polygons.append(polygon)
 
-        self._normalization_cell_polygons = polygons
-        self._normalization_cell_segmentation_present = segmentation_geometry_exists
         if polygons and self._verbose >= 1:
             print(
                 time_stamp(),
@@ -353,8 +340,8 @@ class _IterativeDecoder(PixelDecoder):
         image_shape_zyx : Sequence[int]
             Decoding volume shape in ZYX pixels, after selecting the Z range.
         """
-        polygons = self._load_normalization_cell_polygons()
-        if not self._normalization_cell_segmentation_present:
+        polygons = self._normalization_cell_polygons
+        if polygons is None:
             return None
 
         shape_zyx = tuple(int(value) for value in image_shape_zyx)
@@ -363,41 +350,13 @@ class _IterativeDecoder(PixelDecoder):
         if cache_key in mask_cache:
             return mask_cache[cache_key]
 
-        stage_metadata = self._datastore.load_local_stage_position_zyx_um(
-            tile=tile_id,
-            round=0,
-        )
-        stage_origin = np.zeros(3, dtype=np.float64)
-        camera_to_stage = np.eye(4, dtype=np.float64)
-        if stage_metadata is not None:
-            stage_origin, camera_to_stage = stage_metadata
-            stage_origin = np.asarray(stage_origin, dtype=np.float64)
-            if stage_origin.size == 2:
-                stage_origin = np.asarray(
-                    [0.0, stage_origin[0], stage_origin[1]],
-                    dtype=np.float64,
-                )
-            camera_to_stage = np.asarray(camera_to_stage, dtype=np.float64)
-
-        affine, origin, spacing = self._datastore.load_global_coord_xforms_um(
-            tile=tile_id
-        )
-        if affine is None:
-            affine = np.eye(4, dtype=np.float64)
-        if origin is None:
-            origin = stage_origin
-        if spacing is None:
-            spacing = self._datastore.voxel_size_zyx_um
-        affine = np.asarray(affine, dtype=np.float64)
-        origin = np.asarray(origin, dtype=np.float64)
-        spacing = round_spacing_um(spacing)
-        if origin.size == 2:
-            origin = np.asarray([0.0, origin[0], origin[1]], dtype=np.float64)
-
+        affine, origin, spacing, camera_to_stage = self._tile_grid(tile_id)
         pixel_to_physical = np.eye(4, dtype=np.float64)
         pixel_to_physical[:3, :3] = np.diag(spacing)
         pixel_to_physical[:3, 3] = origin
-        pixel_to_global = affine @ camera_to_stage @ pixel_to_physical
+        pixel_to_global = (
+            affine.astype(np.float64) @ camera_to_stage @ pixel_to_physical
+        )
         global_to_pixel = np.linalg.inv(pixel_to_global)
 
         source_z = float(self._z_range[0]) + (shape_zyx[0] - 1) / 2.0
@@ -477,8 +436,8 @@ class _IterativeDecoder(PixelDecoder):
             Normalization transcripts with ``global_x`` and ``global_y`` columns
             in micrometers.
         """
-        polygons = self._load_normalization_cell_polygons()
-        if not self._normalization_cell_segmentation_present or barcodes.empty:
+        polygons = self._normalization_cell_polygons
+        if polygons is None or barcodes.empty:
             return barcodes
         if not polygons:
             return barcodes.iloc[0:0].copy()
@@ -495,33 +454,6 @@ class _IterativeDecoder(PixelDecoder):
             polygons,
         )
         return barcodes.loc[inside].copy()
-
-    def _load_codebook(self) -> None:
-        """Load the MERFISH codebook and the HW4/HD4 distance cutoff."""
-        self._df_codebook = self._datastore.codebook.copy()
-        self._df_codebook.fillna(0, inplace=True)
-        bit_columns = self._df_codebook.columns[1 : self._n_merfish_bits + 1]
-        on_counts = (
-            self._df_codebook.loc[:, bit_columns]
-            .to_numpy(dtype=np.int8, copy=False)
-            .sum(axis=1)
-        )
-        self._df_codebook = self._df_codebook.loc[on_counts != 1].reset_index(drop=True)
-
-        self._codebook_matrix = self._df_codebook.loc[:, bit_columns].to_numpy(
-            dtype=int, copy=False
-        )
-        self._pixel_assignment_threshold = DEFAULT_DECODE_DISTANCE_THRESHOLD
-        self._transcript_distance_threshold = DEFAULT_DECODE_DISTANCE_THRESHOLD
-
-        self._blank_count = int(
-            self._df_codebook["gene_id"]
-            .astype("string")
-            .str.lower()
-            .str.startswith("blank", na=False)
-            .sum()
-        )
-        self._gene_ids = self._df_codebook.iloc[:, 0].tolist()
 
     def _resolve_excluded_gene_ids(
         self,
@@ -576,7 +508,6 @@ class _IterativeDecoder(PixelDecoder):
         return {
             "scope": "iterative_optimization",
             "excluded_gene_ids": list(self._optimization_excluded_gene_ids),
-            "codebook_sha256": self._codebook_fingerprint(),
             "normalization_features": self._normalization_features,
         }
 
@@ -623,61 +554,6 @@ class _IterativeDecoder(PixelDecoder):
             dtype=codebook_index_trace.dtype,
         )
         decoded_trace[array_module.isin(codebook_index_trace, excluded_indices)] = -1
-
-    def _normalize_codebook(
-        self, gpu_id: int = 0, include_errors: bool = False
-    ) -> np.ndarray:
-        """Normalize each codeword by L2 norm.
-
-        Parameters
-        ----------
-        gpu_id : int, default = 0
-            CUDA device index used for this operation.
-        include_errors : bool, default False
-            Append normalized single-bit errors to the decoding matrix.
-
-        Returns
-        -------
-        all_barcodes : np.ndarray
-            normalized codebook
-        """
-        with cp.cuda.Device(gpu_id):
-            barcode_set = cp.asarray(self._codebook_matrix[:, 0 : self._n_merfish_bits])
-            magnitudes = cp.linalg.norm(barcode_set, axis=1, keepdims=True)
-            magnitudes[magnitudes == 0] = 1
-
-            if not include_errors:
-                # Normalize directly using broadcasting
-                normalized_barcodes = barcode_set / magnitudes
-                return cp.asnumpy(normalized_barcodes)
-            else:
-                # Pre-compute the normalized barcodes
-                normalized_barcodes = barcode_set / magnitudes
-
-                # Initialize an empty list to hold all barcodes with single errors
-                barcodes_with_single_errors = [normalized_barcodes]
-
-                # Generate single-bit errors
-                for bit_index in range(barcode_set.shape[1]):
-                    flipped_barcodes = barcode_set.copy()
-                    flipped_barcodes[:, bit_index] = 1 - flipped_barcodes[:, bit_index]
-                    flipped_magnitudes = cp.sqrt(
-                        cp.sum(flipped_barcodes**2, axis=1, keepdims=True)
-                    )
-                    flipped_magnitudes = cp.where(
-                        flipped_magnitudes == 0, 1, flipped_magnitudes
-                    )
-                    normalized_flipped = flipped_barcodes / flipped_magnitudes
-                    barcodes_with_single_errors.append(normalized_flipped)
-
-                # Stack all barcodes (original normalized + with single errors)
-                all_barcodes = cp.vstack(barcodes_with_single_errors)
-
-                cp.cuda.Stream.null.synchronize()
-                cp.get_default_memory_pool().free_all_blocks()
-                cp.get_default_pinned_memory_pool().free_all_blocks()
-
-                return cp.asnumpy(all_barcodes)
 
     def _validated_normalization_vectors(
         self, normalization_vector: np.ndarray, background_vector: np.ndarray
@@ -734,7 +610,7 @@ class _IterativeDecoder(PixelDecoder):
         with cp.cuda.Device(gpu_id):
             normalization_vector, background_vector, metadata = (
                 self._datastore.load_decode_normalization_vectors(
-                    self._decode_run_key, "global", include_metadata=True
+                    self._decode_run_key, "global"
                 )
             )
             if (
@@ -759,6 +635,61 @@ class _IterativeDecoder(PixelDecoder):
             cp.cuda.Stream.null.synchronize()
             cp.get_default_memory_pool().free_all_blocks()
             cp.get_default_pinned_memory_pool().free_all_blocks()
+
+    def _normalization_tail_median(
+        self,
+        images: np.ndarray,
+        cell_masks: Sequence[np.ndarray | None],
+        percentile: float,
+        *,
+        background: cp.ndarray | None = None,
+    ) -> cp.ndarray | int:
+        """Pool pixels beyond each tile's percentile and return their median.
+
+        Parameters
+        ----------
+        images : numpy.ndarray
+            Filtered intensities for one bit in tile, Z, Y, X order.
+        cell_masks : sequence of numpy.ndarray or None
+            Boolean YX mask for each tile, or None to use every voxel.
+        percentile : float
+            Per-tile cutoff percentile, from 0 to 100.
+        background : cupy.ndarray or None, default None
+            None selects the lower tail for background estimation. A scalar
+            background is subtracted before clipping at zero and selecting
+            the upper tail for foreground normalization.
+        """
+        lower = background is None
+        tails = []
+        for index in trange(
+            len(images),
+            desc="background est." if lower else "normalization est.",
+            leave=False,
+            disable=self._verbose < 1,
+        ):
+            image = cp.asarray(images[index], dtype=cp.float32)
+            if not lower:
+                image = image - background
+                image[image < 0] = 0
+            mask = cell_masks[index]
+            pixels = self._normalization_pixels(
+                image, None if mask is None else cp.asarray(mask)
+            )
+            if pixels.size == 0:
+                del image, pixels
+                continue
+            cutoff = cp.percentile(pixels, percentile)
+            tail = pixels[pixels < cutoff] if lower else pixels[pixels > cutoff]
+            tails.append(tail.astype(cp.float32))
+            del image, pixels, tail
+            cp.get_default_memory_pool().free_all_blocks()
+            gc.collect()
+
+        if tails:
+            pooled = cp.concatenate(tails, axis=0)
+            if pooled.size:
+                return cp.median(pooled)
+        return 0 if lower else 1
 
     def _global_normalization_vectors(
         self,
@@ -852,109 +783,28 @@ class _IterativeDecoder(PixelDecoder):
 
                 all_images = np.array(all_images)
 
-                if self._verbose >= 1:
-                    iterable_tiles = enumerate(
-                        tqdm(random_tiles, desc="background est.", leave=False)
-                    )
-                else:
-                    iterable_tiles = enumerate(random_tiles)
-
-                low_pixels = []
-                for tile_idx, _ in iterable_tiles:
-                    current_image = cp.asarray(
-                        all_images[tile_idx, :], dtype=cp.float32
-                    )
-                    cell_mask = all_cell_masks[tile_idx]
-                    selected_pixels = self._normalization_pixels(
-                        current_image,
-                        None if cell_mask is None else cp.asarray(cell_mask),
-                    )
-                    if selected_pixels.size == 0:
-                        del current_image, selected_pixels
-                        continue
-                    low_cutoff = cp.percentile(selected_pixels, low_percentile_cut)
-                    low_pixels.append(
-                        selected_pixels[selected_pixels < low_cutoff].astype(cp.float32)
-                    )
-                    del current_image, selected_pixels
-                    cp.get_default_memory_pool().free_all_blocks()
-                    gc.collect()
-
-                low_pixels = (
-                    cp.concatenate(low_pixels, axis=0)
-                    if low_pixels
-                    else cp.empty((0,), dtype=cp.float32)
+                background_vector[bit_idx] = self._normalization_tail_median(
+                    all_images, all_cell_masks, low_percentile_cut
                 )
-                if low_pixels.size > 0:
-                    background_vector[bit_idx] = cp.median(low_pixels)
-                else:
-                    background_vector[bit_idx] = 0
-
-                del low_pixels
                 cp.get_default_memory_pool().free_all_blocks()
                 gc.collect()
 
-                if self._verbose >= 1:
-                    iterable_tiles = enumerate(
-                        tqdm(random_tiles, desc="normalization est.", leave=False)
-                    )
-                else:
-                    iterable_tiles = enumerate(random_tiles)
-
-                high_pixels = []
-                for tile_idx, _ in iterable_tiles:
-                    current_image = (
-                        cp.asarray(all_images[tile_idx, :], dtype=cp.float32)
-                        - background_vector[bit_idx]
-                    )
-                    current_image[current_image < 0] = 0
-                    cell_mask = all_cell_masks[tile_idx]
-                    selected_pixels = self._normalization_pixels(
-                        current_image,
-                        None if cell_mask is None else cp.asarray(cell_mask),
-                    )
-                    if selected_pixels.size == 0:
-                        del current_image, selected_pixels
-                        continue
-                    high_cutoff = cp.percentile(
-                        selected_pixels,
-                        high_percentile_cut,
-                    )
-                    high_pixels.append(
-                        selected_pixels[selected_pixels > high_cutoff].astype(
-                            cp.float32
-                        )
-                    )
-
-                    del current_image, selected_pixels
-                    cp.get_default_memory_pool().free_all_blocks()
-                    gc.collect()
-
-                high_pixels = (
-                    cp.concatenate(high_pixels, axis=0)
-                    if high_pixels
-                    else cp.empty((0,), dtype=cp.float32)
+                normalization_vector[bit_idx] = self._normalization_tail_median(
+                    all_images,
+                    all_cell_masks,
+                    high_percentile_cut,
+                    background=background_vector[bit_idx],
                 )
-                if high_pixels.size > 0:
-                    normalization_vector[bit_idx] = cp.median(high_pixels)
-                else:
-                    normalization_vector[bit_idx] = 1
-
-                del high_pixels
                 cp.get_default_memory_pool().free_all_blocks()
                 gc.collect()
 
             self._datastore.save_decode_normalization_vectors(
                 self._decode_run_key,
                 "global",
-                cp.asnumpy(normalization_vector).astype(np.float32),
-                cp.asnumpy(background_vector).astype(np.float32),
+                cp.asnumpy(normalization_vector),
+                cp.asnumpy(background_vector),
                 decode_mode=self._effective_decode_mode,
-                metadata={
-                    "normalization_features": getattr(
-                        self, "_normalization_features", "cells"
-                    )
-                },
+                metadata={"normalization_features": self._normalization_features},
             )
 
             self._global_background_vector = background_vector
@@ -977,20 +827,9 @@ class _IterativeDecoder(PixelDecoder):
         with cp.cuda.Device(gpu_id):
             normalization_vector, background_vector, metadata = (
                 self._datastore.load_decode_normalization_vectors(
-                    self._decode_run_key, "iterative", include_metadata=True
+                    self._decode_run_key, "iterative"
                 )
             )
-            expected_fingerprint = (
-                metadata.get("codebook_sha256") if isinstance(metadata, dict) else None
-            )
-            if (
-                expected_fingerprint is not None
-                and expected_fingerprint != self._codebook_fingerprint()
-            ):
-                raise ValueError(
-                    "Cached iterative normalization vectors were fitted with a "
-                    "different active codebook. Re-run iterative optimization."
-                )
             if normalization_vector is not None and background_vector is not None:
                 if not self._normalization_features_match_metadata(metadata):
                     raise ValueError(
@@ -1030,161 +869,60 @@ class _IterativeDecoder(PixelDecoder):
             CUDA device index used for this operation.
         """
         with cp.cuda.Device(gpu_id):
-            keep = ~(
-                self._df_barcodes_loaded["gene_id"]
-                .astype("string")
-                .str.lower()
-                .str.startswith("blank", na=False)
-            )
-
-            df_barcodes_loaded_no_blanks = self._df_barcodes_loaded[keep]
-
-            if (
-                self._iterative_background_vector is None
-                and self._iterative_normalization_vector is None
-            ):
-                old_iterative_background_vector = np.round(
-                    cp.asnumpy(
-                        self._global_background_vector[0 : self._n_merfish_bits]
-                    ),
-                    1,
-                )
-                old_iterative_normalization_vector = np.round(
-                    cp.asnumpy(
-                        self._global_normalization_vector[0 : self._n_merfish_bits]
-                    ),
-                    1,
-                )
+            if self._iterative_normalization_vector is None:
+                bits = slice(self._n_merfish_bits)
+                previous = cp.asnumpy(self._global_normalization_vector[bits]).round(1)
+                previous_background = cp.asnumpy(
+                    self._global_background_vector[bits]
+                ).round(1)
             else:
-                old_iterative_background_vector = np.asarray(
-                    cp.asnumpy(self._iterative_background_vector)
-                )
-                old_iterative_normalization_vector = np.asarray(
-                    cp.asnumpy(self._iterative_normalization_vector)
-                )
+                previous = cp.asnumpy(self._iterative_normalization_vector)
+                previous_background = cp.asnumpy(self._iterative_background_vector)
 
-            bit_columns = [
-                col
-                for col in df_barcodes_loaded_no_blanks.columns
-                if col.startswith("bit") and col.endswith("_mean_intensity")
-            ]
+        # Keep the previous fit when no coding transcripts were detected.
+        barcodes = self._df_barcodes_loaded
+        genes = barcodes["gene_id"].astype("string")
+        coding = barcodes.loc[~genes.str.lower().str.startswith("blank")]
+        normalization, background = previous, previous_background
+        if not coding.empty:
+            intensities = coding[self._bit_columns]
+            on_bits = coding[self._on_bit_columns].to_numpy(dtype=int) - 1
+            active = np.zeros(intensities.shape, dtype=bool)
+            np.put_along_axis(active, on_bits, True, axis=1)
 
-            if df_barcodes_loaded_no_blanks.empty or not bit_columns:
-                self._datastore.save_decode_normalization_vectors(
-                    self._decode_run_key,
-                    "iterative",
-                    old_iterative_normalization_vector.astype(np.float32),
-                    old_iterative_background_vector.astype(np.float32),
-                    decode_mode=self._effective_decode_mode,
-                    metadata=self._iterative_normalization_metadata(),
-                )
-                self._iterative_normalization_vector = (
-                    old_iterative_normalization_vector
-                )
-                self._iterative_background_vector = old_iterative_background_vector
-                self._iterative_normalization_loaded = True
-                return
-
-            barcode_intensities = []
-            barcode_background = []
-            for _index, row in df_barcodes_loaded_no_blanks.iterrows():
-                selected_columns = [
-                    f"bit{int(row['on_bit_1']):02d}_mean_intensity",
-                    f"bit{int(row['on_bit_2']):02d}_mean_intensity",
-                    f"bit{int(row['on_bit_3']):02d}_mean_intensity",
-                    f"bit{int(row['on_bit_4']):02d}_mean_intensity",
-                ]
-
-                selected_dict = {
-                    col: (row[col] if col in selected_columns else None)
-                    for col in bit_columns
-                }
-                not_selected_dict = {
-                    col: (row[col] if col not in selected_columns else None)
-                    for col in bit_columns
-                }
-
-                barcode_intensities.append(selected_dict)
-                barcode_background.append(not_selected_dict)
-
-            df_barcode_intensities = pd.DataFrame(barcode_intensities)
-            df_barcode_background = pd.DataFrame(barcode_background)
-
-            df_barcode_intensities = df_barcode_intensities.reindex(
-                sorted(df_barcode_intensities.columns), axis=1
+            # Estimate foreground and background separately for each readout.
+            normalization = (
+                intensities.where(active).median().to_numpy(dtype=np.float32).round(1)
             )
-            df_barcode_background = df_barcode_background.reindex(
-                sorted(df_barcode_background.columns), axis=1
+            background = (
+                intensities.mask(active).median().to_numpy(dtype=np.float32).round(1)
             )
-
-            barcode_based_normalization_vector = np.round(
-                df_barcode_intensities.median(skipna=True).to_numpy(
-                    dtype=np.float32, copy=True
-                ),
-                1,
-            )
-            barcode_based_background_vector = np.round(
-                df_barcode_background.median(skipna=True).to_numpy(
-                    dtype=np.float32, copy=True
-                ),
-                1,
-            )
-
-            barcode_based_normalization_vector = np.nan_to_num(
-                barcode_based_normalization_vector, 1.0
-            )
-            barcode_based_normalization_vector = np.where(
-                barcode_based_normalization_vector == 0.0,
-                1.0,
-                barcode_based_normalization_vector,
-            )
-            barcode_based_background_vector = np.nan_to_num(
-                barcode_based_background_vector, 0.0
-            )
-
-            diff_iterative_background_vector = np.round(
-                np.abs(
-                    barcode_based_background_vector - old_iterative_background_vector
-                ),
-                1,
-            )
-            diff_iterative_normalization_vector = np.round(
-                np.abs(
-                    barcode_based_normalization_vector
-                    - old_iterative_normalization_vector
-                ),
-                1,
-            )
-            self._datastore.save_decode_normalization_vectors(
-                self._decode_run_key,
-                "iterative",
-                barcode_based_normalization_vector.astype(np.float32),
-                barcode_based_background_vector.astype(np.float32),
-                decode_mode=self._effective_decode_mode,
-                metadata=self._iterative_normalization_metadata(),
-            )
+            normalization = np.nan_to_num(normalization, nan=1.0)
+            normalization[normalization == 0] = 1
+            background = np.nan_to_num(background)
 
             if self._verbose > 1:
                 print(time_stamp(), "Normalizations updated.")
-                print("---")
-                print(f"Background delta: {diff_iterative_background_vector}")
-                print(f"Background estimate: {barcode_based_background_vector}")
-                print("---")
-                print(f"Foreground delta: {diff_iterative_normalization_vector}")
-                print(f"Foreground estimate: {barcode_based_normalization_vector}")
-                print("---")
-                print(f"Num. barcodes: {len(df_barcodes_loaded_no_blanks)}")
-                print("---")
+                print(
+                    "Background delta:",
+                    np.abs(background - previous_background).round(1),
+                )
+                print("Background estimate:", background)
+                print("Foreground delta:", np.abs(normalization - previous).round(1))
+                print("Foreground estimate:", normalization)
+                print("Num. barcodes:", len(coding))
 
-            self._iterative_normalization_vector = barcode_based_normalization_vector
-            self._iterative_background_vector = barcode_based_background_vector
-            self._iterative_normalization_loaded = True
-
-            del df_barcodes_loaded_no_blanks
-            gc.collect()
-            cp.cuda.Stream.null.synchronize()
-            cp.get_default_memory_pool().free_all_blocks()
-            cp.get_default_pinned_memory_pool().free_all_blocks()
+        self._datastore.save_decode_normalization_vectors(
+            self._decode_run_key,
+            "iterative",
+            normalization,
+            background,
+            decode_mode=self._effective_decode_mode,
+            metadata=self._iterative_normalization_metadata(),
+        )
+        self._iterative_normalization_vector = normalization
+        self._iterative_background_vector = background
+        self._iterative_normalization_loaded = True
 
     def _load_bit_data(
         self,
@@ -1595,46 +1333,6 @@ class _IterativeDecoder(PixelDecoder):
                 cp.get_default_memory_pool().free_all_blocks()
                 cp.get_default_pinned_memory_pool().free_all_blocks()
 
-    @staticmethod
-    def _warp_pixel(
-        pixel_space_point: np.ndarray,
-        spacing: np.ndarray,
-        origin: np.ndarray,
-        affine: np.ndarray,
-        camera_to_stage_affine: np.ndarray | None = None,
-    ) -> np.ndarray:
-        """Warp pixel space point to physical space point.
-
-        Parameters
-        ----------
-        pixel_space_point : np.ndarray
-            Native Z, Y, X pixel coordinates, including any crop offset.
-        spacing : np.ndarray
-            Z, Y, X voxel sizes in micrometers.
-        origin : np.ndarray
-            Z, Y, X image origin in micrometers, before the camera transform.
-        affine : np.ndarray
-            4x4 global physical transform, applied after the camera transform.
-        camera_to_stage_affine : np.ndarray | None, optional
-            Camera-to-stage affine transform from datastore stage metadata.
-
-        Returns
-        -------
-        transformed_space_point : np.ndarray
-            Global Z, Y, X coordinates in micrometers.
-        """
-        physical_space_point = pixel_space_point * spacing + origin
-        if camera_to_stage_affine is not None:
-            physical_space_point = (
-                np.asarray(camera_to_stage_affine)
-                @ np.array([*list(physical_space_point), 1])
-            )[:-1]
-        transformed_space_point = (
-            np.array(affine) @ np.array([*list(physical_space_point), 1])
-        )[:-1]
-
-        return transformed_space_point
-
     def _extract_barcodes(
         self, minimum_pixels: int = 3, maximum_pixels: int = 500, gpu_id: int = 0
     ) -> None:
@@ -1655,8 +1353,6 @@ class _IterativeDecoder(PixelDecoder):
         ``distance_min`` from the voxelwise distance image and filtered locally
         against the exact transcript-distance threshold before saving.
         """
-        self._df_barcodes = pd.DataFrame()
-
         with cp.cuda.Device(gpu_id):
             if self._verbose > 1:
                 print("extract barcodes")
@@ -1798,12 +1494,9 @@ class _IterativeDecoder(PixelDecoder):
             max_label = int(labels_flat.max())
             label_to_id = np.full(max_label + 1, -1, dtype=np.int16)
 
-            order = np.argsort(labels_flat, kind="mergesort")
-            labels_sorted = labels_flat[order]
-            decoded_sorted = decoded_flat[order]
-
-            uniq_labels, first_idx = np.unique(labels_sorted, return_index=True)
-            label_to_id[uniq_labels] = decoded_sorted[first_idx]
+            # The first voxel in each connected component gives its codeword.
+            labels, first = np.unique(labels_flat, return_index=True)
+            label_to_id[labels] = decoded_flat[first]
             label_to_id[0] = -1
 
             region_labels = df_barcode["label"].to_numpy(dtype=np.int64)
@@ -1821,22 +1514,11 @@ class _IterativeDecoder(PixelDecoder):
             ]
             df_barcode["tile_idx"] = self._tile_idx
 
-            # Precompute on-bits per codeword once (vectorized)
-            # Assumes codebook_matrix is shape (n_codewords, n_bits), bool or 0/1
-            codebook_bool = self._codebook_matrix.astype(bool, copy=False)
-            _n_codewords, _n_bits = codebook_bool.shape
-
-            # Exactly 4 on-bits per codeword after codebook validation.
-            on_bits_0based = np.argsort(~codebook_bool, axis=1)[:, :4].astype(np.int32)
-            on_bits_1based = on_bits_0based + 1
-            sel = df_barcode["decoded_id"].to_numpy(dtype=np.int32)
-            on_sel = on_bits_1based[sel]  # shape (n_regions, 4)
-
-            df_barcode["on_bit_1"] = on_sel[:, 0]
-            df_barcode["on_bit_2"] = on_sel[:, 1]
-            df_barcode["on_bit_3"] = on_sel[:, 2]
-            df_barcode["on_bit_4"] = on_sel[:, 3]
-            n_on = 4
+            # Use zero-based indices for selecting intensities and one-based
+            # readout numbers in the transcript table.
+            on_bits = np.argsort(~self._codebook_matrix.astype(bool), axis=1)[:, :4]
+            selected = on_bits[df_barcode["decoded_id"].to_numpy()].astype(np.int32)
+            df_barcode[self._on_bit_columns] = selected + 1
 
             df_barcode = df_barcode.rename(
                 columns={"centroid-0": "z", "centroid-1": "y", "centroid-2": "x"}
@@ -1844,63 +1526,36 @@ class _IterativeDecoder(PixelDecoder):
             if self._z_crop:
                 df_barcode["z"] = self._decoded_z_to_source_z(df_barcode["z"])
 
-            df_barcode["tile_z"] = np.round(df_barcode["z"], 0).astype(int)
-            df_barcode["tile_y"] = np.round(df_barcode["y"], 0).astype(int)
-            df_barcode["tile_x"] = np.round(df_barcode["x"], 0).astype(int)
+            points = df_barcode[["z", "y", "x"]].to_numpy()
+            df_barcode[["tile_z", "tile_y", "tile_x"]] = np.rint(points).astype(int)
+            world = self._warp_pixel(
+                points,
+                self._spacing,
+                self._origin,
+                self._affine,
+                self._camera_to_stage_affine,
+            )
+            df_barcode[["global_z", "global_y", "global_x"]] = np.round(world, 2)
 
-            pts = df_barcode[["z", "y", "x"]].to_numpy(copy=True)
-            for pt_idx in range(pts.shape[0]):
-                pts[pt_idx, :] = self._warp_pixel(
-                    pts[pt_idx, :].copy(),
-                    self._spacing,
-                    self._origin,
-                    self._affine,
-                    self._camera_to_stage_affine,
-                )
-
-            df_barcode["global_z"] = np.round(pts[:, 0], 2)
-            df_barcode["global_y"] = np.round(pts[:, 1], 2)
-            df_barcode["global_x"] = np.round(pts[:, 2], 2)
-
-            for i in range(1, self._n_merfish_bits + 1):
-                src = f"intensity_mean-{i - 1}"
-                dst = f"bit{i:02d}_mean_intensity"
-                if src in df_barcode.columns:
-                    df_barcode = df_barcode.rename(columns={src: dst})
-
-            # Build a dense matrix of bit means: shape (n_regions, n_bits)
-            bit_cols = [
-                f"bit{i:02d}_mean_intensity" for i in range(1, self._n_merfish_bits + 1)
-            ]
-            bit_means = df_barcode[bit_cols].to_numpy(dtype=np.float64, copy=False)
-
-            total_sum = bit_means.sum(axis=1)
-
-            on0 = (
-                df_barcode[["on_bit_1", "on_bit_2", "on_bit_3", "on_bit_4"]].to_numpy(
-                    dtype=np.int32
-                )
-                - 1
-            )  # shape (n_regions, 4)
-            signal_vals = np.take_along_axis(bit_means, on0, axis=1)  # (n_regions, 4)
-            signal_sum = signal_vals.sum(axis=1)
-            denom = float(self._n_merfish_bits - 4)
-
-            df_barcode["signal_mean"] = signal_sum / float(n_on)
-            df_barcode["bkd_mean"] = (total_sum - signal_sum) / denom
+            df_barcode = df_barcode.rename(
+                columns={
+                    f"intensity_mean-{i}": name
+                    for i, name in enumerate(self._bit_columns)
+                }
+            )
+            bit_means = df_barcode[self._bit_columns].to_numpy(
+                dtype=np.float64, copy=False
+            )
+            signal_sum = np.take_along_axis(bit_means, selected, axis=1).sum(axis=1)
+            df_barcode["signal_mean"] = signal_sum / 4
+            df_barcode["bkd_mean"] = (bit_means.sum(axis=1) - signal_sum) / (
+                self._n_merfish_bits - 4
+            )
             df_barcode["s-b_mean"] = df_barcode["signal_mean"] - df_barcode["bkd_mean"]
             df_barcode = df_barcode.drop(columns=["label", "decoded_id"])
-            df_barcode = df_barcode[
+            self._df_barcodes = df_barcode[
                 df_barcode["distance_min"] <= self._transcript_distance_threshold
             ].reset_index(drop=True)
-
-            if self._df_barcodes.empty:
-                self._df_barcodes = df_barcode.copy()
-            else:
-                if not df_barcode.empty:
-                    self._df_barcodes = pd.concat(
-                        [self._df_barcodes, df_barcode], ignore_index=True
-                    )
 
             # Cleanup
             del (
@@ -1917,21 +1572,6 @@ class _IterativeDecoder(PixelDecoder):
             cp.cuda.Stream.null.synchronize()
             cp.get_default_memory_pool().free_all_blocks()
             cp.get_default_pinned_memory_pool().free_all_blocks()
-
-    def _save_barcodes(self) -> None:
-        """Save barcodes to datastore."""
-        if self._verbose > 1:
-            print("save barcodes")
-
-        if self._optimize_normalization_weights:
-            decoded_dir_path = self._temp_dir
-            decoded_dir_path.mkdir(parents=True, exist_ok=True)
-            temp_decoded_path = decoded_dir_path / Path(
-                "tile" + str(self._tile_idx).zfill(3) + "_temp_decoded.parquet"
-            )
-            self._df_barcodes.to_parquet(temp_decoded_path)
-        else:
-            super()._save_barcodes()
 
     def _prepare_normalization_state(
         self,
@@ -1973,46 +1613,6 @@ class _IterativeDecoder(PixelDecoder):
                 f"'none'. Got {normalization_method!r}."
             )
 
-    def _load_all_barcodes(self) -> None:
-        """Load local transcripts or temporary normalization features."""
-        if not self._optimize_normalization_weights:
-            super()._load_all_barcodes()
-            return
-        decoded_dir_path = self._temp_dir
-
-        tile_files = decoded_dir_path.glob("*.parquet")
-        tile_files = sorted(tile_files, key=operator.attrgetter("name"))
-
-        if self._verbose >= 1:
-            iterable_files = tqdm(tile_files, desc="tile", leave=False)
-        else:
-            iterable_files = tile_files
-
-        tile_data = [pd.read_parquet(parquet_file) for parquet_file in iterable_files]
-        self._df_barcodes_loaded = pd.concat(tile_data)
-        self._barcodes_filtered = False
-
-        if self._df_barcodes_loaded.empty:
-            if "gene_id" not in self._df_barcodes_loaded.columns:
-                self._df_barcodes_loaded["gene_id"] = pd.Series(dtype="string")
-            for column in ("distance_min", "magnitude_mean", "area"):
-                if column not in self._df_barcodes_loaded.columns:
-                    self._df_barcodes_loaded[column] = pd.Series(dtype=np.float32)
-
-        self._df_barcodes_loaded = self._df_barcodes_loaded[
-            self._df_barcodes_loaded["gene_id"].notna()
-            & self._df_barcodes_loaded["gene_id"].astype(str).str.strip().ne("")
-        ]
-        if self._optimize_normalization_weights:
-            self._df_barcodes_loaded = self._restrict_barcodes_to_segmented_cells(
-                self._df_barcodes_loaded
-            )
-        if "distance_min" not in self._df_barcodes_loaded.columns:
-            raise ValueError(
-                "Decoded transcripts are missing 'distance_min'. "
-                "Re-decode local transcript parquet files with the exact two-threshold caller."
-            )
-
     def _display_results(self) -> None:
         """Display image, normalized pixels, labels, magnitude, and distance in NDV."""
         from ist3d.viewer.diagnostics import show_diagnostic_images
@@ -2025,7 +1625,7 @@ class _IterativeDecoder(PixelDecoder):
                 "magnitude": self._magnitude_image,
                 "distance": self._distance_image,
             },
-            [self._axial_step, self._pixel_size, self._pixel_size],
+            self._datastore.voxel_size_zyx_um,
         )
 
     def _cleanup(self) -> None:
@@ -2065,6 +1665,24 @@ class _IterativeDecoder(PixelDecoder):
             cp.cuda.Stream.null.synchronize()
             cp.get_default_memory_pool().free_all_blocks()
             cp.get_default_pinned_memory_pool().free_all_blocks()
+
+    def _decode_thresholds(
+        self, magnitude_threshold: Sequence[float] | None, minimum_pixels: float | None
+    ) -> tuple[Sequence[float], float]:
+        """Resolve the shared iterative fit and decode thresholds.
+
+        Parameters
+        ----------
+        magnitude_threshold : sequence of float or None
+            Inclusive pixel-trace magnitude bounds, defaulting to (1.5, 10.0).
+        minimum_pixels : float or None
+            Minimum component size, defaulting to the decoder's 2D or 3D limit.
+        """
+        if magnitude_threshold is None:
+            magnitude_threshold = DEFAULT_DECODE_MAGNITUDE_THRESHOLD
+        if minimum_pixels is None:
+            minimum_pixels = self._default_minimum_pixels()
+        return magnitude_threshold, minimum_pixels
 
     def _decode_one_tile(
         self,
@@ -2115,10 +1733,9 @@ class _IterativeDecoder(PixelDecoder):
             5. Decoded image.
         """
         with cp.cuda.Device(gpu_id):
-            if magnitude_threshold is None:
-                magnitude_threshold = DEFAULT_DECODE_MAGNITUDE_THRESHOLD
-            if minimum_pixels is None:
-                minimum_pixels = self._default_minimum_pixels()
+            magnitude_threshold, minimum_pixels = self._decode_thresholds(
+                magnitude_threshold, minimum_pixels
+            )
             self._prepare_normalization_state(
                 normalization_method=normalization_method,
                 gpu_id=gpu_id,
@@ -2212,10 +1829,9 @@ class _IterativeDecoder(PixelDecoder):
         """
         if self._num_gpus < 1:
             raise RuntimeError("No GPUs allocated.")
-        if magnitude_threshold is None:
-            magnitude_threshold = DEFAULT_DECODE_MAGNITUDE_THRESHOLD
-        if minimum_pixels is None:
-            minimum_pixels = self._default_minimum_pixels()
+        magnitude_threshold, minimum_pixels = self._decode_thresholds(
+            magnitude_threshold, minimum_pixels
+        )
         (
             self._optimization_excluded_gene_ids,
             excluded_codeword_indices,
@@ -2243,7 +1859,6 @@ class _IterativeDecoder(PixelDecoder):
         self._iterative_background_vector = None
         self._iterative_normalization_vector = None
         self._global_background_vector = None
-        self._optimize_normalization_weights = True
         run_chromatic_estimation = (
             self._estimate_chromatic_affines
             if estimate_chromatic_affines is None
@@ -2259,13 +1874,6 @@ class _IterativeDecoder(PixelDecoder):
             tile_indices=random_tiles,
             lowpass_sigma=lowpass_sigma,
         )
-        if self._decode_run_key is None:
-            temp_dir = Path(tempfile.mkdtemp())
-        else:
-            temp_dir = self._datastore.decoded_temporary_dir(self._decode_run_key)
-            temp_dir.mkdir(parents=True, exist_ok=True)
-        self._temp_dir = temp_dir
-
         # split the same set of tiles each iteration
         chunk_size = (len(random_tiles) + self._num_gpus - 1) // self._num_gpus
 
@@ -2275,51 +1883,47 @@ class _IterativeDecoder(PixelDecoder):
             iterator = range(n_iterations)
 
         for iteration in iterator:
-            iteration_temp_dir = (
-                self._datastore.decoded_temporary_dir(
-                    self._decode_run_key,
-                    iteration=iteration,
-                )
-                if self._decode_run_key is not None
-                else temp_dir
-            )
-            iteration_temp_dir.mkdir(parents=True, exist_ok=True)
-            self._temp_dir = iteration_temp_dir
-            # launch one process per GPU
-            processes = []
-            for gpu in range(self._num_gpus):
-                start = gpu * chunk_size
-                end = min(start + chunk_size, len(random_tiles))
-                subset = random_tiles[start:end]
-                if not subset:
-                    continue
-                p = _start_gpu_worker_process(
-                    target=_optimize_norm_worker,
-                    args=(
-                        self._datastore_path,
-                        subset,
-                        0,
-                        self._n_merfish_bits,
-                        self._decode_mode,
-                        iteration_temp_dir,
-                        iteration,
-                        lowpass_sigma,
-                        magnitude_threshold,
-                        minimum_pixels,
-                        self._optimization_excluded_gene_ids,
-                        self._decode_run_key,
-                        getattr(self, "_normalization_features", "cells"),
-                    ),
-                    physical_gpu_id=gpu,
-                )
-                processes.append(p)
+            # Each GPU writes its tiles for this fit only.
+            with tempfile.TemporaryDirectory() as temp_dir:
+                processes = []
+                for gpu in range(self._num_gpus):
+                    start = gpu * chunk_size
+                    end = min(start + chunk_size, len(random_tiles))
+                    subset = random_tiles[start:end]
+                    if not subset:
+                        continue
+                    p = _start_gpu_worker_process(
+                        target=_optimize_norm_worker,
+                        args=(
+                            self._datastore.datastore_path,
+                            subset,
+                            0,
+                            self._n_merfish_bits,
+                            self._decode_mode,
+                            Path(temp_dir),
+                            iteration,
+                            lowpass_sigma,
+                            magnitude_threshold,
+                            minimum_pixels,
+                            self._optimization_excluded_gene_ids,
+                            self._decode_run_key,
+                            self._normalization_features,
+                        ),
+                        physical_gpu_id=gpu,
+                    )
+                    processes.append(p)
 
-            _join_gpu_workers(processes, "Iterative normalization")
+                _join_gpu_workers(processes, "Iterative normalization")
+
+                tables = sorted(Path(temp_dir).glob("*.parquet"))
+                barcodes = pd.concat(map(pd.read_parquet, tables), ignore_index=True)
 
             with cp.cuda.Device(0):
-                # gather results and update
-                self._load_all_barcodes()
-                if not (self._is_3D):
+                self._barcodes_filtered = False
+                self._df_barcodes_loaded = self._restrict_barcodes_to_segmented_cells(
+                    barcodes
+                )
+                if not self._is_3D:
                     self._remove_duplicates_within_tile(
                         radius_xy=self._datastore.voxel_size_zyx_um[-1]
                     )
@@ -2330,12 +1934,10 @@ class _IterativeDecoder(PixelDecoder):
                             for tile, table in self._df_barcodes_loaded.groupby(
                                 "tile_idx", sort=False
                             ):
-                                for (
-                                    wavelength,
-                                    pairs,
-                                ) in self._chromatic_pairs_from_barcodes(
-                                    int(tile), table
-                                ).items():
+                                matches = self._chromatic_pairs_from_barcodes(
+                                    cast("int", tile), table
+                                )
+                                for wavelength, pairs in matches.items():
                                     correspondences.setdefault(wavelength, []).append(
                                         pairs
                                     )
@@ -2352,11 +1954,7 @@ class _IterativeDecoder(PixelDecoder):
                 cp.get_default_memory_pool().free_all_blocks()
                 cp.get_default_pinned_memory_pool().free_all_blocks()
 
-        # cleanup temp files, etc.
         self._cleanup()
-        self._optimize_normalization_weights = False
-        if self._decode_run_key is None:
-            shutil.rmtree(temp_dir)
 
     def _decode_all_tiles(
         self,
@@ -2396,10 +1994,9 @@ class _IterativeDecoder(PixelDecoder):
         """
         if self._num_gpus < 1:
             raise RuntimeError("No GPUs allocated.")
-        if magnitude_threshold is None:
-            magnitude_threshold = DEFAULT_DECODE_MAGNITUDE_THRESHOLD
-        if minimum_pixels is None:
-            minimum_pixels = self._default_minimum_pixels()
+        magnitude_threshold, minimum_pixels = self._decode_thresholds(
+            magnitude_threshold, minimum_pixels
+        )
         # All workers share one run's cached vectors. Calculate them once
         # before spawning workers so they cannot race to replace the cache.
         if normalization_method != "none":
@@ -2421,7 +2018,7 @@ class _IterativeDecoder(PixelDecoder):
             p = _start_gpu_worker_process(
                 target=decode_tiles_worker,
                 args=(
-                    self._datastore_path,
+                    self._datastore.datastore_path,
                     subset,
                     0,
                     self._n_merfish_bits,

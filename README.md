@@ -6,6 +6,12 @@ _WARNING: under active development._ Please expect breaking changes.
 The [documentation](https://qi2lab.github.io/ist3d/) covers acquisition,
 registration, decoding and transcript filtering.
 
+**Breaking change in 0.16.0.** Regenerate datastores from acquisition data.
+Processing commands look for `istdatastore/` in the experiment directory.
+In Python, use `import ist3d` and open the datastore with
+`ist3d.istDatastore(path)`.
+See the [datastore guide](docs/datastore.md) for the layout and API.
+
 ## Associated preprint publication
 [GPU-accelerated, self-optimizing processing for 3D multiplexed iterative RNA-FISH experiments](https://www.biorxiv.org/content/10.1101/2025.10.10.681751v1).
 
@@ -59,9 +65,11 @@ For documentation tools, include the `docs` group:
 uv sync --group docs
 ```
 
-Run package entry points through `uv run`, for example:
+For a qi2lab microscope acquisition, create the datastore and preprocess it
+from the experiment directory.
 
 ```bash
+uv run ist-datastore /path/to/experiment
 uv run qi2lab-preprocess /path/to/experiment
 ```
 
@@ -94,7 +102,7 @@ CPU registration and CPU direct-to-Zarr fusion.
 ## Fuse all channels
 
 After local and global registration, fuse the first-round fiducial and codebook
-bits into a multichannel image in `qi2labdatastore/fused.ome.zarr`:
+bits into a multichannel image in `istdatastore/fused.ome.zarr`:
 
 ```bash
 uv run qi2lab-fuseall /path/to/experiment \
@@ -114,7 +122,7 @@ omitted from fusion.
 See the [fusion workflow](https://qi2lab.github.io/ist3d/workflow/#fuse-all-channels)
 for resource settings and restart behavior.
 
-## View a qi2lab datastore
+## View an ist3d datastore
 
 The standard `uv sync` install includes the NDV, VisPy, and PyQt dependencies
 for the view-only datastore GUI.
@@ -128,7 +136,7 @@ uv run viewer /path/to/experiment
 or open a datastore directly:
 
 ```bash
-uv run viewer /path/to/experiment/qi2labdatastore
+uv run viewer /path/to/experiment/istdatastore
 ```
 
 The viewer displays native and registered tiles, fused images, transcripts, and
@@ -145,16 +153,16 @@ Example calls to proseg:
 
 2D segmentation optimization (ignore z coordinate)
 ```bash
-mkdir /path/to/qi2labdatastore/proseg/2D
+mkdir -p /path/to/data/istdatastore/proseg/2D
 
-/path/to/proseg --gene-column gene_id -x global_x -y global_y -z global_z --fov-column tile_idx --cell-id-column cell_id --cell-id-unassigned 0 --excluded-genes ^[Bb]lank.*$ --ignore-z-coord --density-bins 1 --burnin-samples 1000 --samples 2000 --voxel-size 1.0 --burnin-voxel-size 4.0 --enforce-connectivity --diffusion-probability 0.0 --output-spatialdata /path/to/data/qi2labdatastore/proseg/2D/spatialdata_2D.zarr --output-counts /path/to/data/qi2labdatastore/proseg/2D/counts_2D.mtx.gz --output-cell-polygons /path/to/data/qi2labdatastore/proseg/2D/cell_polygons_2D.geojson.gz --output-transcript-metadata /path/to/data/qi2labdatastore/proseg/2D/transcript_metadata_2D.csv.gz /path/to/data/qi2labdatastore/codewords/global_filtered/decoded_features.csv.gz
+/path/to/proseg --gene-column gene_id -x global_x -y global_y -z global_z --fov-column tile_idx --cell-id-column cell_id --cell-id-unassigned 0 --excluded-genes ^[Bb]lank.*$ --ignore-z-coord --density-bins 1 --burnin-samples 1000 --samples 2000 --voxel-size 1.0 --burnin-voxel-size 4.0 --enforce-connectivity --diffusion-probability 0.0 --output-spatialdata /path/to/data/istdatastore/proseg/2D/spatialdata_2D.zarr --output-counts /path/to/data/istdatastore/proseg/2D/counts_2D.mtx.gz --output-cell-polygons /path/to/data/istdatastore/proseg/2D/cell_polygons_2D.geojson.gz --output-transcript-metadata /path/to/data/istdatastore/proseg/2D/transcript_metadata_2D.csv.gz /path/to/data/istdatastore/codewords/global_filtered/decoded_features.csv.gz
 ```
 
 3D segmentation optimization. Here `--voxel-layers` should be roughly set to the height of the imaged volume in microns. For example, a 15 micron thick sample should have `--voxel-layers 15`.
 ```bash
-mkdir /path/to/qi2labdatastore/proseg/3D
+mkdir -p /path/to/data/istdatastore/proseg/3D
 
-/path/to/proseg --gene-column gene_id -x global_x -y global_y -z global_z --fov-column tile_idx --cell-id-column cell_id --cell-id-unassigned 0 --excluded-genes ^[Bb]lank.*$ --voxel-layers 15 --density-bins 1 --burnin-samples 1000 --samples 2000 --voxel-size 1.0 --burnin-voxel-size 4.0 --enforce-connectivity --diffusion-probability 0.0 --output-spatialdata /path/to/data/qi2labdatastore/proseg/3D/spatialdata_3D.zarr --output-counts /path/to/data/qi2labdatastore/proseg/3D/counts_3D.mtx.gz --output-cell-polygons-layers /path/to/data/qi2labdatastore/proseg/3D/cell_polygons_3D.geojson.gz --output-transcript-metadata /path/to/data/qi2labdatastore/proseg/3D/transcript_metadata_3D.csv.gz /path/to/data/qi2labdatastore/codewords/global_filtered/decoded_features.csv.gz
+/path/to/proseg --gene-column gene_id -x global_x -y global_y -z global_z --fov-column tile_idx --cell-id-column cell_id --cell-id-unassigned 0 --excluded-genes ^[Bb]lank.*$ --voxel-layers 15 --density-bins 1 --burnin-samples 1000 --samples 2000 --voxel-size 1.0 --burnin-voxel-size 4.0 --enforce-connectivity --diffusion-probability 0.0 --output-spatialdata /path/to/data/istdatastore/proseg/3D/spatialdata_3D.zarr --output-counts /path/to/data/istdatastore/proseg/3D/counts_3D.mtx.gz --output-cell-polygons-layers /path/to/data/istdatastore/proseg/3D/cell_polygons_3D.geojson.gz --output-transcript-metadata /path/to/data/istdatastore/proseg/3D/transcript_metadata_3D.csv.gz /path/to/data/istdatastore/codewords/global_filtered/decoded_features.csv.gz
 ```
 
 ## Documentation

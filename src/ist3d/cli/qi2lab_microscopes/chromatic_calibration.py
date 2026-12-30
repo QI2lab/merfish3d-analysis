@@ -5,7 +5,7 @@ from typing import Annotated
 
 import typer
 
-from ist3d.qi2labDataStore import qi2labDataStore
+from ist3d import istDatastore
 from ist3d.utils.chromatic import run_chromatic_calibration
 
 app = typer.Typer()
@@ -24,7 +24,7 @@ OUTPUT_OPTION = typer.Option(
 DATASTORE_OPTION = typer.Option(
     None,
     "--datastore",
-    help="Optional qi2labdatastore path to write calibration metadata.",
+    help="Optional istdatastore path to write calibration metadata.",
 )
 
 
@@ -141,7 +141,7 @@ def calibrate(
     save_intermediates : bool
         Whether to save intermediate outputs.
     """
-    datastore = qi2labDataStore(datastore_path) if datastore_path is not None else None
+    datastore = istDatastore(datastore_path) if datastore_path is not None else None
     calibration = run_chromatic_calibration(
         bead_image,
         output_path=output,

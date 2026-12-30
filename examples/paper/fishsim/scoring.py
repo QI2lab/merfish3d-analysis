@@ -6,7 +6,8 @@ from pathlib import Path
 import pandas as pd
 from download_config import SCENARIOS
 
-from ist3d.qi2labDataStore import qi2labDataStore
+from ist3d import istDatastore
+from ist3d.utils.dataio import resolve_datastore_path
 from ist3d.utils.metrics import calculate_F1_with_radius
 
 
@@ -52,9 +53,7 @@ def score(root: Path) -> pd.DataFrame:
                 }
             )
             for model in ("ufish", "ufish-fine-tuned"):
-                ds = qi2labDataStore(
-                    base / model / name / "qi2labdatastore", validate=False
-                )
+                ds = istDatastore(resolve_datastore_path(base / model / name))
                 for key in ("iterative", "cosid"):
                     calls = ds.load_global_filtered_decoded_spots(decode_run_key=key)
                     if calls is None:

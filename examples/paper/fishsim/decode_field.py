@@ -6,13 +6,14 @@ from pathlib import Path
 
 import pandas as pd
 
+from ist3d import istDatastore
 from ist3d.PixelDecoder import (
     DEFAULT_DECODE_MAGNITUDE_THRESHOLD,
     CosineOptimizationConfig,
     PixelDecoder,
 )
-from ist3d.qi2labDataStore import qi2labDataStore
 from ist3d.utils.cosine import DEFAULT_UFISH_THRESHOLD
+from ist3d.utils.dataio import resolve_datastore_path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "shared"))
 
@@ -21,7 +22,7 @@ FISHSIM_COSID_MAGNITUDE = 0.20
 
 
 def decode_cosid(
-    ds: qi2labDataStore,
+    ds: istDatastore,
     settings: Path | None = None,
     *,
     magnitude_threshold: float = FISHSIM_COSID_MAGNITUDE,
@@ -31,7 +32,7 @@ def decode_cosid(
 
     Parameters
     ----------
-    ds : qi2labDataStore
+    ds : istDatastore
         Preprocessed FISHsim field with the selected u-fish model.
     settings : pathlib.Path or None, default None
         Ranked ufish_summary.csv from tune.py. The first row sets the fit
@@ -63,7 +64,7 @@ def decode_cosid(
         decoder.optimize_normalization_by_decoding(n_random_tiles=1)
     else:
         prescaling, divisors, metadata = ds.load_decode_normalization_vectors(
-            normalization_run, "cosid", include_metadata=True
+            normalization_run, "cosid"
         )
         if metadata is None or CosineOptimizationConfig(**metadata["config"]) != config:
             raise ValueError("The saved CoSiD fit differs from the selected settings.")
@@ -79,12 +80,12 @@ def decode_cosid(
     decoder.optimize_filtering(assign_to_cells=False)
 
 
-def decode_paper(ds: qi2labDataStore) -> None:
+def decode_paper(ds: istDatastore) -> None:
     """Fit the synthetic profiles and retain single-pixel components for scoring.
 
     Parameters
     ----------
-    ds : qi2labDataStore
+    ds : istDatastore
         Preprocessed single-plane FISHsim field.
     """
     from decode import IterativeDistances
@@ -147,7 +148,7 @@ if __name__ == "__main__":
     ):
         parser.error("--paper uses its own fitting and decoding settings.")
     folder = args.folder
-    ds = qi2labDataStore(folder / "qi2labdatastore")
+    ds = istDatastore(resolve_datastore_path(folder))
     if not ds.datastore_state["LocalRegistered"]:
         raise RuntimeError("Run preprocess.py first.")
     if args.paper:

@@ -10,12 +10,13 @@ import pandas as pd
 from scoring import SCENARIOS, score_field
 from thresholds import operating_points, sweep
 
+from ist3d import istDatastore
 from ist3d.PixelDecoder import CosineOptimizationConfig, PixelDecoder
-from ist3d.qi2labDataStore import qi2labDataStore
 from ist3d.utils.cosine import (
     DEFAULT_DECODE_MAGNITUDE_THRESHOLD,
     DEFAULT_UFISH_THRESHOLD,
 )
+from ist3d.utils.dataio import resolve_datastore_path
 from ist3d.utils.rlgc import _gpu_memory_budget
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "shared"))
@@ -63,13 +64,13 @@ def tune(
     """
     from penalties import GRID, train
 
-    path = folder.parent / model / folder.name / "qi2labdatastore"
-    ds = qi2labDataStore(path, validate=False)
+    path = resolve_datastore_path(folder.parent / model / folder.name)
+    ds = istDatastore(path)
     if three_pixel:
         config = CosineOptimizationConfig()
         magnitude = DEFAULT_DECODE_MAGNITUDE_THRESHOLD
     else:
-        metadata = ds.load_decode_normalization_metadata("cosid-paper", "cosid")
+        _, _, metadata = ds.load_decode_normalization_vectors("cosid-paper", "cosid")
         if metadata is None:
             raise FileNotFoundError(
                 f"Run decode_field.py --paper on {path.parent} first."

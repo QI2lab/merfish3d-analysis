@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 import tensorstore as ts
 
-from ist3d.qi2labDataStore import qi2labDataStore
+from ist3d import istDatastore
 from ist3d.viewer.fused import load_fused_channels
 
 
@@ -14,7 +14,7 @@ def test_viewer_loads_real_scene_owned_fusion(image_datastore):
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Datastore fixture with two overlapping tiles.
     """
     from ist3d.DataRegistration import (
@@ -39,7 +39,9 @@ def test_viewer_loads_real_scene_owned_fusion(image_datastore):
     )
     registration.fuse_global_registered(create_max_proj_tiff=False)
 
-    fused, _, origin, spacing = datastore.load_global_fiducial_image(False)
+    fused, attrs = datastore.load_global_fused_image(return_future=False)
+    origin = attrs["origin_zyx_um"]
+    spacing = attrs["spacing_zyx_um"]
     stacks = load_fused_channels(datastore.datastore_path)
     assert len(stacks) == 1
     np.testing.assert_array_equal(stacks[0][0], fused)
@@ -52,49 +54,47 @@ def test_viewer_loads_real_scene_owned_fusion(image_datastore):
 
 
 @pytest.mark.unit
-def test_all_channels_setter_replaces_its_own_scene_image(image_datastore):
-    """All channels setter replaces its own scene image.
+def test_all_channels_setter_replaces_its_own_scene_image(
+    image_datastore: istDatastore,
+) -> None:
+    """Replacing the full fusion leaves the fiducial image intact.
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
     from yaozarrs import open_group, v06
 
+    from ist3d.storage._scene_update import read_scene
+
     datastore = image_datastore
     fiducial = np.arange(24, dtype=np.uint16).reshape(2, 3, 4)
-    datastore.save_global_fiducial_image(fiducial, np.eye(4), [1, 2, 3], [1, 1, 1])
+    datastore.save_global_fused_image(fiducial, np.eye(4), [1, 2, 3], [1, 1, 1])
     image = np.arange(48, dtype=np.uint16).reshape(1, 2, 2, 3, 4)
     affine = np.eye(4)
     for expected in (image, image + 1):
-        datastore.save_global_fiducial_image(
+        datastore.save_global_fused_image(
             expected,
             affine,
             [7, 8, 9],
-            [1, 2, 3],
+            [1.5, 0.2, 0.2],
             fusion_type="all_channels",
         )
-        path = datastore.fused_image_path("fused_all_channels_zyx")
-        group = open_group(path).validate(strict=True)
-        model = group.ome_metadata(strict=True)
-        assert isinstance(model, v06.Image)
-        stored = group[model.multiscales[0].datasets[0].path].to_tensorstore()
-        np.testing.assert_array_equal(stored.read().result(), expected)
-        np.testing.assert_array_equal(group.attrs["affine_zyx_um"], affine)
-        scene = (
-            open_group(datastore.datastore_path / "fused.ome.zarr")
-            .validate(strict=True)
-            .ome_metadata()
-        )
-        relative = str(path.relative_to(datastore.datastore_path / "fused.ome.zarr"))
-        assert any(
-            t.input.path == relative and t.output.name == "world"
-            for t in scene.scene.coordinateTransformations
-        )
-    np.testing.assert_array_equal(
-        datastore.load_global_fiducial_image(False)[0], fiducial
-    )
+        product = datastore.load_global_fused_image("all_channels", return_future=False)
+        assert product is not None
+        stored, attrs = product
+        np.testing.assert_array_equal(stored, expected)
+        np.testing.assert_array_equal(attrs["affine_zyx_um"], affine)
+
+    scene_path = datastore.fused_scene_path("all_channels")
+    open_group(scene_path).validate(strict=True)
+    open_group(datastore.fused_image_path("all_channels")).validate(strict=True)
+    link = read_scene(scene_path).transforms["fused/all_channels"]
+    assert link.output == v06.CoordinateSystemRef(name="world")
+    saved = datastore.load_global_fused_image(return_future=False)
+    assert saved is not None
+    np.testing.assert_array_equal(saved[0], fiducial)
     stacks = load_fused_channels(datastore.datastore_path)
     channels = next(
         s for s in stacks if s.coords["c"][0] == "fused_all_channels_zyx: 0"
@@ -109,7 +109,7 @@ def test_fused_channels_remain_lazy_and_respect_each_grid(image_datastore, same_
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     same_grid : bool
         Use the same world grid for both fused channels.
@@ -120,8 +120,8 @@ def test_fused_channels_remain_lazy_and_respect_each_grid(image_datastore, same_
     origin = [12, 100, 200]
     spacing = [1.5, 0.2, 0.2]
     channel_spacing = spacing if same_grid else [1.5, 0.4, 0.4]
-    datastore.save_global_fiducial_image(fiducial, np.eye(4), origin, spacing)
-    datastore.save_global_fiducial_image(
+    datastore.save_global_fused_image(fiducial, np.eye(4), origin, spacing)
+    datastore.save_global_fused_image(
         channels, np.eye(4), origin, channel_spacing, fusion_type="all_channels"
     )
 
@@ -137,7 +137,7 @@ def test_fused_channels_remain_lazy_and_respect_each_grid(image_datastore, same_
 
 @pytest.mark.unit
 def test_fused_viewer_displays_distinct_channel_pixels_and_physical_coordinates(
-    tmp_path, monkeypatch
+    tmp_path, qt_app, ndv_viewers, monkeypatch
 ):
     """Fused viewer displays distinct channel pixels and physical coordinates.
 
@@ -145,60 +145,43 @@ def test_fused_viewer_displays_distinct_channel_pixels_and_physical_coordinates(
     ----------
     tmp_path : Path
         Temporary directory for test data.
+    qt_app : QApplication
+        Offscreen Qt application.
+    ndv_viewers : list[ndv.ArrayViewer]
+        Real windows opened by the launcher.
     monkeypatch : pytest.MonkeyPatch
-        Scoped replacement of dependencies or environment settings.
+        Inspect open windows during the blocking event loop.
     """
-    import ndv
-    from qtpy import QtWidgets
-
     from ist3d.viewer.fused import view_fused_channels
 
-    datastore = qi2labDataStore(tmp_path / "qi2labdatastore")
+    datastore = istDatastore(tmp_path / "istdatastore")
     pixels = np.arange(120, dtype=np.uint16).reshape(1, 3, 2, 4, 5)
-    datastore.save_global_fiducial_image(
+    datastore.save_global_fused_image(
         pixels,
         np.eye(4),
         [12, 100, 200],
-        [1.5, 0.2, 0.4],
+        [1.5, 0.2, 0.2],
         fusion_type="all_channels",
     )
-    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
-    created = []
-    constructor = ndv.ArrayViewer
 
-    def record(*args, **kwargs):
-        """Capture the real NDV viewer for inspection.
-
-        Parameters
-        ----------
-        *args : tuple
-            Positional arguments forwarded to ndv.ArrayViewer.
-        **kwargs : dict
-            Keyword arguments forwarded to ndv.ArrayViewer.
-        """
-        viewer = constructor(*args, **kwargs)
-        created.append(viewer)
-        return viewer
-
-    def inspect():
+    def inspect() -> None:
         """Inspect fused-channel data without a blocking event loop."""
-        app.processEvents()
-        assert len(created) == 1
-        wrapper = created[0].data_wrapper
+        qt_app.processEvents()
+        assert len(ndv_viewers) == 1
+        wrapper = ndv_viewers[0].data_wrapper
         assert wrapper.data.shape == (3, 2, 4, 5)
         np.testing.assert_array_equal(wrapper.isel({}), pixels[0])
         np.testing.assert_allclose(wrapper.coords["z"], [12, 13.5])
         np.testing.assert_allclose(wrapper.coords["y"], [100, 100.2, 100.4, 100.6])
         np.testing.assert_allclose(
-            wrapper.coords["x"], [200, 200.4, 200.8, 201.2, 201.6]
+            wrapper.coords["x"], [200, 200.2, 200.4, 200.6, 200.8]
         )
         assert list(wrapper.coords["c"]) == [
             "fused_all_channels_zyx: 0",
             "fused_all_channels_zyx: 1",
             "fused_all_channels_zyx: 2",
         ]
-        assert created[0].display_model.channel_mode.value == "composite"
+        assert ndv_viewers[0].display_model.channel_mode.value == "composite"
 
-    monkeypatch.setattr(ndv, "ArrayViewer", record)
-    monkeypatch.setattr(app, "exec", inspect)
+    monkeypatch.setattr(qt_app, "exec", inspect)
     view_fused_channels(datastore.datastore_path)

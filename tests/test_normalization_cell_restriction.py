@@ -1,5 +1,4 @@
 import json
-from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -22,7 +21,7 @@ def test_named_run_workers_share_one_normalization_cache(
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Two-tile acquisition populated with corrected readouts.
     normalization_method : str
         Global or iterative normalization source.
@@ -80,9 +79,7 @@ def test_named_run_workers_share_one_normalization_cache(
             magnitude_threshold=(0.1, 20),
         )
     expected_norm, expected_background, expected_metadata = (
-        datastore.load_decode_normalization_vectors(
-            run, "iterative", include_metadata=True
-        )
+        datastore.load_decode_normalization_vectors(run, "iterative")
     )
     assert np.all(np.isfinite(expected_norm) & (expected_norm > 0))
     assert np.all(np.isfinite(expected_background))
@@ -101,20 +98,21 @@ def test_named_run_workers_share_one_normalization_cache(
         label = f"tile {tile % chunk_size + 1} of {chunk_size} (tile index: {tile})."
         assert f"GPU {gpu}: starting {label}" in output
         assert f"GPU {gpu}: decoded and saved {label}" in output
-    iterative_norm, iterative_background = datastore.load_decode_normalization_vectors(
-        run, "iterative"
+    iterative_norm, iterative_background, stored = (
+        datastore.load_decode_normalization_vectors(run, "iterative")
     )
     np.testing.assert_array_equal(iterative_norm, expected_norm)
     np.testing.assert_array_equal(iterative_background, expected_background)
-    assert (
-        datastore.load_decode_normalization_metadata(run, "iterative")
-        == expected_metadata
-    )
-    normalization, background = datastore.load_decode_normalization_vectors(
+    assert stored == expected_metadata
+    normalization, background, _ = datastore.load_decode_normalization_vectors(
         run, "global"
     )
     assert normalization is not None and background is not None
-    assert datastore.load_decode_normalization_vectors(None, "global") == (None, None)
+    assert datastore.load_decode_normalization_vectors(None, "global") == (
+        None,
+        None,
+        None,
+    )
     cache = (
         datastore.datastore_path
         / "codewords"
@@ -142,7 +140,7 @@ def test_decode_requires_iterative_normalization_for_new_run(image_datastore):
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
     datastore = image_datastore
@@ -179,7 +177,7 @@ def test_cell_mask_rasterizes_global_segmentation_into_tile_pixels(
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     reflected : bool
         Include a camera reflection in the tile transform.
@@ -188,7 +186,7 @@ def test_cell_mask_rasterizes_global_segmentation_into_tile_pixels(
     camera = np.diag([1, -1 if reflected else 1, 1, 1])
     datastore.save_local_stage_position_zyx_um(np.zeros(3), camera, tile=0, round=0)
     datastore.save_global_coord_xforms_um(np.eye(4), np.zeros(3), np.ones(3), tile=0)
-    roi_path = datastore.cellpose_global_rois_path()
+    roi_path = datastore.cellpose_global_rois_path
     roi_path.parent.mkdir(parents=True, exist_ok=True)
     sign = -1 if reflected else 1
     roi = ImagejRoi.frompoints([[1, sign], [3, sign], [3, 3 * sign], [1, 3 * sign]])
@@ -231,13 +229,13 @@ def test_present_empty_segmentation_does_not_fall_back_to_all_pixels(
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
-    roi_path = image_datastore.cellpose_global_rois_path()
+    roi_path = image_datastore.cellpose_global_rois_path
     roi_path.parent.mkdir(parents=True, exist_ok=True)
     roiwrite(roi_path, [], mode="w")
-    outline_path = image_datastore.cellpose_outlines_path()
+    outline_path = image_datastore.cellpose_outlines_path
     outline_path.parent.mkdir(parents=True, exist_ok=True)
     outline_path.write_text(
         json.dumps(
@@ -273,7 +271,6 @@ def test_present_empty_segmentation_does_not_fall_back_to_all_pixels(
     ],
 )
 def test_iterative_normalization_selects_requested_features(
-    tmp_path: Path,
     image_datastore,
     features: str,
     expected: list[str],
@@ -282,35 +279,21 @@ def test_iterative_normalization_selects_requested_features(
 
     Parameters
     ----------
-    tmp_path : Path
-        Temporary directory for test data.
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     features : str
         Training feature selection: all or cells.
     expected : list[str]
         Expected identifiers of retained training features.
     """
-    first_tile = pd.DataFrame(
+    barcodes = pd.DataFrame(
         {
-            "gene_id": ["inside", "outside"],
-            "distance_min": [0.1, 0.1],
-            "global_x": [2.0, 20.0],
-            "global_y": [2.0, 20.0],
+            "gene_id": ["inside", "outside", "boundary", "outside_2"],
+            "global_x": [2.0, 20.0, 4.0, -2.0],
+            "global_y": [2.0, 20.0, 2.0, -2.0],
         }
     )
-    second_tile = pd.DataFrame(
-        {
-            "gene_id": ["boundary", "outside_2"],
-            "distance_min": [0.1, 0.1],
-            "global_x": [4.0, -2.0],
-            "global_y": [2.0, -2.0],
-        }
-    )
-    first_tile.to_parquet(tmp_path / "tile000_temp_decoded.parquet")
-    second_tile.to_parquet(tmp_path / "tile001_temp_decoded.parquet")
-
-    roi_path = image_datastore.cellpose_global_rois_path()
+    roi_path = image_datastore.cellpose_global_rois_path
     roi_path.parent.mkdir(parents=True, exist_ok=True)
     roiwrite(
         roi_path, [ImagejRoi.frompoints([[0, 0], [4, 0], [4, 4], [0, 4]])], mode="w"
@@ -322,12 +305,8 @@ def test_iterative_normalization_selects_requested_features(
         verbose=0,
         normalization_features=features,
     )
-    decoder._optimize_normalization_weights = True
-    decoder._temp_dir = tmp_path
-
-    decoder._load_all_barcodes()
-
-    assert decoder._df_barcodes_loaded["gene_id"].tolist() == expected
+    selected = decoder._restrict_barcodes_to_segmented_cells(barcodes)
+    assert selected["gene_id"].tolist() == expected
 
 
 @pytest.mark.unit
@@ -337,10 +316,10 @@ def test_all_features_bypasses_mask_loading_and_selects_all_voxels(image_datasto
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
-    roi_path = image_datastore.cellpose_global_rois_path()
+    roi_path = image_datastore.cellpose_global_rois_path
     roi_path.parent.mkdir(parents=True, exist_ok=True)
     roiwrite(
         roi_path, [ImagejRoi.frompoints([[0, 0], [1, 0], [1, 1], [0, 1]])], mode="w"
@@ -368,7 +347,7 @@ def test_cells_without_segmentation_uses_all_features(image_datastore):
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
     decoder = PixelDecoder(image_datastore, merfish_bits=4, num_gpus=0, verbose=0)
@@ -405,7 +384,7 @@ def normalization_cache(image_datastore):
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
     return PixelDecoder(image_datastore, merfish_bits=4, num_gpus=0, verbose=0)
@@ -461,7 +440,7 @@ def test_normalization_cache_respects_feature_selection(
                 np.ones(image.shape, dtype=np.float32), tile=0, bit=bit
             )
     decoder._load_global_normalization_vectors(tile_indices=[0], lowpass_sigma=None)
-    global_norm, global_background = (
+    global_norm, global_background, stored = (
         decoder._datastore.load_decode_normalization_vectors(None, "global")
     )
     if matches:
@@ -470,9 +449,7 @@ def test_normalization_cache_respects_feature_selection(
     else:
         np.testing.assert_allclose(global_norm, [129] * 4)
         np.testing.assert_allclose(global_background, [17, 27, 37, 47])
-        assert decoder._datastore.load_decode_normalization_metadata(
-            None, "global"
-        ) == {"normalization_features": features}
+        assert stored == {"normalization_features": features}
     if matches:
         decoder._load_iterative_normalization_vectors()
         np.testing.assert_array_equal(

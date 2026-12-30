@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 from typer.testing import CliRunner
 
-from ist3d.qi2labDataStore import qi2labDataStore
+from ist3d import istDatastore
 
 EXAMPLE_PATH = (
     Path(__file__).resolve().parents[1]
@@ -23,7 +23,7 @@ def test_global_registration_cli_creates_projection(
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     datastore_argument : bool
         Pass the datastore rather than its parent directory.
@@ -44,19 +44,19 @@ def test_global_registration_cli_creates_projection(
         ],
     )
     assert result.exit_code == 0, result.exception
-    reopened = qi2labDataStore(datastore_path)
-    fused, affine, origin, spacing = reopened.load_global_fiducial_image(False)
+    reopened = istDatastore(datastore_path)
+    fused, attrs = reopened.load_global_fused_image(return_future=False)
     projection, projection_affine, projection_origin, projection_spacing = (
         reopened.load_global_fiducial_projection(False)
     )
     np.testing.assert_array_equal(np.squeeze(fused), image)
     np.testing.assert_array_equal(projection, image.max(axis=0))
-    np.testing.assert_array_equal(affine, np.eye(4))
-    np.testing.assert_array_equal(origin, [10, 20, 30])
-    np.testing.assert_array_equal(spacing, [1, 1, 1])
-    np.testing.assert_array_equal(projection_affine, affine)
-    np.testing.assert_array_equal(projection_origin, origin)
-    np.testing.assert_array_equal(projection_spacing, spacing)
+    np.testing.assert_array_equal(attrs["affine_zyx_um"], np.eye(4))
+    np.testing.assert_array_equal(attrs["origin_zyx_um"], [10, 20, 30])
+    np.testing.assert_array_equal(attrs["spacing_zyx_um"], [1, 1, 1])
+    np.testing.assert_array_equal(projection_affine, attrs["affine_zyx_um"])
+    np.testing.assert_array_equal(projection_origin, attrs["origin_zyx_um"])
+    np.testing.assert_array_equal(projection_spacing, attrs["spacing_zyx_um"])
     assert reopened.datastore_state["GlobalRegistered"]
     assert reopened.datastore_state["Fused"]
 
@@ -74,6 +74,6 @@ def test_registration_rejects_missing_datastore_before_creating_one(tmp_path, fu
         Registration example function to call.
     """
     example = runpy.run_path(str(EXAMPLE_PATH))
-    with pytest.raises(FileNotFoundError, match="No qi2lab datastore"):
+    with pytest.raises(FileNotFoundError, match="No ist3d datastore"):
         example[function](tmp_path)
-    assert not (tmp_path / "qi2labdatastore").exists()
+    assert not (tmp_path / "istdatastore").exists()

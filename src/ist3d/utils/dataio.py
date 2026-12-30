@@ -11,57 +11,12 @@ from collections.abc import Sequence
 from datetime import datetime
 from pathlib import Path
 
-import numpy as np
 import pandas as pd
 import scipy.io as sio
 import scipy.sparse as sparse
 from numpy.typing import ArrayLike
 
-
-def write_fiducial_projection_tiff(
-    projection: np.ndarray,
-    filename_path: Path,
-    spacing_zyx_um: ArrayLike,
-    tile_shape_yx: tuple[int, int] | None = (1024, 1024),
-) -> None:
-    """Write a calibrated maximum-Z YX OME-TIFF.
-
-    Parameters
-    ----------
-    projection : numpy.ndarray
-        Fiducial maximum projection in YX order.
-    filename_path : Path
-        Destination OME-TIFF.
-    spacing_zyx_um : ArrayLike
-        Source ZYX voxel spacing in micrometers.
-    tile_shape_yx : tuple[int, int] or None, default (1024, 1024)
-        TIFF tile shape; None uses strips.
-    """
-    from tifffile import imwrite
-
-    from ist3d.utils.spacing import round_pixel_size_um
-
-    y, x = (round_pixel_size_um(value) for value in spacing_zyx_um[1:])
-    imwrite(
-        filename_path,
-        projection,
-        bigtiff=True,
-        tile=tile_shape_yx,
-        resolution=(1e4 / x, 1e4 / y),
-        compression="zlib",
-        compressionargs={"level": 8},
-        predictor=True,
-        photometric="minisblack",
-        resolutionunit="CENTIMETER",
-        metadata={
-            "axes": "YX",
-            "SignificantBits": int(projection.dtype.itemsize * 8),
-            "PhysicalSizeX": x,
-            "PhysicalSizeXUnit": "µm",
-            "PhysicalSizeY": y,
-            "PhysicalSizeYUnit": "µm",
-        },
-    )
+from ist3d.storage import DATASTORE_STATE_PATH, DEFAULT_DATASTORE_DIR
 
 
 def resolve_datastore_path(path: Path | str) -> Path:
@@ -70,7 +25,7 @@ def resolve_datastore_path(path: Path | str) -> Path:
     Parameters
     ----------
     path : Path or str
-        Datastore directory or experiment directory containing qi2labdatastore.
+        Datastore directory or experiment directory containing ``istdatastore``.
 
     Returns
     -------
@@ -80,15 +35,15 @@ def resolve_datastore_path(path: Path | str) -> Path:
     Raises
     ------
     FileNotFoundError
-        Neither the supplied directory nor its qi2labdatastore child has state
+        Neither the supplied directory nor its ``istdatastore`` child has state
         metadata. This function never creates directories.
     """
     path = Path(path).expanduser().resolve()
-    for candidate in (path, path / "qi2labdatastore"):
-        if (candidate / "datastore_state" / "state.json").is_file():
+    for candidate in (path, path / DEFAULT_DATASTORE_DIR):
+        if (candidate / DATASTORE_STATE_PATH).is_file():
             return candidate
     raise FileNotFoundError(
-        f"No qi2lab datastore found at {path} or its qi2labdatastore child."
+        f"No ist3d datastore found at {path} or its {DEFAULT_DATASTORE_DIR} child."
     )
 
 

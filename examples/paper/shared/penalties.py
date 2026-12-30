@@ -13,9 +13,10 @@ from decode import FIELDS, check_fields, fit, make_decoder
 from figures import grid
 from sweep import WORLD, metrics, reference, retained
 
+from ist3d import istDatastore
 from ist3d.PixelDecoder import PixelDecoder
-from ist3d.qi2labDataStore import qi2labDataStore
 from ist3d.utils.cosine import fit_cosine_divisors
+from ist3d.utils.dataio import resolve_datastore_path
 from ist3d.utils.decode_warping import (
     load_bit_round_transform_zyx_um,
     load_optimizer_chromatic_affine,
@@ -448,10 +449,10 @@ def search(sample: str, output: Path, bulk: Path, area: int) -> None:
     area : int
         Inclusive minimum component area in validation.
     """
-    ds = qi2labDataStore(output / "qi2labdatastore", validate=False)
+    ds = istDatastore(resolve_datastore_path(output))
     check_fields(ds, sample)
     training, validation = FIELDS[sample]
-    expression = reference(bulk, pd.Index(ds.load_codebook_parsed()[0]))
+    expression = reference(bulk, pd.Index(ds.codebook["gene_id"]))
     previous = ds.load_chromatic_affine_transforms_zyx_um()
     try:
         ds.save_chromatic_affine_transforms_zyx_um({})

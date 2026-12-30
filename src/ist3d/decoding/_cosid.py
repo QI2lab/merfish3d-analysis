@@ -16,12 +16,12 @@ from cucim.skimage.measure import label
 from cuvs.distance import pairwise_distance
 from tqdm.auto import trange
 
+from ist3d import istDatastore
 from ist3d.PixelDecoder import (
     PixelDecoder,
     _join_gpu_workers,
     _start_gpu_worker_process,
 )
-from ist3d.qi2labDataStore import qi2labDataStore
 from ist3d.utils.chromatic import ChromaticAffineEstimationConfig
 from ist3d.utils.cosine import (
     DEFAULT_DECODE_DISTANCE_THRESHOLD,
@@ -92,7 +92,7 @@ def _cosine_fit_worker(
     """
     cp.cuda.Device(gpu_id).use()
     decoder = PixelDecoder(
-        datastore=qi2labDataStore(datastore_path, validate=False),
+        datastore=istDatastore(datastore_path),
         decoder="cosid",
         merfish_bits=merfish_bits,
         num_gpus=1,
@@ -177,7 +177,7 @@ def _cosine_decode_worker(
     """
     cp.cuda.Device(gpu_id).use()
     decoder = PixelDecoder(
-        datastore=qi2labDataStore(datastore_path, validate=False),
+        datastore=istDatastore(datastore_path),
         decoder="cosid",
         merfish_bits=merfish_bits,
         num_gpus=1,
@@ -231,42 +231,8 @@ class _CoSiDDecoder(PixelDecoder):
         self._normalization_loaded = False
         self._active_gpu_id = 0
         self._cosine_config = cosine_config or CosineOptimizationConfig()
-        self._load_codebook()
-        self._decoding_matrix = self._normalize_codebook()
-        self._barcode_count = self._decoding_matrix.shape[0]
-
-    def _load_codebook(self) -> None:
-        """Load MERFISH codewords, excluding single-bit targets."""
-        self._df_codebook = self._datastore.codebook.copy()
-        self._df_codebook.fillna(0, inplace=True)
-        bit_columns = self._df_codebook.columns[1 : self._n_merfish_bits + 1]
-        matrix = self._df_codebook[bit_columns].to_numpy()
-        if matrix.shape[1] != self._n_merfish_bits or not np.all(
-            np.isin(matrix, [0, 1])
-        ):
-            raise ValueError("Decoding requires a binary MERFISH codebook.")
-        # Single-bit targets and targets outside the selected readouts are not
-        # MERFISH codewords.
-        selected = matrix.sum(axis=1) > 1
-        self._df_codebook = self._df_codebook.loc[selected].reset_index(drop=True)
-        self._codebook_matrix = matrix[selected].astype(np.int32)
-        if not len(self._codebook_matrix) or not np.all(
-            self._codebook_matrix.sum(axis=1) == 4
-        ):
-            raise ValueError("Decoding requires weight-four MERFISH codewords.")
-        self._gene_ids = self._df_codebook.iloc[:, 0].tolist()
-        self._blank_count = int(
-            self._df_codebook["gene_id"]
-            .astype("string")
-            .str.lower()
-            .str.startswith("blank")
-            .sum()
-        )
-
-    def _normalize_codebook(self) -> np.ndarray:
-        """Normalize the codebook to unit L2 magnitude."""
         matrix = self._codebook_matrix.astype(np.float32)
-        return matrix / np.linalg.norm(matrix, axis=1, keepdims=True)
+        self._decoding_matrix = matrix / np.linalg.norm(matrix, axis=1, keepdims=True)
 
     def _load_cosine_normalization_vectors(self) -> None:
         """Load the learned histogram and cosine divisors."""
@@ -274,7 +240,7 @@ class _CoSiDDecoder(PixelDecoder):
             return
         prescaling, divisors, metadata = (
             self._datastore.load_decode_normalization_vectors(
-                self._decode_run_key, "cosid", include_metadata=True
+                self._decode_run_key, "cosid"
             )
         )
         if prescaling is None or divisors is None:
@@ -288,19 +254,14 @@ class _CoSiDDecoder(PixelDecoder):
                 raise ValueError(
                     "Cosine divisors must be finite, positive, and match the codebook."
                 )
-        if metadata is not None:
-            fingerprint = metadata.get("codebook_sha256")
-            if fingerprint is not None and fingerprint != self._codebook_fingerprint():
-                raise ValueError(
-                    "The saved cosine normalization uses a different codebook."
-                )
-            if (
-                metadata.get("ufish_threshold", self._ufish_threshold)
-                != self._ufish_threshold
-            ):
-                raise ValueError(
-                    "Refit cosine normalization for the requested U-FISH threshold."
-                )
+        if (
+            metadata
+            and metadata.get("ufish_threshold", self._ufish_threshold)
+            != self._ufish_threshold
+        ):
+            raise ValueError(
+                "Refit cosine normalization for the requested U-FISH threshold."
+            )
         self._histogram_divisors = prescaling
         self._cosine_divisors = divisors
         self._normalization_loaded = True
@@ -430,7 +391,7 @@ class _CoSiDDecoder(PixelDecoder):
                     _start_gpu_worker_process(
                         target=_cosine_fit_worker,
                         args=(
-                            self._datastore_path,
+                            self._datastore.datastore_path,
                             indices,
                             0,
                             self._n_merfish_bits,
@@ -632,11 +593,7 @@ class _CoSiDDecoder(PixelDecoder):
                     n_pixels = sum(len(value) for value in assignments)
                     del traces, assignments
                     iterations.append(
-                        {
-                            "sampled_pixels": n_pixels,
-                            "cosine_divisors": self._cosine_divisors.tolist(),
-                            "converged": converged,
-                        }
+                        {"sampled_pixels": n_pixels, "converged": converged}
                     )
                     previous_signature = signature
                     if self._verbose:
@@ -651,7 +608,6 @@ class _CoSiDDecoder(PixelDecoder):
                     self._histogram_divisors,
                     self._cosine_divisors,
                     metadata={
-                        "codebook_sha256": self._codebook_fingerprint(),
                         "ufish_threshold": self._ufish_threshold,
                         "config": asdict(config),
                         "training_tiles": tiles,
@@ -1087,8 +1043,8 @@ class _CoSiDDecoder(PixelDecoder):
             columns = {
                 "area": area,
                 **{
-                    f"bit{bit + 1:02d}_mean_intensity": bit_means[:, bit]
-                    for bit in range(self._n_merfish_bits)
+                    name: bit_means[:, bit]
+                    for bit, name in enumerate(self._bit_columns)
                 },
                 **{
                     f"inertia_tensor_eigvals-{axis}": eigenvalues[:, axis]
@@ -1100,7 +1056,10 @@ class _CoSiDDecoder(PixelDecoder):
                 "magnitude_mean": magnitude_mean,
                 "magnitude_max": magnitude_max,
                 "barcode_id": codes + 1,
-                **{f"on_bit_{index + 1}": on_bits[:, index] + 1 for index in range(4)},
+                **{
+                    name: on_bits[:, index] + 1
+                    for index, name in enumerate(self._on_bit_columns)
+                },
                 **{
                     f"tile_{axis}": cp.rint(points[:, index]).astype(cp.int64)
                     for index, axis in enumerate("zyx")
@@ -1299,7 +1258,7 @@ class _CoSiDDecoder(PixelDecoder):
                 _start_gpu_worker_process(
                     target=_cosine_decode_worker,
                     args=(
-                        self._datastore_path,
+                        self._datastore.datastore_path,
                         indices,
                         0,
                         self._n_merfish_bits,

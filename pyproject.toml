@@ -48,13 +48,13 @@ dependencies = [
     "scikit-image",
     "shapely>=2",
     "rtree",
-    "zarr",
+    "zarr>=3.4",
     "pyarrow",
     "filelock",
     "joblib",
     "matplotlib",
     # Pin the upstream NGFF 0.6 implementation for reproducible storage behavior.
-    "yaozarrs[write-tensorstore,io] @ git+https://github.com/imaging-formats/yaozarrs.git@89291804971b4165c5963d21a7379a80c0ae35cd",
+    "yaozarrs[write-tensorstore,io] @ git+https://github.com/imaging-formats/yaozarrs.git@a014ea4b198a7ea9cb84d3db242e300e37003a58",
 ]
 
 [tool.uv.sources]
@@ -174,7 +174,7 @@ sim-preprocess = "ist3d.cli.statphysbio_simulation.register_and_deconvolve:main"
 sim-decode = "ist3d.cli.statphysbio_simulation.pixeldecode:main"
 sim-f1score = "ist3d.cli.statphysbio_simulation.calculate_F1:main"
 sim-buildfigure = "ist3d.cli.statphysbio_simulation.build_figure:main"
-qi2lab-datastore = "ist3d.cli.qi2lab_microscopes.create_datastore:main"
+ist-datastore = "ist3d.cli.qi2lab_microscopes.create_datastore:main"
 qi2lab-fuseall = "ist3d.cli.qi2lab_microscopes.fuseall:main"
 qi2lab-preprocess = "ist3d.cli.qi2lab_microscopes.preprocess:main"
 qi2lab-segment = "ist3d.cli.qi2lab_microscopes.segment_fiducial:main"

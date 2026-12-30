@@ -9,9 +9,10 @@ import pandas as pd
 import tifffile
 from sweep import WORLD, components, registered, retained
 
+from ist3d import istDatastore
 from ist3d.PixelDecoder import PixelDecoder
-from ist3d.qi2labDataStore import qi2labDataStore
-from ist3d.utils.multiview_registration import round_to_world_affine_zyx_um
+from ist3d.utils.dataio import resolve_datastore_path
+from ist3d.utils.local_registration import round_to_world_affine_zyx_um
 
 SAMPLES = {
     "culture": "4T1-cell-culture",
@@ -26,12 +27,12 @@ METHODS = {
 }
 
 
-def registered_merlin(ds: qi2labDataStore, source: Path) -> pd.DataFrame:
+def registered_merlin(ds: istDatastore, source: Path) -> pd.DataFrame:
     """Transform each deposited FOV from stage XY to registered XY in micrometers.
 
     Parameters
     ----------
-    ds : qi2labDataStore
+    ds : istDatastore
         Globally registered motor cortex.
     source : Path
         Released mouse_sample1_raw directory.
@@ -63,12 +64,12 @@ def registered_merlin(ds: qi2labDataStore, source: Path) -> pd.DataFrame:
     return calls
 
 
-def projection(ds: qi2labDataStore, source: Path, tile: int, root: Path) -> None:
+def projection(ds: istDatastore, source: Path, tile: int, root: Path) -> None:
     """Save a native maximum projection and its registered XY edges for a map inset.
 
     Parameters
     ----------
-    ds : qi2labDataStore
+    ds : istDatastore
         Preprocessed tissue or motor cortex.
     source : Path
         Release directory for aligned Zhuang DAPI images.
@@ -124,7 +125,7 @@ def prepare(sample: str, source: Path, output: Path, upstream: bool) -> None:
     upstream : bool
         Use the unmodified upstream Serval objective.
     """
-    ds = qi2labDataStore(output / "qi2labdatastore", validate=False)
+    ds = istDatastore(resolve_datastore_path(output))
     suffix = "-upstream" if upstream else ""
     root = output / ("laminar" + suffix) / SAMPLES[sample]
     brain = sample == "zhuang"

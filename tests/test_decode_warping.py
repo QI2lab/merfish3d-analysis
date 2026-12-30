@@ -26,21 +26,21 @@ def test_decode_samples_persisted_round_chromatic_and_deformable_transforms(
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
-    from ist3d.qi2labDataStore import qi2labDataStore
+    from ist3d import istDatastore
 
     datastore = image_datastore
     datastore_path = datastore.datastore_path
-    datastore.voxel_size_zyx_um = [2.0, 1.0, 0.5]
+    datastore.voxel_size_zyx_um = [2.0, 1.0, 1.0]
 
     z, y, x = np.indices((8, 10, 12), dtype=np.float32)
     image = 100 * z + 10 * y + x
     datastore.save_local_corrected_image(image, tile=0, bit=1)
     datastore.save_local_corrected_image(image, tile=0, round=1)
     round_transform = np.array(
-        [[1, 0, 0, 2], [0, 0, -1, 5], [0, 1, 0, 1], [0, 0, 0, 1]],
+        [[1, 0, 0, 2], [0, 0, -1, 8], [0, 1, 0, 3], [0, 0, 0, 1]],
         dtype=np.float32,
     )
     chromatic_transform = np.array(
@@ -71,7 +71,6 @@ def test_decode_samples_persisted_round_chromatic_and_deformable_transforms(
         flow,
         tile=0,
         round=1,
-        reference_round=0,
         map_stride_zyx_px=(2, 2, 4),
         map_box_start_xyz_px=(2, 1, 1),
         map_box_size_xyz_px=(12, 10, 8),
@@ -80,7 +79,7 @@ def test_decode_samples_persisted_round_chromatic_and_deformable_transforms(
         sofima_status="ok",
     )
 
-    datastore = qi2labDataStore(datastore_path, validate=False)
+    datastore = istDatastore(datastore_path)
     native = datastore.load_local_corrected_image(tile=0, bit=1, return_future=False)
     observed = warp_bit_image_to_reference(
         native,
@@ -154,7 +153,7 @@ def test_reference_point_mapping_uses_physical_round_and_flow_lattice():
         map_round_points_to_reference,
     )
 
-    spacing = np.array([0.4, 0.2, 0.4])
+    spacing = np.array([0.4, 0.2, 0.2])
     point = np.array([[1, 2, 4]]) * spacing
     flow = np.empty((3, 2, 3, 3), dtype=np.float32)
     flow[0] = [1, 3, 5]
@@ -168,7 +167,7 @@ def test_reference_point_mapping_uses_physical_round_and_flow_lattice():
     transform = np.eye(4)
     transform[:3, 3] = [0.4, 0.2, -0.4]
     transform[2, 1] = 0.5
-    expected = np.array([[0.6 + 0.4, 0.2 + 0.2, 2.4 + 0.1 - 0.4]])
+    expected = np.array([[0.6 + 0.4, 0.2 + 0.2, 1.2 + 0.1 - 0.4]])
     mapped = map_reference_points_to_round(
         point,
         round_transform_zyx_um=transform,

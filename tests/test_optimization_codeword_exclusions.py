@@ -13,7 +13,6 @@ from ist3d.cli.qi2lab_microscopes.pixeldecode import (
 )
 from ist3d.decoding._iterative import _IterativeDecoder
 from ist3d.PixelDecoder import PixelDecoder
-from ist3d.qi2labDataStore import qi2labDataStore
 
 
 @pytest.fixture
@@ -22,7 +21,7 @@ def decoder(image_datastore) -> PixelDecoder:
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
     image_datastore.codebook = pd.DataFrame(
@@ -76,7 +75,7 @@ def test_relative_exclusions_file_resolves_inside_datastore(tmp_path: Path) -> N
     tmp_path : Path
         Temporary directory for test data.
     """
-    datastore_path = tmp_path / "qi2labdatastore"
+    datastore_path = tmp_path / "istdatastore"
 
     assert (
         _optimization_exclusions_path(
@@ -99,7 +98,7 @@ def test_absolute_exclusions_file_is_preserved(tmp_path: Path) -> None:
     exclusions_path = tmp_path / "bad_codewords.txt"
 
     assert (
-        _optimization_exclusions_path(tmp_path / "qi2labdatastore", exclusions_path)
+        _optimization_exclusions_path(tmp_path / "istdatastore", exclusions_path)
         == exclusions_path
     )
 
@@ -187,35 +186,3 @@ def test_exclusion_indices_are_converted_for_array_module() -> None:
 
     assert decoded.dtype == nearest.dtype
     np.testing.assert_array_equal(cp.asnumpy(decoded), np.asarray([0, -1, 2]))
-
-
-@pytest.mark.unit
-def test_run_scoped_normalization_metadata_round_trips(image_datastore) -> None:
-    """Run scoped normalization metadata round trips.
-
-    Parameters
-    ----------
-    image_datastore : qi2labDataStore
-        Synthetic acquisition datastore.
-    """
-    datastore = image_datastore
-    metadata = {
-        "scope": "iterative_optimization",
-        "excluded_gene_ids": ["GeneB"],
-        "codebook_sha256": "abc123",
-    }
-
-    datastore.save_decode_normalization_vectors(
-        "run1",
-        "iterative",
-        np.ones(4, dtype=np.float32),
-        np.zeros(4, dtype=np.float32),
-        decode_mode="3d",
-        metadata=metadata,
-    )
-
-    reopened = qi2labDataStore(datastore.datastore_path, validate=False)
-    assert reopened.load_decode_normalization_metadata("run1", "iterative") == metadata
-    norm, background = reopened.load_decode_normalization_vectors("run1", "iterative")
-    np.testing.assert_array_equal(norm, np.ones(4))
-    np.testing.assert_array_equal(background, np.zeros(4))

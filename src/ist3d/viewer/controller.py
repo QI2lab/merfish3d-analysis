@@ -40,7 +40,7 @@ class DatastoreViewerWindow(QtWidgets.QMainWindow):
             Optional experiment root or datastore path to open.
         """
         super().__init__()
-        self.setWindowTitle("qi2lab datastore viewer")
+        self.setWindowTitle("ist3d datastore viewer")
         self.display_model = ViewerDisplayModel()
         self.view = DatastoreNdvView()
         self.datastore_options: ViewerDatastoreOptions | None = None
@@ -723,7 +723,7 @@ class DatastoreViewerWindow(QtWidgets.QMainWindow):
         """Open a directory picker and load the selected datastore."""
         directory = QtWidgets.QFileDialog.getExistingDirectory(
             self,
-            "Open qi2lab datastore",
+            "Open ist3d datastore",
             str(Path.home()),
         )
         if directory:

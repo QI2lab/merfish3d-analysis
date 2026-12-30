@@ -15,13 +15,13 @@ acquisition package.
 
 The sample used here, `mouse1_sample1_raw`, is a 22-bit MERFISH experiment.
 Its image rounds were already aligned and warped within each field of view, but
-the data still need conversion into a qi2lab datastore, global registration,
+the data still need conversion into an ist3d datastore, global registration,
 segmentation, decoding, filtering, and cell assignment.
 
 ## Requirements
 
 The source dataset is approximately 760 GB. Allow roughly another 700 GB for
-the qi2lab datastore and intermediate processing products. The original timing
+the ist3d datastore and intermediate processing products. The original timing
 estimates below came from a 12-core/24-thread workstation with 128 GB RAM, an
 NVIDIA RTX 3090 24 GB GPU, and spinning-disk storage.
 
@@ -131,17 +131,17 @@ chromatic estimation. It sets `microscope_type="2D"` and `decode_mode="2d"`
 to extract components in individual XY planes. The converter generates one
 in-focus PSF per optical channel. Use `--decon-readouts` for plane-wise XY RLGC before U-FISH. SOFIMA stays off.
 
-## Convert to a qi2lab datastore
+## Convert to an ist3d datastore
 
 Pass the directory containing `additional_files` and the nested raw-image
 directory:
 
 ```bash
-uv run python examples/paper/zhuang_lab/01_convert_to_qi2lab.py \
+uv run python examples/paper/zhuang_lab/01_convert_to_datastore.py \
   /path/to/zhuang-data/mop/mouse_sample1_raw
 ```
 
-By default, this writes `/path/to/zhuang-data/qi2labdatastore`. Conversion
+By default, this writes `/path/to/zhuang-data/istdatastore`. Conversion
 performs camera offset and gain correction, maps 22 readouts into 11 rounds,
 uses the aligned polyT stack as the common fiducial, generates channel PSFs and
 writes wavelengths and stage positions. It estimates and applies flatfields

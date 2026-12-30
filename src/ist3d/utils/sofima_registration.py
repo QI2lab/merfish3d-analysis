@@ -1,9 +1,15 @@
 """SOFIMA flow-field estimation utilities."""
 
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass
+from functools import partial
 from typing import Any
 
 import numpy as np
+
+from ist3d.utils.local_registration import (
+    warp_array_to_reference_with_affine_and_sofima_flow_gpu,
+)
 
 
 @dataclass(frozen=True)
@@ -121,38 +127,6 @@ class SofimaRegistrationConfig:
         metadata["patch_size_zyx"] = [int(v) for v in self.patch_size_zyx]
         metadata["subpixel_offsets"] = [float(v) for v in self.subpixel_offsets]
         return metadata
-
-
-def _resolve_patch_and_step(
-    shape_zyx: tuple[int, int, int],
-    config: SofimaRegistrationConfig,
-) -> tuple[tuple[int, int, int], tuple[int, int, int]]:
-    """
-    Resolve SOFIMA patch size and stride for one fixed/moving volume pair.
-
-    Parameters
-    ----------
-    shape_zyx : tuple[int, int, int]
-        Shape of the fixed and moving volumes in Z, Y, X order.
-    config : SofimaRegistrationConfig
-        Explicit SOFIMA parameter set.
-
-    Returns
-    -------
-    tuple[tuple[int, int, int], tuple[int, int, int]]
-        Patch size and step in Z, Y, X order, clipped to the image shape.
-    """
-    patch_size = tuple(
-        max(config.minimum_patch_size_px, min(axis_size, patch_size))
-        for axis_size, patch_size in zip(
-            shape_zyx,
-            config.patch_size_zyx,
-            strict=False,
-        )
-    )
-    patch_size = tuple(int(v) for v in patch_size)
-    step = tuple(max(1, size // int(config.step_divisor)) for size in patch_size)
-    return patch_size, step
 
 
 def _stabilize_axial_flow_component(
@@ -297,25 +271,16 @@ def _compose_flow_fields_same_grid(
         box_start_xyz[1] + y_grid * stride_zyx[1] + residual_flow[1],
         box_start_xyz[0] + x_grid * stride_zyx[2] + residual_flow[0],
     )
-    coords = jnp.stack(
-        [
-            (shifted_zyx[0] - box_start_xyz[2]) / stride_zyx[0],
-            (shifted_zyx[1] - box_start_xyz[1]) / stride_zyx[1],
-            (shifted_zyx[2] - box_start_xyz[0]) / stride_zyx[2],
-        ],
-        axis=0,
+    coords = (
+        (shifted_zyx[0] - box_start_xyz[2]) / stride_zyx[0],
+        (shifted_zyx[1] - box_start_xyz[1]) / stride_zyx[1],
+        (shifted_zyx[2] - box_start_xyz[0]) / stride_zyx[2],
     )
     sampled_base = jnp.stack(
         [
-            map_coordinates(
-                base_flow[channel_index],
-                coords,
-                order=1,
-                mode="nearest",
-            )
-            for channel_index in range(3)
-        ],
-        axis=0,
+            map_coordinates(component, coords, order=1, mode="nearest")
+            for component in base_flow
+        ]
     )
     composed = residual_flow + sampled_base
     return np.asarray(jax.device_get(composed), dtype=np.float32)
@@ -326,8 +291,8 @@ def _refine_flow_vectors_subpixel(
     pre_image_zyx: np.ndarray,
     post_image_zyx: np.ndarray,
     *,
-    patch_size_zyx: tuple[int, int, int],
-    step_zyx: tuple[int, int, int],
+    patch_size_zyx: Sequence[int],
+    step_zyx: Sequence[int],
     config: SofimaRegistrationConfig,
 ) -> tuple[np.ndarray, int]:
     """
@@ -347,9 +312,9 @@ def _refine_flow_vectors_subpixel(
         Moving image in Z, Y, X order. This is SOFIMA's ``pre_image``.
     post_image_zyx : numpy.ndarray
         Fixed image in Z, Y, X order. This is SOFIMA's ``post_image``.
-    patch_size_zyx : tuple[int, int, int]
+    patch_size_zyx : Sequence[int]
         Patch size used for SOFIMA flow estimation.
-    step_zyx : tuple[int, int, int]
+    step_zyx : Sequence[int]
         Flow-grid step used for SOFIMA flow estimation.
     config : SofimaRegistrationConfig
         Explicit SOFIMA parameter set.
@@ -448,7 +413,7 @@ def _refine_flow_vectors_subpixel(
         )
         post_patch = map_coordinates(
             post_image,
-            post_coords,
+            tuple(post_coords),
             order=1,
             mode="constant",
             cval=0.0,
@@ -470,7 +435,7 @@ def _refine_flow_vectors_subpixel(
         )
         pre_patch = map_coordinates(
             pre_image,
-            pre_coords,
+            tuple(pre_coords),
             order=1,
             mode="constant",
             cval=0.0,
@@ -558,7 +523,7 @@ def _median_initial_flow_field(cleaned_flow_xyz: np.ndarray) -> np.ndarray:
 def _relax_flow_field(
     cleaned_flow_xyz: np.ndarray,
     initial_flow_xyz: np.ndarray,
-    step_zyx: tuple[int, int, int],
+    step_zyx: Sequence[int],
     config: SofimaRegistrationConfig,
 ) -> tuple[np.ndarray, dict[str, Any]]:
     """
@@ -577,7 +542,7 @@ def _relax_flow_field(
         are encoded as NaN.
     initial_flow_xyz : numpy.ndarray
         Initial dense flow field in ``(3, z, y, x)`` order.
-    step_zyx : tuple[int, int, int]
+    step_zyx : Sequence[int]
         Flow-grid spacing in image pixels in Z, Y, X order.
     config : SofimaRegistrationConfig
         Explicit SOFIMA parameter set.
@@ -624,171 +589,41 @@ def _relax_flow_field(
     return relaxed_flow, metadata
 
 
-def _estimate_sofima_flow_field_xyz_px_impl(
+def _estimate_residual_flow(
     fixed_zyx: np.ndarray,
-    moving_affine_initialized_zyx: np.ndarray,
-    *,
+    moving_zyx: np.ndarray,
     config: SofimaRegistrationConfig,
-    single_residual_pass: bool = False,
 ) -> tuple[np.ndarray, dict[str, Any]]:
-    """
-    Estimate a SOFIMA flow field after affine initialization.
-
-    The returned field follows the package deformable-registration convention:
-
-    - Array shape is ``(3, z, y, x)``.
-    - Channel order is ``X, Y, Z`` because this is SOFIMA's flow-component
-      order.
-    - Spatial map axes are ``Z, Y, X`` to match image arrays.
-    - Values are relative displacements in reference-image pixels. Adding the
-      interpolated field to a reference-grid coordinate gives the coordinate in
-      the affine-initialized moving image.
-    - ``map_box_start_xyz_px`` is the reference-grid coordinate of the first
-      flow sample in ``X, Y, Z`` order. SOFIMA estimates patch-centered
-      displacements, so this origin is half the patch size, not the image
-      corner.
+    """Estimate one patch-centered residual field in reference pixels.
 
     Parameters
     ----------
     fixed_zyx : numpy.ndarray
-        Reference round001 fiducial image in Z, Y, X order.
-    moving_affine_initialized_zyx : numpy.ndarray
-        Moving fiducial image already rendered into the reference grid by the
-        stored affine transform.
-    single_residual_pass : bool, default=False
-        Limit recursion to one residual pass. Otherwise use
-        ``config.residual_iterations`` passes.
+        Reference fiducial volume in ZYX order.
+    moving_zyx : numpy.ndarray
+        Moving volume on the reference grid after the current correction.
     config : SofimaRegistrationConfig
-        Explicit SOFIMA parameter set.
-
-    Returns
-    -------
-    tuple[numpy.ndarray, dict[str, Any]]
-        Relative SOFIMA flow field with XYZ channels and metadata describing
-        the map spacing/origin. The metadata is sufficient to save the field
-        as OME-Zarr and later reproduce the same warp from the reloaded field.
-
-    Notes
-    -----
-    SOFIMA's masked cross-correlation estimator computes integer local flow
-    vectors from ``post_image`` to ``pre_image``. Passing the affine-initialized
-    moving image as ``pre_image`` and round001 as ``post_image`` gives the
-    residual displacement from reference pixels into affine-initialized moving
-    pixels. The local measurements are then relaxed with SOFIMA's 3D elastic
-    mesh solver to produce the smooth float-valued field expected by
-    :func:`ist3d.utils.multiview_registration.warp_array_to_reference_with_affine_and_sofima_flow_gpu`.
+        Patch sampling, refinement, and mesh relaxation settings.
     """
-    residual_iterations = 1 if single_residual_pass else int(config.residual_iterations)
-    if residual_iterations > 1:
-        from ist3d.utils.multiview_registration import (
-            warp_array_to_reference_with_affine_and_sofima_flow_gpu,
-        )
-
-        total_flow, total_metadata = _estimate_sofima_flow_field_xyz_px_impl(
-            fixed_zyx,
-            moving_affine_initialized_zyx,
-            config=config,
-            single_residual_pass=True,
-        )
-        corrected = warp_array_to_reference_with_affine_and_sofima_flow_gpu(
-            moving_affine_initialized_zyx,
-            transform_zyx_um=np.eye(4, dtype=np.float32),
-            spacing_zyx_um=(1.0, 1.0, 1.0),
-            reference_shape=fixed_zyx.shape,
-            sofima_flow_field_xyz_px=total_flow,
-            flow_field_stride_zyx_px=total_metadata["map_stride_zyx_px"],
-            flow_field_box_start_xyz_px=total_metadata["map_box_start_xyz_px"],
-            mode="nearest",
-        ).astype(np.float32, copy=False)
-        completed_iterations = 1
-        for _iteration in range(1, residual_iterations):
-            residual_flow, residual_metadata = _estimate_sofima_flow_field_xyz_px_impl(
-                fixed_zyx,
-                corrected,
-                config=config,
-                single_residual_pass=True,
-            )
-            if residual_metadata["status"] != "ok":
-                break
-            total_flow = _compose_flow_fields_same_grid(
-                total_flow,
-                residual_flow,
-                stride_zyx=tuple(float(v) for v in total_metadata["map_stride_zyx_px"]),
-                box_start_xyz=tuple(
-                    float(v) for v in total_metadata["map_box_start_xyz_px"]
-                ),
-            )
-            total_flow, axial_metadata = _stabilize_axial_flow_component(
-                total_flow,
-                config,
-            )
-            total_metadata.update(axial_metadata)
-            total_metadata["valid_flow_vectors"] = int(
-                total_metadata["valid_flow_vectors"]
-            ) + int(residual_metadata["valid_flow_vectors"])
-            total_metadata["mesh_iterations"] = int(
-                total_metadata["mesh_iterations"]
-            ) + int(residual_metadata["mesh_iterations"])
-            completed_iterations += 1
-            if _iteration + 1 < residual_iterations:
-                corrected = warp_array_to_reference_with_affine_and_sofima_flow_gpu(
-                    moving_affine_initialized_zyx,
-                    transform_zyx_um=np.eye(4, dtype=np.float32),
-                    spacing_zyx_um=(1.0, 1.0, 1.0),
-                    reference_shape=fixed_zyx.shape,
-                    sofima_flow_field_xyz_px=total_flow,
-                    flow_field_stride_zyx_px=total_metadata["map_stride_zyx_px"],
-                    flow_field_box_start_xyz_px=total_metadata["map_box_start_xyz_px"],
-                    mode="nearest",
-                ).astype(np.float32, copy=False)
-        total_metadata["residual_iterations"] = completed_iterations
-        total_flow, axial_metadata = _stabilize_axial_flow_component(
-            total_flow,
-            config,
-        )
-        total_metadata.update(axial_metadata)
-        corrected = warp_array_to_reference_with_affine_and_sofima_flow_gpu(
-            moving_affine_initialized_zyx,
-            transform_zyx_um=np.eye(4, dtype=np.float32),
-            spacing_zyx_um=(1.0, 1.0, 1.0),
-            reference_shape=fixed_zyx.shape,
-            sofima_flow_field_xyz_px=total_flow,
-            flow_field_stride_zyx_px=total_metadata["map_stride_zyx_px"],
-            flow_field_box_start_xyz_px=total_metadata["map_box_start_xyz_px"],
-            mode="nearest",
-        ).astype(np.float32, copy=False)
-        affine_error = _normalized_mean_squared_error(
-            fixed_zyx,
-            moving_affine_initialized_zyx,
-        )
-        sofima_error = _normalized_mean_squared_error(fixed_zyx, corrected)
-        total_metadata["affine_normalized_mse"] = affine_error
-        total_metadata["sofima_normalized_mse"] = sofima_error
-        if sofima_error >= affine_error:
-            total_metadata["status"] = "identity_fallback_no_error_improvement"
-            return np.zeros_like(total_flow, dtype=np.float32), total_metadata
-        return total_flow.astype(np.float32, copy=False), total_metadata
-
     from sofima import flow_field, flow_utils
 
-    if fixed_zyx.shape != moving_affine_initialized_zyx.shape:
-        raise ValueError(
-            "fixed_zyx and moving_affine_initialized_zyx must have matching "
-            f"shapes, got {fixed_zyx.shape!r} and "
-            f"{moving_affine_initialized_zyx.shape!r}."
-        )
+    fixed_zyx = fixed_zyx.astype(np.float32, copy=False)
+    moving_zyx = moving_zyx.astype(np.float32, copy=False)
+    patch_size = tuple(
+        max(config.minimum_patch_size_px, min(size, limit))
+        for size, limit in zip(fixed_zyx.shape, config.patch_size_zyx, strict=True)
+    )
+    step = tuple(max(1, size // config.step_divisor) for size in patch_size)
 
-    shape_zyx = tuple(int(v) for v in fixed_zyx.shape)
-    patch_size, step = _resolve_patch_and_step(shape_zyx, config)
-
+    # SOFIMA maps post-image pixels (fixed) into the pre-image (moving).
     calculator = flow_field.JAXMaskedXCorrWithStatsCalculator(
         mean=None,
         peak_min_distance=int(config.peak_min_distance),
         peak_radius=int(config.peak_radius),
     )
     flow = calculator.flow_field(
-        moving_affine_initialized_zyx.astype(np.float32, copy=False),
-        fixed_zyx.astype(np.float32, copy=False),
+        moving_zyx,
+        fixed_zyx,
         patch_size=patch_size,
         step=step,
         batch_size=int(config.batch_size),
@@ -804,14 +639,13 @@ def _estimate_sofima_flow_field_xyz_px_impl(
     )
     cleaned_flow, subpixel_refined_vectors = _refine_flow_vectors_subpixel(
         cleaned_flow,
-        moving_affine_initialized_zyx.astype(np.float32, copy=False),
-        fixed_zyx.astype(np.float32, copy=False),
+        moving_zyx,
+        fixed_zyx,
         patch_size_zyx=patch_size,
         step_zyx=step,
         config=config,
     )
-    valid_flow_mask = np.isfinite(cleaned_flow[0])
-    valid_flow_vectors = int(np.sum(valid_flow_mask))
+    valid_flow_vectors = int(np.isfinite(cleaned_flow[0]).sum())
     if valid_flow_vectors == 0:
         sofima_flow_field = np.zeros_like(cleaned_flow, dtype=np.float32)
         flow_status = "identity_fallback_no_valid_vectors"
@@ -866,8 +700,11 @@ def estimate_sofima_flow_field_xyz_px(
     *,
     config: SofimaRegistrationConfig | None = None,
 ) -> tuple[np.ndarray, dict[str, Any]]:
-    """
-    Estimate the production SOFIMA flow field after affine initialization.
+    """Estimate and compose SOFIMA residuals after affine initialization.
+
+    The field contains XYZ displacements in reference pixels on a ZYX grid.
+    Its origin is the first patch center. Adding the interpolated displacement
+    to a reference pixel gives a position in the affine-initialized volume.
 
     Parameters
     ----------
@@ -889,9 +726,49 @@ def estimate_sofima_flow_field_xyz_px(
     if config is None:
         config = SofimaRegistrationConfig()
 
-    return _estimate_sofima_flow_field_xyz_px_impl(
-        fixed_zyx,
-        moving_affine_initialized_zyx,
-        config=config,
-        single_residual_pass=False,
+    flow, metadata = _estimate_residual_flow(
+        fixed_zyx, moving_affine_initialized_zyx, config
     )
+    if config.residual_iterations <= 1:
+        return flow, metadata
+
+    # Resample the original affine-aligned volume once per cumulative field.
+    stride = metadata["map_stride_zyx_px"]
+    origin = metadata["map_box_start_xyz_px"]
+    warp = partial(
+        warp_array_to_reference_with_affine_and_sofima_flow_gpu,
+        moving_affine_initialized_zyx,
+        transform_zyx_um=np.eye(4, dtype=np.float32),
+        spacing_zyx_um=(1.0, 1.0, 1.0),
+        reference_shape=fixed_zyx.shape,
+        flow_field_stride_zyx_px=stride,
+        flow_field_box_start_xyz_px=origin,
+        mode="nearest",
+    )
+    for _ in range(1, config.residual_iterations):
+        corrected = warp(sofima_flow_field_xyz_px=flow)
+        residual, stats = _estimate_residual_flow(fixed_zyx, corrected, config)
+        if stats["status"] != "ok":
+            break
+        flow = _compose_flow_fields_same_grid(
+            flow, residual, stride_zyx=stride, box_start_xyz=origin
+        )
+        flow, axial_metadata = _stabilize_axial_flow_component(flow, config)
+        metadata.update(axial_metadata)
+        metadata["valid_flow_vectors"] += stats["valid_flow_vectors"]
+        metadata["mesh_iterations"] += stats["mesh_iterations"]
+        metadata["residual_iterations"] += 1
+
+    flow, axial_metadata = _stabilize_axial_flow_component(flow, config)
+    metadata.update(axial_metadata)
+    corrected = warp(sofima_flow_field_xyz_px=flow).astype(np.float32, copy=False)
+    affine_error = _normalized_mean_squared_error(
+        fixed_zyx, moving_affine_initialized_zyx
+    )
+    sofima_error = _normalized_mean_squared_error(fixed_zyx, corrected)
+    metadata["affine_normalized_mse"] = affine_error
+    metadata["sofima_normalized_mse"] = sofima_error
+    if sofima_error >= affine_error:
+        metadata["status"] = "identity_fallback_no_error_improvement"
+        return np.zeros_like(flow, dtype=np.float32), metadata
+    return flow, metadata

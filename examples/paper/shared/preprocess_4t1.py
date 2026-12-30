@@ -5,8 +5,10 @@ from pathlib import Path
 
 import numpy as np
 
+from ist3d import istDatastore
 from ist3d.DataRegistration import DataRegistration, GlobalRegistrationConfig
-from ist3d.qi2labDataStore import qi2labDataStore
+from ist3d.storage.ome import edit_scene
+from ist3d.utils.dataio import resolve_datastore_path
 
 
 def preprocess(output: Path) -> None:
@@ -15,9 +17,9 @@ def preprocess(output: Path) -> None:
     Parameters
     ----------
     output : Path
-        Working directory containing the converted qi2labdatastore.
+        Working directory containing the converted datastore.
     """
-    ds = qi2labDataStore(output / "qi2labdatastore")
+    ds = istDatastore(resolve_datastore_path(output))
     registration = DataRegistration(
         ds,
         decon_fiducial=True,
@@ -31,14 +33,15 @@ def preprocess(output: Path) -> None:
     ds.datastore_state = {"LocalRegistered": True}
     if ds.num_rounds == 9:
         # Tissue fields are edge to edge. There is no overlap for pairwise fitting.
-        for tile in ds.tile_ids:
-            origin, _ = ds.load_local_stage_position_zyx_um(tile, 0)
-            ds.save_global_coord_xforms_um(
-                affine_zyx_um=np.eye(4, dtype=np.float32),
-                origin_zyx_um=np.round(origin, 2),
-                spacing_zyx_um=ds.voxel_size_zyx_um,
-                tile=tile,
-            )
+        with edit_scene(ds.tile_scene_path):
+            for tile in ds.tile_ids:
+                origin, _ = ds.load_local_stage_position_zyx_um(tile, 0)
+                ds.save_global_coord_xforms_um(
+                    affine_zyx_um=np.eye(4, dtype=np.float32),
+                    origin_zyx_um=np.round(origin, 2),
+                    spacing_zyx_um=ds.voxel_size_zyx_um,
+                    tile=tile,
+                )
         registration.fuse_global_registered()
     else:
         registration.global_register()

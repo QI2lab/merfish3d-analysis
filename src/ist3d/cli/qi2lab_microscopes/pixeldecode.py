@@ -8,13 +8,13 @@ from typing import Literal
 
 import typer
 
+from ist3d import istDatastore
 from ist3d.PixelDecoder import (
     DEFAULT_DECODE_LOWPASS_SIGMA,
     DEFAULT_DECODE_MAGNITUDE_THRESHOLD,
     DecoderMethod,
     PixelDecoder,
 )
-from ist3d.qi2labDataStore import qi2labDataStore
 from ist3d.utils.cosine import (
     DEFAULT_DECODE_DISTANCE_THRESHOLD,
     DEFAULT_UFISH_THRESHOLD,
@@ -60,7 +60,7 @@ def _nearest_nyquist_multiple(
 
 
 def _effective_decode_mode(
-    datastore: qi2labDataStore,
+    datastore: istDatastore,
     decode_mode: Literal["auto", "2d", "3d"],
 ) -> Literal["2d", "3d"]:
     """
@@ -68,7 +68,7 @@ def _effective_decode_mode(
 
     Parameters
     ----------
-    datastore : qi2labDataStore
+    datastore : istDatastore
         Datastore used to infer microscope type when ``decode_mode`` is "auto".
     decode_mode : {'auto', '2d', '3d'}
         Requested decode mode.
@@ -86,7 +86,7 @@ def _effective_decode_mode(
 
 
 def _default_qi2lab_magnitude_threshold(
-    datastore: qi2labDataStore,
+    datastore: istDatastore,
     decode_mode: Literal["auto", "2d", "3d"] = "auto",
 ) -> tuple[float, float]:
     """
@@ -94,7 +94,7 @@ def _default_qi2lab_magnitude_threshold(
 
     Parameters
     ----------
-    datastore : qi2labDataStore
+    datastore : istDatastore
         Datastore used to infer microscope type and axial sampling.
     decode_mode : {'auto', '2d', '3d'}, default 'auto'
         Decode mode used for default selection.
@@ -289,7 +289,7 @@ def decode_pixels(
                 param_hint="--optimization-exclusions-file",
             )
     datastore_path = resolve_datastore_path(root_path)
-    datastore = qi2labDataStore(datastore_path, validate=False)
+    datastore = istDatastore(datastore_path)
     excluded_gene_ids = []
     if optimization_exclusions_file is not None:
         exclusions_path = _optimization_exclusions_path(

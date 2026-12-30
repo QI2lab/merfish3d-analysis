@@ -7,9 +7,10 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
+from ist3d import istDatastore
 from ist3d.cli.statphysbio_simulation.calculate_F1 import calculate_F1
 from ist3d.PixelDecoder import PixelDecoder
-from ist3d.qi2labDataStore import qi2labDataStore
+from ist3d.utils.dataio import resolve_datastore_path
 
 
 def score_serval(source: Path, path: Path, key: str) -> dict:
@@ -24,7 +25,7 @@ def score_serval(source: Path, path: Path, key: str) -> dict:
     key : str
         Separate datastore run name for these calls.
     """
-    ds = qi2labDataStore(source / "sim_acquisition/qi2labdatastore", validate=False)
+    ds = istDatastore(resolve_datastore_path(source / "sim_acquisition"))
     table = (
         pd.read_csv(path)
         .query("area >= 3")
@@ -44,7 +45,7 @@ def score_serval(source: Path, path: Path, key: str) -> dict:
     decoder = PixelDecoder(ds, merfish_bits=ds.num_bits, num_gpus=0, verbose=0)
     decoder._df_barcodes_loaded = table
     # Include every adjacent pair despite floating-point subtraction at large Z.
-    planes = ds.image_shape(ds.local_image_path(0, "corrected_data", round=0))[0]
+    planes = ds.load_local_corrected_image(0, round=0, return_future=None).shape[0]
     radius = np.diff(np.arange(planes) * spacing[0]).max()
     decoder._remove_duplicates_within_tile(radius_xy=3 * spacing[2], radius_z=radius)
     ds.save_global_filtered_decoded_spots(

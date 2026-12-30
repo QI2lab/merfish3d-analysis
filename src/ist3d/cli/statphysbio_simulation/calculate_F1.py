@@ -5,14 +5,18 @@ Contributions: Shepherd.
 """
 
 from pathlib import Path
+from typing import TYPE_CHECKING, cast
 
 import numpy as np
 import pandas as pd
 import typer
 
-from ist3d.qi2labDataStore import qi2labDataStore
+from ist3d import istDatastore
 from ist3d.utils.dataio import resolve_datastore_path
 from ist3d.utils.metrics import calculate_F1_with_radius
+
+if TYPE_CHECKING:
+    from tensorstore import TensorStore
 
 app = typer.Typer()
 app.pretty_exceptions_enable = False
@@ -48,8 +52,8 @@ def calculate_F1(
     """
     # initialize datastore
     datastore_path = resolve_datastore_path(root_path / "sim_acquisition")
-    datastore = qi2labDataStore(datastore_path)
-    gene_ids, _ = datastore.load_codebook_parsed()
+    datastore = istDatastore(datastore_path)
+    gene_ids = datastore.codebook["gene_id"].to_numpy()
     decoded_spots = datastore.load_global_filtered_decoded_spots(
         decode_run_key=decode_run_key
     )
@@ -60,8 +64,12 @@ def calculate_F1(
     if gt_path is None:
         gt_path = root_path / "GT_spots.csv"
     gt_spots = pd.read_csv(gt_path)
-    gene_ids = np.array(gene_ids)
-    image = datastore.load_local_corrected_image(tile=0, round=0, return_future=False)
+    image = cast(
+        "TensorStore",
+        datastore.load_local_corrected_image(0, round=0, return_future=None),
+    )
+    planes, height, width = image.shape
+    z_step, pixel_size, _ = datastore.voxel_size_zyx_um
 
     # Decoded coordinates are in world micrometers. The simulation's centered
     # ground truth must undergo the same stage and affine mapping before matching.
@@ -82,22 +90,13 @@ def calculate_F1(
         ["Z", "X", "Y"]
     ].to_numpy()  # note the transpose, simulation GT is swapped X & Y
 
-    # re-center the ground truth to start at (0,0) in (y,x)
-    gt_coords_offset = [
-        0,
-        (1.0 * image[0].shape[-2] / 2) * datastore.voxel_size_zyx_um[1]
-        - datastore.voxel_size_zyx_um[1] / 2,
-        (1.0 * image[0].shape[-1] / 2) * datastore.voxel_size_zyx_um[2]
-        - datastore.voxel_size_zyx_um[2] / 2,
-    ]
-
-    gt_coords = gt_coords + gt_coords_offset
+    # The simulation origin is the center of the camera's pixel grid.
+    gt_coords = gt_coords + np.array([0, height - 1, width - 1]) * (pixel_size / 2)
     gt_gene_ids = gene_ids[(gt_spots["Gene_label"].to_numpy(dtype=int) - 1)]
 
-    image_shape_zyx = np.squeeze(image).shape[-3:]
     # Include the full first and last voxels, beyond their center coordinates.
     z_min_um = 0.0
-    z_max_um = image_shape_zyx[0] * datastore.voxel_size_zyx_um[0]
+    z_max_um = planes * z_step
     decoded_z_centers = local_coords[:, 0] + spacing[0] / 2
     qi2lab_keep = (decoded_z_centers >= z_min_um) & (decoded_z_centers <= z_max_um)
     gt_keep = (gt_coords[:, 0] >= z_min_um) & (gt_coords[:, 0] <= z_max_um)

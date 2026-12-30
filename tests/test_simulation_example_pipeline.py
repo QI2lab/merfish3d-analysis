@@ -1,6 +1,6 @@
 """Simulation pipeline integration tests against the published Zenodo data.
 
-The matrix converts StatPhysBio simulation outputs into qi2lab datastores,
+The matrix converts StatPhysBio simulation outputs into ist3d datastores,
 runs preprocessing, decodes transcripts, and scores decoded features against
 simulation ground truth. Both matrices use 3D RLGC at 0.315 and 1.0 µm
 and independent XY RLGC at 1.5 µm for fiducials and readouts.
@@ -230,6 +230,7 @@ def simulation_dataset_dirs(simulation_dataset_root: Path) -> dict[str, Path]:
 @pytest.fixture(scope="session")
 def simulation_api() -> dict[str, Any]:
     """Import callable APIs used by the former notebook workflow."""
+    from ist3d import istDatastore
     from ist3d.cli.statphysbio_simulation.calculate_F1 import (
         calculate_F1,
     )
@@ -243,7 +244,6 @@ def simulation_api() -> dict[str, Any]:
         decode_pixels,
     )
     from ist3d.DataRegistration import DataRegistration
-    from ist3d.qi2labDataStore import qi2labDataStore
 
     return {
         "DataRegistration": DataRegistration,
@@ -251,7 +251,7 @@ def simulation_api() -> dict[str, Any]:
         "convert_simulation": convert_simulation,
         "convert_data": convert_data,
         "decode_pixels": decode_pixels,
-        "qi2labDataStore": qi2labDataStore,
+        "istDatastore": istDatastore,
     }
 
 
@@ -374,7 +374,7 @@ def _run_simulation_preprocess(
     perform_deformable_registration : bool
         Estimate residual SOFIMA transforms when True.
     """
-    datastore = simulation_api["qi2labDataStore"](acquisition_root / "qi2labdatastore")
+    datastore = simulation_api["istDatastore"](acquisition_root / "istdatastore")
     registration_factory = simulation_api["DataRegistration"](
         datastore=datastore,
         perform_deformable_registration=perform_deformable_registration,
@@ -396,9 +396,7 @@ def _run_simulation_preprocess(
 
     # Mark local registration complete only after global registration succeeds so
     # follow-on datastore opens do not validate a half-updated local state.
-    datastore = simulation_api["qi2labDataStore"](
-        acquisition_root / "qi2labdatastore", validate=False
-    )
+    datastore = simulation_api["istDatastore"](acquisition_root / "istdatastore")
     datastore.datastore_state = {"LocalRegistered": True}
 
 
@@ -470,6 +468,32 @@ def _run_simulation_case_setup(
     return timings_seconds
 
 
+def _simulation_defaults(
+    axial_spacing_um: str, decoder_method: str
+) -> tuple[float, int, float | tuple[float, float]]:
+    """Return the F1 radius in micrometers, minimum pixel count and magnitude bounds.
+
+    Parameters
+    ----------
+    axial_spacing_um : str
+        Axial sampling in micrometers for the published simulation.
+    decoder_method : {"iterative", "cosid"}
+        Decoder used for calibration and final scoring.
+    """
+    search_radius = F1_RADIUS_BY_AXIAL_SPACING_UM.get(axial_spacing_um)
+    if search_radius is None:
+        pytest.skip(
+            f"No F1 search radius configured for axial spacing {axial_spacing_um}."
+        )
+    default_minimum_pixels = SIMULATION_MINIMUM_PIXELS[axial_spacing_um]
+    default_magnitude_threshold = (
+        SIMULATION_MAGNITUDE_THRESHOLDS[axial_spacing_um]
+        if decoder_method == "iterative"
+        else default_cosid_magnitude_threshold(float(axial_spacing_um))
+    )
+    return search_radius, default_minimum_pixels, default_magnitude_threshold
+
+
 def _prepare_preprocessed_magnitude_case(
     simulation_dataset_dirs: dict[str, Path],
     simulation_api: dict[str, Any],
@@ -506,16 +530,8 @@ def _prepare_preprocessed_magnitude_case(
     preprocess_mode = case_spec["preprocess_mode"]
 
     source_case_dir = simulation_dataset_dirs[dataset_variant] / axial_spacing_um
-    search_radius = F1_RADIUS_BY_AXIAL_SPACING_UM.get(axial_spacing_um)
-    if search_radius is None:
-        pytest.skip(
-            f"No F1 search radius configured for axial spacing {axial_spacing_um}."
-        )
-    default_minimum_pixels = SIMULATION_MINIMUM_PIXELS[axial_spacing_um]
-    default_magnitude_threshold = (
-        SIMULATION_MAGNITUDE_THRESHOLDS[axial_spacing_um]
-        if decoder_method == "iterative"
-        else default_cosid_magnitude_threshold(float(axial_spacing_um))
+    search_radius, default_minimum_pixels, default_magnitude_threshold = (
+        _simulation_defaults(axial_spacing_um, decoder_method)
     )
 
     case_root = _prepare_case_workspace(source_case_dir, tmp_path)
@@ -531,7 +547,6 @@ def _prepare_preprocessed_magnitude_case(
         synthetic_chromatic_aberration=synthetic_chromatic_aberration,
     )
     if run_calibration_decode:
-        default_minimum_pixels = SIMULATION_MINIMUM_PIXELS[axial_spacing_um]
         calibration_label = f"{case_label}-calibration"
         calibration_start = time.perf_counter()
         print(f"[{calibration_label}] decode_pixels: start", flush=True)
@@ -566,6 +581,8 @@ def _prepare_preprocessed_magnitude_case(
         "case_label": case_label,
         "case_spec": case_spec,
         "search_radius": search_radius,
+        "minimum_pixels": default_minimum_pixels,
+        "magnitude_threshold": default_magnitude_threshold,
         "setup_timings": setup_timings,
     }
 
@@ -815,7 +832,7 @@ def _assert_standard_result_valid(result: dict[str, Any]) -> None:
     result : dict[str, Any]
         Simulation output paths, counts, and scores.
     """
-    datastore_path = result["case_root"] / "sim_acquisition" / "qi2labdatastore"
+    datastore_path = result["case_root"] / "sim_acquisition" / "istdatastore"
     assert datastore_path.exists()
     assert isinstance(result["f1_results"], dict)
     assert RESULT_KEYS.issubset(result["f1_results"])
@@ -874,16 +891,8 @@ def _run_standard_simulation_case(
     preprocess_mode = RLGC_MODE[axial_spacing_um]
 
     source_case_dir = simulation_dataset_dirs[dataset_variant] / axial_spacing_um
-    search_radius = F1_RADIUS_BY_AXIAL_SPACING_UM.get(axial_spacing_um)
-    if search_radius is None:
-        pytest.skip(
-            f"No F1 search radius configured for axial spacing {axial_spacing_um}."
-        )
-    default_minimum_pixels = SIMULATION_MINIMUM_PIXELS[axial_spacing_um]
-    default_magnitude_threshold = (
-        SIMULATION_MAGNITUDE_THRESHOLDS[axial_spacing_um]
-        if decoder_method == "iterative"
-        else default_cosid_magnitude_threshold(float(axial_spacing_um))
+    search_radius, default_minimum_pixels, default_magnitude_threshold = (
+        _simulation_defaults(axial_spacing_um, decoder_method)
     )
 
     case_root = _prepare_case_workspace(source_case_dir, work_root)
@@ -952,6 +961,27 @@ def _run_standard_simulation_case(
     }
 
 
+def _convert_cli_acquisition(
+    source: Path, tmp_path: Path, simulation_api: dict[str, Any]
+) -> Path:
+    """Convert one published simulation for a CLI integration test.
+
+    Parameters
+    ----------
+    source : Path
+        Simulation directory for one distribution and axial spacing.
+    tmp_path : Path
+        Isolated workspace for the acquisition and its datastore.
+    simulation_api : dict[str, Any]
+        Conversion functions for the simulated acquisition.
+    """
+    case_root = _prepare_case_workspace(source, tmp_path)
+    simulation_api["convert_simulation"](case_root)
+    acquisition_root = case_root / "sim_acquisition"
+    simulation_api["convert_data"](acquisition_root)
+    return acquisition_root
+
+
 @pytest.mark.integration
 @pytest.mark.gpu
 @pytest.mark.parametrize("workflow", ["zhuang", "statphysbio"])
@@ -971,12 +1001,9 @@ def test_published_simulation_cli_preprocessing_at_1_5_um(
     workflow : str
         CLI to run, either the Zhuang example or the simulation command.
     """
-    case_root = _prepare_case_workspace(
-        simulation_dataset_dirs["uniform"] / "1.5", tmp_path
+    acquisition_root = _convert_cli_acquisition(
+        simulation_dataset_dirs["uniform"] / "1.5", tmp_path, simulation_api
     )
-    simulation_api["convert_simulation"](case_root)
-    acquisition_root = case_root / "sim_acquisition"
-    simulation_api["convert_data"](acquisition_root)
     runner = CliRunner()
     if workflow == "zhuang":
         example = runpy.run_path(
@@ -991,26 +1018,30 @@ def test_published_simulation_cli_preprocessing_at_1_5_um(
 
         result = runner.invoke(register_and_deconvolve.app, [str(acquisition_root)])
     assert result.exit_code == 0, (result.output, result.exception)
-    datastore = simulation_api["qi2labDataStore"](acquisition_root / "qi2labdatastore")
+    datastore = simulation_api["istDatastore"](acquisition_root / "istdatastore")
     assert datastore.datastore_state["LocalRegistered"]
     for round_id in datastore.round_ids:
         transform = datastore.load_local_round_transform_zyx_um(0, round_id)
         assert transform is not None and np.isfinite(transform).all()
-        fiducial = datastore.load_local_deconvolved_fiducial_image(0, round_id, None)
+        fiducial = datastore.load_local_deconvolved_image(
+            0, round=round_id, return_future=None
+        )
         assert (fiducial is not None) == (workflow == "statphysbio")
     for bit in datastore.bit_ids:
         corrected = datastore.load_local_corrected_image(0, bit=bit, return_future=None)
         prediction = datastore.load_local_feature_predictor_image(0, bit, None)
         assert prediction is not None and prediction.shape == corrected.shape
         assert datastore.load_local_feature_predictor_spots(0, bit) is not None
-        readout = datastore.load_local_deconvolved_readout_image(0, bit, None)
+        readout = datastore.load_local_deconvolved_image(0, bit=bit, return_future=None)
         assert (readout is not None) == (workflow == "statphysbio")
     projection = datastore.load_global_fiducial_projection(False)
     if workflow == "zhuang":
         assert projection is None
     else:
         assert projection is not None
-        fiducial = datastore.load_local_deconvolved_fiducial_image(0, 0, False)
+        fiducial = datastore.load_local_deconvolved_image(
+            0, round=0, return_future=False
+        )
         np.testing.assert_array_equal(projection[0], fiducial.max(axis=0))
 
 
@@ -1032,38 +1063,52 @@ def test_qi2lab_fiducial_only_then_no_decon_preprocessing(
     """
     from ist3d.cli.qi2lab_microscopes import preprocess
 
-    case_root = _prepare_case_workspace(
-        simulation_dataset_dirs["uniform"] / "1.5", tmp_path
+    acquisition_root = _convert_cli_acquisition(
+        simulation_dataset_dirs["uniform"] / "1.5", tmp_path, simulation_api
     )
-    simulation_api["convert_simulation"](case_root)
-    acquisition_root = case_root / "sim_acquisition"
-    simulation_api["convert_data"](acquisition_root)
     runner = CliRunner()
 
-    result = runner.invoke(
-        preprocess.app,
-        [str(acquisition_root), "--fiducial-registration-only", "--no-decon"],
-    )
-    assert result.exit_code == 0, (result.output, result.exception)
-    datastore = simulation_api["qi2labDataStore"](acquisition_root / "qi2labdatastore")
+    def run_preprocess(*, fiducial_only: bool):
+        """Run preprocessing without deconvolution and reopen its output.
+
+        Parameters
+        ----------
+        fiducial_only : bool
+            Limit preprocessing to fiducials, leaving readouts untouched.
+        """
+        arguments = [str(acquisition_root), "--no-decon"]
+        if fiducial_only:
+            arguments.append("--fiducial-registration-only")
+        result = runner.invoke(preprocess.app, arguments)
+        assert result.exit_code == 0, (result.output, result.exception)
+        return simulation_api["istDatastore"](acquisition_root / "istdatastore")
+
+    datastore = run_preprocess(fiducial_only=True)
     assert not datastore.datastore_state["LocalRegistered"]
     for round_id in datastore.round_ids:
         assert datastore.load_local_round_transform_zyx_um(0, round_id) is not None
         assert (
-            datastore.load_local_deconvolved_fiducial_image(0, round_id, None) is None
+            datastore.load_local_deconvolved_image(
+                0, round=round_id, return_future=None
+            )
+            is None
         )
     assert datastore.load_global_fiducial_projection(False) is not None
     for bit in datastore.bit_ids:
-        assert datastore.load_local_deconvolved_readout_image(0, bit, None) is None
+        assert (
+            datastore.load_local_deconvolved_image(0, bit=bit, return_future=None)
+            is None
+        )
         assert datastore.load_local_feature_predictor_image(0, bit, None) is None
         assert datastore.load_local_feature_predictor_spots(0, bit) is None
 
-    result = runner.invoke(preprocess.app, [str(acquisition_root), "--no-decon"])
-    assert result.exit_code == 0, (result.output, result.exception)
-    datastore = simulation_api["qi2labDataStore"](acquisition_root / "qi2labdatastore")
+    datastore = run_preprocess(fiducial_only=False)
     assert datastore.datastore_state["LocalRegistered"]
     for bit in datastore.bit_ids:
-        assert datastore.load_local_deconvolved_readout_image(0, bit, None) is None
+        assert (
+            datastore.load_local_deconvolved_image(0, bit=bit, return_future=None)
+            is None
+        )
         corrected = datastore.load_local_corrected_image(0, bit=bit, return_future=None)
         np.testing.assert_array_equal(
             datastore.load_local_readout_image(0, bit, False),
@@ -1071,7 +1116,7 @@ def test_qi2lab_fiducial_only_then_no_decon_preprocessing(
         )
         assert (
             datastore.load_local_image_metadata(
-                0, bit=bit, image_names=("feature_predictor_data",)
+                0, bit=bit, image_name="feature_predictor_data"
             )["source_image"]
             == "corrected_data"
         )
@@ -1084,12 +1129,7 @@ def test_qi2lab_fiducial_only_then_no_decon_preprocessing(
         0, first_bit, False
     )
     original_spots = datastore.load_local_feature_predictor_spots(0, first_bit)
-    result = runner.invoke(
-        preprocess.app,
-        [str(acquisition_root), "--fiducial-registration-only", "--no-decon"],
-    )
-    assert result.exit_code == 0, (result.output, result.exception)
-    datastore = simulation_api["qi2labDataStore"](acquisition_root / "qi2labdatastore")
+    datastore = run_preprocess(fiducial_only=True)
     assert datastore.datastore_state["LocalRegistered"]
     for bit in datastore.bit_ids:
         assert datastore.load_local_feature_predictor_image(0, bit, None) is not None
@@ -1153,12 +1193,10 @@ def test_qi2lab_commands_decode_simulation_ground_truth(
     """
     from ist3d.cli.qi2lab_microscopes import pixeldecode, preprocess
 
-    case_root = _prepare_case_workspace(
-        simulation_dataset_dirs["uniform"] / "0.315", tmp_path
+    acquisition_root = _convert_cli_acquisition(
+        simulation_dataset_dirs["uniform"] / "0.315", tmp_path, simulation_api
     )
-    simulation_api["convert_simulation"](case_root)
-    acquisition_root = case_root / "sim_acquisition"
-    simulation_api["convert_data"](acquisition_root)
+    case_root = acquisition_root.parent
 
     runner = CliRunner()
     result = runner.invoke(preprocess.app, [str(acquisition_root)])
@@ -1167,9 +1205,7 @@ def test_qi2lab_commands_decode_simulation_ground_truth(
     # The 256x256 simulation has a centered stage position: XY is
     # -128 * 0.081 um rounded to 0.01 um, and recorded stage Z is zero.
     # Reopen the datastore; command completion alone is insufficient.
-    datastore = simulation_api["qi2labDataStore"](
-        acquisition_root / "qi2labdatastore", validate=False
-    )
+    datastore = simulation_api["istDatastore"](acquisition_root / "istdatastore")
     affine, origin, spacing = datastore.load_global_coord_xforms_um(tile=0)
     np.testing.assert_array_equal(affine, np.eye(4))
     np.testing.assert_allclose(origin, [0, -10.37, -10.37])
@@ -1177,7 +1213,9 @@ def test_qi2lab_commands_decode_simulation_ground_truth(
     assert datastore.datastore_state["LocalRegistered"]
     for bit in datastore.bit_ids:
         corrected = datastore.load_local_corrected_image(0, bit=bit, return_future=None)
-        deconvolved = datastore.load_local_deconvolved_readout_image(0, bit, None)
+        deconvolved = datastore.load_local_deconvolved_image(
+            0, bit=bit, return_future=None
+        )
         prediction = datastore.load_local_feature_predictor_image(0, bit, None)
         assert deconvolved is not None and deconvolved.shape == corrected.shape
         assert prediction is not None and prediction.shape == corrected.shape
@@ -1195,11 +1233,9 @@ def test_qi2lab_commands_decode_simulation_ground_truth(
         arguments.extend(["--decode-run-key", decode_run_key])
     result = runner.invoke(pixeldecode.app, arguments)
     assert result.exit_code == 0, (result.output, result.exception)
-    datastore = simulation_api["qi2labDataStore"](acquisition_root / "qi2labdatastore")
-    assert (
-        datastore.load_local_decoded_spots(tile=0, decode_run_key=decode_run_key)
-        is not None
-    )
+    datastore = simulation_api["istDatastore"](acquisition_root / "istdatastore")
+    baseline = datastore.load_local_decoded_spots(tile=0, decode_run_key=decode_run_key)
+    assert baseline is not None
     assert (
         datastore.load_global_filtered_decoded_spots(decode_run_key=decode_run_key)
         is not None
@@ -1211,20 +1247,17 @@ def test_qi2lab_commands_decode_simulation_ground_truth(
     )
     if decoder_method == "iterative":
         for kind in ("global", "iterative"):
-            normalization, background = datastore.load_decode_normalization_vectors(
-                decode_run_key, kind
+            normalization, background, metadata = (
+                datastore.load_decode_normalization_vectors(decode_run_key, kind)
             )
             assert normalization is not None
             assert background is not None
-            metadata = datastore.load_decode_normalization_metadata(
-                decode_run_key, kind
-            )
             assert metadata["normalization_features"] == (
                 normalization_features or "cells"
             )
     else:
         histogram, cosine, metadata = datastore.load_decode_normalization_vectors(
-            decode_run_key, "cosid", include_metadata=True
+            decode_run_key, "cosid"
         )
         assert np.all(histogram > 0) and np.all(cosine > 0)
         assert metadata["iterations"][0]["sampled_pixels"] > 0
@@ -1281,18 +1314,12 @@ def test_qi2lab_commands_decode_simulation_ground_truth(
         assert records[str(parameters)] == scores
 
     if check_exclusions:
-        import pandas as pd
+        import shapely
         from roifile import ImagejRoi, roiwrite
-        from shapely.geometry import Point, Polygon
 
         from ist3d.PixelDecoder import PixelDecoder
 
-        # Reuse the real first optimization iteration to select an abundant,
-        # nonblank gene and a cell ROI containing only part of the field.
-        baseline = pd.read_parquet(
-            datastore.decoded_temporary_dir(decode_run_key, iteration=0)
-            / "tile000_temp_decoded.parquet"
-        )
+        # Choose a frequent nonblank gene and cover only part of the decoded field.
         genes = baseline["gene_id"].astype("string")
         excluded_gene = (
             genes[~genes.str.lower().str.startswith("blank")].value_counts().index[0]
@@ -1305,8 +1332,13 @@ def test_qi2lab_commands_decode_simulation_ground_truth(
         roi = ImagejRoi.frompoints(
             np.array([[x_min, y_min], [x_max, y_min], [x_max, y_max], [x_min, y_max]])
         )
-        roiwrite(datastore.cellpose_global_rois_path(), [roi], mode="w")
-        polygon = Polygon(next(iter(datastore.load_global_cellpose_roi_zip().values())))
+        roiwrite(datastore.cellpose_global_rois_path, [roi], mode="w")
+        polygon = shapely.Polygon(
+            next(iter(datastore.load_global_cellpose_roi_zip().values()))
+        )
+        assert not shapely.intersects_xy(
+            polygon, baseline.global_x, baseline.global_y
+        ).all()
 
         run = "excluded_cells"
         decoder = PixelDecoder(
@@ -1324,30 +1356,17 @@ def test_qi2lab_commands_decode_simulation_ground_truth(
             excluded_gene_ids=[excluded_gene, excluded_gene],
         )
 
-        optimization = pd.read_parquet(
-            datastore.decoded_temporary_dir(run, iteration=0)
-            / "tile000_temp_decoded.parquet"
-        )
-        assert (genes == excluded_gene).any()
-        assert not (optimization["gene_id"] == excluded_gene).any()
-        inside = np.array(
-            [
-                polygon.covers(Point(x, y))
-                for x, y in zip(
-                    optimization["global_x"], optimization["global_y"], strict=True
-                )
-            ]
-        )
-        assert inside.any() and (~inside).any()
-        pd.testing.assert_frame_equal(
-            decoder._df_barcodes_loaded.reset_index(drop=True),
-            optimization.loc[inside].reset_index(drop=True),
-        )
-        metadata = datastore.load_decode_normalization_metadata(run, "iterative")
+        training = decoder._df_barcodes_loaded
+        assert not training.empty
+        assert excluded_gene not in training["gene_id"].values
+        assert shapely.intersects_xy(
+            polygon, training.global_x, training.global_y
+        ).all()
+        _, _, metadata = datastore.load_decode_normalization_vectors(run, "iterative")
         assert metadata["excluded_gene_ids"] == [excluded_gene]
         assert metadata["normalization_features"] == "cells"
-        global_cells, _ = datastore.load_decode_normalization_vectors(run, "global")
-        global_all, _ = datastore.load_decode_normalization_vectors(
+        global_cells, _, _ = datastore.load_decode_normalization_vectors(run, "global")
+        global_all, _, _ = datastore.load_decode_normalization_vectors(
             decode_run_key, "global"
         )
         assert not np.allclose(global_cells, global_all)
@@ -1527,12 +1546,10 @@ def simulation_full_case_result(
     chromatic_mode = case_spec["chromatic_mode"]
     synthetic_chromatic_aberration = case_spec["synthetic_chromatic_aberration"]
     estimate_chromatic_affines = case_spec["estimate_chromatic_affines"]
-    default_minimum_pixels = SIMULATION_MINIMUM_PIXELS[axial_spacing_um]
-    default_magnitude_threshold = (
-        SIMULATION_MAGNITUDE_THRESHOLDS[axial_spacing_um]
-        if decoder_method == "iterative"
-        else default_cosid_magnitude_threshold(float(axial_spacing_um))
-    )
+    default_minimum_pixels = simulation_full_preprocessed_case["minimum_pixels"]
+    default_magnitude_threshold = simulation_full_preprocessed_case[
+        "magnitude_threshold"
+    ]
 
     f1_results, decode_timings, performance_metrics = _run_simulation_decode_and_f1(
         case_root,

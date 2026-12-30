@@ -12,7 +12,7 @@ from pathlib import Path
 
 import typer
 
-from ist3d.qi2labDataStore import qi2labDataStore
+from ist3d import istDatastore
 from ist3d.utils.dataio import resolve_datastore_path
 
 app = typer.Typer(pretty_exceptions_enable=False)
@@ -24,7 +24,7 @@ def local_register_data(root_path: Path, decon_readouts: bool = False) -> None:
     Parameters
     ----------
     root_path : Path
-        path to experiment or qi2labdatastore directory
+        Experiment root or datastore directory.
     decon_readouts : bool, default False
         Run independent XY RLGC on each readout plane before U-FISH.
     """
@@ -32,7 +32,7 @@ def local_register_data(root_path: Path, decon_readouts: bool = False) -> None:
 
     # initialize datastore
     datastore_path = resolve_datastore_path(root_path)
-    datastore = qi2labDataStore(datastore_path)
+    datastore = istDatastore(datastore_path)
 
     # initialize registration class
     registration_factory = DataRegistration(
@@ -48,9 +48,7 @@ def local_register_data(root_path: Path, decon_readouts: bool = False) -> None:
     registration_factory.register_all_tiles()
 
     # update datastore state
-    datastore_state = datastore.datastore_state.copy()
-    datastore_state.update({"LocalRegistered": True})
-    datastore.datastore_state = datastore_state
+    datastore.datastore_state = {"LocalRegistered": True}
 
 
 def global_register_data(
@@ -61,7 +59,7 @@ def global_register_data(
     Parameters
     ----------
     root_path : Path
-        path to experiment or qi2labdatastore directory
+        Experiment root or datastore directory.
 
     create_max_proj_tiff : Optional[bool]
         Also write a maximum-projection TIFF in the fiducial_projection_tiff
@@ -74,7 +72,7 @@ def global_register_data(
     )
 
     datastore_path = resolve_datastore_path(root_path)
-    datastore = qi2labDataStore(datastore_path, validate=False)
+    datastore = istDatastore(datastore_path)
     registration_factory = DataRegistration(
         datastore=datastore,
         perform_deformable_registration=False,

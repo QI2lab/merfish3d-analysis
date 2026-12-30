@@ -1,14 +1,12 @@
 """Select the ist3d decoder and share transcript postprocessing."""
 
-import hashlib
 import itertools
 import multiprocessing as mp
 import os
 import warnings
 from collections.abc import Iterable, Sequence
-from pathlib import Path
 from random import sample
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 import cupy as cp
 import numpy as np
@@ -21,7 +19,7 @@ from scipy.spatial import cKDTree
 from shapely.geometry import Point, Polygon
 from tqdm import tqdm
 
-from ist3d.qi2labDataStore import qi2labDataStore
+from ist3d import istDatastore
 from ist3d.utils.chromatic import (
     ChromaticAffineEstimationConfig as ChromaticAffineEstimationConfig,
 )
@@ -50,7 +48,9 @@ from ist3d.utils.decode_warping import (
     warp_bit_image_to_reference,
 )
 from ist3d.utils.imageprocessing import image_has_signal
-from ist3d.utils.spacing import round_spacing_um
+
+if TYPE_CHECKING:
+    from tensorstore import TensorStore
 
 DEFAULT_DECODE_LOWPASS_SIGMA = (3.0, 1.0, 1.0)
 DEFAULT_DECODE_MAGNITUDE_THRESHOLD = (1.5, 10.0)
@@ -116,7 +116,7 @@ def _join_gpu_workers(processes: Sequence[mp.Process], label: str) -> None:
 
 
 class PixelDecoder:
-    """Decode a preprocessed qi2lab datastore with ist3d-iterative or ist3d-cosid.
+    """Decode a preprocessed ist3d datastore with ist3d-iterative or ist3d-cosid.
 
     Both methods use the same registered acquisition, chromatic estimator,
     duplicate collapse, blank-fraction filter, and output format. Their
@@ -125,7 +125,7 @@ class PixelDecoder:
 
     Parameters
     ----------
-    datastore : qi2labDataStore
+    datastore : istDatastore
         Datastore containing preprocessed images, transforms, and codebook.
     merfish_bits : int, default 16
         Number of MERFISH readout bits.
@@ -186,7 +186,7 @@ class PixelDecoder:
 
     def __init__(
         self,
-        datastore: qi2labDataStore,
+        datastore: istDatastore,
         merfish_bits: int = 16,
         num_gpus: int = 1,
         verbose: int = 1,
@@ -206,7 +206,7 @@ class PixelDecoder:
 
         Parameters
         ----------
-        datastore : qi2labDataStore
+        datastore : istDatastore
             Preprocessed acquisition and codebook.
         merfish_bits : int, default 16
             Number of MERFISH readout bits.
@@ -237,7 +237,6 @@ class PixelDecoder:
         """
         self._decoder = decoder
         self._datastore = datastore
-        self._datastore_path = Path(datastore.datastore_path)
         self._n_merfish_bits = merfish_bits
         self._num_gpus = num_gpus
         self._verbose = verbose
@@ -259,12 +258,45 @@ class PixelDecoder:
             else decode_mode
         )
         self._is_3D = self._effective_decode_mode == "3d"
-        self._decode_run_key = datastore._validate_decode_run_key(decode_run_key)
+        self._decode_run_key = decode_run_key
         self._z_crop = z_range is not None
         self._z_range = [0, None] if z_range is None else list(z_range)
         self._z_slice = slice(*self._z_range)
+        # Transcript tables number readouts from one and store four active bits.
+        self._bit_columns = [
+            f"bit{i:02d}_mean_intensity" for i in range(1, merfish_bits + 1)
+        ]
+        self._on_bit_columns = [f"on_bit_{i}" for i in range(1, 5)]
+        self._load_codebook()
         self._initialize_decoder(
             excluded_gene_ids, normalization_features, cosine_config
+        )
+
+    def _load_codebook(self) -> None:
+        """Select the MERFISH bits and keep gene IDs in decoding order."""
+        codebook = cast("pd.DataFrame", self._datastore.codebook).fillna(0)
+        bits = codebook.iloc[:, 1 : self._n_merfish_bits + 1].to_numpy()
+        if self._decoder == "cosid":
+            if bits.shape[1] != self._n_merfish_bits or not np.all(
+                np.isin(bits, [0, 1])
+            ):
+                raise ValueError("Decoding requires a binary MERFISH codebook.")
+            # CoSiD excludes targets entirely outside the selected readouts.
+            counts = bits.sum(axis=1)
+            selected = counts > 1
+            if not selected.any() or not np.all(counts[selected] == 4):
+                raise ValueError("Decoding requires weight-four MERFISH codewords.")
+            self._codebook_matrix = bits[selected].astype(np.int32)
+        else:
+            # Iterative decoding drops only single-bit targets.
+            selected = bits.astype(np.int8, copy=False).sum(axis=1) != 1
+            self._codebook_matrix = bits[selected].astype(int, copy=False)
+
+        genes = codebook.loc[selected, "gene_id"]
+        self._gene_ids = genes.tolist()
+        self._barcode_count = len(genes)
+        self._blank_count = int(
+            genes.astype("string").str.lower().str.startswith("blank", na=False).sum()
         )
 
     @property
@@ -579,11 +611,8 @@ class PixelDecoder:
         tuple of array and float
             Registered float32 ZYX intensities and emission wavelength in micrometers.
         """
-        readout = self._datastore.load_local_readout_image(
-            tile=tile, bit=bit, return_future=not synchronous
-        )
-        prediction = self._datastore.load_local_feature_predictor_image(
-            tile=tile, bit=bit, return_future=not synchronous
+        readout, prediction = self._datastore.load_local_decode_images(
+            tile, bit, return_future=not synchronous
         )
         if not synchronous:
             prediction = prediction.result()
@@ -613,57 +642,43 @@ class PixelDecoder:
             float(emission),
         )
 
+    def _tile_grid(
+        self, tile: int | str
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        """Read the grid shared by decoding and cell-mask rasterization.
+
+        Parameters
+        ----------
+        tile : int or str
+            Zero-based tile index or identifier.
+
+        Returns
+        -------
+        tuple of numpy.ndarray
+            Global affine, ZYX origin and spacing in micrometers, and camera
+            affine. Before registration use the first-round stage and native grid.
+        """
+        stage, camera = self._datastore.load_local_stage_position_zyx_um(tile, 0) or (
+            np.zeros(3, dtype=np.float32),
+            np.eye(4, dtype=np.float32),
+        )
+        grid = self._datastore.load_global_coord_xforms_um(tile)
+        if grid[0] is not None:
+            return (*grid, camera)
+        spacing = np.asarray(self._datastore.voxel_size_zyx_um)
+        return np.eye(4, dtype=np.float32), stage, spacing, camera
+
     def _load_tile_coordinates(self) -> None:
-        """Load the physical coordinates of the current registered tile."""
+        """Load the physical coordinates of the current tile."""
         if self._decode_mode == "3d" and self._image_data.shape[1] < 2:
             raise ValueError(
                 "decode_mode='3d' requires at least two z planes after applying "
                 "z_range."
             )
-        voxel_size_zyx_um = self._datastore.voxel_size_zyx_um
-        self._pixel_size = voxel_size_zyx_um[1]
-        self._axial_step = voxel_size_zyx_um[0]
-
-        stage_metadata = self._datastore.load_local_stage_position_zyx_um(
-            tile=self._tile_idx, round=0
+        self._affine, self._origin, spacing, self._camera_to_stage_affine = (
+            self._tile_grid(self._tile_idx)
         )
-        stage_origin = None
-        camera_to_stage_affine = np.eye(4, dtype=np.float32)
-        if stage_metadata is not None:
-            stage_origin, camera_to_stage_affine = stage_metadata
-            stage_origin = np.asarray(stage_origin, dtype=np.float32)
-            camera_to_stage_affine = np.asarray(
-                camera_to_stage_affine, dtype=np.float32
-            )
-
-        affine, origin, spacing = self._datastore.load_global_coord_xforms_um(
-            tile=self._tile_idx
-        )
-        if affine is None or origin is None or spacing is None:
-            if self._is_3D:
-                affine = np.eye(4)
-                origin = (
-                    stage_origin
-                    if stage_origin is not None
-                    else np.zeros(3, dtype=np.float32)
-                )
-                spacing = self._datastore.voxel_size_zyx_um
-            else:
-                affine = np.eye(4)
-                if stage_origin is None:
-                    origin = np.zeros(3, dtype=np.float32)
-                elif stage_origin.size == 2:
-                    origin = np.asarray(
-                        [0, stage_origin[0], stage_origin[1]], dtype=np.float32
-                    )
-                else:
-                    origin = stage_origin
-                spacing = self._datastore.voxel_size_zyx_um
-
-        self._affine = np.asarray(affine, dtype=np.float32)
-        self._origin = np.asarray(origin, dtype=np.float32)
-        self._spacing = round_spacing_um(spacing).astype(np.float32)
-        self._camera_to_stage_affine = camera_to_stage_affine
+        self._spacing = spacing.astype(np.float32)
 
     def _chromatic_pairs_from_barcodes(
         self, tile_idx: int, table: pd.DataFrame, gpu_id: int = 0
@@ -709,12 +724,7 @@ class PixelDecoder:
             spacing = cp.asarray(self._datastore.voxel_size_zyx_um, dtype=cp.float64)
             radius = cp.asarray(radii, dtype=cp.float64)
             positions = cp.asarray(table[["z", "y", "x"]].to_numpy()) * spacing
-            on_bits = (
-                cp.asarray(
-                    table[[f"on_bit_{index + 1}" for index in range(4)]].to_numpy()
-                )
-                - 1
-            )
+            on_bits = cp.asarray(table[self._on_bit_columns].to_numpy()) - 1
             wavelengths = cp.asarray(bit_wavelengths)[on_bits]
             mixed = (wavelengths == reference).any(axis=1) & (
                 wavelengths != reference
@@ -785,18 +795,14 @@ class PixelDecoder:
                 rows, slots, match = rows[keep], slots[keep], match[keep]
                 if not rows.size:
                     continue
-                intensity = cp.asarray(
-                    self._datastore.load_local_readout_image(
-                        tile_idx, bit_id, return_future=False
-                    ),
-                    dtype=cp.float32,
+                readout, prediction = self._datastore.load_local_decode_images(
+                    tile_idx, bit_id, return_future=False
                 )
-                prediction = cp.asarray(
-                    self._datastore.load_local_feature_predictor_image(
-                        tile_idx, bit_id, return_future=False
-                    )
+                masked = cp.where(
+                    cp.asarray(prediction) > self._ufish_threshold,
+                    cp.asarray(readout, dtype=cp.float32),
+                    0,
                 )
-                masked = cp.where(prediction > self._ufish_threshold, intensity, 0)
                 centers, totals = ufish_weighted_centroids(
                     masked, cp.rint(peaks[match]).astype(cp.int64), radii
                 )
@@ -819,7 +825,7 @@ class PixelDecoder:
                 )
                 localized[rows[valid], slots[valid]] = registered[valid]
                 weights[rows[valid], slots[valid]] = confidence[valid]
-                del intensity, prediction, masked
+                del readout, prediction, masked
             for first, second in itertools.permutations(range(4), 2):
                 valid = (
                     (wavelengths[:, first] == reference)
@@ -871,10 +877,11 @@ class PixelDecoder:
         reference = wavelengths[0]
         config = self._chromatic_affine_config
         spacing = self._datastore.voxel_size_zyx_um
-        image_shape = self._datastore.image_shape(
-            self._datastore.local_image_path(0, "corrected_data", bit=0)
+        image = cast(
+            "TensorStore",
+            self._datastore.load_local_corrected_image(0, bit=0, return_future=None),
         )
-        estimate_z = image_shape[0] > 1
+        estimate_z = image.shape[0] > 1
         threshold = (
             max(
                 config.residual_threshold_um,
@@ -1034,18 +1041,6 @@ class PixelDecoder:
             )
         transform = xp.asarray(affine)
         return physical_space_point @ transform[:3, :3].T + transform[:3, 3]
-
-    def _codebook_fingerprint(self) -> str:
-        """Return a deterministic fingerprint of active codebook IDs and bits."""
-        digest = hashlib.sha256()
-        matrix = np.ascontiguousarray(self._codebook_matrix, dtype=np.int8)
-        digest.update(np.asarray(matrix.shape, dtype=np.int64).tobytes())
-        for gene_id in self._gene_ids:
-            encoded = str(gene_id).encode("utf-8")
-            digest.update(len(encoded).to_bytes(8, byteorder="little"))
-            digest.update(encoded)
-        digest.update(matrix.tobytes())
-        return digest.hexdigest()
 
     def _default_minimum_pixels(self) -> int:
         """Return the default final component size."""

@@ -1025,8 +1025,8 @@ def global_cell_boundary_geometry(
 
     Parameters
     ----------
-    datastore : Any
-        qi2lab datastore-like object.
+    datastore : istDatastore
+        Acquisition datastore.
     shape_zyx : tuple[int, int, int]
         Global Z, Y, X canvas shape.
     origin_zyx_um : Any
@@ -1106,8 +1106,8 @@ def load_global_image_channels(
 
     Parameters
     ----------
-    datastore : Any
-        qi2lab datastore-like object.
+    datastore : istDatastore
+        Acquisition datastore.
     include_fused_image : bool
         Whether to include the fused polyDT image channel.
     include_segmentation : bool
@@ -1120,10 +1120,10 @@ def load_global_image_channels(
     GlobalChannelStack
         Global image stack and coordinate metadata.
     """
-    loaded_fiducial = datastore.load_global_fiducial_image(return_future=None)
+    loaded_fiducial = datastore.load_global_fused_image(return_future=None)
     if loaded_fiducial is None:
         raise ValueError("No fused global polyDT image was available to display.")
-    fused_zyx, _, origin_zyx_um, spacing_zyx_um = loaded_fiducial
+    fused_zyx, metadata = loaded_fiducial
     while fused_zyx.ndim > 3 and fused_zyx.shape[0] == 1:
         fused_zyx = fused_zyx[0]
     if fused_zyx.ndim != 3:
@@ -1141,8 +1141,8 @@ def load_global_image_channels(
         image = np.broadcast_to(np.uint16(0), shape_zyx)
         labels = ["global empty canvas"]
 
-    origin = np.asarray(origin_zyx_um, dtype=np.float32)
-    spacing = round_spacing_um(spacing_zyx_um).astype(np.float32)
+    origin = np.asarray(metadata["origin_zyx_um"], dtype=np.float32)
+    spacing = np.asarray(metadata["spacing_zyx_um"], dtype=np.float32)
     data = LazyGlobalChannelData(
         fused_zyx=image,
         image_channels=(),

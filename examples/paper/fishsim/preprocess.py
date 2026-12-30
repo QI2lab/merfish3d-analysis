@@ -7,12 +7,14 @@ import numpy as np
 import pandas as pd
 from spot_data import readouts
 
+from ist3d import istDatastore
 from ist3d.DataRegistration import DataRegistration, _sum_pixels_in_roi
-from ist3d.qi2labDataStore import qi2labDataStore
+from ist3d.storage import DEFAULT_DATASTORE_DIR
+from ist3d.storage.ome import edit_scene
 from ist3d.utils.rlgc import chunked_rlgc
 
 
-def convert(folder: Path, output: Path) -> qi2labDataStore:
+def convert(folder: Path, output: Path) -> istDatastore:
     """Save camera-corrected readouts on the simulator's aligned pixel grid.
 
     Parameters
@@ -28,7 +30,7 @@ def convert(folder: Path, output: Path) -> qi2labDataStore:
     order = bits.pivot(index="imaging_round", columns="channel", values="bit_number")
 
     output.mkdir(parents=True)
-    ds = qi2labDataStore(output / "qi2labdatastore")
+    ds = istDatastore(output / DEFAULT_DATASTORE_DIR)
     ds.channels_in_data = ["readout_max", *order.columns.astype(str)]
     ds.num_tiles = 1
     ds.codebook = book[bits.bit_id].rename_axis("gene_id").reset_index()
@@ -44,9 +46,8 @@ def convert(folder: Path, output: Path) -> qi2labDataStore:
     ds.na = None
     ds.ri = None
     ds.channel_psfs = [np.load(folder.parent / "psf_yx.npy")[None]]
-    ds.datastore_state = {"Calibrations": True}
-    ds.initialize_tile(0)
-    with ds.batch_updates():
+    ds.initialize_acquisition()
+    with edit_scene(ds.tile_scene_path):
         for r, pair in enumerate(order.to_numpy()):
             images = counts[pair - 1]
             ds.save_local_stage_position_zyx_um(np.zeros(3), np.eye(4), tile=0, round=r)
@@ -64,12 +65,12 @@ def convert(folder: Path, output: Path) -> qi2labDataStore:
     return ds
 
 
-def predict_fine_tuned(ds: qi2labDataStore, weights: Path) -> None:
+def predict_fine_tuned(ds: istDatastore, weights: Path) -> None:
     """Apply the selected U-FISH checkpoint to the deconvolved readouts.
 
     Parameters
     ----------
-    ds : qi2labDataStore
+    ds : istDatastore
         Single FISHsim field with a shared XY PSF for all readouts.
     weights : Path
         U-FISH checkpoint for this PSF window.
@@ -78,43 +79,39 @@ def predict_fine_tuned(ds: qi2labDataStore, weights: Path) -> None:
 
     model = UFish(device="cuda:0").load_weights(weights_path=str(weights))
     psf = ds.channel_psfs[0]
-    with ds.batch_updates():
-        for index, bit in enumerate(ds.bit_ids, start=1):
-            if ds.local_deconvolution_is_current(0, bit=bit):
-                image = ds.load_local_deconvolved_image(0, bit=bit, return_future=False)
-            else:
-                raw = ds.load_local_corrected_image(0, bit=bit, return_future=False)
-                image = chunked_rlgc(raw, psf).clip(0, 65535).astype(np.uint16)
-                ds.save_local_deconvolved_image(image, tile=0, bit=bit)
-            spots, response = model.predict(
-                image, axes="zyx", blend_3d=False, batch_size=1
+    for index, bit in enumerate(ds.bit_ids, start=1):
+        image = ds.load_local_deconvolved_image(0, bit=bit, return_future=False)
+        if image is None:
+            raw = ds.load_local_corrected_image(0, bit=bit, return_future=False)
+            image = chunked_rlgc(raw, psf).clip(0, 65535).astype(np.uint16)
+            ds.save_local_deconvolved_image(image, tile=0, bit=bit)
+        spots, response = model.predict(image, axes="zyx", blend_3d=False, batch_size=1)
+        spots = spots.rename(columns={"axis-0": "z", "axis-1": "y", "axis-2": "x"})
+        for column, values in (
+            ("sum_prob_pixels", response),
+            ("sum_decon_pixels", image),
+        ):
+            spots[column] = spots.apply(
+                _sum_pixels_in_roi, axis=1, image=values, roi_dims=(7, 5, 5)
             )
-            spots = spots.rename(columns={"axis-0": "z", "axis-1": "y", "axis-2": "x"})
-            for column, values in (
-                ("sum_prob_pixels", response),
-                ("sum_decon_pixels", image),
-            ):
-                spots[column] = spots.apply(
-                    _sum_pixels_in_roi, axis=1, image=values, roi_dims=(7, 5, 5)
-                )
-            spots["tile_idx"] = 0
-            spots["bit_idx"] = index
-            spots[["tile_z_px", "tile_y_px", "tile_x_px"]] = spots[["z", "y", "x"]]
-            ds.save_local_feature_predictor_image(
-                response, tile=0, bit=bit, source_image="decon_data"
-            )
-            ds.save_local_feature_predictor_spots(spots, tile=0, bit=bit)
+        spots["tile_idx"] = 0
+        spots["bit_idx"] = index
+        spots[["tile_z_px", "tile_y_px", "tile_x_px"]] = spots[["z", "y", "x"]]
+        ds.save_local_feature_predictor_image(
+            response, tile=0, bit=bit, source_image="decon_data"
+        )
+        ds.save_local_feature_predictor_spots(spots, tile=0, bit=bit)
 
 
-def save_references(ds: qi2labDataStore) -> None:
+def save_references(ds: istDatastore) -> None:
     """Use the maximum U-FISH response per round for the fiducial signal check.
 
     Parameters
     ----------
-    ds : qi2labDataStore
+    ds : istDatastore
         Single field with aligned readouts and no acquired fiducials.
     """
-    with ds.batch_updates():
+    with edit_scene(ds.tile_scene_path):
         for r, pair in enumerate(ds.experiment_order.to_numpy()[:, 1:]):
             predictions = [
                 ds.load_local_feature_predictor_image(

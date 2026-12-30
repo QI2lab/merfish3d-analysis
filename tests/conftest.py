@@ -1,4 +1,15 @@
+from typing import TYPE_CHECKING, Any
+
+import numpy as np
 import pytest
+
+if TYPE_CHECKING:
+    import pandas as pd
+    from ndv import ArrayViewer
+    from qtpy.QtWidgets import QApplication
+    from shapely.geometry import Polygon
+
+    from ist3d import istDatastore
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
@@ -82,7 +93,13 @@ def pytest_collection_modifyitems(
 
 
 @pytest.fixture
-def image_datastore(tmp_path, request):
+def six_bit_codewords() -> np.ndarray:
+    """Three weight-four codewords with pairwise Hamming distance four."""
+    return np.array([[1, 1, 1, 1, 0, 0], [1, 1, 0, 0, 1, 1], [0, 0, 1, 1, 1, 1]])
+
+
+@pytest.fixture
+def image_datastore(tmp_path, request, six_bit_codewords):
     """A synthetic multi-round acquisition using public APIs.
 
     Parameters
@@ -91,16 +108,15 @@ def image_datastore(tmp_path, request):
         Temporary directory for the synthetic datastore.
     request : pytest.FixtureRequest
         Acquisition configuration selected by the parametrized test.
+    six_bit_codewords : np.ndarray
+        Binary readout patterns for six-bit acquisitions.
     """
-    import numpy as np
     import pandas as pd
 
-    from ist3d.qi2labDataStore import qi2labDataStore
+    from ist3d import istDatastore
 
-    datastore = qi2labDataStore(tmp_path / "qi2labdatastore")
-    six_bits = getattr(request, "param", None) in {"six_bits", "six_bits_one_tile"}
-    zero_slot = getattr(request, "param", None) == "zero_slot"
-    six_tiles = getattr(request, "param", None) == "six_tiles"
+    datastore = istDatastore(tmp_path / "istdatastore")
+    case = getattr(request, "param", None)
     segmentation_sources = {
         "segmentation": {"nucleus": (2, 1), "cell": (2, 2)},
         "segmentation_fiducial": {"nucleus": (0, 0), "cell": (2, 2)},
@@ -108,28 +124,36 @@ def image_datastore(tmp_path, request):
         "segmentation_readout": {"nucleus": (0, 1), "cell": (2, 2)},
         "segmentation_nucleus_only": {"nucleus": (2, 1)},
         "segmentation_cell_first_round": {"cell": (0, 2)},
-    }.get(getattr(request, "param", None))
-    one_tile = segmentation_sources is not None or getattr(request, "param", None) in {
-        "one_tile",
-        "six_bits_one_tile",
-    }
-    shading_tiles = {"shading_16": 16, "shading_100": 100}.get(
-        getattr(request, "param", None)
-    )
-    datastore.channels_in_data = ["fiducial", "readout1", "readout2"]
-    datastore.voxel_size_zyx_um = [0.4, 0.2, 0.4]
-    datastore.num_tiles = shading_tiles or (1 if one_tile else 6 if six_tiles else 2)
-    datastore.experiment_order = np.array(
-        [[1, 1, 2], [2, 3, 4], [3, 5, 6]]
-        if six_bits
-        else [[1, 1, 0], [2, 2, 3], [3, 4, 0]]
-        if getattr(request, "param", None) == "segmentation_cell_first_round"
-        else [[1, 1, 3], [2, 2, 4], [3, 0, 0]]
-        if segmentation_sources is not None
-        else [[1, 1, 0], [2, 2, 3]]
-        if zero_slot
-        else [[1, 1, 3], [2, 2, 4]]
-    )
+    }.get(case)
+    order = [[1, 1, 3], [2, 2, 4]]
+    six_bits = [[1, 1, 2], [2, 3, 4], [3, 5, 6]]
+    if segmentation_sources:
+        order.append([3, 0, 0])
+    # Each row lists the round followed by one bit per optical channel.
+    tiles, order = {
+        "single_readout": (1, [[1, 1]]),
+        "one_tile": (1, order),
+        "six_tiles": (6, order),
+        "shading_16": (16, order),
+        "shading_100": (100, order),
+        "zero_slot": (2, [[1, 1, 0], [2, 2, 3]]),
+        "repeated_bit": (2, [[1, 1, 3], [2, 2, 4], [3, 1, 0]]),
+        "segmentation_cell_first_round": (1, [[1, 1, 0], [2, 2, 3], [3, 4, 0]]),
+        "moving_readouts": (1, [[1, 3, 4], [2, 1, 2]]),
+        "six_bits": (2, six_bits),
+        "three_genes": (2, six_bits),
+        "with_blank": (2, six_bits),
+        "one_tile_with_blank": (1, six_bits),
+        "six_bits_one_tile": (1, six_bits),
+        "alternating_bits": (1, [[1, 1, 3, 5], [2, 2, 4, 6]]),
+        "six_bits_two_rounds": (1, [[1, 1, 2, 3], [2, 4, 5, 6]]),
+    }.get(case, (1 if segmentation_sources else 2, order))
+    datastore.channels_in_data = ["fiducial", "readout1", "readout2", "readout3"][
+        : len(order[0])
+    ]
+    datastore.voxel_size_zyx_um = [0.4, 0.4, 0.4]
+    datastore.num_tiles = tiles
+    datastore.experiment_order = order
     if segmentation_sources is not None:
         datastore.segmentation_sources = segmentation_sources
     datastore.tile_overlap = 0.1
@@ -139,35 +163,101 @@ def image_datastore(tmp_path, request):
     datastore.ri = 1.5
     datastore.microscope_type = "synthetic"
     datastore.camera_model = "synthetic"
-    datastore.codebook = pd.DataFrame(
-        {
-            "gene_id": ["gene"],
-            **{
-                f"bit{bit:02}": [1]
-                for bit in range(1, 7 if six_bits else 4 if zero_slot else 5)
-            },
-        }
-    )
-    with datastore.batch_updates():
-        for tile in range(datastore.num_tiles):
-            datastore.initialize_tile(tile)
-            for bit in range(datastore.num_bits):
-                wavelengths = (0.63, 0.67) if bit < 2 else (0.53, 0.58)
-                datastore.save_local_wavelengths_um(wavelengths, tile=tile, bit=bit)
-    datastore.datastore_state = {"Calibrations": True}
+    if datastore.num_bits == 6:
+        genes = ["A", "B"]
+        if case == "three_genes":
+            genes.append("C")
+        elif case in {"with_blank", "one_tile_with_blank"}:
+            genes[1] = "Blank1"
+        codebook = pd.DataFrame(six_bit_codewords[: len(genes)])
+        codebook.insert(0, "gene_id", genes)
+        datastore.codebook = codebook
+    else:
+        datastore.codebook = pd.DataFrame([["gene", *([1] * datastore.num_bits)]])
+    datastore.initialize_acquisition()
+    # This test supplies its own wavelengths before and after calibration.
+    if case == "repeated_bit":
+        return datastore
+    for tile in range(datastore.num_tiles):
+        for bit in range(datastore.num_bits):
+            wavelengths = (0.63, 0.67) if bit < 2 else (0.53, 0.58)
+            datastore.save_local_wavelengths_um(wavelengths, tile=tile, bit=bit)
     return datastore
 
 
 @pytest.fixture
-def pending_scene(image_datastore):
-    """Use the acquisition Scene initialized by the datastore API.
+def proseg_exports(image_datastore: "istDatastore") -> tuple["Polygon", "Polygon"]:
+    """Write the default and named Proseg outputs and return their main outlines.
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
-        Synthetic acquisition datastore.
+    image_datastore : istDatastore
+        Acquisition containing the two exported genes.
     """
-    return image_datastore.tile_scene_path
+    import gzip
+    import json
+
+    import pandas as pd
+    from shapely.geometry import GeometryCollection, MultiPolygon, Polygon, mapping
+
+    root = image_datastore.datastore_path / "proseg/3D"
+    first = Polygon([(1, 3), (3, 3), (3, 5), (1, 5)])
+    second = Polygon([(4, 3), (6, 3), (6, 5), (4, 5)])
+    fragment = Polygon([(0, 0), (1, 0), (0, 1)])
+    # Proseg produces the compressed transcript and polygon files.
+    for path, gene, x, geometry in (
+        (root, "A", 2, first),
+        (root / "fdr.75", "B", 5, MultiPolygon([fragment, second])),
+    ):
+        path.mkdir(parents=True)
+        pd.DataFrame({"gene": [gene], "x": [x], "y": [4], "z": [1]}).to_csv(
+            path / "transcript_metadata_3D.csv.gz", index=False
+        )
+        # Empty GeoJSON geometries have no outline to display.
+        features = [
+            {
+                "type": "Feature",
+                "properties": {"cell": cell},
+                "geometry": mapping(boundary),
+            }
+            for cell, boundary in enumerate(
+                (geometry, MultiPolygon(), GeometryCollection()), start=7
+            )
+        ]
+        with gzip.open(
+            path / "cell_polygons_3D.geojson.gz", "wt", encoding="utf-8"
+        ) as file:
+            json.dump({"type": "FeatureCollection", "features": features}, file)
+
+    return first, second
+
+
+@pytest.fixture
+def baysor_exports(
+    image_datastore: "istDatastore",
+) -> tuple["pd.DataFrame", "pd.DataFrame"]:
+    """Write the Baysor molecule and cell tables in their native Parquet format.
+
+    Parameters
+    ----------
+    image_datastore : istDatastore
+        Acquisition containing the two exported genes.
+    """
+    import pandas as pd
+    from shapely.geometry import Polygon
+
+    root = image_datastore.datastore_path / "baysor/3D"
+    root.mkdir(parents=True)
+    polygon = Polygon([(1, 1), (3, 1), (3, 3), (1, 1)])
+    cells = pd.DataFrame(
+        {"cell": ["cell1"], "layer": ["[0.0, 1.0]"], "geometry": [polygon.wkb]}
+    )
+    molecules = pd.DataFrame(
+        {"gene": ["A", "B"], "x": [2, 4], "y": [1, 2], "z": [1, 0]}
+    )
+    cells.to_parquet(root / "cell_boundaries_3d.parquet", index=False)
+    molecules.to_parquet(root / "molecules.parquet", index=False)
+    return molecules, cells
 
 
 @pytest.fixture
@@ -197,3 +287,51 @@ def gpu_count(cuda, request):
     if cuda.cuda.runtime.getDeviceCount() < count:
         pytest.skip(f"requires {count} GPUs")
     return count
+
+
+@pytest.fixture
+def qt_app(monkeypatch: pytest.MonkeyPatch) -> "QApplication":
+    """Use the viewer's Qt application for synchronous offscreen rendering.
+
+    Parameters
+    ----------
+    monkeypatch : pytest.MonkeyPatch
+        Limit offscreen rendering and synchronous reads to this test.
+    """
+    from ist3d.viewer.app import _qt_application
+
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    monkeypatch.setenv("NDV_SYNCHRONOUS", "1")
+    return _qt_application()
+
+
+@pytest.fixture
+def ndv_viewers(monkeypatch: pytest.MonkeyPatch) -> list["ArrayViewer"]:
+    """Collect the real NDV viewers opened by a blocking launcher.
+
+    Parameters
+    ----------
+    monkeypatch : pytest.MonkeyPatch
+        Restore the viewer constructor after the launcher exits.
+    """
+    import ndv
+
+    viewers = []
+    constructor = ndv.ArrayViewer
+
+    def record(*args: Any, **kwargs: Any) -> "ArrayViewer":
+        """Keep the created viewer available during the Qt event loop.
+
+        Parameters
+        ----------
+        *args : tuple
+            Positional viewer arguments.
+        **kwargs : dict
+            Display options passed to NDV.
+        """
+        viewer = constructor(*args, **kwargs)
+        viewers.append(viewer)
+        return viewer
+
+    monkeypatch.setattr(ndv, "ArrayViewer", record)
+    return viewers

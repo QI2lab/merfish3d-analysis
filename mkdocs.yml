@@ -39,7 +39,7 @@ theme:
 nav:
   - Home: index.md
   - Installation: installation.md
-  - DataStore overview: datastore.md
+  - istDatastore overview: datastore.md
   - Workflow overview: workflow.md
   - Current API notes: api.md
   - Datastore viewer: viewer.md
@@ -54,7 +54,7 @@ nav:
     - Classes:
       - DataRegistration: reference/classes/DataRegistration.md
       - PixelDecoder: reference/classes/PixelDecoder.md
-      - qi2labDataStore: reference/classes/qi2labDataStore.md
+      - istDatastore: reference/classes/istDatastore.md
     - Modules:
       - dataio: reference/modules/dataio.md
       - imageprocessing: reference/modules/imageprocessing.md

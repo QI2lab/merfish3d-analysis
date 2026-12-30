@@ -1,10 +1,4 @@
-"""
-Convert synthetic statphysbio MERFISH data to qi2labdatastore.
-
-This is an example on how to convert a synthetic experiment to the datastore
-object that the qi2lab "ist3d" package uses.
-
-Required user parameters for system dependent variables are at end of script.
+"""Convert StatPhysBio MERFISH simulations to ist3d datastores.
 
 Contributions: Shepherd.
 """
@@ -19,11 +13,13 @@ from psfmodels import make_psf
 from tifffile import imread
 from tqdm.auto import tqdm
 
+from ist3d import istDatastore
 from ist3d.cli.qi2lab_microscopes.create_datastore import (
     _camera_corrected_counts,
     _match_acquisition_shape,
 )
-from ist3d.qi2labDataStore import qi2labDataStore
+from ist3d.storage import DEFAULT_DATASTORE_DIR
+from ist3d.storage.ome import edit_scene
 from ist3d.utils.dataio import read_metadatafile
 from ist3d.utils.spacing import round_spacing_um
 
@@ -144,7 +140,7 @@ def _apply_synthetic_chromatic_aberration(
     numpy.ndarray
         Chromatically shifted image with the same shape and dtype as input.
     """
-    from ist3d.utils.multiview_registration import (
+    from ist3d.utils.local_registration import (
         warp_array_to_reference_gpu,
     )
 
@@ -197,7 +193,7 @@ def convert_data(
     default_tile_overlap: float = 0.2,
     three_dimensional_z_spacing_threshold_um: float = 0.5,
 ) -> None:
-    """Convert qi2lab microscope data to qi2lab datastore.
+    """Convert a simulated acquisition to an ist3d datastore.
 
     Parameters
     ----------
@@ -206,8 +202,7 @@ def convert_data(
     channel_names : list[str], default ["alexa488", "atto565", "alexa647"]
         name of dye molecules used in ascending order of wavelength
     output_path : Path or None, default None
-        path to output directory. Default of `None` and will be created
-        within the root_path
+        Output datastore directory. Defaults to ``root_path / "istdatastore"``.
     codebook_path : Path or None, default None
         path to codebook. Default of `None` assumes the file is in
         the root_path.
@@ -311,16 +306,13 @@ def convert_data(
 
     # initialize datastore
     if output_path is None:
-        datastore_path = root_path / Path(r"qi2labdatastore")
-        datastore = qi2labDataStore(datastore_path)
-    else:
-        datastore = qi2labDataStore(output_path)
+        output_path = root_path / DEFAULT_DATASTORE_DIR
+    datastore = istDatastore(output_path)
 
     # required user parameters
     datastore.channels_in_data = channel_names
 
     # parameters from qi2lab microscope metadata
-    datastore.num_rounds = num_rounds
     datastore.codebook = codebook
     datastore.experiment_order = experiment_order
     datastore.num_tiles = num_tiles
@@ -365,12 +357,7 @@ def convert_data(
         channel_psfs.append(psf)
     datastore.channel_psfs = channel_psfs
 
-    # Update datastore state to note that calibrations are done
-    datastore_state = datastore.datastore_state.copy()
-    datastore_state.update({"Calibrations": True})
-    datastore.datastore_state = datastore_state
-
-    # Loop over data and create datastore.
+    datastore.initialize_acquisition()
     for round_idx in tqdm(range(num_rounds), desc="rounds"):
         # Get all stage positions for this round
         position_list = []
@@ -391,71 +378,66 @@ def convert_data(
             position_list.append(np.asarray(temp))
         position_list = np.asarray(position_list)
 
-        for tile_idx in tqdm(range(num_tiles), desc="tile", leave=False):
-            # initialize datastore tile
-            # this creates the directory structure and links fiducial rounds <-> readout bits
-            if round_idx == 0:
-                datastore.initialize_tile(tile_idx)
-
-            # load raw image
-            image_path = (
-                root_path
-                / Path(
-                    root_name
-                    + "_r"
-                    + str(round_idx + 1).zfill(4)
-                    + "_tile"
-                    + str(tile_idx).zfill(4)
-                    + "_1"
-                )
-                / Path(
-                    "data_r"
-                    + str(round_idx + 1).zfill(4)
-                    + "_tile"
-                    + str(tile_idx).zfill(4)
-                    + ".tif"
-                )
-            )
-
-            # load raw data and make sure it is the right shape. If not, write
-            # zeros for this round/stage position.
-            raw_image = imread(image_path)
-            if tile_idx == 0 and round_idx == 0:
-                raw_correct_shape = raw_image.shape
-                correct_shape = (
-                    raw_image.shape[0],
-                    output_z_planes,
-                    raw_image.shape[2],
-                    raw_image.shape[3],
-                )
-            else:
-                raw_image = _match_acquisition_shape(
-                    raw_image, raw_correct_shape, round_idx, tile_idx
+        with edit_scene(datastore.tile_scene_path):
+            for tile_idx in tqdm(range(num_tiles), desc="tile", leave=False):
+                # load raw image
+                image_path = (
+                    root_path
+                    / Path(
+                        root_name
+                        + "_r"
+                        + str(round_idx + 1).zfill(4)
+                        + "_tile"
+                        + str(tile_idx).zfill(4)
+                        + "_1"
+                    )
+                    / Path(
+                        "data_r"
+                        + str(round_idx + 1).zfill(4)
+                        + "_tile"
+                        + str(tile_idx).zfill(4)
+                        + ".tif"
+                    )
                 )
 
-            # Correct if channels were acquired in reverse order (red->purple)
-            if channel_order == "reversed":
-                raw_image = np.flip(raw_image, axis=0)
-            raw_image = raw_image[:, ::z_step, :, :]
+                # load raw data and make sure it is the right shape. If not, write
+                # zeros for this round/stage position.
+                raw_image = imread(image_path)
+                if tile_idx == 0 and round_idx == 0:
+                    raw_correct_shape = raw_image.shape
+                    correct_shape = (
+                        raw_image.shape[0],
+                        output_z_planes,
+                        raw_image.shape[2],
+                        raw_image.shape[3],
+                    )
+                else:
+                    raw_image = _match_acquisition_shape(
+                        raw_image, raw_correct_shape, round_idx, tile_idx
+                    )
 
-            # Correct for known camera gain and offset
-            raw_image = _camera_corrected_counts(raw_image, offset, e_per_ADU)
-            gain_corrected = True
-            hot_pixel_corrected = False
+                # Correct if channels were acquired in reverse order (red->purple)
+                if channel_order == "reversed":
+                    raw_image = np.flip(raw_image, axis=0)
+                raw_image = raw_image[:, ::z_step, :, :]
 
-            # load stage position
-            corrected_y = position_list[tile_idx, 1]
-            corrected_x = position_list[tile_idx, 2]
+                # Correct for known camera gain and offset
+                raw_image = _camera_corrected_counts(raw_image, offset, e_per_ADU)
+                gain_corrected = True
+                hot_pixel_corrected = False
 
-            corrected_x = np.round(corrected_x, 2)
-            corrected_y = np.round(corrected_y, 2)
-            stage_z = np.round(position_list[tile_idx, 0], 2)
+                # load stage position
+                corrected_y = position_list[tile_idx, 1]
+                corrected_x = position_list[tile_idx, 2]
 
-            stage_pos_zyx_um = np.asarray(
-                [stage_z, corrected_y, corrected_x], dtype=np.float32
-            )
+                corrected_x = np.round(corrected_x, 2)
+                corrected_y = np.round(corrected_y, 2)
+                stage_z = np.round(position_list[tile_idx, 0], 2)
 
-            with datastore.batch_updates():
+                stage_pos_zyx_um = np.asarray(
+                    [stage_z, corrected_y, corrected_x], dtype=np.float32
+                )
+
                 datastore.save_local_stage_position_zyx_um(
                     stage_pos_zyx_um, affine_zyx_px, tile=tile_idx, round=round_idx
                 )
@@ -495,9 +477,7 @@ def convert_data(
     datastore.noise_map = np.zeros(
         (3, correct_shape[1], correct_shape[2]), dtype=np.float32
     )
-    datastore_state = datastore.datastore_state.copy()
-    datastore_state.update({"Corrected": True})
-    datastore.datastore_state = datastore_state
+    datastore.datastore_state = {"Corrected": True}
 
 
 def main() -> None:

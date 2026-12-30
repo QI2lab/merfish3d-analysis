@@ -9,8 +9,9 @@ import numpy as np
 import pandas as pd
 from decode import run_key
 
+from ist3d import istDatastore
 from ist3d.PixelDecoder import PixelDecoder
-from ist3d.qi2labDataStore import qi2labDataStore
+from ist3d.utils.dataio import resolve_datastore_path
 
 DISTANCES = (0.25, 0.30, 0.35, 0.40, 0.45, 0.50, 0.5176)
 WORLD = ["global_z", "global_y", "global_x"]
@@ -73,12 +74,12 @@ def metrics(counts: pd.Series, expression: pd.Series) -> dict:
     }
 
 
-def registered(ds: qi2labDataStore, tile: int, pixels: np.ndarray) -> np.ndarray:
+def registered(ds: istDatastore, tile: int, pixels: np.ndarray) -> np.ndarray:
     """Apply the tile camera and global transforms to a ZYX pixel array.
 
     Parameters
     ----------
-    ds : qi2labDataStore
+    ds : istDatastore
         Registered sample.
     tile : int
         Zero-based field index.
@@ -94,13 +95,13 @@ def registered(ds: qi2labDataStore, tile: int, pixels: np.ndarray) -> np.ndarray
 
 
 def components(
-    ds: qi2labDataStore, sample: str, method: str, output: Path, area: int
+    ds: istDatastore, sample: str, method: str, output: Path, area: int
 ) -> pd.DataFrame:
     """Read native components and place Serval centroids in micrometers.
 
     Parameters
     ----------
-    ds : qi2labDataStore
+    ds : istDatastore
         Shared datastore with native-to-world transforms.
     sample : str
         Acquisition profile.
@@ -116,7 +117,7 @@ def components(
     fields = range(ds.num_tiles)
     if sample == "zhuang" and method.startswith("serval"):
         fields = json.loads((output / "fields.json").read_text())["eligible"]
-    targets = ds.load_codebook_parsed()[0]
+    targets = ds.codebook["gene_id"]
     for tile in fields:
         if method.startswith("serval"):
             path = output / method / f"fov_{tile:03d}_spots.csv.gz"
@@ -213,8 +214,8 @@ def sweep(
     merlin : Path or None
         Optional deposited Zhuang calls with no component distances or areas.
     """
-    ds = qi2labDataStore(output / "qi2labdatastore", validate=False)
-    targets = pd.Index(ds.load_codebook_parsed()[0], name="gene_id")
+    ds = istDatastore(resolve_datastore_path(output))
+    targets = pd.Index(ds.codebook["gene_id"], name="gene_id")
     expression = reference(bulk, targets)
     rows, sizes = [], {}
     genes = pd.DataFrame(index=targets)

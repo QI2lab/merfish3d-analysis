@@ -9,7 +9,9 @@ import pandas as pd
 from tifffile import memmap
 from tqdm import tqdm
 
-from ist3d.qi2labDataStore import qi2labDataStore
+from ist3d import istDatastore
+from ist3d.storage import DEFAULT_DATASTORE_DIR
+from ist3d.storage.ome import edit_scene
 from ist3d.utils.imageprocessing import estimate_and_apply_illumination
 from ist3d.utils.psf import (
     QI2LAB_DEFAULT_IMMERSION_RI,
@@ -67,7 +69,7 @@ def convert(source: Path, output: Path, tissue: bool) -> None:
     source : Path
         Release directory containing metadata and TIFFs.
     output : Path
-        Working directory for a new qi2labdatastore.
+        Working directory for a new ist3d datastore.
     tissue : bool
         Use the tissue layout and stage positions in micrometers.
     """
@@ -91,11 +93,11 @@ def convert(source: Path, output: Path, tissue: bool) -> None:
         scope.update(pose["orientation"])
     if scope["transpose"] or not (scope["flip_horizontal"] and scope["flip_vertical"]):
         raise ValueError("Unexpected 4T1 camera orientation.")
-    path = output / "qi2labdatastore"
+    path = output / DEFAULT_DATASTORE_DIR
     if path.exists():
         raise FileExistsError(path)
     output.mkdir(parents=True, exist_ok=True)
-    ds = qi2labDataStore(path)
+    ds = istDatastore(path)
     ds.channels_in_data = ["fiducial_473", "readout_561", "readout_650"]
     ds.num_tiles = len(positions)
     ds.codebook = book
@@ -127,14 +129,13 @@ def convert(source: Path, output: Path, tissue: bool) -> None:
         )
         for _, em in wavelengths
     ]
-    ds.datastore_state = {"Calibrations": True}
+    ds.initialize_acquisition()
     # The camera affine follows the native stage translation. Keep the TIFF axes.
     camera = np.diag([1.0, -xy / spacing[1], -xy / spacing[2], 1.0])
     camera[1:3, 3] = (np.array([height, width]) - 1) * xy
     for tile, (x, y) in enumerate(tqdm(positions, desc="4T1 FOVs")):
         origin = np.linalg.solve(camera[:3, :3], [0, y, x])
-        ds.initialize_tile(tile)
-        with ds.batch_updates():
+        with edit_scene(ds.tile_scene_path):
             for r, channels in enumerate(pages):
                 raw = memmap(
                     images / f"merFISH_merged_{r + 1:02d}_{tile:03d}.tiff", mode="r"
@@ -160,11 +161,7 @@ def convert(source: Path, output: Path, tissue: bool) -> None:
                         wavelengths[c], tile=tile, round=r, channel=c
                     )
                     del data
-    with ds.batch_updates():
-        shading = estimate_and_apply_illumination(
-            ds, output_path=output / "illuminations.ome.tif"
-        )
-    ds.channel_shading_maps = shading
+    estimate_and_apply_illumination(ds, output_path=output / "illuminations.ome.tif")
     ds.datastore_state = {"Corrected": True}
 
 

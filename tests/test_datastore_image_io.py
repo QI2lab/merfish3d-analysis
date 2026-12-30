@@ -1,343 +1,206 @@
 """Datastore image coordinates and Zarr v3 persistence contracts."""
 
-import json
-import os
+from typing import Literal
 
 import numpy as np
 import pytest
-from yaozarrs import open_group
+from tensorstore import Future, TensorStore
+from tifffile import imread
+from yaozarrs import open_group, v06
+from zarr.core.sync import sync
 
-from ist3d.qi2labDataStore import qi2labDataStore
-
-
-@pytest.mark.unit
-@pytest.mark.parametrize(
-    "values, ndim, fill, expected",
-    [
-        ([0.4, 0.2, 0.3], 2, 1, [0.2, 0.3]),
-        ([12, 100, 200], 2, 0, [100, 200]),
-        ([0.4, 0.2, 0.3], 3, 1, [0.4, 0.2, 0.3]),
-        ([0.4, 0.2, 0.3], 5, 1, [1, 1, 0.4, 0.2, 0.3]),
-        ([12, 100, 200], 5, 0, [0, 0, 12, 100, 200]),
-        (None, 2, 1, [1, 1]),
-    ],
-)
-def test_spatial_transform_matches_image_axes(values, ndim, fill, expected):
-    """Spatial transform matches image axes.
-
-    Parameters
-    ----------
-    values : array-like or None
-        Transform components to normalize.
-    ndim : int
-        Dimensionality of the target image.
-    fill : int
-        Identity component for nonspatial axes.
-    expected : list[float]
-        Expected transform components for the target axes.
-    """
-    assert qi2labDataStore._normalize_transform(values, ndim, fill) == expected
+from ist3d import istDatastore
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("values", [[1], [1, 2], [1, 2, 3, 4]])
-def test_incompatible_transform_is_rejected(values):
-    """Incompatible transform is rejected.
+def test_fused_image_writer_uses_caller_spacing_without_resampling(
+    image_datastore: istDatastore,
+) -> None:
+    """Preserve the supplied fusion grid in the image and Scene.
 
     Parameters
     ----------
-    values : array-like or None
-        Transform components to normalize.
+    image_datastore : istDatastore
+        Acquisition with an initialized tile.
     """
-    with pytest.raises(ValueError, match="transform"):
-        qi2labDataStore._normalize_transform(values, 3, 1)
-
-
-@pytest.mark.unit
-def test_failed_image_write_propagates_before_success_metadata(image_datastore):
-    """Failed image write propagates before success metadata.
-
-    Parameters
-    ----------
-    image_datastore : qi2labDataStore
-        Synthetic acquisition datastore.
-    """
-    scene = image_datastore.tile_scene_path
-    scene.chmod(0o555)
-    try:
-        if os.access(scene, os.W_OK):
-            pytest.skip("read-only permissions are not enforced for this user")
-        with pytest.raises(OSError):
-            image_datastore.save_local_corrected_image(
-                np.ones((3, 4), dtype=np.uint16), tile=0, round=0
-            )
-    finally:
-        scene.chmod(0o755)
-    assert image_datastore.load_local_corrected_image(0, round=0) is None
-
-
-@pytest.mark.unit
-@pytest.mark.parametrize("spacing", [[0.315, 0.081, 0.081], [0.4, 0.2, 0.3]])
-def test_ome_zarr_v3_write_and_all_read_modes(tmp_path, spacing):
-    """Preserve OME-Zarr v3 pixels and calibration in every read mode.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Temporary directory for test data.
-    spacing : list[float]
-        ZYX voxel spacing in micrometers.
-    """
-    path = tmp_path / "image.ome.zarr"
-    pixels = np.arange(60, dtype=np.uint16).reshape(3, 4, 5)
-    qi2labDataStore._save_to_zarr_array(pixels, path, ome_scale=spacing)
-    group = open_group(path)
-    assert json.loads((path / "zarr.json").read_text())["zarr_format"] == 3
-    model = group.ome_metadata(strict=True)
-    assert model.version == "0.6"
-    multiscale = model.multiscales[0]
-    assert [axis.name for axis in multiscale.axes] == list("zyx")
-    assert all(axis.unit == "micrometer" for axis in multiscale.axes)
-    assert multiscale.datasets[0].transform.scale == spacing
-    assert not (path / ".zattrs").exists()
-    for mode in (False, True, None):
-        loaded = qi2labDataStore._load_from_zarr_array(path, mode)
-        if mode is True:
-            loaded = loaded.result()
-        elif mode is None:
-            loaded = loaded[1:].read().result()
-        np.testing.assert_array_equal(loaded, pixels[1:] if mode is None else pixels)
-
-
-@pytest.mark.unit
-@pytest.mark.parametrize(
-    "native_spacing, downsampling, expected_spacing",
-    [
-        ([0.4, 0.2, 0.3], [1, 1, 1], [0.4, 0.2, 0.3]),
-        ([0.4, 0.2, 0.3], [2, 2.5, 3], [0.8, 0.5, 0.9]),
-        ([0.8, 0.25, 0.5], [1, 3, 2.5], [0.8, 0.75, 1.25]),
-    ],
-)
-def test_mask_ome_spacing_matches_saved_downsampling(
-    image_datastore, native_spacing, downsampling, expected_spacing
-):
-    """Mask OME spacing matches saved downsampling.
-
-    Parameters
-    ----------
-    image_datastore : qi2labDataStore
-        Synthetic acquisition datastore.
-    native_spacing : list[float]
-        Native ZYX voxel spacing in micrometers.
-    downsampling : list[float]
-        ZYX label downsampling factors.
-    expected_spacing : list[float]
-        Expected output ZYX spacing in micrometers.
-    """
-    from yaozarrs import v06
-
     datastore = image_datastore
-    datastore.voxel_size_zyx_um = native_spacing
-    masks = np.arange(48, dtype=np.uint32).reshape(6, 8)
-    datastore.save_global_fiducial_projection(
-        np.zeros_like(masks), np.eye(4), [0, 0, 0], expected_spacing
-    )
-    datastore.save_global_cellpose_segmentation_image(masks, downsampling)
-    scene = open_group(datastore.fiducial_projection_path()).validate(strict=True)
-    image_path = next(
-        t.input.path
-        for t in scene.ome_metadata().scene.coordinateTransformations
-        if t.input.path is not None
-    )
-    labels = scene[image_path]["labels"]
-    labels_model = labels.ome_metadata(strict=True)
-    assert isinstance(labels_model, v06.LabelsGroup)
-    model = labels[labels_model.labels[0]].ome_metadata(strict=True)
-    assert isinstance(model, v06.LabelImage)
-    multiscale = model.multiscales[0]
-    assert [axis.name for axis in multiscale.axes] == list("yx")
-    assert all(axis.unit == "micrometer" for axis in multiscale.axes)
-    assert multiscale.datasets[0].transform.scale == expected_spacing[1:]
-    np.testing.assert_array_equal(
-        datastore.load_global_cellpose_segmentation_image(False), masks
-    )
-
-
-@pytest.mark.unit
-@pytest.mark.parametrize("spacing", [[0.4, 0.2, 0.3], [0.8, 0.75, 1.25]])
-def test_fused_image_writer_uses_caller_spacing_without_resampling(tmp_path, spacing):
-    """Fused image writer uses caller spacing without resampling.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Temporary directory for test data.
-    spacing : list[float]
-        ZYX voxel spacing in micrometers.
-    """
-    datastore = qi2labDataStore(tmp_path / "qi2labdatastore")
-    datastore.voxel_size_zyx_um = [0.4, 0.2, 0.3]
+    assert datastore.fused_image_path() is None
+    spacing = [0.316, 0.313, 0.313]
+    origin = [10.0, -3.5, 24.0]
     pixels = np.arange(60, dtype=np.uint16).reshape(3, 4, 5)
-    datastore.save_global_fiducial_image(
+    datastore.save_global_fused_image(
         pixels,
         affine_zyx_um=np.eye(4),
-        origin_zyx_um=np.zeros(3),
-        spacing_zyx_um=spacing,
+        origin_zyx_um=np.array(origin),
+        spacing_zyx_um=np.array([0.31561, 0.3132, 0.3132], dtype=np.float32),
     )
-    group = open_group(datastore.fused_image_path())
-    multiscale = group.ome_metadata(strict=True).multiscales[0]
-    assert multiscale.datasets[0].transform.scale == spacing
-    assert list(group.attrs["spacing_zyx_um"]) == spacing
-    loaded, _, _, loaded_spacing = datastore.load_global_fiducial_image(
-        return_future=False
+    datastore = istDatastore(datastore.datastore_path)
+    scene = (
+        open_group(datastore.fused_scene_path()).validate(strict=True).ome_metadata()
     )
-    np.testing.assert_array_equal(loaded, pixels)
-    np.testing.assert_array_equal(loaded_spacing, spacing)
-
-
-@pytest.mark.unit
-@pytest.mark.parametrize("factors", [[1, 2], [1, 0, 2], [1, -2, 2], [1, np.nan, 2]])
-def test_invalid_mask_downsampling_is_rejected_before_writing(image_datastore, factors):
-    """Invalid mask downsampling is rejected before writing.
-
-    Parameters
-    ----------
-    image_datastore : qi2labDataStore
-        Synthetic acquisition datastore.
-    factors : list[float]
-        Invalid ZYX downsampling factors.
-    """
-    datastore = image_datastore
-    with pytest.raises(ValueError, match="Downsampling"):
-        datastore.save_global_cellpose_segmentation_image(np.ones((3, 4)), factors)
-    assert not datastore.fiducial_projection_path().exists()
-
-
-@pytest.mark.unit
-def test_missing_optional_json_is_distinct_from_corrupt_json(tmp_path):
-    """Missing optional JSON is distinct from corrupt JSON.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Temporary directory for test data.
-    """
-    path = tmp_path / "attributes.json"
-    assert qi2labDataStore._load_from_json(path) == {}
-    path.write_text('{"incomplete":')
-    with pytest.raises(json.JSONDecodeError):
-        qi2labDataStore._load_from_json(path)
-
-
-@pytest.mark.unit
-def test_invalid_metadata_is_rejected_before_opening_output(tmp_path):
-    """Invalid metadata is rejected before opening output.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Temporary directory for test data.
-    """
-    path = tmp_path / "attributes.json"
-    with pytest.raises(TypeError):
-        qi2labDataStore._save_to_json({"invalid": object()}, path)
-    assert not path.exists()
-
-
-@pytest.mark.unit
-@pytest.mark.parametrize("tile, round_index", [(-1, 0), (2, 0), (0, -1), (0, 2)])
-def test_invalid_tile_or_round_index_returns_none(image_datastore, tile, round_index):
-    """Invalid tile or round index returns None.
-
-    Parameters
-    ----------
-    image_datastore : qi2labDataStore
-        Synthetic acquisition datastore.
-    tile : int
-        Zero-based tile index.
-    round_index : int
-        Zero-based round index.
-    """
-    assert image_datastore.load_local_bit_linker(tile, round_index) is None
-
-
-@pytest.mark.unit
-@pytest.mark.parametrize(
-    "masks", [np.ones((1, 3, 4), dtype=np.uint16), np.ones((3, 4), dtype=float)]
-)
-def test_invalid_mask_does_not_publish_labels(image_datastore, masks):
-    """Invalid mask does not publish labels.
-
-    Parameters
-    ----------
-    image_datastore : qi2labDataStore
-        Synthetic acquisition datastore.
-    masks : ndarray
-        Invalid segmentation shape or dtype.
-    """
-    datastore = image_datastore
-    datastore.save_global_fiducial_projection(
-        np.zeros((3, 4), dtype=np.uint16),
-        np.eye(4),
-        [0, 0, 0],
-        datastore.voxel_size_zyx_um,
+    assert isinstance(scene, v06.Scene)
+    (link,) = scene.scene.coordinateTransformations
+    assert link.name == "fused/fiducial"
+    assert link.output == v06.CoordinateSystemRef(name="world")
+    assert link.input is not None and link.input.path is not None
+    path = datastore.fused_scene_path() / link.input.path
+    assert path == datastore.fused_image_path()
+    image = open_group(path).ome_metadata(strict=True)
+    assert isinstance(image, v06.Image)
+    grid = image.multiscales[0].datasets[0]
+    assert grid.scale_transform == v06.ScaleTransformation(scale=spacing)
+    assert grid.translation_transform == v06.TranslationTransformation(
+        translation=origin
     )
-    with pytest.raises(ValueError, match="integer YX"):
-        datastore.save_global_cellpose_segmentation_image(masks, [1, 1, 1])
-    assert datastore.load_global_cellpose_segmentation_image(False) is None
+    loaded = datastore.load_global_fused_image()
+    assert loaded is not None
+    future, attrs = loaded
+    assert isinstance(future, Future)
+    np.testing.assert_array_equal(future.result(), pixels)
+    np.testing.assert_array_equal(attrs["spacing_zyx_um"], spacing)
+    np.testing.assert_array_equal(attrs["origin_zyx_um"], origin)
+    lazy = datastore.load_global_fused_image(return_future=None)
+    assert lazy is not None
+    volume, _ = lazy
+    assert isinstance(volume, TensorStore)
+    output = datastore.fused_tiff_path / "fiducial.ome.tiff"
+    datastore.save_calibrated_tiff(volume, output, pixel_size_um=spacing[-1])
+    np.testing.assert_array_equal(imread(output), pixels, strict=True)
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("tile, selection", [(-1, 0), (2, 0), (0, -1), (0, 2)])
-@pytest.mark.parametrize("kind", ["round", "bit"])
-def test_local_image_path_rejects_out_of_range_indices(
-    image_datastore, tile, selection, kind
-):
-    """Reject out-of-range image selectors.
+@pytest.mark.parametrize("image_datastore", ["segmentation_fiducial"], indirect=True)
+def test_prepare_cell_fusion_on_the_fiducial_grid(
+    image_datastore: istDatastore,
+) -> None:
+    """Publish a cell image for MVS when the fiducial is the nuclear stain.
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
-        Synthetic acquisition datastore.
-    tile : int
-        Zero-based tile index.
-    selection : int
-        Round or bit index to test.
-    kind : str
-        Fiducial round or barcode bit selector.
+    image_datastore : istDatastore
+        Acquisition using the first fiducial and a dedicated cell stain.
     """
-    datastore = image_datastore
-    if kind == "bit" and selection == 2:
-        selection = len(datastore.bit_ids)
-    with pytest.raises(ValueError, match="Invalid"):
-        datastore.local_image_path(tile, "corrected_data", **{kind: selection})
-
-
-@pytest.mark.unit
-@pytest.mark.parametrize("index", [0, 1])
-@pytest.mark.parametrize("kind", ["round", "bit"])
-def test_local_image_path_accepts_first_and_last_indices(image_datastore, index, kind):
-    """Local image path accepts first and last indices.
-
-    Parameters
-    ----------
-    image_datastore : qi2labDataStore
-        Synthetic acquisition datastore.
-    index : int
-        Zero-based tile and round or bit index.
-    kind : str
-        Fiducial round or barcode bit selector.
-    """
-    datastore = image_datastore
-    pixels = np.full((2, 3, 4), index + 1, dtype=np.uint16)
-    datastore.save_local_corrected_image(pixels, tile=index, **{kind: index})
-    path = datastore.local_image_path(index, "corrected_data", **{kind: index})
-    named_path = datastore.local_image_path(
-        f"tile{index:04}", "corrected_data", **{kind: f"{kind}{index + 1:03}"}
+    store = image_datastore
+    assert store.load_global_fused_image("nucleus") is None
+    store.save_global_fused_image(
+        np.ones((3, 8, 8), dtype=np.uint16), np.eye(4), [1, 2, 3], [0.4, 0.2, 0.2]
     )
-    assert path == named_path
-    group = open_group(path)
-    dataset = group.ome_metadata(strict=True).multiscales[0].datasets[0]
+    fiducial = store.fused_image_path()
+    assert fiducial is not None
+    assert store.fused_image_path("nucleus") == fiducial
+    image = open_group(fiducial).ome_metadata(strict=True)
+    assert isinstance(image, v06.Image)
+    grid = store.load_image_metadata(fiducial)
+    path = store.add_fused_image(
+        "cell", image, scene_affine=np.eye(4), extra_attributes=grid
+    )
+    reopened = istDatastore(store.datastore_path)
+    assert reopened.fused_image_path("cell") == path != fiducial
+    assert open_group(path).ome_metadata(strict=True) == image
+    assert reopened.load_image_metadata(path) == grid
+
+
+@pytest.mark.unit
+def test_fusion_reads_mixed_layouts_lazily_in_bit_order(
+    image_datastore: istDatastore,
+) -> None:
+    """Read a sharded fiducial and unsharded readouts through the MVS views.
+
+    Parameters
+    ----------
+    image_datastore : istDatastore
+        Two rounds with interleaved readouts in acquisition order.
+    """
+    pixels = np.arange(5 * 3 * 7 * 9, dtype=np.uint16).reshape(5, 3, 7, 9)
+    image_datastore.save_local_corrected_image(
+        pixels[0], tile=0, round=0, chunks=(2, 4, 4), shards=(4, 8, 8)
+    )
+    # A fiducial alone cannot supply the full barcode stack.
+    with pytest.raises(FileNotFoundError, match="tile0000/bit001"):
+        image_datastore.load_local_fusion_image(0)
+    for round_index, bits in enumerate(((1, 3), (2, 4))):
+        for channel, bit in enumerate(bits, start=1):
+            image_datastore.save_local_corrected_image(
+                pixels[bit],
+                tile=0,
+                round=round_index,
+                channel=channel,
+                chunks=(1, 4, 6),
+            )
+
+    store = istDatastore(image_datastore.datastore_path)
+    fiducial = store.load_local_fusion_image(0, round=0)
+    stack = store.load_local_fusion_image(0)
+    # Both views must read the corrected pixels on demand, including edge chunks.
+    pixels[0] += 1
+    store.save_local_shaded_image(pixels[0], tile=0, round=0, channel=0)
+    np.testing.assert_array_equal(fiducial[1:], pixels[0, 1:], strict=True)
     np.testing.assert_array_equal(
-        group[dataset.path].to_tensorstore().read().result(), pixels
+        stack[:, 1:, 2:, 2:], pixels[:, 1:, 2:, 2:], strict=True
     )
+
+
+@pytest.mark.unit
+def test_fusion_views_distinguish_tiles_and_exclude_shard_padding(
+    image_datastore: istDatastore,
+) -> None:
+    """Expose distinct Zarr stores and only the chunks inside each tile.
+
+    Parameters
+    ----------
+    image_datastore : istDatastore
+        Two tiles acquired on the same sampling grid.
+    """
+    for tile in range(2):
+        image_datastore.save_local_corrected_image(
+            np.full((3, 5, 9), tile + 1, dtype=np.uint16),
+            tile=tile,
+            round=0,
+            chunks=(2, 4, 4),
+            shards=(4, 8, 8),
+        )
+    first = image_datastore.load_local_fusion_image(0, round=0)
+    second = image_datastore.load_local_fusion_image(1, round=0)
+    assert first.store_path != second.store_path
+    assert first[-1, -1, -1] == 1
+    assert second[-1, -1, -1] == 2
+
+    # The second X shard holds one pixel in its first chunk and no second chunk.
+    key = first.metadata.encode_chunk_key
+    edge = first.store_path / key((1, 1, 2))
+    padding = first.store_path / key((1, 1, 3))
+    assert sync((first.store_path / "zarr.json").exists())
+    assert sync(edge.exists())
+    assert sync(padding.get()) is None
+    assert not sync(padding.exists())
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("kind", ["round", "bit"])
+def test_local_image_path_accepts_first_and_last_indices(
+    image_datastore: istDatastore, kind: Literal["round", "bit"]
+) -> None:
+    """Resolve the first and last native images by index and identifier.
+
+    Parameters
+    ----------
+    image_datastore : istDatastore
+        Synthetic acquisition datastore.
+    kind : {"round", "bit"}
+        Fiducial round or barcode bit selector.
+    """
+    datastore = image_datastore
+    ids = datastore.round_ids if kind == "round" else datastore.bit_ids
+    for tile, index in [(0, 0), (datastore.num_tiles - 1, len(ids) - 1)]:
+        pixels = np.full((2, 3, 4), index + 1, dtype=np.uint16)
+        selection = {kind: index}
+        assert datastore.local_image_path(tile, "corrected_data", **selection) is None
+        datastore.save_local_corrected_image(pixels, tile, **selection)
+        path = datastore.local_image_path(tile, "corrected_data", **selection)
+        named = {kind: ids[index]}
+        tile_id = datastore.tile_ids[tile]
+        assert path == datastore.local_image_path(tile_id, "corrected_data", **named)
+        np.testing.assert_array_equal(
+            datastore.load_local_corrected_image(tile_id, **named, return_future=False),
+            pixels,
+        )

@@ -9,9 +9,9 @@ from pathlib import Path
 import numpy as np
 import typer
 
+from ist3d import istDatastore
 from ist3d.DataRegistration import DataRegistration
-from ist3d.qi2labDataStore import qi2labDataStore
-from ist3d.utils.dataio import resolve_datastore_path, write_fiducial_projection_tiff
+from ist3d.utils.dataio import resolve_datastore_path
 
 app = typer.Typer()
 app.pretty_exceptions_enable = False
@@ -25,7 +25,7 @@ def manage_data_registration_states(root_path: Path) -> None:
     Parameters
     ----------
     root_path : Path
-        Existing datastore or experiment directory containing qi2labdatastore.
+        Existing datastore or experiment directory containing istdatastore.
     """
     local_register_data(root_path)
     global_register_data(root_path, create_max_proj_tiff=False)
@@ -37,11 +37,11 @@ def local_register_data(root_path: Path) -> None:
     Parameters
     ----------
     root_path : Path
-        Existing datastore or experiment directory containing qi2labdatastore.
+        Existing datastore or experiment directory containing istdatastore.
     """
     # initialize datastore
     datastore_path = resolve_datastore_path(root_path)
-    datastore = qi2labDataStore(datastore_path)
+    datastore = istDatastore(datastore_path)
 
     # initialize registration class
     registration_factory = DataRegistration(
@@ -56,9 +56,7 @@ def local_register_data(root_path: Path) -> None:
     registration_factory.register_all_tiles()
 
     # update datastore state
-    datastore_state = datastore.datastore_state.copy()
-    datastore_state.update({"LocalRegistered": True})
-    datastore.datastore_state = datastore_state
+    datastore.datastore_state = {"LocalRegistered": True}
 
 
 def global_register_data(
@@ -77,15 +75,11 @@ def global_register_data(
     """
     # initialize datastore
     datastore_path = resolve_datastore_path(root_path)
-    datastore = qi2labDataStore(datastore_path)
+    datastore = istDatastore(datastore_path)
 
-    affine_zyx_px = np.array(
-        [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]], dtype=np.float32
-    )
-
-    origin = np.asarray([0.0, 0.0, 0.0], dtype=np.float32)
-
-    spacing = np.asarray(datastore.voxel_size_zyx_um.copy(), dtype=np.float32)
+    affine_zyx_px = np.eye(4, dtype=np.float32)
+    origin = np.zeros(3, dtype=np.float32)
+    spacing = datastore.voxel_size_zyx_um
 
     datastore.save_global_coord_xforms_um(
         affine_zyx_um=affine_zyx_px,
@@ -94,10 +88,10 @@ def global_register_data(
         tile=0,
     )
 
-    fiducial_fused = datastore.load_local_fiducial_image(
-        tile=0, round=0, return_future=False
+    fiducial_fused = np.asarray(
+        datastore.load_local_fiducial_image(tile=0, round=0, return_future=False)
     )
-    datastore.save_global_fiducial_image(
+    datastore.save_global_fused_image(
         fused_image=fiducial_fused,
         affine_zyx_um=affine_zyx_px,
         origin_zyx_um=origin,
@@ -117,24 +111,14 @@ def global_register_data(
 
     # Write a TIFF for the Cellpose GUI when requested.
     if create_max_proj_tiff:
-        spacing_zyx_um = spacing
-
-        filename = "fiducial_max_projection.ome.tiff"
-        cellpose_path = datastore.fiducial_projection_tiff_path()
-        cellpose_path.mkdir(parents=True, exist_ok=True)
-        filename_path = cellpose_path / filename
-        write_fiducial_projection_tiff(
+        datastore.save_calibrated_tiff(
             fiducial_max_projection,
-            filename_path,
-            spacing_zyx_um,
-            tile_shape_yx=None,
+            datastore.fiducial_projection_tiff_path,
+            spacing[1],
         )
 
     # update datastore state
-    datastore_state = datastore.datastore_state.copy()
-    datastore_state.update({"GlobalRegistered": True})
-    datastore_state.update({"Fused": True})
-    datastore.datastore_state = datastore_state
+    datastore.datastore_state = {"GlobalRegistered": True, "Fused": True}
 
 
 def main() -> None:

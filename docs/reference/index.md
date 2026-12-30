@@ -5,7 +5,7 @@ The `ist3d` Python API uses one [PixelDecoder](classes/PixelDecoder.md) for [ite
 ## Classes
 - [DataRegistration](classes/DataRegistration.md)
 - [PixelDecoder](classes/PixelDecoder.md)
-- [qi2labDataStore](classes/qi2labDataStore.md)
+- [istDatastore](classes/istDatastore.md)
 
 ## Modules
 - [Data IO Module](modules/dataio.md)

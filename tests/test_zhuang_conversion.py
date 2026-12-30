@@ -1,6 +1,5 @@
 """Zhuang illumination correction with generated images and real persistence."""
 
-import json
 import runpy
 from pathlib import Path
 from unittest.mock import Mock
@@ -10,7 +9,7 @@ import pandas as pd
 import pytest
 from tifffile import TiffFile, imread, imwrite
 
-from ist3d.qi2labDataStore import qi2labDataStore
+from ist3d import istDatastore
 
 
 @pytest.fixture
@@ -25,7 +24,7 @@ def zhuang_conversion(tmp_path):
     example = runpy.run_path(
         str(
             Path(__file__).resolve().parents[1]
-            / "examples/paper/zhuang_lab/01_convert_to_qi2lab.py"
+            / "examples/paper/zhuang_lab/01_convert_to_datastore.py"
         )
     )
     convert = example["convert_data"]
@@ -60,7 +59,7 @@ def zhuang_conversion(tmp_path):
 def test_zhuang_conversion_estimates_and_applies_real_flatfields(
     cuda, zhuang_conversion, tmp_path
 ):
-    """Convert varied TIFF tiles through signal screening and real BaSiC fitting.
+    """Check the fitted flatfields and corrected pixels for each optical channel.
 
     Parameters
     ----------
@@ -105,18 +104,17 @@ def test_zhuang_conversion_estimates_and_applies_real_flatfields(
             raw[channel, 1] = 100 + image / 0.46
         imwrite(raw_dir / f"tile{tile}.tif", raw, photometric="minisblack")
 
-    output = tmp_path / "qi2labdatastore"
+    output = tmp_path / "istdatastore"
     with pytest.warns(UserWarning, match="fiducial tiles contain signal"):
         zhuang_conversion(tmp_path, output_path=output)
 
-    datastore = qi2labDataStore(output)
+    datastore = istDatastore(output)
     assert datastore.datastore_state["Corrected"] is True
-    assert json.loads(datastore.shading_flatfield_tile_ids_path().read_text()) == list(
-        datastore.tile_ids[:signal_tiles]
-    )
+    assert datastore.flatfield_tile_ids == datastore.tile_ids[:signal_tiles]
     with TiffFile(tmp_path / "illuminations.ome.tif") as tif:
         flatfields = tif.asarray()
         assert tif.series[0].axes == "CYX"
+    np.testing.assert_array_equal(datastore.channel_shading_maps, flatfields)
     assert flatfields.shape == (3, 96, 64)
     assert np.all(np.isfinite(flatfields)) and np.all(flatfields > 0)
     np.testing.assert_allclose(
@@ -187,10 +185,10 @@ def test_zhuang_failed_estimation_does_not_mark_conversion_complete(
             ]
         ),
     )
-    output = tmp_path / "qi2labdatastore"
+    output = tmp_path / "istdatastore"
     with pytest.raises(RuntimeError, match="estimation failed"):
         zhuang_conversion(tmp_path, output_path=output)
-    datastore = qi2labDataStore(output, validate=False)
+    datastore = istDatastore(output)
     assert datastore.datastore_state["Corrected"] is False
 
 
@@ -211,11 +209,11 @@ def test_zhuang_no_signal_stops_before_flatfield_fitting(zhuang_conversion, tmp_
             np.full((39, 2, 3, 4), 200, dtype=np.uint16),
             photometric="minisblack",
         )
-    output = tmp_path / "qi2labdatastore"
+    output = tmp_path / "istdatastore"
     with pytest.raises(ValueError, match="No fiducial tiles"):
         zhuang_conversion(tmp_path, output_path=output, max_flatfield_images=1)
-    datastore = qi2labDataStore(output, validate=False)
-    assert json.loads(datastore.shading_flatfield_tile_ids_path().read_text()) == []
+    datastore = istDatastore(output)
+    assert datastore.flatfield_tile_ids == []
     assert datastore.datastore_state["Corrected"] is False
 
 
@@ -235,7 +233,7 @@ def test_aligned_zhuang_readouts(cuda, tmp_path):
     convert = runpy.run_path(
         str(
             Path(__file__).resolve().parents[1]
-            / "examples/paper/zhuang_lab/01_convert_to_qi2lab.py"
+            / "examples/paper/zhuang_lab/01_convert_to_datastore.py"
         )
     )["convert_data"]
     metadata = tmp_path / "additional_files"
@@ -270,11 +268,11 @@ def test_aligned_zhuang_readouts(cuda, tmp_path):
             data.astype(np.uint16),
             photometric="minisblack",
         )
-    path = tmp_path / "qi2labdatastore"
+    path = tmp_path / "istdatastore"
     convert(tmp_path, output_path=path)
-    ds = qi2labDataStore(path)
+    ds = istDatastore(path)
     assert (ds.num_bits, ds.num_rounds) == (22, 11)
-    assert ds.load_codebook_parsed()[0][0] == "March1"
+    assert ds.codebook["gene_id"].iloc[0] == "March1"
     origin, camera = ds.load_local_stage_position_zyx_um(0, 0)
     np.testing.assert_allclose(camera[:3, :3] @ origin, [0, 400, 200], atol=0.01)
     np.testing.assert_allclose(camera[1, 1] * ds.voxel_size_zyx_um[1], 0.1085)

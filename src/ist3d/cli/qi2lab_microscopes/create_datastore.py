@@ -1,11 +1,4 @@
-"""
-Convert raw qi2lab WF MERFISH data to qi2labdatastore.
-
-This is an example on how to convert a qi2lab experiment to the datastore
-object that the qi2lab "ist3d" package uses. Most of the
-parameters are automatically extracted from the metadata written by qi2lab
-microscopes. For another microscope, you will need to write new code on how to
-extract the correct parameters.
+"""Convert widefield MERFISH acquisitions from qi2lab microscopes to ist3d.
 
 Contributions: Shepherd.
 """
@@ -22,18 +15,14 @@ import typer
 from tifffile import imread
 from tqdm import tqdm
 
-from ist3d.qi2labDataStore import qi2labDataStore
+from ist3d import istDatastore
+from ist3d.storage import DEFAULT_DATASTORE_DIR
+from ist3d.storage.ome import edit_scene
 from ist3d.utils.dataio import read_metadatafile, resolve_datastore_path
 from ist3d.utils.imageprocessing import (
     _apply_illumination,
     estimate_and_apply_illumination,
     replace_hot_pixels,
-)
-from ist3d.utils.imageprocessing import (
-    _readout_bit_ids as _readout_bit_ids,
-)
-from ist3d.utils.imageprocessing import (
-    _sample_readout_tile_bit_pairs as _sample_readout_tile_bit_pairs,
 )
 from ist3d.utils.psf import (
     QI2LAB_DEFAULT_IMMERSION_RI,
@@ -232,28 +221,6 @@ def _camera_corrected_counts(
     return corrected.astype(np.uint16)
 
 
-def _correct_channel_image(
-    raw_image: np.ndarray,
-    channel_idx: int,
-    illuminations: np.ndarray | None,
-) -> np.ndarray:
-    """Return one corrected channel image as uint16.
-
-    Parameters
-    ----------
-    raw_image : numpy.ndarray
-        Camera-corrected acquisition array with a leading channel axis.
-    channel_idx : int
-        Zero-based channel index to extract.
-    illuminations : numpy.ndarray | None
-        Channel illumination maps, or None to skip shading correction.
-    """
-    return _apply_illumination(
-        np.squeeze(raw_image[channel_idx, :]),
-        None if illuminations is None else illuminations[channel_idx, :],
-    )
-
-
 def _stage_position_zyx_um(
     position_list: np.ndarray,
     tile_idx: int,
@@ -315,7 +282,7 @@ def convert_data(
     nucleus_source: tuple[int, int] | None = None,
     cell_source: tuple[int, int] | None = None,
 ) -> None:
-    """Convert qi2lab microscope data to qi2lab datastore.
+    """Convert qi2lab microscope data to an ist3d datastore.
 
     Parameters
     ----------
@@ -331,7 +298,7 @@ def convert_data(
     hot_pixel_image_path : Path | None, default=None
         Hot-pixel map path. When omitted, use a zero-valued camera offset map.
     output_path : Path | None, default=None
-        Datastore output directory. When omitted, write ``qi2labdatastore``
+        Datastore output directory. When omitted, write ``istdatastore``
         under ``root_path``.
     codebook_path : Path | None, default=None
         Codebook CSV path. When omitted, read ``codebook.csv`` under
@@ -357,9 +324,9 @@ def convert_data(
         Threshold passed to hot-pixel detection when estimating illuminations.
     max_flatfield_images : int, default=100
         Maximum number of unique tiles randomly sampled per flatfield from all
-        tiles with round-1 fiducial signal. Eligible IDs are saved in
-        ``flatfield_tile_ids.json`` in the datastore. Readouts are sampled across
-        the channel's bits, or its segmentation volumes when no bits are present.
+        tiles with round-1 fiducial signal. Read eligible IDs through
+        ``datastore.flatfield_tile_ids``. Readouts sample the channel's bits, or
+        its segmentation volumes when no bits are present.
     nucleus_source : tuple of int or None, default None
         Zero-based acquisition round and optical channel for the nuclear stain.
     cell_source : tuple of int or None, default None
@@ -367,16 +334,12 @@ def convert_data(
         For either role, channel 0 reuses a fiducial and a zero-bit slot
         designates an acquired nonbarcoded channel.
     """
-    # load illuminations if requested
-    # -----------------------------------
-    illuminations = None
-    if use_illuminations:
-        illuminations_path = root_path / "illuminations.ome.tif"
-        if illuminations_path.exists():
-            illuminations = imread(illuminations_path)
-            save_illuminations = False
-        else:
-            use_illuminations = False
+    illuminations_path = root_path / "illuminations.ome.tif"
+    illuminations = (
+        imread(illuminations_path)
+        if use_illuminations and illuminations_path.exists()
+        else None
+    )
 
     # load codebook
     # --------------
@@ -438,7 +401,6 @@ def convert_data(
     try:
         z_pixel_um = round_pixel_size_um(metadata["z_step_um"])
         yx_pixel_um = round_pixel_size_um(metadata["yx_pixel_um"])
-        voxel_size_zyx_um = [z_pixel_um, yx_pixel_um, yx_pixel_um]
     except (KeyError, TypeError, ValueError):
         yx_pixel_um = round_pixel_size_um(ndtiff_metadata["PixelSizeUm"])
         next_ndtiff_metadata = dataset.read_metadata(channel=channel_to_test, z=1)
@@ -448,9 +410,8 @@ def convert_data(
                 - float(ndtiff_metadata["ZPosition_um_Intended"])
             ),
         )
-        voxel_size_zyx_um = [z_pixel_um, yx_pixel_um, yx_pixel_um]
 
-        del next_ndtiff_metadata
+    voxel_size_zyx_um = (z_pixel_um, yx_pixel_um, yx_pixel_um)
 
     # this entry was not contained in pre-v8 metadata csv, it was instead stored
     # in the imaging data itself. We added it to > v8 qi2lab-scope metadata csv to make the
@@ -519,7 +480,7 @@ def convert_data(
     for channel_id in channels_in_data:
         psf = generate_qi2lab_psf(
             z_depth=psf_z,
-            voxel_size_zyx_um=tuple(voxel_size_zyx_um),
+            voxel_size_zyx_um=voxel_size_zyx_um,
             emission_wavelength_um=em_wavelengths_um[channel_id],
             na=na,
             immersion_ri=ri,
@@ -534,13 +495,13 @@ def convert_data(
         except FileNotFoundError:
             datastore_path = (
                 root_path
-                if root_path.name == "qi2labdatastore"
-                else root_path / "qi2labdatastore"
+                if root_path.name == DEFAULT_DATASTORE_DIR
+                else root_path / DEFAULT_DATASTORE_DIR
             )
     else:
         datastore_path = output_path
     existing_store = datastore_path.exists()
-    datastore = qi2labDataStore(datastore_path)
+    datastore = istDatastore(datastore_path)
 
     sources = {
         role: source
@@ -550,12 +511,11 @@ def convert_data(
     if existing_store and sources and datastore.segmentation_sources != sources:
         raise ValueError("Regenerate the datastore to change segmentation sources.")
 
-    if not (existing_store):
+    if not existing_store:
         # required user parameters
         datastore.channels_in_data = channel_names
 
         # parameters from qi2lab microscope metadata
-        datastore.num_rounds = num_rounds
         datastore.codebook = codebook
         datastore.experiment_order = experiment_order
         if sources:
@@ -580,13 +540,11 @@ def convert_data(
         datastore.noise_map = noise_map
         datastore.voxel_size_zyx_um = voxel_size_zyx_um
         datastore.channel_psfs = channel_psfs
+        if illuminations is not None:
+            datastore.channel_shading_maps = illuminations
 
-        # Update datastore state to note that calibrations are done
-        datastore_state = datastore.datastore_state.copy()
-        datastore_state.update({"Calibrations": True})
-        datastore.datastore_state = datastore_state
-
-        # Loop over data and create datastore.
+        datastore.initialize_acquisition()
+        auxiliary = datastore.auxiliary_channels
         for round_idx in tqdm(range(num_rounds), desc="rounds"):
             # Get all stage positions for this round
             position_list = []
@@ -624,83 +582,70 @@ def convert_data(
                 del dataset
             position_list = np.asarray(position_list)
 
-            for tile_idx in tqdm(range(num_tiles), desc="tile", leave=False):
-                # initialize datastore tile
-                # this creates the directory structure and links fiducial rounds <-> readout bits
-                if round_idx == 0:
-                    datastore.initialize_tile(tile_idx)
-
-                raw_image = imread(
-                    _first_stack_path(root_path, root_name, round_idx, tile_idx)
-                )
-                if camera == "orcav3":
-                    raw_image = np.swapaxes(raw_image, 0, 1)
-                    if tile_idx == 0 and round_idx == 0:
-                        correct_shape = raw_image.shape
-                elif camera == "flir":
-                    if tile_idx == 0 and round_idx == 0:
-                        correct_shape = raw_image.shape
-                raw_image = _match_acquisition_shape(
-                    raw_image, correct_shape, round_idx, tile_idx
-                )
-
-                # Correct if channels were acquired in reverse order (red->purple)
-                if channel_order == "reversed":
-                    raw_image = np.flip(raw_image, axis=0)
-
-                # Correct for known camera gain and offset
-                raw_image = _camera_corrected_counts(raw_image, offset, e_per_ADU)
-                gain_corrected = True
-
-                # Correct for known hot pixel map
-                if camera == "flir":
-                    raw_image = replace_hot_pixels(noise_map, raw_image)
-                    raw_image = replace_hot_pixels(
-                        np.max(raw_image, axis=0),
-                        raw_image,
-                        threshold=hot_pixel_threshold,
+            with edit_scene(datastore.tile_scene_path):
+                for tile_idx in tqdm(range(num_tiles), desc="tile", leave=False):
+                    raw_image = imread(
+                        _first_stack_path(root_path, root_name, round_idx, tile_idx)
                     )
-                    hot_pixel_corrected = True
-                else:
-                    hot_pixel_corrected = False
+                    if camera == "orcav3":
+                        raw_image = np.swapaxes(raw_image, 0, 1)
+                        if tile_idx == 0 and round_idx == 0:
+                            correct_shape = raw_image.shape
+                    elif camera == "flir":
+                        if tile_idx == 0 and round_idx == 0:
+                            correct_shape = raw_image.shape
+                    raw_image = _match_acquisition_shape(
+                        raw_image, correct_shape, round_idx, tile_idx
+                    )
 
-                stage_pos_zyx_um = _stage_position_zyx_um(
-                    position_list, tile_idx, ndtiff_metadata
-                )
+                    # Correct if channels were acquired in reverse order (red->purple)
+                    if channel_order == "reversed":
+                        raw_image = np.flip(raw_image, axis=0)
 
-                with datastore.batch_updates():
+                    # Correct for known camera gain and offset
+                    raw_image = _camera_corrected_counts(raw_image, offset, e_per_ADU)
+
+                    # Correct for known hot pixel map
+                    if camera == "flir":
+                        raw_image = replace_hot_pixels(noise_map, raw_image)
+                        raw_image = replace_hot_pixels(
+                            np.max(raw_image, axis=0),
+                            raw_image,
+                            threshold=hot_pixel_threshold,
+                        )
+
+                    stage_pos_zyx_um = _stage_position_zyx_um(
+                        position_list, tile_idx, ndtiff_metadata
+                    )
+
                     datastore.save_local_stage_position_zyx_um(
                         stage_pos_zyx_um, affine_zyx_px, tile=tile_idx, round=round_idx
                     )
 
                     for channel_idx in range(num_ch):
                         slot = (round_idx, channel_idx)
-                        bit_number = int(experiment_order[slot])
-                        if (
-                            channel_idx
-                            and bit_number == 0
-                            and slot not in datastore.auxiliary_channels
-                        ):
+                        if slot in auxiliary:
+                            # Dedicated stains keep Z even for a single plane.
+                            image = raw_image[channel_idx]
+                        elif channel_idx and int(experiment_order[slot]) == 0:
                             continue
-                        data_camera_corrected = _correct_channel_image(
-                            raw_image, channel_idx, illuminations
-                        )
+                        else:
+                            image = np.squeeze(raw_image[channel_idx])
+                        if illuminations is not None:
+                            image = _apply_illumination(
+                                image, illuminations[channel_idx]
+                            )
                         wavelengths_um = (
                             ex_wavelengths_um[channel_idx],
                             em_wavelengths_um[channel_idx],
                         )
-                        if slot in datastore.auxiliary_channels:
-                            data_camera_corrected = data_camera_corrected.reshape(
-                                raw_image[channel_idx].shape
-                            )
                         datastore.save_local_corrected_image(
-                            data_camera_corrected,
+                            image,
                             tile=tile_idx,
                             round=round_idx,
                             channel=channel_idx,
                             psf_idx=channel_idx,
-                            gain_correction=gain_corrected,
-                            hotpixel_correction=hot_pixel_corrected,
+                            hotpixel_correction=camera == "flir",
                             shading_correction=illuminations is not None,
                         )
                         datastore.save_local_wavelengths_um(
@@ -710,18 +655,13 @@ def convert_data(
                             channel=channel_idx,
                         )
 
-        datastore_state = datastore.datastore_state.copy()
-        datastore_state.update({"Corrected": True})
-        datastore.datastore_state = datastore_state
+        datastore.datastore_state = {"Corrected": True}
 
-    if not use_illuminations:
-        datastore = qi2labDataStore(datastore_path)
+    if illuminations is None:
         estimate_and_apply_illumination(
             datastore,
             max_flatfield_images,
-            output_path=root_path / "illuminations.ome.tif"
-            if save_illuminations
-            else None,
+            output_path=illuminations_path if save_illuminations else None,
         )
 
 

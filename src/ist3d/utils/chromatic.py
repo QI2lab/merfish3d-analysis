@@ -999,7 +999,7 @@ def run_chromatic_calibration(
     output_path : pathlib.Path or str
         Output JSON path.
     datastore : Any or None, default=None
-        Optional qi2labDataStore. When provided, calibration metadata are saved
+        Optional istDatastore. When provided, calibration metadata are saved
         into its calibration sidecar.
     channel_axis : str or None, default=None
         Optional input image axis string.

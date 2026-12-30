@@ -20,7 +20,7 @@ def test_bulkseq_cli_compares_both_decoded_tables_after_prefix_filtering(
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Datastore fixture used to save and export decoded transcripts.
     tmp_path : pathlib.Path
         Temporary directory for the external tables and correlation figure.

@@ -1,4 +1,4 @@
-"""Convert Zhuang MERFISH MOP data to qi2labdatastore.
+"""Convert Zhuang MERFISH MOP data to an ist3d datastore.
 
 Data found here: https://download.brainimagelibrary.org/cf/1c/cf1c1a431ef8d021/
 
@@ -19,7 +19,9 @@ from psfmodels import make_psf
 from tifffile import TiffFile, imread
 from tqdm import tqdm
 
-from ist3d.qi2labDataStore import qi2labDataStore
+from ist3d import istDatastore
+from ist3d.storage import DEFAULT_DATASTORE_DIR
+from ist3d.storage.ome import edit_scene
 from ist3d.utils.imageprocessing import estimate_and_apply_illumination
 
 app = typer.Typer(pretty_exceptions_enable=False)
@@ -42,34 +44,26 @@ def convert_data(
         name of dye molecules used in ascending order of wavelength
     output_path : Optional[Path], default None
         path to output datastore. Default of `None` writes
-        ``root_path.parents[1] / "qi2labdatastore"``.
+        ``root_path.parents[1] / "istdatastore"``.
     codebook_path : Optional[Path], default None
         path to codebook. Default of `None` uses
         ``root_path / "additional_files" / "codebook.csv"``.
     max_flatfield_images : int, default 100
         Maximum number of distinct tiles randomly sampled per channel from all
-        tiles with round-1 fiducial signal, as in the qi2lab CLI. Eligible IDs
-        are saved in ``flatfield_tile_ids.json`` in the datastore. Estimated CYX
-        flatfields are saved beside an explicit output datastore, or in the
+        tiles with round-1 fiducial signal. The datastore exposes eligible IDs
+        through ``flatfield_tile_ids`` and CYX maps through ``channel_shading_maps``.
+        The TIFF export goes beside an explicit output datastore or in the
         acquisition directory when using the default location.
     """
-    if max_flatfield_images < 1:
-        raise ValueError("max_flatfield_images must be at least 1.")
-
     # codebook
     if channel_names is None:
         channel_names = ["alexa488", "cy5", "alexa750"]
     if codebook_path is None:
-        codebook_path = root_path / Path("additional_files") / Path("codebook.csv")
-    codebook = pd.read_csv(codebook_path)
-    codebook.drop(columns=["id"], inplace=True)
-    codebook.rename(columns={"name": "gene_id"}, inplace=True)
-    # Identify "RS" columns and rename them to "bitXX"
-    rs_columns = [col for col in codebook.columns if col.startswith("RS")]
-    bit_mapping = {
-        rs_columns[i]: f"bit{str(i + 1).zfill(2)}" for i in range(len(rs_columns))
-    }
-    codebook.rename(columns=bit_mapping, inplace=True)
+        codebook_path = root_path / "additional_files" / "codebook.csv"
+    codebook = pd.read_csv(codebook_path).drop(columns="id")
+    rs_columns = [col for col in codebook if col.startswith("RS")]
+    bit_mapping = {col: f"bit{i:02d}" for i, col in enumerate(rs_columns, start=1)}
+    codebook = codebook.rename(columns={"name": "gene_id", **bit_mapping})
 
     # The BIL stack includes 16 sequential FISH channels outside the codebook.
     aligned = len(rs_columns) == 22
@@ -146,13 +140,12 @@ def convert_data(
 
     # initialize datastore
     if output_path is None:
-        datastore_path = root_path.parents[1] / Path("qi2labdatastore")
+        datastore_path = root_path.parents[1] / DEFAULT_DATASTORE_DIR
     else:
         datastore_path = output_path
 
     # setup global datastore properties
-    datastore = qi2labDataStore(datastore_path)
-    datastore.num_rounds = len(rounds)
+    datastore = istDatastore(datastore_path)
     datastore.codebook = codebook
     datastore.channels_in_data = channel_names
     datastore.experiment_order = experiment_order
@@ -169,10 +162,8 @@ def convert_data(
     datastore.voxel_size_zyx_um = voxel_zyx_um
     datastore.channel_psfs = psfs
 
-    # Update datastore state to note that calibrations are done
-    datastore_state = datastore.datastore_state.copy()
-    datastore_state.update({"Calibrations": True, "Corrected": False})
-    datastore.datastore_state = datastore_state
+    datastore.initialize_acquisition()
+    datastore.datastore_state = {"Corrected": False}
 
     # generate natural sorted list of raw data files
     raw_images_files_path = root_path / Path("mouse1_sample1_raw")
@@ -200,8 +191,7 @@ def convert_data(
             raw = imread(path).swapaxes(-1, -2)
             origin = stage_positions[tile]
 
-        datastore.initialize_tile(tile)
-        with datastore.batch_updates():
+        with edit_scene(datastore.tile_scene_path):
             for i, volume in enumerate(raw):
                 fiducial = i == len(rs_columns)
                 channel = 0 if fiducial else 1 + int(colors[i] == 750)
@@ -236,18 +226,14 @@ def convert_data(
                             )
         del raw
 
-    with datastore.batch_updates():
-        shading = estimate_and_apply_illumination(
-            datastore,
-            max_flatfield_images,
-            output_path=(root_path if output_path is None else datastore_path.parent)
-            / "illuminations.ome.tif",
-        )
-    datastore.channel_shading_maps = shading
+    estimate_and_apply_illumination(
+        datastore,
+        max_flatfield_images,
+        output_path=(root_path if output_path is None else datastore_path.parent)
+        / "illuminations.ome.tif",
+    )
 
-    datastore_state = datastore.datastore_state.copy()
-    datastore_state.update({"Corrected": True})
-    datastore.datastore_state = datastore_state
+    datastore.datastore_state = {"Corrected": True}
 
 
 @app.command()

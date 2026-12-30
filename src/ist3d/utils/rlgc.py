@@ -14,7 +14,7 @@ first-local KL rollback iteration, with their Z axis and optical halos intact.
 import gc
 import logging
 import math
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Generator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from itertools import product
@@ -233,7 +233,7 @@ def _read_noise_variance(read_noise: float) -> np.float32:
 
 
 @contextmanager
-def _gpu_memory_budget(gpu_id: int) -> Iterator[None]:
+def _gpu_memory_budget(gpu_id: int) -> Generator[None]:
     """Bound default-pool allocations to physical device memory during an attempt.
 
     Parameters

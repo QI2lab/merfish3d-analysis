@@ -30,10 +30,10 @@ def plan(job: Analysis) -> None:
         raw / f"mouse1_sample1_raw/aligned_images{tile}.tif" for tile in range(448)
     )
     job.add(
-        HERE / "01_convert_to_qi2lab.py",
+        HERE / "01_convert_to_datastore.py",
         raw,
         "--output-path",
-        job.output / "qi2labdatastore",
+        job.output / "istdatastore",
     )
     job.add(HERE / "02_register_and_deconvolve.py", job.output, "--decon-readouts")
     job.add(HERE / "03_cellpose_segmentation.py", job.output)

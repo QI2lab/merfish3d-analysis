@@ -1,15 +1,14 @@
 """Export corrected tile images and annotated local decoded spots."""
 
 from pathlib import Path
-from tempfile import TemporaryDirectory
-from typing import Annotated
+from typing import Annotated, cast
 
 import numpy as np
 import pandas as pd
 import tifffile
 import typer
 
-from ist3d.qi2labDataStore import qi2labDataStore
+from ist3d import istDatastore
 from ist3d.utils.dataio import resolve_datastore_path
 from ist3d.utils.decode_warping import (
     warp_bit_image_to_reference,
@@ -78,39 +77,7 @@ def annotate_local_spots(
     return result
 
 
-def _corrected_image(
-    datastore: qi2labDataStore, tile: str, image_id: str, *, fiducial: bool
-) -> np.ndarray:
-    """Load only corrected data and retain singleton spatial dimensions.
-
-    Parameters
-    ----------
-    datastore : qi2labDataStore
-        Source datastore.
-    tile : str
-        Tile identifier.
-    image_id : str
-        Round or bit identifier.
-    fiducial : bool
-        Whether the identifier denotes a fiducial round.
-    """
-    selector = {"round" if fiducial else "bit": image_id}
-    image = datastore.load_local_corrected_image(
-        tile=tile, return_future=False, **selector
-    )
-    if image is None:
-        raise FileNotFoundError(f"Missing corrected image: {tile}/{image_id}.")
-    image = np.asarray(image)
-    if image.ndim == 2:
-        image = image[np.newaxis, :, :]
-    if image.ndim != 3 or 0 in image.shape:
-        raise ValueError(
-            f"Expected nonempty ZYX image for {image_id}, got {image.shape}."
-        )
-    return image
-
-
-def _write_tiff(path: Path, image: np.ndarray, spacing: np.ndarray) -> None:
+def _write_tiff(path: Path, image: np.ndarray, spacing: list[float]) -> None:
     """Write a ZYX OME-TIFF with physical pixel sizes in microns.
 
     Parameters
@@ -119,7 +86,7 @@ def _write_tiff(path: Path, image: np.ndarray, spacing: np.ndarray) -> None:
         Output TIFF path.
     image : numpy.ndarray
         ZYX image, retaining native dtype or registered float32 values.
-    spacing : numpy.ndarray
+    spacing : list[float]
         ZYX voxel sizes in microns.
     """
     metadata = {"axes": "ZYX"}
@@ -165,7 +132,7 @@ def export_tile(
         Progress verbosity; zero suppresses routine output.
     """
     datastore_path = resolve_datastore_path(root_path)
-    datastore = qi2labDataStore(datastore_path, validate=False)
+    datastore = istDatastore(datastore_path)
     tile_ids = list(datastore.tile_ids)
     if tile_id not in tile_ids:
         raise typer.BadParameter(f"Unknown tile ID: {tile_id}", param_hint="--tile-id")
@@ -186,110 +153,81 @@ def export_tile(
         raise FileExistsError(
             f"Export directory exists: {destination}. Use --overwrite."
         )
-    for name in ("native", "registered"):
-        if (destination / name).is_symlink():
-            raise ValueError(
-                f"Export image directory cannot be a symlink: {destination / name}"
-            )
     rounds, bits = list(datastore.round_ids), list(datastore.bit_ids)
-    if not rounds:
-        raise ValueError("Datastore has no fiducial rounds.")
-    spacing = np.asarray(datastore.voxel_size_zyx_um, dtype=float)
-    if spacing.shape != (3,) or not np.isfinite(spacing).all() or (spacing <= 0).any():
-        raise ValueError("Expected three positive finite ZYX voxel sizes.")
-    local = datastore.load_local_decoded_spots(tile=tile_id)
-    global_spots = datastore.load_global_filtered_decoded_spots()
-    if local is None or global_spots is None:
-        raise FileNotFoundError(
-            "Both local and global decoded spot tables are required."
-        )
-    spots = annotate_local_spots(local, global_spots, tile_ids.index(tile_id))
-    del local, global_spots
-    reference = _corrected_image(datastore, tile_id, rounds[0], fiducial=True)
-    reference_shape = reference.shape
-    del reference
+    spacing = datastore.voxel_size_zyx_um
+    spots = annotate_local_spots(
+        cast("pd.DataFrame", datastore.load_local_decoded_spots(tile=tile_id)),
+        cast("pd.DataFrame", datastore.load_global_filtered_decoded_spots()),
+        tile_ids.index(tile_id),
+    )
+    reference_shape = None
+    for name in ("native", "registered"):
+        directory = destination / name
+        if directory.is_symlink():
+            raise ValueError(f"Export image directory cannot be a symlink: {directory}")
+        directory.mkdir(parents=True, exist_ok=True)
 
-    # Finish all reads, warps and writes before publishing any output files.
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(
-        prefix=f".{tile_id}_export_", dir=destination.parent
-    ) as temp:
-        staging = Path(temp)
-        for name in ("native", "registered"):
-            (staging / name).mkdir()
-        for fiducial, identifiers in ((True, rounds), (False, bits)):
-            for image_id in identifiers:
-                if verbose:
-                    typer.echo(f"Exporting {tile_id}/{image_id}")
-                image = _corrected_image(
-                    datastore, tile_id, image_id, fiducial=fiducial
+    for fiducial, identifiers in ((True, rounds), (False, bits)):
+        for image_id in identifiers:
+            if verbose:
+                typer.echo(f"Exporting {tile_id}/{image_id}")
+            image = np.asarray(
+                datastore.load_local_corrected_image(
+                    tile_id,
+                    round=image_id if fiducial else None,
+                    bit=None if fiducial else image_id,
+                    return_future=False,
                 )
-                filename = f"fiducial_{image_id}.tif" if fiducial else f"{image_id}.tif"
-                _write_tiff(staging / "native" / filename, image, spacing)
-                # Interpolate in floating point so uint16 inputs do not round
-                # fractional intensities inside the GPU warp implementation.
-                image = image.astype(np.float32, copy=False)
-                if fiducial:
-                    transform = np.eye(4, dtype=np.float32)
-                    flow = None
-                    if image_id != rounds[0]:
-                        transform = datastore.load_local_round_transform_zyx_um(
-                            tile=tile_id, round=image_id
-                        )
-                        if transform is None:
-                            raise ValueError(
-                                f"Missing local round transform: {tile_id}/{image_id}."
-                            )
-                        flow = datastore.load_local_sofima_flow_field(
-                            tile=tile_id, round=image_id, return_future=False
-                        )
-                    registered = warp_image_to_reference_frame(
-                        image,
-                        transform_zyx_um=transform,
-                        spacing_zyx_um=spacing,
-                        loaded_flow_field=flow,
-                        gpu_id=gpu_id,
-                        reference_shape=reference_shape,
-                    )
-                else:
-                    wavelengths = datastore.load_local_wavelengths_um(
-                        tile=tile_id, bit=image_id
-                    )
-                    if wavelengths is None:
-                        raise ValueError(
-                            f"Missing wavelength metadata: {tile_id}/{image_id}."
-                        )
-                    registered = warp_bit_image_to_reference(
-                        image,
-                        datastore=datastore,
-                        tile=tile_id,
-                        bit_id=image_id,
-                        emission_wavelength_um=float(wavelengths[1]),
-                        gpu_id=gpu_id,
-                        reference_shape=reference_shape,
-                        apply_chromatic=False,
-                    )
-                if registered.shape != reference_shape:
-                    raise ValueError(
-                        f"Registered image {image_id} does not match round-1 shape."
-                    )
-                _write_tiff(
-                    staging / "registered" / filename,
-                    registered.astype(np.float32, copy=False),
-                    spacing,
-                )
-                del image, registered
-        spots.to_csv(staging / "decoded_spots.csv.gz", index=False, compression="gzip")
-        if not destination.exists():
-            staging.replace(destination)
-        else:
-            for name in ("native", "registered"):
-                (destination / name).mkdir(exist_ok=True)
-                for source in (staging / name).iterdir():
-                    source.replace(destination / name / source.name)
-            (staging / "decoded_spots.csv.gz").replace(
-                destination / "decoded_spots.csv.gz"
             )
+            if image.ndim == 2:
+                image = image[None]
+            filename = f"fiducial_{image_id}.tif" if fiducial else f"{image_id}.tif"
+            _write_tiff(destination / "native" / filename, image, spacing)
+            # Interpolate in floating point so uint16 inputs do not round
+            # fractional intensities inside the GPU warp implementation.
+            image = image.astype(np.float32, copy=False)
+            if fiducial:
+                transform = np.eye(4, dtype=np.float32)
+                flow = None
+                if image_id == rounds[0]:
+                    reference_shape = image.shape
+                else:
+                    transform = datastore.load_local_round_transform_zyx_um(
+                        tile=tile_id, round=image_id
+                    )
+                    flow = datastore.load_local_sofima_flow_field(
+                        tile=tile_id, round=image_id, return_future=False
+                    )
+                registered = warp_image_to_reference_frame(
+                    image,
+                    transform_zyx_um=cast("np.ndarray", transform),
+                    spacing_zyx_um=spacing,
+                    loaded_flow_field=cast("tuple[np.ndarray, dict] | None", flow),
+                    gpu_id=gpu_id,
+                    reference_shape=reference_shape,
+                )
+            else:
+                _, emission_um = cast(
+                    "tuple[float, float]",
+                    datastore.load_local_wavelengths_um(tile=tile_id, bit=image_id),
+                )
+                registered = warp_bit_image_to_reference(
+                    image,
+                    datastore=datastore,
+                    tile=tile_id,
+                    bit_id=image_id,
+                    emission_wavelength_um=emission_um,
+                    gpu_id=gpu_id,
+                    reference_shape=reference_shape,
+                    apply_chromatic=False,
+                )
+            _write_tiff(
+                destination / "registered" / filename,
+                registered.astype(np.float32, copy=False),
+                spacing,
+            )
+            del image, registered
+    spots.to_csv(destination / "decoded_spots.csv.gz", index=False, compression="gzip")
     if verbose:
         typer.echo(
             f"Exported {len(spots)} local spots ({int(spots['passes_global_filter'].sum())} retained) to {destination}"

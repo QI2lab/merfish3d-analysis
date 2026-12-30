@@ -96,7 +96,7 @@ uv run qi2lab-decode /path/to/experiment --decoder cosid --decode-run-key cosid
 | Iterative rounds (`--normalization-iterations`) | 5 | 3 |
 | CoSiD iteration limit (`--normalization-iterations`) | 10 | 10 |
 
-The examples below use a preprocessed `qi2labDataStore` instance named
+The examples below use a preprocessed `istDatastore` instance named
 `datastore`. The Python constructor defaults to 16 bits. Pass `merfish_bits`
 to select the barcode readouts when the acquisition includes other channels.
 Use `--no-assign-to-cells` with `qi2lab-decode` to skip cell assignment.
@@ -220,11 +220,12 @@ and minimum codeword distance.
 `--decode-run-key` isolates local and filtered outputs and learned vectors
 without copying the preprocessed acquisition. The unqualified default output
 can be replaced by either decoder. `ist3d-iterative` profiles use the
-`global` and `iterative` kinds; CoSiD uses `cosid`.
+`global` and `iterative` kinds. CoSiD uses `cosid`. A single read returns
+both vectors and their metadata from the normalization file.
 
 ```python
 histogram, divisors, metadata = datastore.load_decode_normalization_vectors(
-    "cosid", "cosid", include_metadata=True
+    "cosid", "cosid"
 )
 ```
 
@@ -252,7 +253,7 @@ a different chromatic estimator. A fresh fit uses the shared estimator.
 ## Cellpose segmentation
 
 Configure optional `datastore.segmentation_sources` before acquisition Scene
-initialization. The `qi2lab-datastore` command accepts `--nucleus-source ROUND CHANNEL`
+initialization. The `ist-datastore` command accepts `--nucleus-source ROUND CHANNEL`
 and `--cell-source ROUND CHANNEL` (zero-based). See
 [segmentation sources](datastore.md#segmentation-sources) for the datastore API.
 Dedicated stains follow readout RLGC settings and are not decoded or processed

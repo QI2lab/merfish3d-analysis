@@ -131,7 +131,7 @@ def test_missing_axial_support_preserves_identity_z():
 
 @pytest.mark.integration
 @pytest.mark.gpu
-@pytest.mark.parametrize("image_datastore", ["six_bits_one_tile"], indirect=True)
+@pytest.mark.parametrize("image_datastore", ["alternating_bits"], indirect=True)
 @pytest.mark.parametrize("decoder_method", ["iterative", "cosid"])
 def test_ufish_ransac_chromatic_fit_from_decoded_volume(
     image_datastore, decoder_method
@@ -140,7 +140,7 @@ def test_ufish_ransac_chromatic_fit_from_decoded_volume(
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Six-bit acquisition populated with shifted Gaussian spots.
     decoder_method : str
         Decoder used to identify RNA correspondences.
@@ -153,10 +153,7 @@ def test_ufish_ransac_chromatic_fit_from_decoded_volume(
     spacing = np.array([0.315, 0.108, 0.108])
     datastore.voxel_size_zyx_um = spacing
     datastore.microscope_type = "3D"
-    codebook = np.array([[1, 1, 1, 1, 0, 0], [1, 1, 0, 0, 1, 1]])
-    datastore.codebook = pd.DataFrame(
-        {"gene_id": ["A", "B"], **{f"bit{i + 1:02}": codebook[:, i] for i in range(6)}}
-    )
+    codebook = datastore.codebook.iloc[:, 1:].to_numpy()
     shape = (9, 72, 72)
     grid = np.indices(shape, dtype=np.float32)
     chromatic_shift = np.array([0.35, 0.4, -0.3])
@@ -177,11 +174,14 @@ def test_ufish_ransac_chromatic_fit_from_decoded_volume(
     datastore.save_local_stage_position_zyx_um(np.zeros(3), np.eye(4), tile=0, round=0)
     for bit in range(6):
         volume = np.zeros(shape, dtype=np.float32)
+        moving = (
+            datastore.channel_rounds[datastore.bit_ids[bit]] == datastore.round_ids[1]
+        )
         peaks = []
         for center, gene in centers:
             if not codebook[gene, bit]:
                 continue
-            native = np.asarray(center) + (round_shift if bit % 2 else 0)
+            native = np.asarray(center) + (round_shift if moving else 0)
             if bit < 2:
                 native = native + chromatic_shift
             peaks.append(np.rint(native).astype(int))
@@ -193,7 +193,6 @@ def test_ufish_ransac_chromatic_fit_from_decoded_volume(
                     axis=0,
                 )
             )
-        datastore.save_local_round_linker(2 if bit % 2 else 1, tile=0, bit=bit)
         datastore.save_local_corrected_image(2000 * volume, tile=0, bit=bit)
         datastore.save_local_feature_predictor_image(volume, tile=0, bit=bit)
         spots = pd.DataFrame(peaks, columns=["z", "y", "x"])

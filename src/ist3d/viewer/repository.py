@@ -7,7 +7,7 @@ from numpy.typing import ArrayLike
 if TYPE_CHECKING:
     import pandas as pd
 
-    from ist3d.qi2labDataStore import qi2labDataStore
+    from ist3d import istDatastore
     from ist3d.viewer.overlays import PointOverlayIndex
 
 import numpy as np
@@ -20,19 +20,19 @@ class ViewerDataRepository:
 
     def __init__(self) -> None:
         """Initialize an empty repository."""
-        self.datastore: qi2labDataStore | None = None
+        self.datastore: istDatastore | None = None
         self._transcript_tables: dict[tuple[Any, ...], pd.DataFrame | None] = {}
         self._cellpose_boundaries: Any | None = None
         self._cellpose_boundaries_loaded = False
         self._point_indices: dict[tuple[Any, ...], PointOverlayIndex] = {}
 
-    def set_datastore(self, datastore: "qi2labDataStore") -> None:
+    def set_datastore(self, datastore: "istDatastore") -> None:
         """
         Set the active datastore and clear cached derived data.
 
         Parameters
         ----------
-        datastore : qi2labDataStore
+        datastore : istDatastore
             Source datastore.
         """
         self.datastore = datastore
@@ -41,7 +41,7 @@ class ViewerDataRepository:
         self._cellpose_boundaries_loaded = False
         self._point_indices.clear()
 
-    def require_datastore(self) -> "qi2labDataStore":
+    def require_datastore(self) -> "istDatastore":
         """Return the active datastore, raising if none has been selected."""
         if self.datastore is None:
             raise ValueError("Select a datastore first.")

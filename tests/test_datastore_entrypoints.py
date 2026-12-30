@@ -3,41 +3,33 @@
 import numpy as np
 import pytest
 
+from ist3d import istDatastore
 from ist3d.viewer.datastore import load_datastore_for_viewer
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize("argument", ["experiment", "direct", "custom"])
-def test_viewer_opens_store_and_populates_options(image_datastore, tmp_path, argument):
-    """Viewer opens store and populates options.
+@pytest.mark.parametrize("image_datastore", ["six_bits"], indirect=True)
+def test_viewer_opens_renamed_datastore(image_datastore: istDatastore) -> None:
+    """Read selector metadata and a tile after moving the datastore.
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
-        Synthetic acquisition datastore.
-    tmp_path : Path
-        Temporary directory for test data.
-    argument : str
-        Experiment directory or datastore path configuration.
+    image_datastore : istDatastore
+        Two genes with distinct four-bit patterns across three rounds.
     """
-    datastore = image_datastore
     image = np.arange(4 * 8 * 8, dtype=np.uint16).reshape(4, 8, 8)
-    datastore.save_local_corrected_image(image, tile=0, round=0)
-    store_path = datastore.datastore_path
-    if argument == "custom":
-        custom_path = tmp_path / "custom_store"
-        store_path.rename(custom_path)
-        store_path = custom_path
-    root_path = tmp_path if argument == "experiment" else store_path
+    image_datastore.save_local_corrected_image(image, tile=0, round=0)
+    path = image_datastore.datastore_path
+    renamed = path.rename(path.with_name("custom_store"))
 
-    result = load_datastore_for_viewer(root_path)
-
-    assert result.datastore_path == store_path
-    assert result.options.tile_ids == ("tile0000", "tile0001")
-    assert result.options.round_ids == ("round001", "round002")
-    assert result.options.bit_ids == ("bit001", "bit002", "bit003", "bit004")
+    result = load_datastore_for_viewer(renamed)
+    assert result.datastore_path == renamed
+    assert result.options.tile_ids == tuple(image_datastore.tile_ids)
+    assert result.options.round_ids == tuple(image_datastore.round_ids)
+    assert result.options.bit_ids == tuple(image_datastore.bit_ids)
     assert result.options.transcript_gene_to_bits == {
-        "gene": ["bit001", "bit002", "bit003", "bit004"]
+        "A": ["bit001", "bit002", "bit003", "bit004"],
+        "B": ["bit001", "bit002", "bit005", "bit006"],
     }
     assert result.options.components["Calibrations"]
     np.testing.assert_array_equal(
@@ -46,18 +38,3 @@ def test_viewer_opens_store_and_populates_options(image_datastore, tmp_path, arg
         ),
         image,
     )
-    assert not (store_path / "qi2labdatastore").exists()
-
-
-@pytest.mark.unit
-def test_viewer_rejects_missing_store_without_creating_directories(tmp_path):
-    """Viewer rejects missing store without creating directories.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Temporary directory for test data.
-    """
-    with pytest.raises(FileNotFoundError, match="datastore"):
-        load_datastore_for_viewer(tmp_path / "missing")
-    assert list(tmp_path.iterdir()) == []

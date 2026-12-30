@@ -17,10 +17,9 @@ import typer
 from cellpose import io, models
 from roifile import roiread, roiwrite
 
-from ist3d.qi2labDataStore import qi2labDataStore
+from ist3d import istDatastore
 from ist3d.utils.cellpose_rois import global_rois
 from ist3d.utils.dataio import resolve_datastore_path
-from ist3d.utils.spacing import round_spacing_um
 
 app = typer.Typer(pretty_exceptions_enable=False)
 
@@ -31,13 +30,13 @@ def run_cellpose(root_path: Path, cellpose_parameters: dict) -> None:
     Parameters
     ----------
     root_path : Path
-        path to experiment or qi2labdatastore directory
+        Experiment root or datastore directory.
     cellpose_parameters : dict
         dictionary of cellpose parameters
     """
     # initialize datastore
     datastore_path = resolve_datastore_path(root_path)
-    datastore = qi2labDataStore(datastore_path)
+    datastore = istDatastore(datastore_path)
 
     # Load the saved downsampled projection and its fused coordinates.
     projection = datastore.load_global_fiducial_projection(return_future=False)
@@ -64,15 +63,10 @@ def run_cellpose(root_path: Path, cellpose_parameters: dict) -> None:
     )
 
     # save masks
-    downsampling_zyx = round_spacing_um(spacing_zyx_um) / round_spacing_um(
-        datastore.voxel_size_zyx_um
-    )
-    datastore.save_global_cellpose_segmentation_image(
-        masks, downsampling=downsampling_zyx.tolist()
-    )
+    datastore.save_global_cellpose_segmentation_image(masks)
 
     # save pixel spaced ROIs
-    cellpose_roi_path = datastore.cellpose_pixel_rois_path()
+    cellpose_roi_path = datastore.cellpose_pixel_rois_path
     cellpose_roi_path.parent.mkdir(parents=True, exist_ok=True)
     imagej_roi_path = cellpose_roi_path.with_name("pixel")
     if np.any(masks):
@@ -95,13 +89,11 @@ def run_cellpose(root_path: Path, cellpose_parameters: dict) -> None:
     )
 
     # write global coordinate ROIs
-    global_roi_path = datastore.cellpose_global_rois_path()
+    global_roi_path = datastore.cellpose_global_rois_path
     roiwrite(global_roi_path, global_spacing_rois, mode="w")
 
     # update datastore state
-    datastore_state = datastore.datastore_state.copy()
-    datastore_state.update({"SegmentedCells": True})
-    datastore.datastore_state = datastore_state
+    datastore.datastore_state = {"SegmentedCells": True}
 
 
 @app.command()

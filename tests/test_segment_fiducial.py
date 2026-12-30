@@ -75,7 +75,7 @@ def saved_segmentation(image_datastore):
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
     datastore = image_datastore
@@ -85,9 +85,9 @@ def saved_segmentation(image_datastore):
     )
     labels = np.zeros((20, 20), dtype=np.uint16)
     labels[:3, :3] = 1
-    datastore.save_global_cellpose_segmentation_image(labels, downsampling=[1, 1, 1])
+    datastore.save_global_cellpose_segmentation_image(labels)
     datastore_path = datastore.datastore_path
-    pixel_path = datastore.cellpose_pixel_rois_path()
+    pixel_path = datastore.cellpose_pixel_rois_path
     pixel_path.parent.mkdir(parents=True, exist_ok=True)
     roiwrite(pixel_path, [ImagejRoi.frompoints([[0, 0], [2, 0], [2, 2], [0, 2]])])
     return datastore_path.parent, pixel_path, datastore
@@ -101,7 +101,7 @@ def test_outlines_only_cli_can_remove_all_then_restore_from_raw_rois(
 
     Parameters
     ----------
-    saved_segmentation : tuple[Path, Path, qi2labDataStore]
+    saved_segmentation : tuple[Path, Path, istDatastore]
         Experiment, pixel ROI archive, and segmented datastore.
     """
     root, pixel_path, datastore = saved_segmentation
@@ -121,10 +121,10 @@ def test_outlines_only_cli_can_remove_all_then_restore_from_raw_rois(
             ],
         )
         assert result.exit_code == 0, result.output
-        assert len(roiread(datastore.cellpose_global_rois_path())) == expected_count
+        assert len(roiread(datastore.cellpose_global_rois_path)) == expected_count
         assert pixel_path.read_bytes() == original_pixel_rois
 
-    reopened = segment_fiducial.qi2labDataStore(datastore.datastore_path)
+    reopened = segment_fiducial.istDatastore(datastore.datastore_path)
     assert reopened.datastore_state["SegmentedCells"] is True
     np.testing.assert_array_equal(
         reopened.load_global_cellpose_segmentation_image(False), original_labels
@@ -133,15 +133,13 @@ def test_outlines_only_cli_can_remove_all_then_restore_from_raw_rois(
     # Replacing a populated segmentation with no cells must clear the old
     # global outlines as well as the labels and pixel-space ROI archive.
     empty_labels = np.zeros_like(original_labels)
-    reopened.save_global_cellpose_segmentation_image(
-        empty_labels, downsampling=[1, 1, 1]
-    )
+    reopened.save_global_cellpose_segmentation_image(empty_labels)
     roiwrite(pixel_path, [], mode="w")
     result = runner.invoke(segment_fiducial.app, [str(root), "--outlines-only"])
     assert result.exit_code == 0, result.output
     assert roiread(pixel_path) == []
-    assert roiread(reopened.cellpose_global_rois_path()) == []
-    reopened = segment_fiducial.qi2labDataStore(datastore.datastore_path)
+    assert roiread(reopened.cellpose_global_rois_path) == []
+    reopened = segment_fiducial.istDatastore(datastore.datastore_path)
     np.testing.assert_array_equal(
         reopened.load_global_cellpose_segmentation_image(False), empty_labels
     )
@@ -153,7 +151,7 @@ def test_outlines_only_requires_saved_pixel_rois(saved_segmentation):
 
     Parameters
     ----------
-    saved_segmentation : tuple[Path, Path, qi2labDataStore]
+    saved_segmentation : tuple[Path, Path, istDatastore]
         Experiment, pixel ROI archive, and segmented datastore.
     """
     root, pixel_path, _datastore = saved_segmentation
@@ -176,41 +174,3 @@ def test_invalid_worker_count_is_rejected_before_loading_data():
     """Invalid worker count is rejected before loading data."""
     with pytest.raises(typer.BadParameter, match="non-negative"):
         segment_fiducial.run_cellpose(Path("/unused"), roi_workers=-1)
-
-
-@pytest.mark.unit
-def test_failed_streamed_export_preserves_existing_zip(tmp_path, monkeypatch):
-    """Failed streamed export preserves existing zip.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Temporary directory for test data.
-    monkeypatch : pytest.MonkeyPatch
-        Scoped replacement of dependencies or environment settings.
-    """
-    output_path = tmp_path / "global_coords_rois.zip"
-    roi = ImagejRoi.frompoints([[0, 0], [1, 0], [1, 1]], name="original")
-    roiwrite(output_path, [roi])
-    original_bytes = output_path.read_bytes()
-
-    def failed_export(*_args, **_kwargs):
-        """Simulate an interrupted ROI export.
-
-        Parameters
-        ----------
-        *_args : tuple
-            Unused positional arguments to the ROI exporter.
-        **_kwargs : dict
-            Unused keyword arguments to the ROI exporter.
-        """
-        yield roi
-        raise ValueError("invalid outline")
-
-    monkeypatch.setattr(segment_fiducial, "global_rois", failed_export)
-    with pytest.raises(ValueError, match="invalid outline"):
-        segment_fiducial._save_global_rois(
-            [roi], output_path, np.ones(3), np.zeros(3), np.eye(4), 0, workers=2
-        )
-    assert output_path.read_bytes() == original_bytes
-    assert list(tmp_path.iterdir()) == [output_path]

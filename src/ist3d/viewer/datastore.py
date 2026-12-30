@@ -1,11 +1,10 @@
 """Datastore access helpers for the viewer."""
 
 from dataclasses import dataclass
+from itertools import compress
 from pathlib import Path
 
-import numpy as np
-
-from ist3d.qi2labDataStore import qi2labDataStore
+from ist3d import istDatastore
 from ist3d.utils.dataio import resolve_datastore_path
 
 
@@ -48,24 +47,24 @@ class ViewerDatastoreLoadResult:
     ----------
     datastore_path : Path
         Resolved datastore directory.
-    datastore : qi2labDataStore
+    datastore : istDatastore
         Opened datastore used by the viewer.
     options : ViewerDatastoreOptions
         Selector options derived from the opened datastore.
     """
 
     datastore_path: Path
-    datastore: qi2labDataStore
+    datastore: istDatastore
     options: ViewerDatastoreOptions
 
 
-def component_summary(datastore: qi2labDataStore) -> dict[str, bool]:
+def component_summary(datastore: istDatastore) -> dict[str, bool]:
     """
     Return datastore component availability from existing datastore state.
 
     Parameters
     ----------
-    datastore : qi2labDataStore
+    datastore : istDatastore
         Source datastore.
 
     Returns
@@ -73,7 +72,7 @@ def component_summary(datastore: qi2labDataStore) -> dict[str, bool]:
     dict[str, bool]
         Component names mapped to availability flags.
     """
-    state = datastore.datastore_state or {}
+    state = datastore.datastore_state
     return {
         "Calibrations": bool(state.get("Calibrations", False)),
         "Corrected": bool(state.get("Corrected", False)),
@@ -86,13 +85,13 @@ def component_summary(datastore: qi2labDataStore) -> dict[str, bool]:
     }
 
 
-def codebook_gene_bits(datastore: qi2labDataStore) -> dict[str, list[str]]:
+def codebook_gene_bits(datastore: istDatastore) -> dict[str, list[str]]:
     """
     Map codebook genes to existing datastore bit IDs.
 
     Parameters
     ----------
-    datastore : qi2labDataStore
+    datastore : istDatastore
         Source datastore.
 
     Returns
@@ -100,32 +99,28 @@ def codebook_gene_bits(datastore: qi2labDataStore) -> dict[str, list[str]]:
     dict[str, list[str]]
         Gene names mapped to active bit identifiers.
     """
-    parsed = datastore.load_codebook_parsed()
-    if parsed is None:
+    codebook = datastore.codebook
+    if codebook is None:
         return {}
 
-    gene_ids, codebook_matrix = parsed
-    bit_ids = list(datastore.bit_ids or [])
-    codebook_array = np.asarray(codebook_matrix)
-    transcript_gene_to_bits: dict[str, list[str]] = {}
-    for gene_id, row in zip(gene_ids, codebook_array, strict=False):
-        selected_bits = [
-            bit_ids[bit_idx]
-            for bit_idx, value in enumerate(np.asarray(row).astype(bool))
-            if value and bit_idx < len(bit_ids)
-        ]
-        transcript_gene_to_bits[str(gene_id)] = selected_bits
-
-    return transcript_gene_to_bits
+    bit_ids = datastore.bit_ids or []
+    try:
+        active = codebook.iloc[:, 1:].to_numpy(dtype=int)
+    except (TypeError, ValueError):
+        return {}
+    return {
+        str(gene): list(compress(bit_ids, row))
+        for gene, row in zip(codebook["gene_id"], active, strict=True)
+    }
 
 
-def viewer_datastore_options(datastore: qi2labDataStore) -> ViewerDatastoreOptions:
+def viewer_datastore_options(datastore: istDatastore) -> ViewerDatastoreOptions:
     """
     Return datastore-derived selector options for the viewer controller.
 
     Parameters
     ----------
-    datastore : qi2labDataStore
+    datastore : istDatastore
         Source datastore.
 
     Returns
@@ -151,7 +146,7 @@ def load_datastore_for_viewer(path: Path) -> ViewerDatastoreLoadResult:
     Parameters
     ----------
     path : Path
-        Experiment root or qi2lab datastore directory.
+        Experiment root or ist3d datastore directory.
 
     Returns
     -------
@@ -159,7 +154,7 @@ def load_datastore_for_viewer(path: Path) -> ViewerDatastoreLoadResult:
         Open datastore and controller selector metadata.
     """
     datastore_path = resolve_datastore_path(path)
-    datastore = qi2labDataStore(datastore_path, validate=False)
+    datastore = istDatastore(datastore_path)
     return ViewerDatastoreLoadResult(
         datastore_path=datastore_path,
         datastore=datastore,

@@ -2,7 +2,7 @@
 
 These helpers keep the transform composition used by pixel decoding in one
 place. The actual interpolation remains in
-``ist3d.utils.multiview_registration`` so registration and decoding
+``ist3d.utils.local_registration`` so registration and decoding
 share the same GPU warp convention.
 """
 
@@ -125,6 +125,33 @@ def validate_chromatic_affine(affine: Any) -> np.ndarray | None:
     return affine
 
 
+def optimizer_chromatic_affine(
+    calibration: Mapping[str, Any], wavelength_um: float
+) -> np.ndarray | None:
+    """Select the cumulative optimizer fit shared by the Scene and decoder.
+
+    Parameters
+    ----------
+    calibration : Mapping[str, Any]
+        Chromatic calibration from the iterative decoder.
+    wavelength_um : float
+        Emission wavelength in micrometers.
+
+    Returns
+    -------
+    numpy.ndarray or None
+        Homogeneous ZYX affine in micrometers, or None before a usable fit.
+    """
+    if not optimizer_calibration_is_applicable(calibration):
+        return None
+    try:
+        return validate_chromatic_affine(
+            select_chromatic_affine(calibration, wavelength_um=wavelength_um)
+        )
+    except (TypeError, ValueError, np.linalg.LinAlgError):
+        return None
+
+
 def load_optimizer_chromatic_affine(
     datastore: Any, *, wavelength_um: float
 ) -> np.ndarray:
@@ -142,22 +169,9 @@ def load_optimizer_chromatic_affine(
     numpy.ndarray
         Validated float32 affine, or identity when no applicable estimate exists.
     """
-    identity = np.eye(4, dtype=np.float32)
-    load_metadata = getattr(datastore, "load_chromatic_affine_transforms_zyx_um", None)
-    if load_metadata is None:
-        return identity
-    calibration = load_metadata()
-    if not optimizer_calibration_is_applicable(calibration):
-        return identity
-    try:
-        affine = validate_chromatic_affine(
-            select_chromatic_affine(calibration, wavelength_um=wavelength_um)
-        )
-        if affine is None:
-            return identity
-    except (TypeError, ValueError, np.linalg.LinAlgError):
-        return identity
-    return affine
+    calibration = datastore.load_chromatic_affine_transforms_zyx_um()
+    affine = optimizer_chromatic_affine(calibration, wavelength_um)
+    return np.eye(4, dtype=np.float32) if affine is None else affine
 
 
 def load_bit_round_transform_zyx_um(
@@ -171,8 +185,8 @@ def load_bit_round_transform_zyx_um(
 
     Parameters
     ----------
-    datastore : Any
-        qi2lab datastore-like object.
+    datastore : istDatastore
+        Acquisition datastore.
     tile : int or str
         Tile index or identifier.
     bit_id : str
@@ -184,11 +198,10 @@ def load_bit_round_transform_zyx_um(
         Round identifier and physical Z, Y, X transform. Bits from the
         reference round return ``(None, identity)``.
     """
-    round_index = datastore.load_local_round_linker(tile=tile, bit=bit_id) - 1
-    if round_index <= 0:
+    round_id = datastore.channel_rounds[bit_id]
+    if round_id == datastore.round_ids[0]:
         return None, np.eye(4, dtype=np.float32)
 
-    round_id = datastore.round_ids[round_index]
     round_transform_zyx_um = datastore.load_local_round_transform_zyx_um(
         tile=tile,
         round=round_id,
@@ -302,28 +315,20 @@ def map_reference_points_to_round(
     """
     import cupy as cp
 
-    points = cp.asarray(points_zyx_um, dtype=cp.float64).copy()
-    if loaded_flow_field is not None:
-        from cupyx.scipy.ndimage import map_coordinates
+    from ist3d.utils.local_registration import sample_sofima_displacement_zyx_px
 
+    points = cp.asarray(points_zyx_um, dtype=cp.float64)
+    if loaded_flow_field is not None:
         flow, attrs = loaded_flow_field
         if not str(attrs.get("sofima_status", "")).startswith("identity_fallback"):
-            flow = cp.asarray(flow)
-            if flow.shape[0] != 3 and flow.shape[-1] == 3:
-                flow = cp.moveaxis(flow, -1, 0)
             spacing = cp.asarray(spacing_zyx_um, dtype=cp.float64)
-            start = cp.asarray(attrs["map_box_start_xyz_px"])[::-1]
-            stride = cp.asarray(attrs["map_stride_zyx_px"])
-            lattice = ((points / spacing - start) / stride).T
-            displacement = cp.column_stack(
-                [
-                    map_coordinates(
-                        flow[channel], lattice, order=1, mode="constant", cval=0
-                    )
-                    for channel in (2, 1, 0)
-                ]
+            displacement = sample_sofima_displacement_zyx_px(
+                (points / spacing).T,
+                cp.asarray(flow),
+                cp.asarray(attrs["map_stride_zyx_px"]),
+                cp.asarray(attrs["map_box_start_xyz_px"]),
             )
-            points += displacement * spacing
+            points = points + displacement.T * spacing
     affine = cp.asarray(round_transform_zyx_um, dtype=cp.float64)
     return points @ affine[:3, :3].T + affine[:3, 3]
 
@@ -463,21 +468,25 @@ def warp_image_to_reference_frame(
                 return cp.asarray(image, dtype=cp.float32)
         return cp.asnumpy(image).astype(np.float32, copy=False)
 
-    from ist3d.utils.multiview_registration import (
+    from ist3d.utils.local_registration import (
         warp_array_to_reference_gpu,
+        warp_array_to_reference_with_affine_and_sofima_flow_gpu,
     )
 
     if loaded_flow_field is not None:
         sofima_flow_field, flow_attrs = loaded_flow_field
         if not str(flow_attrs.get("sofima_status", "")).startswith("identity_fallback"):
-            return warp_image_with_sofima_metadata(
+            if reference_shape is None:
+                reference_shape = flow_attrs["reference_shape_zyx_px"]
+            return warp_array_to_reference_with_affine_and_sofima_flow_gpu(
                 image,
                 transform_zyx_um=transform_zyx_um,
                 spacing_zyx_um=spacing_zyx_um,
-                sofima_flow_field_xyz_px=sofima_flow_field,
-                flow_attrs=flow_attrs,
-                gpu_id=gpu_id,
                 reference_shape=reference_shape,
+                sofima_flow_field_xyz_px=sofima_flow_field,
+                flow_field_stride_zyx_px=flow_attrs["map_stride_zyx_px"],
+                flow_field_box_start_xyz_px=flow_attrs["map_box_start_xyz_px"],
+                gpu_id=gpu_id,
                 return_gpu=return_gpu,
             ).astype(np.float32, copy=False)
 
@@ -511,7 +520,7 @@ def warp_bit_image_to_reference(
     image : numpy.ndarray or cupy.ndarray
         Readout image in the bit's native Z, Y, X grid.
     datastore : Any
-        qi2lab datastore-like object used to load round, chromatic, and SOFIMA
+        Datastore used to load round, chromatic, and SOFIMA
         metadata.
     tile : int or str
         Tile index or identifier.
@@ -569,70 +578,6 @@ def warp_bit_image_to_reference(
     )
 
 
-def warp_image_with_sofima_metadata(
-    image: np.ndarray | cp.ndarray,
-    *,
-    transform_zyx_um: np.ndarray,
-    spacing_zyx_um: Sequence[float],
-    sofima_flow_field_xyz_px: np.ndarray,
-    flow_attrs: Mapping[str, Any],
-    reference_shape: Sequence[int] | None = None,
-    gpu_id: int = 0,
-    return_gpu: bool = False,
-) -> np.ndarray | cp.ndarray:
-    """
-    Warp an image using a SOFIMA flow field and datastore flow metadata.
-
-    Parameters
-    ----------
-    image : numpy.ndarray or cupy.ndarray
-        Native moving image in Z, Y, X order.
-    transform_zyx_um : numpy.ndarray
-        Physical affine transform from reference output coordinates into the
-        moving image coordinate system.
-    spacing_zyx_um : Sequence[float]
-        Reference image voxel spacing in microns, in Z, Y, X order.
-    sofima_flow_field_xyz_px : numpy.ndarray
-        SOFIMA flow field in X, Y, Z channel order with map axes Z, Y, X.
-    flow_attrs : Mapping[str, Any]
-        Metadata returned by ``load_local_sofima_flow_field`` or by the SOFIMA
-        estimator. This must include ``map_stride_zyx_px`` and
-        ``map_box_start_xyz_px``. If ``reference_shape`` is omitted it must also
-        include ``reference_shape_zyx_px``.
-    reference_shape : Sequence[int] or None, default=None
-        Output image shape in Z, Y, X order. When omitted, the shape stored in
-        ``flow_attrs`` is used.
-    gpu_id : int, default=0
-        CUDA device ID used for interpolation.
-
-    return_gpu : bool, default False
-        Keep the result on the selected CUDA device.
-
-    Returns
-    -------
-    numpy.ndarray or cupy.ndarray
-        Image sampled in the reference frame as float32.
-    """
-    from ist3d.utils.multiview_registration import (
-        warp_array_to_reference_with_affine_and_sofima_flow_gpu,
-    )
-
-    if reference_shape is None:
-        reference_shape = flow_attrs["reference_shape_zyx_px"]
-    output_shape = tuple(int(v) for v in reference_shape)
-    return warp_array_to_reference_with_affine_and_sofima_flow_gpu(
-        image,
-        transform_zyx_um=transform_zyx_um,
-        spacing_zyx_um=spacing_zyx_um,
-        reference_shape=output_shape,
-        sofima_flow_field_xyz_px=sofima_flow_field_xyz_px,
-        flow_field_stride_zyx_px=flow_attrs["map_stride_zyx_px"],
-        flow_field_box_start_xyz_px=flow_attrs["map_box_start_xyz_px"],
-        gpu_id=gpu_id,
-        return_gpu=return_gpu,
-    ).astype(np.float32, copy=False)
-
-
 __all__ = [
     "compose_decode_warp_transform_zyx_um",
     "compose_optional_warp_transform_zyx_um",
@@ -641,7 +586,7 @@ __all__ = [
     "map_reference_points_to_round",
     "map_round_points_to_reference",
     "optimizer_calibration_is_applicable",
+    "optimizer_chromatic_affine",
     "warp_bit_image_to_reference",
     "warp_image_to_reference_frame",
-    "warp_image_with_sofima_metadata",
 ]

@@ -9,9 +9,10 @@ import cupy as cp
 import numpy as np
 from cucim.skimage.measure import label
 
+from ist3d import istDatastore
 from ist3d.decoding._iterative import _IterativeDecoder
 from ist3d.PixelDecoder import CosineOptimizationConfig, PixelDecoder
-from ist3d.qi2labDataStore import qi2labDataStore
+from ist3d.utils.dataio import resolve_datastore_path
 
 # Field indices from the comparison, in fitting and independent validation order.
 FIELDS = {
@@ -137,7 +138,7 @@ class IterativeDistances(_IterativeDecoder):
 
 
 def make_decoder(
-    ds: qi2labDataStore,
+    ds: istDatastore,
     sample: str,
     method: str,
     key: str,
@@ -147,7 +148,7 @@ def make_decoder(
 
     Parameters
     ----------
-    ds : qi2labDataStore
+    ds : istDatastore
         Preprocessed acquisition.
     sample : str
         Culture, tissue or Zhuang profile.
@@ -228,21 +229,18 @@ def run_key(sample: str, method: str, area: int) -> str:
     return f"ist3d-4t1-{sample}-{method}-area-{area}"
 
 
-def check_fields(ds: qi2labDataStore, sample: str) -> list[int]:
+def check_fields(ds: istDatastore, sample: str) -> list[int]:
     """Check the fitting and validation fields against the fiducial signal screen.
 
     Parameters
     ----------
-    ds : qi2labDataStore
+    ds : istDatastore
         Preprocessed datastore with the illumination estimate.
     sample : str
         Acquisition key in FIELDS.
     """
     training, validation = FIELDS[sample]
-    eligible = [
-        ds.tile_ids.index(t)
-        for t in json.loads(ds.shading_flatfield_tile_ids_path().read_text())
-    ]
+    eligible = [ds.tile_ids.index(tile) for tile in ds.flatfield_tile_ids]
     if not set(training + validation).issubset(eligible):
         raise ValueError(
             "The comparison fields did not pass the fiducial signal screen."
@@ -260,13 +258,13 @@ def run(sample: str, output: Path, method: str, area: int) -> None:
     sample : str
         Acquisition key in FIELDS.
     output : Path
-        Directory containing the preprocessed qi2labdatastore.
+        Directory containing the preprocessed datastore.
     method : str
         Name of the decoder to fit.
     area : int
         Inclusive minimum XY component size.
     """
-    ds = qi2labDataStore(output / "qi2labdatastore", validate=False)
+    ds = istDatastore(resolve_datastore_path(output))
     eligible = check_fields(ds, sample)
     training, validation = FIELDS[sample]
     (output / "fields.json").write_text(

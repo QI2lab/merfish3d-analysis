@@ -1,5 +1,5 @@
 """
-Register qi2lab 3D MERFISH data using multiview-stitcher.
+Align acquisition rounds on the GPU and stitch tiles with multiview-stitcher.
 
 This module registers fiducial rounds to the first fiducial round, saves the
 unwarped deconvolved readout data and U-FISH predictions, and records the
@@ -15,7 +15,7 @@ import multiprocessing as mp
 import os
 import warnings
 
-from ist3d.utils.dataio import time_stamp, write_fiducial_projection_tiff
+from ist3d.utils.dataio import time_stamp
 
 warnings.filterwarnings(
     "ignore",
@@ -27,22 +27,32 @@ warnings.filterwarnings(
 )
 
 import gc
-import queue
 import timeit
-import traceback
 from collections.abc import Sequence
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
-from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from itertools import batched
+from math import ceil
+from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 
-from ist3d.qi2labDataStore import qi2labDataStore
+from ist3d import istDatastore
+from ist3d.storage import PREDICTOR_IMAGE
+from ist3d.storage.ome import edit_scene
+from ist3d.utils.local_registration import (
+    _registration_diag,
+    register_pair_to_fixed,
+    round_to_world_affine_zyx_um,
+    warp_array_to_reference_gpu,
+)
 from ist3d.utils.sofima_registration import SofimaRegistrationConfig
 from ist3d.utils.spacing import round_pixel_size_um, round_spacing_um
 
 if TYPE_CHECKING:
     import pandas as pd
+    from numpy.typing import ArrayLike
+    from tensorstore import TensorStore
 
 _SPAWN_CONTEXT = mp.get_context("spawn")
 
@@ -89,20 +99,6 @@ class GlobalRegistrationConfig:
     affine_round_decimals: int | None = 2
 
 
-def _registration_diag(message: str, *, enabled: bool) -> None:
-    """Print a timestamped registration diagnostic when enabled.
-
-    Parameters
-    ----------
-    message : str
-        Diagnostic message body.
-    enabled : bool
-        If True, print the diagnostic message.
-    """
-    if enabled:
-        print(time_stamp(), f"[registration-diagnostics] {message}", flush=True)
-
-
 def _cleanup_fusion_worker_semaphore(name: str) -> None:
     """Unregister a worker semaphore even if another cleanup already removed it.
 
@@ -143,100 +139,60 @@ def _configure_loky_fusion_worker() -> None:
         SemLock._cleanup = staticmethod(_cleanup_fusion_worker_semaphore)
 
 
-def _direct_zarr_fusion_kwargs(
-    *,
-    misc_utils: Any,
-    fusion_workers: int | None = None,
-    compression: str = "blosc-zstd",
-    compression_level: int = 1,
-) -> dict[str, Any]:
-    """Build direct-to-Zarr fusion and process-parallelization options.
+def _fusion_batch_options(fusion_workers: int | None = None) -> dict[str, Any]:
+    """Use the same joblib workers for fusion and pyramid levels.
 
     Parameters
     ----------
-    misc_utils : Any
-        Imported ``multiview_stitcher.misc_utils`` module.
-    fusion_workers : int or None, default=None
-        Number of Loky worker processes. The available CPU count is used when
-        omitted.
-    compression : str, default="blosc-zstd"
-        Lossless output codec : ``blosc-zstd``, ``blosc-lz4``, or ``zstd``.
-        Blosc codecs use bitshuffle with the array's element size. The codec
-        applies to both full-resolution fusion and the OME-Zarr pyramid.
-    compression_level : int, default=1
-        Compression effort from 1 through 9. Compression is always enabled.
-
-    Returns
-    -------
-    dict[str, Any]
-        Batch scheduling and compute backend options for multiview-stitcher.
-
-    Raises
-    ------
-    ValueError
-        If the worker count, codec, or compression level is invalid.
+    fusion_workers : int or None, default None
+        Number of processes. None uses the available CPUs.
     """
     from joblib._parallel_backends import LokyBackend
+    from multiview_stitcher.misc_utils import process_batch_using_joblib
 
-    if compression not in ("blosc-zstd", "blosc-lz4", "zstd"):
-        raise ValueError(
-            "Compression must be blosc-zstd, blosc-lz4, or zstd; "
-            "uncompressed fusion output is not supported."
-        )
-    if not 1 <= compression_level <= 9:
-        raise ValueError("Compression level must be between 1 and 9.")
-    if fusion_workers is None:
-        fusion_workers = max(1, os.cpu_count() or 1)
-    elif fusion_workers < 1:
-        raise ValueError("fusion_workers must be at least 1.")
-    fusion_backend = LokyBackend(
+    workers = fusion_workers or os.cpu_count() or 1
+    backend = LokyBackend(
         idle_worker_timeout=24 * 60 * 60,
         inner_max_num_threads=1,
         initializer=_configure_loky_fusion_worker,
     )
     return {
-        "batch_options": {
-            "batch_func": misc_utils.process_batch_using_joblib,
-            "n_batch": 4 * fusion_workers,
-            "batch_func_kwargs": {
-                "n_jobs": fusion_workers,
-                "backend": fusion_backend,
-            },
-        },
-        "backend": "numpy",
+        "batch_func": process_batch_using_joblib,
+        "n_batch": 4 * workers,
+        "batch_func_kwargs": {"n_jobs": workers, "backend": backend},
     }
 
 
 def _fuse_views_to_scene(
-    datastore: qi2labDataStore,
+    datastore: istDatastore,
     msims: list[Any],
     *,
     fusion_type: str,
-    output_spacing: dict[str, float],
-    output_chunksize: dict[str, int] | None,
     batch_options: dict[str, Any],
-    compression: str,
-    compression_level: int,
+    output_spacing: dict[str, float] | None = None,
+    output_chunksize: dict[str, int] | None = None,
+    compression: str = "blosc-zstd",
+    compression_level: int = 1,
     extra_attributes: dict[str, Any] | None = None,
     verbose: bool = False,
     output_stack_properties: dict[str, Any] | None = None,
-) -> tuple[Path, dict[str, Any]]:
-    """Fuse directly into a Scene because MVS cannot write v0.6 metadata.
+) -> dict[str, Any]:
+    """Fuse directly into a Scene and return the MVS world grid.
 
     Parameters
     ----------
-    datastore : qi2labDataStore
+    datastore : istDatastore
         Datastore receiving the fused image and its NGFF v0.6 metadata.
     msims : list
         Multiscale tile images with stored ``global_registered`` transforms.
     fusion_type : {'fiducial', 'nucleus', 'cell', 'all_channels'}
         Downsampled scalar volume or full-resolution multichannel product.
-    output_spacing : dict[str, float]
-        Output voxel spacing in micrometers, keyed by spatial axis name.
-    output_chunksize : dict[str, int] or None
-        Output chunk lengths in pixels by spatial axis; None uses MVS defaults.
     batch_options : dict
         MVS batch function, batch size, and worker scheduling options.
+    output_spacing : dict[str, float] or None
+        ZYX spacing in micrometers. None uses the supplied grid or native spacing.
+    output_chunksize : dict[str, int] or None
+        Chunk lengths in pixels by spatial axis. None uses MVS defaults.
     compression : {'blosc-zstd', 'blosc-lz4', 'zstd'}
         Lossless codec used for fused pixels and pyramid levels.
     compression_level : int
@@ -252,8 +208,7 @@ def _fuse_views_to_scene(
     from multiview_stitcher import fusion, misc_utils, msi_utils, ngff_utils
     from multiview_stitcher import spatial_image_utils as si_utils
     from tqdm import tqdm
-    from yaozarrs import DimSpec, v06
-    from yaozarrs.write.v06 import prepare_image
+    from yaozarrs import v06
     from zarr.codecs import BloscCodec, BytesCodec, ZstdCodec
 
     global_transform_key = "global_registered"
@@ -272,18 +227,10 @@ def _fuse_views_to_scene(
     nonspatial_dims = si_utils.get_nonspatial_dims_from_sim(sims[0])
     dims = [*nonspatial_dims, *spatial_dims]
     output_chunks = fusion.process_output_chunksize(sims, output_chunksize)
-    chunks = tuple([1] * len(nonspatial_dims)) + tuple(
-        int(output_chunks[dim]) for dim in spatial_dims
-    )
     level_shapes, relative_factors, absolute_factors = msi_utils.calc_resolution_levels(
         grid["shape"]
     )
-    shapes = [
-        tuple(int(sims[0].sizes[dim]) for dim in nonspatial_dims)
-        + tuple(int(level[dim]) for dim in spatial_dims)
-        for level in level_shapes
-    ]
-    spacing = round_spacing_um([grid["spacing"][dim] for dim in spatial_dims])
+    spacing = [float(grid["spacing"][dim]) for dim in spatial_dims]
     origin = np.asarray([grid["origin"][dim] for dim in spatial_dims])
     affine = np.eye(4, dtype=np.float32)
     metadata_grid = grid
@@ -294,161 +241,100 @@ def _fuse_views_to_scene(
         metadata_grid = {**grid, "origin": dict.fromkeys(spatial_dims, 0.0)}
         scene_affine = affine.copy()
         scene_affine[:3, 3] = origin
-    transforms, _ = ngff_utils.calc_ngff_coordinate_transformations_and_axes(
+    # MVS can stop downsampling each axis at a different level. Keep its exact
+    # per-level scales and bin centers in the NGFF 0.6 dataset sequences.
+    transforms, axes = ngff_utils.calc_ngff_coordinate_transformations_and_axes(
         metadata_grid, absolute_factors, nsdims=nonspatial_dims
     )
-    multiscale = v06.Multiscale.from_dims(
-        [
-            DimSpec(
-                name=dim,
-                size=size,
-                unit="micrometer" if dim in spatial_dims else None,
-            )
-            for dim, size in zip(dims, shapes[0], strict=True)
-        ]
-    )
-    intrinsic_name = multiscale.intrinsic_coordinate_system.name
+    intrinsic = v06.CoordinateSystem(name="intrinsic", axes=axes)
     datasets = [
         v06.Dataset(
             path=str(level),
             coordinateTransformations=[
                 v06.SequenceTransformation(
                     input=v06.CoordinateSystemRef(path=str(level)),
-                    output=v06.CoordinateSystemRef(name=intrinsic_name),
-                    transformations=[
-                        v06.ScaleTransformation(scale=transforms[level][0]["scale"]),
-                        v06.TranslationTransformation(
-                            translation=transforms[level][1]["translation"]
-                        ),
-                    ],
+                    output=v06.CoordinateSystemRef(name=intrinsic.name),
+                    transformations=steps,
                 )
             ],
         )
-        for level in range(len(shapes))
+        for level, steps in enumerate(transforms)
     ]
     image = v06.Image(
-        multiscales=[multiscale.model_copy(update={"datasets": datasets})]
+        multiscales=[v06.Multiscale(coordinateSystems=[intrinsic], datasets=datasets)]
     )
-    output_zarr_path, revision, expected_revision = (
-        datastore.prepare_global_fused_image(fusion_type)
-    )
-    dtype = np.dtype(sims[0].dtype)
     if compression == "zstd":
         codec = ZstdCodec(level=compression_level)
     else:
         codec = BloscCodec(
-            cname=compression.removeprefix("blosc-"),
+            cname="lz4" if compression == "blosc-lz4" else "zstd",
             clevel=compression_level,
             shuffle="bitshuffle",
-            typesize=dtype.itemsize,
+            typesize=sims[0].dtype.itemsize,
         )
     creation_kwargs = {
         "zarr_format": 3,
         "codecs": [BytesCodec(), codec],
         "dimension_names": dims,
     }
-    previous_level: Any = None
+    output_zarr_path = datastore.add_fused_image(
+        fusion_type,
+        image,
+        scene_affine=scene_affine,
+        extra_attributes={
+            **(extra_attributes or {}),
+            "affine_zyx_um": affine.tolist(),
+            "origin_zyx_um": origin.astype(np.float32).tolist(),
+            "spacing_zyx_um": spacing,
+        },
+    )
+    # The high-level MVS writer assumes TCZYX. Its block writer also handles ZYX.
+    block_fusion = fusion.prepare_block_fusion(
+        str(output_zarr_path / datasets[0].path),
+        fuse_kwargs={
+            "images": sims,
+            "transform_key": global_transform_key,
+            "output_stack_properties": grid,
+            "output_chunksize": output_chunks,
+            "backend": "numpy",
+        },
+        zarr_array_creation_kwargs=creation_kwargs,
+        verbose=verbose,
+    )
+    n_batch = batch_options["n_batch"]
+    blocks = block_fusion["nblocks"]
+    for batch in tqdm(
+        misc_utils.ndindex_batches(blocks, n_batch),
+        total=ceil(np.prod(blocks) / n_batch),
+        desc="Fusing",
+        disable=not verbose,
+    ):
+        batch_options["batch_func"](
+            block_fusion["func"], batch, **batch_options["batch_func_kwargs"]
+        )
 
-    def write_mvs_level(
-        path: Path,
-        shape: tuple[int, ...],
-        dtype: Any,
-        chunks: tuple[int, ...],
-        *,
-        shards: tuple[int, ...] | None,
-        overwrite: bool,
-        compression: str,
-        dimension_names: list[str] | None,
-    ) -> Any:
-        """Let MVS write pixels while yaozarrs creates v0.6 metadata.
+    if len(datasets) == 1:
+        return grid
 
-        Parameters
-        ----------
-        path : pathlib.Path
-            Destination array path for this pyramid level.
-        shape : tuple of int
-            Level shape supplied by the yaozarrs writer interface.
-        dtype : Any
-            Array dtype supplied by the writer interface.
-        chunks : tuple of int
-            Chunk shape supplied by the writer interface.
-        shards : tuple of int or None
-            Sharding is unsupported for MVS fusion output and must be None.
-        overwrite : bool
-            Whether MVS may overwrite the destination array.
-        compression : str
-            Compression name supplied by the writer interface; MVS uses the
-            codecs prepared for the fusion.
-        dimension_names : list of str or None
-            Axis names supplied by the writer interface; MVS uses the fusion
-            dimensions prepared above.
-        """
-        nonlocal previous_level
-        if shards is not None:
-            raise ValueError("MVS fusion output must not be sharded.")
-        level = int(path.name)
-        if level == 0:
-            # The high-level MVS writer reconstructs a TCZYX return value.
-            # Its block writer can write directly with the requested axes.
-            block_fusion = fusion.prepare_block_fusion(
-                str(path),
-                fuse_kwargs={
-                    "images": sims,
-                    "transform_key": global_transform_key,
-                    "output_stack_properties": grid,
-                    "output_chunksize": output_chunks,
-                    "backend": "numpy",
-                },
-                zarr_array_creation_kwargs=creation_kwargs,
-                overwrite=overwrite,
-                verbose=verbose,
-            )
-            n_batch = batch_options["n_batch"]
-            for batch in tqdm(
-                misc_utils.ndindex_batches(block_fusion["nblocks"], n_batch),
-                total=(int(np.prod(block_fusion["nblocks"])) + n_batch - 1) // n_batch,
-                desc="Fusing",
-                disable=not verbose,
-            ):
-                batch_options["batch_func"](
-                    block_fusion["func"], batch, **batch_options["batch_func_kwargs"]
-                )
+    # MVS opens level zero lazily and downsamples each level from the previous one.
+    previous_level = None
+    for level, dataset in enumerate(datasets):
+        shape = level_shapes[level]
+        chunks = [1] * len(nonspatial_dims) + [
+            min(output_chunks[dim], shape[dim]) for dim in spatial_dims
+        ]
         previous_level = ngff_utils.write_and_return_downsampled_sim(
             previous_level,
             dims=dims,
-            output_zarr_array_url=str(path),
-            chunksizes=list(chunks),
+            output_zarr_array_url=str(output_zarr_path / dataset.path),
+            chunksizes=chunks,
             downscale_factors_per_spatial_dim=relative_factors[level],
-            overwrite=overwrite,
             zarr_array_creation_kwargs=creation_kwargs,
             res_level=level,
             show_progressbar=verbose,
             **batch_options,
         )
-        return previous_level
-
-    prepare_image(
-        output_zarr_path,
-        image,
-        [(shape, dtype) for shape in shapes],
-        chunks=chunks,
-        writer=write_mvs_level,
-        compression=compression,
-        extra_attributes={
-            **(extra_attributes or {}),
-            "affine_zyx_um": affine.tolist(),
-            "origin_zyx_um": origin.astype(np.float32).tolist(),
-            "spacing_zyx_um": spacing.tolist(),
-        },
-    )
-    datastore.publish_global_fused_image(
-        fusion_type, image, revision, expected_revision, scene_affine=scene_affine
-    )
-    return output_zarr_path, {
-        "affine_zyx_um": affine.tolist(),
-        "origin_zyx_um": origin.astype(np.float32).tolist(),
-        "spacing_zyx_um": spacing.tolist(),
-    }
+    return grid
 
 
 def _restrict_worker_to_assigned_gpu(gpu_id: int) -> int:
@@ -463,465 +349,182 @@ def _restrict_worker_to_assigned_gpu(gpu_id: int) -> int:
     return 0
 
 
-def _resolve_psf(psfs: Any, psf_idx: int) -> np.ndarray:
-    """Return a float32 channel PSF from a stacked array or ragged list.
+def _release_worker_gpu_memory() -> None:
+    """Release CuPy FFT plans and GPU pools between worker stages."""
+    import torch
 
-    Parameters
-    ----------
-    psfs : Any
-        PSF container. This may be a list of arrays or a stacked numpy-like
-        array whose first axis indexes channels.
-    psf_idx : int
-        Channel PSF index to return.
-    """
-    if isinstance(psfs, list):
-        if psf_idx < 0 or psf_idx >= len(psfs):
-            raise IndexError(f"PSF index {psf_idx} out of range for {len(psfs)} PSFs.")
-        return np.asarray(psfs[psf_idx], dtype=np.float32)
+    from ist3d.utils.rlgc import clear_rlgc_caches
 
-    psf_array = np.asarray(psfs)
-    if psf_array.ndim < 3:
-        raise ValueError(f"Invalid PSF array shape: {psf_array.shape}")
-    if psf_idx < 0 or psf_idx >= psf_array.shape[0]:
-        raise IndexError(
-            f"PSF index {psf_idx} out of range for shape {psf_array.shape}."
-        )
-    return np.asarray(psf_array[psf_idx], dtype=np.float32)
-
-
-def _release_worker_gpu_memory(cp: Any) -> None:
-    """Synchronize the worker and release cached CuPy and Torch allocations.
-
-    Parameters
-    ----------
-    cp : Any
-        Imported CuPy module for the worker process.
-    """
-    gc.collect()
-    cp.cuda.Stream.null.synchronize()
-    try:
-        cp.fft.config.get_plan_cache().clear()
-    except Exception:
-        pass
-    cp.get_default_memory_pool().free_all_blocks()
-    cp.get_default_pinned_memory_pool().free_all_blocks()
-    try:
-        import torch
-
-        if torch.cuda.is_available():
-            torch.cuda.synchronize()
-            torch.cuda.empty_cache()
-    except Exception:
-        pass
-    gc.collect()
-
-
-def _run_chunked_rlgc_remembering_crop(
-    dr: Any,
-    chunked_rlgc: Any,
-    image: np.ndarray,
-    psf: np.ndarray,
-    gpu_id: int,
-    release_memory: bool = False,
-) -> np.ndarray:
-    """Deconvolve and cache a smaller lateral crop after GPU memory fallback.
-
-    A single-plane PSF selects independent XY reconstructions. For a
-    volumetric PSF, reuse the successful crop for later images in the worker.
-
-    Parameters
-    ----------
-    dr : DataRegistration
-        Registration workflow whose successful lateral crop size is cached.
-    chunked_rlgc : Any
-        RLGC callable. It must accept ``on_successful_crop_yx``.
-    image : np.ndarray
-        Native image to deconvolve in ZYX order.
-    psf : np.ndarray
-        Channel point-spread function in YX or ZYX order.
-    gpu_id : int
-        CUDA device index.
-    release_memory : bool, default=False
-        If True, release the CuPy memory pools before returning.
-    """
-    image_arr = np.asarray(image)
-    if image_arr.ndim == 2:
-        image_max_yx = max(image_arr.shape)
-    else:
-        image_max_yx = max(image_arr.shape[-2:])
-
-    def _remember_successful_crop(successful_crop_yx: int) -> None:
-        """Cache a smaller lateral crop after GPU memory fallback.
-
-        Parameters
-        ----------
-        successful_crop_yx : int
-            Lateral crop size that completed without GPU memory fallback.
-        """
-        previous_crop_yx = int(dr._crop_yx_decon)
-        requested_crop_yx = min(previous_crop_yx, int(image_max_yx))
-        if int(successful_crop_yx) >= requested_crop_yx:
-            return
-
-        dr._crop_yx_decon = int(successful_crop_yx)
-        if dr._verbose >= 1:
-            print(
-                time_stamp(),
-                "RLGC reduced crop_yx after GPU memory fallback: "
-                f"{previous_crop_yx} -> {successful_crop_yx}.",
-            )
-
-    try:
-        import cupy as cp
-
-        _release_worker_gpu_memory(cp)
-    except Exception:
-        pass
-
-    if (
-        image_arr.ndim == 3
-        and image_arr.shape[0] > 1
-        and (psf.ndim == 2 or (psf.ndim == 3 and psf.shape[0] == 1))
-    ):
-        from ist3d.utils.rlgc import chunked_rlgc_2d
-
-        return chunked_rlgc_2d(
-            image_arr[None],
-            (psf,),
-            gpu_id=gpu_id,
-            crop_yx=dr._crop_yx_decon,
-            release_memory=release_memory,
-        )[0]
-
-    return chunked_rlgc(
-        image=image,
-        psf=psf,
-        gpu_id=gpu_id,
-        crop_yx=dr._crop_yx_decon,
-        release_memory=release_memory,
-        on_successful_crop_yx=_remember_successful_crop,
-    )
-
-
-def _load_deconvolve_fiducial_round(
-    dr,  # noqa: ANN001
-    round_id: str,
-    gpu_id: int,
-    chunked_rlgc: Any,
-) -> np.ndarray:
-    """Load one corrected fiducial and optionally save its deconvolution.
-
-    Return the native-frame image as uint16 in ZYX order.
-
-    Parameters
-    ----------
-    dr : DataRegistration
-        Registration object containing datastore and deconvolution settings.
-    round_id : str
-        Fiducial round identifier to load.
-    gpu_id : int
-        CUDA device index used for RLGC.
-    chunked_rlgc : Any
-        RLGC function imported in the process using this helper.
-    """
-    if (
-        dr._decon_fiducial
-        and not dr._overwrite_outputs
-        and dr._datastore.local_deconvolution_is_current(dr._tile_id, round=round_id)
-    ):
-        decon = dr._datastore.load_local_deconvolved_fiducial_image(
-            tile=dr._tile_id, round=round_id, return_future=False
-        )
-        if decon is not None:
-            _registration_diag(
-                f"fiducial_decon_reuse tile={dr._tile_id} round={round_id}",
-                enabled=dr._registration_diagnostics,
-            )
-            return decon
-
-    raw = dr._datastore.load_local_corrected_image(
-        tile=dr._tile_id, round=round_id, return_future=False
-    )
-    _registration_diag(
-        "fiducial_decon_start "
-        f"tile={dr._tile_id} round={round_id} "
-        f"raw_shape={tuple(int(v) for v in raw.shape)}",
-        enabled=dr._registration_diagnostics,
-    )
-    start_time = timeit.default_timer()
-    if dr._decon_fiducial:
-        metadata = dr._datastore.load_image_metadata(
-            dr._datastore.local_image_path(
-                dr._tile_id, "corrected_data", round=round_id
-            )
-        )
-        decon = _run_chunked_rlgc_remembering_crop(
-            dr=dr,
-            chunked_rlgc=chunked_rlgc,
-            image=raw,
-            psf=_resolve_psf(dr._psfs, metadata["psf_idx"]),
-            gpu_id=gpu_id,
-            release_memory=True,
-        )
-        decon = decon.clip(0, 2**16 - 1).astype(np.uint16)
-        dr._datastore.save_local_deconvolved_fiducial_image(
-            decon,
-            tile=dr._tile_id,
-            round=round_id,
-        )
-    else:
-        decon = raw.copy().astype(np.uint16)
-    _registration_diag(
-        "fiducial_decon_done "
-        f"tile={dr._tile_id} round={round_id} "
-        f"input_shape={tuple(int(v) for v in raw.shape)} "
-        f"output_shape={tuple(int(v) for v in decon.shape)} "
-        f"elapsed_s={timeit.default_timer() - start_time:.2f}",
-        enabled=dr._registration_diagnostics,
-    )
-    del raw
-    gc.collect()
-    return decon
+    clear_rlgc_caches(clear_memory_pool=True)
+    if torch.cuda.is_initialized():
+        torch.cuda.synchronize()
+        torch.cuda.empty_cache()
 
 
 def _process_fiducial_rounds_on_gpu(
-    dr,  # noqa: ANN001
-    round_list: list,
+    dr: "DataRegistration",
+    round_list: Sequence[str],
     reference_image: np.ndarray,
     gpu_id: int,
-    result_queue: Any,
-) -> None:
-    """Register fiducials and save round-to-reference affine transforms.
-
-    ``reference_image`` is the first-round fiducial in ZYX order. Bind the
-    worker to physical ``gpu_id``, optionally deconvolve each round, and report
-    ``("result", round_id, crop_yx)``
-    or a formatted ``"error"`` through ``result_queue``.
+) -> int:
+    """Save round-to-reference affines and return the RLGC crop size in pixels.
 
     Parameters
     ----------
     dr : DataRegistration
         Registration object pickled into the worker process. The worker uses its
         datastore, PSF list, deconvolution settings, and current tile id.
-    round_list : list
+    round_list : sequence of str
         Moving fiducial round identifiers assigned to this worker.
     reference_image : numpy.ndarray
         First-round fiducial in ZYX order, deconvolved when enabled.
     gpu_id : int
         Physical CUDA device index assigned to this worker.
-    result_queue : multiprocessing.Queue
-        Queue used to send ``("result", round_id, crop_yx)`` messages back to
-        the parent. On failure the worker sends an ``"error"`` message
-        containing the formatted traceback.
     """
-    assigned_gpu_id = int(gpu_id)
-    local_gpu_id = _restrict_worker_to_assigned_gpu(assigned_gpu_id)
+    local_gpu_id = _restrict_worker_to_assigned_gpu(gpu_id)
 
     import cupy as cp
     import torch
 
-    try:
-        torch.cuda.set_device(local_gpu_id)
-        cp.cuda.Device(local_gpu_id).use()
+    tile_id = cast("str", dr._tile_id)
+    torch.cuda.set_device(local_gpu_id)
+    cp.cuda.Device(local_gpu_id).use()
 
-        from ist3d.utils.multiview_registration import (
-            register_pair_to_fixed,
+    spacing_zyx_um = dr._datastore.voxel_size_zyx_um
+    reference_float = reference_image.astype(np.float32, copy=False)
+    for round_id in round_list:
+        decon = dr._load_registration_image(local_gpu_id, round=round_id)
+        _release_worker_gpu_memory()
+
+        _registration_diag(
+            "fiducial_phase_registration_start "
+            f"tile={tile_id} round={round_id} "
+            f"fixed_shape={tuple(int(v) for v in reference_image.shape)} "
+            f"moving_shape={tuple(int(v) for v in decon.shape)} "
+            f"spacing_zyx_um={tuple(float(v) for v in spacing_zyx_um)}",
+            enabled=dr._registration_diagnostics,
         )
-        from ist3d.utils.rlgc import chunked_rlgc, clear_rlgc_caches
+        start_time = timeit.default_timer()
+        local_transform_zyx_um = register_pair_to_fixed(
+            reference_float,
+            decon.astype(np.float32, copy=False),
+            spacing_zyx_um=spacing_zyx_um,
+            diagnostics=dr._registration_diagnostics,
+        )
+        dr._datastore.save_local_round_transform_zyx_um(
+            transform_zyx_um=local_transform_zyx_um,
+            tile=tile_id,
+            round=round_id,
+        )
+        _registration_diag(
+            "fiducial_phase_registration_done "
+            f"tile={tile_id} round={round_id} "
+            f"elapsed_s={timeit.default_timer() - start_time:.2f}",
+            enabled=dr._registration_diagnostics,
+        )
 
-        spacing_zyx_um = dr._datastore.voxel_size_zyx_um
-        reference_float = reference_image.astype(np.float32, copy=False)
-        with dr._datastore.batch_updates():
-            for round_id in round_list:
-                decon = _load_deconvolve_fiducial_round(
-                    dr=dr,
-                    round_id=round_id,
-                    gpu_id=local_gpu_id,
-                    chunked_rlgc=chunked_rlgc,
-                )
-                clear_rlgc_caches(clear_memory_pool=True)
-                _release_worker_gpu_memory(cp)
+        if dr._verbose >= 1:
+            print(
+                time_stamp(),
+                f"Finished fiducial tile id: {tile_id}; round id: {round_id}.",
+            )
+        del decon
+        _release_worker_gpu_memory()
 
-                _registration_diag(
-                    "fiducial_phase_registration_start "
-                    f"tile={dr._tile_id} round={round_id} "
-                    f"fixed_shape={tuple(int(v) for v in reference_image.shape)} "
-                    f"moving_shape={tuple(int(v) for v in decon.shape)} "
-                    f"spacing_zyx_um={tuple(float(v) for v in spacing_zyx_um)}",
-                    enabled=dr._registration_diagnostics,
-                )
-                start_time = timeit.default_timer()
-                local_transform_zyx_um = register_pair_to_fixed(
-                    reference_float,
-                    decon.astype(np.float32, copy=False),
-                    spacing_zyx_um=spacing_zyx_um,
-                    diagnostics=dr._registration_diagnostics,
-                )
-                clear_rlgc_caches(clear_memory_pool=True)
-                _release_worker_gpu_memory(cp)
-                dr._datastore.save_local_round_transform_zyx_um(
-                    transform_zyx_um=local_transform_zyx_um,
-                    tile=dr._tile_id,
-                    round=round_id,
-                )
-                _registration_diag(
-                    "fiducial_phase_registration_done "
-                    f"tile={dr._tile_id} round={round_id} "
-                    f"elapsed_s={timeit.default_timer() - start_time:.2f}",
-                    enabled=dr._registration_diagnostics,
-                )
-
-                if dr._verbose >= 1:
-                    print(
-                        time_stamp(),
-                        f"Finished fiducial tile id: {dr._tile_id}; round id: {round_id}.",
-                    )
-                result_queue.put(("result", round_id, int(dr._crop_yx_decon)))
-                del decon
-                clear_rlgc_caches(clear_memory_pool=True)
-                _release_worker_gpu_memory(cp)
-
-        clear_rlgc_caches(clear_memory_pool=True)
-        _release_worker_gpu_memory(cp)
-    except Exception:
-        result_queue.put(("error", None, traceback.format_exc()))
-        raise
+    return dr._crop_yx_decon
 
 
 def _process_sofima_rounds_on_gpu(
-    dr,  # noqa: ANN001
-    round_list: list,
+    dr: "DataRegistration",
+    round_list: Sequence[str],
     gpu_id: int,
-    result_queue: Any,
 ) -> None:
-    """Estimate and save SOFIMA residuals in a worker bound to physical gpu_id.
-
-    Report completion or a formatted traceback through ``result_queue``.
+    """Estimate and store SOFIMA residuals after affine registration.
 
     Parameters
     ----------
     dr : DataRegistration
         Registration object pickled into the worker process.
-    round_list : list
+    round_list : sequence of str
         Moving fiducial round identifiers assigned to this worker.
     gpu_id : int
         Physical GPU index assigned by the parent process.
-    result_queue : multiprocessing.Queue
-        Queue used to send completion or error messages to the parent.
     """
-    local_gpu_id = _restrict_worker_to_assigned_gpu(int(gpu_id))
+    local_gpu_id = _restrict_worker_to_assigned_gpu(gpu_id)
 
     import cupy as cp
 
-    try:
-        cp.cuda.Device(local_gpu_id).use()
+    tile_id = cast("str", dr._tile_id)
+    cp.cuda.Device(local_gpu_id).use()
 
-        from ist3d.utils.multiview_registration import (
-            warp_array_to_reference_gpu,
+    from ist3d.utils.sofima_registration import (
+        estimate_sofima_flow_field_xyz_px,
+    )
+
+    spacing_zyx_um = dr._datastore.voxel_size_zyx_um
+    reference_round_id = dr._round_ids[0]
+    load_fiducial = (
+        dr._datastore.load_local_fiducial_image
+        if dr._decon_fiducial
+        else dr._datastore.load_local_corrected_image
+    )
+    fixed = np.asarray(
+        load_fiducial(tile=tile_id, round=reference_round_id, return_future=False),
+        dtype=np.float32,
+    )
+    for round_id in round_list:
+        moving = np.asarray(
+            load_fiducial(tile=tile_id, round=round_id, return_future=False)
         )
-        from ist3d.utils.rlgc import clear_rlgc_caches
-        from ist3d.utils.sofima_registration import (
-            estimate_sofima_flow_field_xyz_px,
+        transform_zyx_um = dr._datastore.load_local_round_transform_zyx_um(
+            tile_id, round_id
         )
-
-        spacing_zyx_um = dr._datastore.voxel_size_zyx_um
-        reference_round_id = dr._round_ids[0]
-        load_fiducial = (
-            dr._datastore.load_local_fiducial_image
-            if dr._decon_fiducial
-            else dr._datastore.load_local_corrected_image
+        warp_start_time = timeit.default_timer()
+        warped = warp_array_to_reference_gpu(
+            moving,
+            transform_zyx_um=cast("np.ndarray", transform_zyx_um),
+            spacing_zyx_um=spacing_zyx_um,
+            reference_shape=fixed.shape,
+            gpu_id=local_gpu_id,
+            diagnostics=dr._registration_diagnostics,
         )
-        fixed = load_fiducial(
-            tile=dr._tile_id,
-            round=reference_round_id,
-            return_future=False,
+        _registration_diag(
+            "fiducial_affine_warp "
+            f"tile={tile_id} round={round_id} "
+            f"shape={tuple(int(v) for v in moving.shape)} "
+            f"elapsed_s={timeit.default_timer() - warp_start_time:.2f}",
+            enabled=dr._registration_diagnostics,
         )
-        if fixed is None:
-            raise RuntimeError(
-                f"Missing reference fiducial for tile={dr._tile_id} "
-                f"round={reference_round_id}."
-            )
-        fixed = fixed.astype(np.float32, copy=False)
+        _release_worker_gpu_memory()
 
-        with dr._datastore.batch_updates():
-            for round_id in round_list:
-                moving = load_fiducial(
-                    tile=dr._tile_id,
-                    round=round_id,
-                    return_future=False,
-                )
-                if moving is None:
-                    raise RuntimeError(
-                        f"Missing moving fiducial for tile={dr._tile_id} round={round_id}."
-                    )
-                transform_zyx_um = dr._datastore.load_local_round_transform_zyx_um(
-                    tile=dr._tile_id,
-                    round=round_id,
-                )
-                if transform_zyx_um is None:
-                    raise RuntimeError(
-                        f"Missing local affine transform for tile={dr._tile_id} "
-                        f"round={round_id}."
-                    )
-
-                _release_worker_gpu_memory(cp)
-                warp_start_time = timeit.default_timer()
-                warped = warp_array_to_reference_gpu(
-                    moving,
-                    transform_zyx_um=transform_zyx_um,
-                    spacing_zyx_um=spacing_zyx_um,
-                    reference_shape=fixed.shape,
-                    gpu_id=local_gpu_id,
-                    diagnostics=dr._registration_diagnostics,
-                )
-                _registration_diag(
-                    "fiducial_affine_warp "
-                    f"tile={dr._tile_id} round={round_id} "
-                    f"shape={tuple(int(v) for v in moving.shape)} "
-                    f"elapsed_s={timeit.default_timer() - warp_start_time:.2f}",
-                    enabled=dr._registration_diagnostics,
-                )
-                clear_rlgc_caches(clear_memory_pool=True)
-                _release_worker_gpu_memory(cp)
-
-                sofima_start_time = timeit.default_timer()
-                sofima_flow_field, metadata = estimate_sofima_flow_field_xyz_px(
-                    fixed,
-                    warped.astype(np.float32, copy=False),
-                    config=dr._sofima_config,
-                )
-                dr._datastore.save_local_sofima_flow_field(
-                    sofima_flow_field,
-                    tile=dr._tile_id,
-                    round=round_id,
-                    reference_round=reference_round_id,
-                    map_stride_zyx_px=metadata["map_stride_zyx_px"],
-                    map_box_start_xyz_px=metadata["map_box_start_xyz_px"],
-                    map_box_size_xyz_px=metadata["map_box_size_xyz_px"],
-                    reference_shape_zyx_px=fixed.shape,
-                    moving_shape_zyx_px=warped.shape,
-                    sofima_status=metadata.get("status", "ok"),
-                    valid_flow_vectors=metadata.get("valid_flow_vectors"),
-                )
-                _registration_diag(
-                    "fiducial_sofima_done "
-                    f"tile={dr._tile_id} round={round_id} "
-                    f"status={metadata.get('status', 'ok')} "
-                    f"valid_flow_vectors={metadata.get('valid_flow_vectors')} "
-                    f"elapsed_s={timeit.default_timer() - sofima_start_time:.2f}",
-                    enabled=dr._registration_diagnostics,
-                )
-                result_queue.put(("result", round_id, None))
-                del moving, warped, sofima_flow_field
-                clear_rlgc_caches(clear_memory_pool=True)
-                _release_worker_gpu_memory(cp)
-
-            del fixed
-        clear_rlgc_caches(clear_memory_pool=True)
-        _release_worker_gpu_memory(cp)
-    except Exception:
-        result_queue.put(("error", None, traceback.format_exc()))
-        raise
+        sofima_start_time = timeit.default_timer()
+        sofima_flow_field, metadata = estimate_sofima_flow_field_xyz_px(
+            fixed,
+            warped.astype(np.float32, copy=False),
+            config=dr._sofima_config,
+        )
+        dr._datastore.save_local_sofima_flow_field(
+            sofima_flow_field,
+            tile=tile_id,
+            round=round_id,
+            map_stride_zyx_px=metadata["map_stride_zyx_px"],
+            map_box_start_xyz_px=metadata["map_box_start_xyz_px"],
+            map_box_size_xyz_px=metadata["map_box_size_xyz_px"],
+            reference_shape_zyx_px=fixed.shape,
+            moving_shape_zyx_px=warped.shape,
+            sofima_status=metadata.get("status", "ok"),
+            valid_flow_vectors=metadata.get("valid_flow_vectors"),
+        )
+        _registration_diag(
+            "fiducial_sofima_done "
+            f"tile={tile_id} round={round_id} "
+            f"status={metadata.get('status', 'ok')} "
+            f"valid_flow_vectors={metadata.get('valid_flow_vectors')} "
+            f"elapsed_s={timeit.default_timer() - sofima_start_time:.2f}",
+            enabled=dr._registration_diagnostics,
+        )
+        del moving, warped, sofima_flow_field
+        _release_worker_gpu_memory()
 
 
 def _read_fiducial_sim(
@@ -953,25 +556,19 @@ def _read_fiducial_sim(
     from multiview_stitcher import spatial_image_utils as si_utils
 
     metadata = array.metadata.to_dict()
-    dims = tuple(metadata["dimension_names"])
-    if metadata.get("zarr_format") == 3 and "dimension_names" in metadata:
-        metadata.pop("dimension_names")
-        array = zarr.Array(
-            zarr.AsyncArray(metadata=metadata, store_path=array.store_path)
-        )
+    dims = tuple(metadata.pop("dimension_names"))
+    array = zarr.Array(zarr.AsyncArray(metadata=metadata, store_path=array.store_path))
     return si_utils.get_sim_from_array(
-        array,
+        cast("ArrayLike", array),
         dims=dims,
-        scale={axis: round_pixel_size_um(value) for axis, value in scale.items()},
+        scale=scale,
         translation=translation,
         affine=affine_zyx_px,
         transform_key=transform_key,
-        c_coords=None,
-        t_coords=None,
     )
 
 
-def max_projection_from_fused_array(array: Any) -> np.ndarray:
+def max_projection_from_fused_array(array: "TensorStore") -> np.ndarray:
     """Return a YX max projection from a lazy, labeled fused volume.
 
     Parameters
@@ -981,20 +578,9 @@ def max_projection_from_fused_array(array: Any) -> np.ndarray:
     """
     import tensorstore as ts
 
-    dims = tuple(array.domain.labels)
-    spatial = {"z", "y", "x"}
-    if not spatial.issubset(dims):
-        raise ValueError(f"Expected z, y, and x axes in fused Zarr array; got {dims}.")
-    for dim, size in zip(dims, array.shape, strict=True):
-        if dim not in spatial and size != 1:
-            raise ValueError(
-                "Fused max projection requires singleton non-spatial axes; "
-                f"axis {dim!r} has size {size}."
-            )
-    selection = tuple(slice(None) if dim in spatial else 0 for dim in dims)
+    # Fiducial volumes can carry singleton T and C axes.
+    selection = tuple(slice(None) if dim in "zyx" else 0 for dim in array.domain.labels)
     volume = array[selection].transpose(["z", "y", "x"])
-    if volume.shape[0] == 0:
-        raise ValueError("Cannot project a fused Zarr array with an empty z axis.")
     view = ts.downsample(volume, (volume.shape[0], 1, 1), method="max")[0]
     projection = np.empty(view.shape, dtype=view.dtype.numpy_dtype)
     # Read one lateral tile at a time, rather than loading the fused volume.
@@ -1041,7 +627,7 @@ def _sum_pixels_in_roi(
 
 def _apply_bits_on_gpu(
     dr: "DataRegistration",
-    bit_list: list,
+    bit_list: Sequence[str],
     gpu_id: int = 0,
     auxiliary_channels: Sequence[tuple[int, int]] = (),
 ) -> bool:
@@ -1054,7 +640,7 @@ def _apply_bits_on_gpu(
     ----------
     dr : DataRegistration
         DataRegistration instance pickled into this process.
-    bit_list : list
+    bit_list : sequence of str
         Bit identifiers to process on this GPU.
     gpu_id : int
         Physical CUDA device index assigned to this worker.
@@ -1069,182 +655,65 @@ def _apply_bits_on_gpu(
     torch.cuda.set_device(local_gpu_id)
     cp.cuda.Device(local_gpu_id).use()
 
-    import os
-
     os.environ["ORT_LOG_SEVERITY_LEVEL"] = "3"
     import onnxruntime as ort
 
     ort.set_default_logger_severity(3)
     from ufish.api import UFish
 
-    from ist3d.utils.rlgc import chunked_rlgc, clear_rlgc_caches
+    from ist3d.utils.rlgc import clear_rlgc_caches
 
     datastore = dr._datastore
-    spacing_zyx_um = datastore.voxel_size_zyx_um
-    selections = [{"bit": bit} for bit in bit_list]
+    tile_id = cast("str", dr._tile_id)
+    for bit_id in bit_list:
+        image = dr._load_registration_image(local_gpu_id, bit=bit_id)
+        # Each worker sees only its assigned GPU as cuda:0.
+        ufish = UFish(device="cuda").load_weights()
+        start_time = timeit.default_timer()
+        spots, prediction = ufish.predict(
+            image, axes="zyx", blend_3d=False, batch_size=1
+        )
+        _registration_diag(
+            f"bit_ufish tile={tile_id} bit={bit_id} image_shape={image.shape} "
+            f"spots={len(spots)} elapsed_s={timeit.default_timer() - start_time:.2f}",
+            enabled=dr._registration_diagnostics,
+        )
+        del ufish
+        torch.cuda.empty_cache()
+        gc.collect()
+
+        spots = spots.rename(columns={"axis-0": "z", "axis-1": "y", "axis-2": "x"})
+        # Both sums use the same 7 x 5 x 5 voxel ROI on the native ZYX grid.
+        for column, pixels in (
+            ("sum_prob_pixels", prediction),
+            ("sum_decon_pixels", image),
+        ):
+            spots[column] = spots.apply(
+                _sum_pixels_in_roi, axis=1, image=pixels, roi_dims=(7, 5, 5)
+            )
+        spots["tile_idx"] = dr._tile_ids.index(tile_id)
+        spots["bit_idx"] = dr._bit_ids.index(bit_id) + 1
+        spots[["tile_z_px", "tile_y_px", "tile_x_px"]] = spots[["z", "y", "x"]]
+        datastore.save_local_feature_predictor_image(
+            prediction,
+            tile=tile_id,
+            bit=bit_id,
+            source_image="decon_data" if dr._decon_readout else "corrected_data",
+        )
+        datastore.save_local_feature_predictor_spots(spots, tile=tile_id, bit=bit_id)
+        if dr._verbose >= 1:
+            print(
+                time_stamp(),
+                f"Finished readout tile id: {tile_id}; bit id: {bit_id}.",
+            )
+        del image, pixels, prediction, spots
+        gc.collect()
+
     if dr._decon_readout:
-        selections.extend({"round": r, "channel": c} for r, c in auxiliary_channels)
-    with datastore.batch_updates():
-        for selection in selections:
-            bit_id = selection.get("bit")
-            decon_on_disk = datastore.local_deconvolution_is_current(
-                dr._tile_id, **selection
-            )
-            feature_predictor_on_disk = (
-                bit_id is None or dr._has_valid_feature_predictor_outputs(bit_id=bit_id)
-            )
-            if (
-                (decon_on_disk or not dr._decon_readout)
-                and feature_predictor_on_disk
-                and not dr._overwrite_outputs
-            ):
-                continue
+        for r, channel in auxiliary_channels:
+            dr._load_registration_image(local_gpu_id, round=r, channel=channel)
 
-            corrected_image = datastore.load_local_corrected_image(
-                tile=dr._tile_id, return_future=False, **selection
-            )
-            if corrected_image is None:
-                raise FileNotFoundError(
-                    f"Corrected image missing: {dr._tile_id}, {selection}"
-                )
-            if bit_id is not None:
-                r_idx = (
-                    datastore.load_local_round_linker(tile=dr._tile_id, bit=bit_id) - 1
-                )
-                _registration_diag(
-                    "bit_start "
-                    f"tile={dr._tile_id} bit={bit_id} linked_round={dr._round_ids[r_idx]} "
-                    f"raw_shape={tuple(int(v) for v in corrected_image.shape)} "
-                    f"spacing_zyx_um={tuple(float(v) for v in spacing_zyx_um)}",
-                    enabled=dr._registration_diagnostics,
-                )
-
-            if dr._decon_readout and decon_on_disk and not dr._overwrite_outputs:
-                predictor_input_image = datastore.load_local_deconvolved_image(
-                    tile=dr._tile_id, return_future=False, **selection
-                )
-            elif dr._decon_readout:
-                start_time = timeit.default_timer()
-                metadata = datastore.load_image_metadata(
-                    datastore.local_image_path(
-                        dr._tile_id, "corrected_data", **selection
-                    )
-                )
-                predictor_input_image = (
-                    _run_chunked_rlgc_remembering_crop(
-                        dr=dr,
-                        chunked_rlgc=chunked_rlgc,
-                        image=corrected_image,
-                        psf=_resolve_psf(dr._psfs, metadata["psf_idx"]),
-                        gpu_id=local_gpu_id,
-                        release_memory=True,
-                    )
-                    .clip(0, 2**16 - 1)
-                    .astype(np.uint16)
-                )
-                if bit_id is not None:
-                    _registration_diag(
-                        "bit_decon "
-                        f"tile={dr._tile_id} bit={bit_id} "
-                        f"input_shape={tuple(int(v) for v in corrected_image.shape)} "
-                        f"output_shape={tuple(int(v) for v in predictor_input_image.shape)} "
-                        f"elapsed_s={timeit.default_timer() - start_time:.2f}",
-                        enabled=dr._registration_diagnostics,
-                    )
-                datastore.save_local_deconvolved_image(
-                    predictor_input_image, tile=dr._tile_id, **selection
-                )
-            else:
-                predictor_input_image = corrected_image
-
-            if bit_id is None:
-                del corrected_image, predictor_input_image
-                if dr._verbose >= 1:
-                    print(
-                        time_stamp(),
-                        f"Finished auxiliary tile={dr._tile_id}, {selection}.",
-                    )
-                continue
-
-            ufish = UFish(device=f"cuda:{local_gpu_id}").load_weights()
-            start_time = timeit.default_timer()
-            feature_predictor_loc, feature_predictor_data = ufish.predict(
-                predictor_input_image, axes="zyx", blend_3d=False, batch_size=1
-            )
-            _registration_diag(
-                "bit_ufish "
-                f"tile={dr._tile_id} bit={bit_id} "
-                f"image_shape={tuple(int(v) for v in predictor_input_image.shape)} "
-                f"spots={len(feature_predictor_loc)} "
-                f"elapsed_s={timeit.default_timer() - start_time:.2f}",
-                enabled=dr._registration_diagnostics,
-            )
-            feature_predictor_loc = feature_predictor_loc.rename(
-                columns={"axis-0": "z", "axis-1": "y", "axis-2": "x"}
-            )
-            del ufish
-            torch.cuda.empty_cache()
-            gc.collect()
-
-            _registration_diag(
-                "bit_feature_predictor_done "
-                f"tile={dr._tile_id} bit={bit_id} "
-                f"round={dr._round_ids[r_idx]} "
-                f"image_shape={tuple(int(v) for v in predictor_input_image.shape)} "
-                f"feature_shape={tuple(int(v) for v in feature_predictor_data.shape)} "
-                f"spots={len(feature_predictor_loc)}",
-                enabled=dr._registration_diagnostics,
-            )
-
-            # feature_predictor ROI sums
-            roi_z, roi_y, roi_x = 7, 5, 5
-
-            feature_predictor_loc["sum_prob_pixels"] = feature_predictor_loc.apply(
-                _sum_pixels_in_roi,
-                axis=1,
-                image=feature_predictor_data,
-                roi_dims=(roi_z, roi_y, roi_x),
-            )
-            feature_predictor_loc["sum_decon_pixels"] = feature_predictor_loc.apply(
-                _sum_pixels_in_roi,
-                axis=1,
-                image=predictor_input_image,
-                roi_dims=(roi_z, roi_y, roi_x),
-            )
-
-            feature_predictor_loc["tile_idx"] = dr._tile_ids.index(dr._tile_id)
-            feature_predictor_loc["bit_idx"] = dr._bit_ids.index(bit_id) + 1
-            feature_predictor_loc["tile_z_px"] = feature_predictor_loc["z"]
-            feature_predictor_loc["tile_y_px"] = feature_predictor_loc["y"]
-            feature_predictor_loc["tile_x_px"] = feature_predictor_loc["x"]
-
-            # save results
-            dr._datastore.save_local_feature_predictor_image(
-                feature_predictor_data,
-                tile=dr._tile_id,
-                bit=bit_id,
-                source_image="decon_data" if dr._decon_readout else "corrected_data",
-            )
-            dr._datastore.save_local_feature_predictor_spots(
-                feature_predictor_loc, tile=dr._tile_id, bit=bit_id
-            )
-            if dr._verbose >= 1:
-                print(
-                    time_stamp(),
-                    f"Finished readout tile id: {dr._tile_id}; bit id: {bit_id}.",
-                )
-
-            del predictor_input_image, feature_predictor_data, feature_predictor_loc
-            gc.collect()
-
-    try:
-        clear_rlgc_caches(clear_memory_pool=False)
-        cp.cuda.Stream.null.synchronize()
-        cp.get_default_memory_pool().free_all_blocks()
-        cp.get_default_pinned_memory_pool().free_all_blocks()
-    except Exception:
-        pass
-
+    clear_rlgc_caches(clear_memory_pool=True)
     return True
 
 
@@ -1253,7 +722,7 @@ class DataRegistration:
 
     Parameters
     ----------
-    datastore : qi2labDataStore
+    datastore : istDatastore
         Datastore containing corrected images, PSFs, metadata, and outputs.
     decon_fiducial : bool, default True
         Deconvolve fiducial images before registration. If False, use the
@@ -1288,7 +757,7 @@ class DataRegistration:
 
     def __init__(
         self,
-        datastore: qi2labDataStore,
+        datastore: istDatastore,
         decon_fiducial: bool = True,
         decon_readout: bool = False,
         overwrite_outputs: bool = False,
@@ -1306,7 +775,7 @@ class DataRegistration:
 
         Parameters
         ----------
-        datastore : qi2labDataStore
+        datastore : istDatastore
             Datastore containing corrected images, PSFs, metadata, and outputs.
         decon_fiducial : bool, default True
             Deconvolve fiducial images before registration. If False, use the
@@ -1343,7 +812,6 @@ class DataRegistration:
         self._tile_ids = self._datastore.tile_ids
         self._round_ids = self._datastore.round_ids
         self._bit_ids = self._datastore.bit_ids
-        self._psfs = self._datastore.channel_psfs
         self._num_gpus = num_gpus
         self._crop_yx_decon = crop_yx_decon
         self._perform_deformable_registration = perform_deformable_registration
@@ -1362,13 +830,13 @@ class DataRegistration:
     # property access for class variables
     # -----------------------------------
     @property
-    def datastore(self) -> qi2labDataStore:
-        """Return the qi2labDataStore object.
+    def datastore(self) -> istDatastore:
+        """Return the istDatastore object.
 
         Returns
         -------
-        qi2labDataStore
-            qi2labDataStore object
+        istDatastore
+            istDatastore object
         """
         return self._datastore
 
@@ -1392,18 +860,7 @@ class DataRegistration:
         value : int or str
             Tile id
         """
-        if isinstance(value, int):
-            if value < 0 or value >= self._datastore.num_tiles:
-                print("Set value index >=0 and <" + str(self._datastore.num_tiles))
-                return None
-            else:
-                self._tile_id = self._datastore.tile_ids[value]
-        elif isinstance(value, str):
-            if value not in self._datastore.tile_ids:
-                print("set valid tile id")
-                return None
-            else:
-                self._tile_id = value
+        self._tile_id = value if isinstance(value, str) else self._tile_ids[value]
 
     @property
     def perform_deformable_registration(self) -> bool:
@@ -1449,170 +906,129 @@ class DataRegistration:
         """
         self._overwrite_outputs = value
 
-    def _has_valid_feature_predictor_outputs(
+    def _load_registration_image(
         self,
-        tile_id: str | None = None,
-        bit_id: str | None = None,
-    ) -> bool:
-        """Check U-FISH image shape, source metadata, and spot localizations.
-
-        Use the current tile when ``tile_id`` is omitted.
-
-        Parameters
-        ----------
-        tile_id : str | None
-            Stored tile identifier; None selects the current tile.
-        bit_id : str | None
-            Stored readout bit identifier.
-        """
-        tile_id = self._tile_id if tile_id is None else tile_id
-        if bit_id is None:
-            raise ValueError("bit_id is required for feature predictor outputs.")
-
-        corrected_shape = self._datastore.image_shape(
-            self._datastore.local_image_path(tile_id, "corrected_data", bit=bit_id)
-        )
-        feature_path = self._datastore.local_image_path(
-            tile_id,
-            f"{self._datastore.feature_predictor_folder_name}_data",
-            bit=bit_id,
-        )
-        feature_shape = self._datastore.image_shape(feature_path)
-        spots_path = self._datastore.local_feature_predictor_spots_path(tile_id, bit_id)
-        if (
-            corrected_shape is None
-            or feature_shape != corrected_shape
-            or not spots_path.exists()
-            or not self._datastore.local_feature_predictor_spots_are_current(
-                tile_id, bit_id
-            )
-        ):
-            return False
-        expected = "decon_data" if self._decon_readout else "corrected_data"
-        attributes = self._datastore.load_image_metadata(feature_path)
-        if attributes.get("source_image") != expected:
-            return False
-        try:
-            return self._datastore.local_readout_image_name(tile_id, bit_id) == expected
-        except ValueError:
-            return False
-
-    def _is_tile_complete(
-        self,
-        tile_id: str,
+        gpu_id: int,
         *,
-        process_readouts: bool = True,
-    ) -> bool:
-        """Check that requested preprocessing outputs and transforms are current.
-
-        If ``process_readouts`` is False, check only fiducials and local transforms.
-
-        Parameters
-        ----------
-        tile_id : str
-            Tile identifier.
-        process_readouts : bool, default=True
-            If False, assess only fiducial deconvolution and local transforms.
-        """
-        if self._decon_fiducial:
-            for round_id in self._round_ids:
-                if not self._datastore.local_deconvolution_is_current(
-                    tile_id, round=round_id
-                ):
-                    return False
-
-        for round_id in self._round_ids:
-            if (
-                self._datastore.load_local_round_transform_zyx_um(
-                    tile=tile_id,
-                    round=round_id,
-                )
-                is None
-            ):
-                return False
-
-        if self._perform_deformable_registration:
-            for round_id in self._round_ids[1:]:
-                field = self._datastore.load_local_sofima_flow_field(
-                    tile=tile_id, round=round_id, return_future=None
-                )
-                if field is None or field[0] is None:
-                    return False
-
-        if not process_readouts:
-            return True
-
-        for bit_id in self._bit_ids:
-            if (
-                self._decon_readout
-                and not self._datastore.local_deconvolution_is_current(
-                    tile_id, bit=bit_id
-                )
-            ):
-                return False
-            if not self._has_valid_feature_predictor_outputs(
-                tile_id=tile_id, bit_id=bit_id
-            ):
-                return False
-
-        for round_idx, channel in self._datastore.auxiliary_channels:
-            if not self._datastore.local_image_path(
-                tile_id, "corrected_data", round=round_idx, channel=channel
-            ).exists():
-                return False
-            if (
-                self._decon_readout
-                and not self._datastore.local_deconvolution_is_current(
-                    tile_id, round=round_idx, channel=channel
-                )
-            ):
-                return False
-
-        return True
-
-    def register_all_tiles(self, *, process_readouts: bool = True) -> None:
-        """Register all tiles.
+        round: int | str | None = None,
+        bit: str | None = None,
+        channel: int | None = None,
+    ) -> np.ndarray:
+        """Load a native image, running RLGC when requested.
 
         Parameters
         ----------
-        process_readouts : bool, default=True
-            If True, also regenerate readout deconvolution and U-FISH outputs.
-            Set False to recompute only the complete fiducial registration
-            chain : local affine transforms, optional SOFIMA fields, global
-            transforms, and global fiducial fusion.
+        gpu_id : int
+            Local CUDA device index.
+        round : int or str or None
+            Zero-based round index or stored fiducial round identifier.
+        bit : str or None
+            Readout identifier in place of a round.
+        channel : int or None
+            Optical channel of a nonbarcoded stain in the selected round.
         """
-        processed = False
-        for idx, tile_id in enumerate(self._datastore.tile_ids):
-            if not self._overwrite_outputs and self._is_tile_complete(
-                tile_id, process_readouts=process_readouts
-            ):
-                continue
-            if not processed and idx > 0 and self._verbose >= 1:
-                print(
-                    time_stamp(),
-                    f"Resuming local registration at tile id: {tile_id}.",
-                )
-            self.tile_id = tile_id
-            if (
-                process_readouts
-                and not self._overwrite_outputs
-                and self._is_tile_complete(tile_id, process_readouts=False)
-            ):
+        tile = cast("str", self._tile_id)
+        store = self._datastore
+        fiducial = bit is None and channel is None
+        deconvolve = self._decon_fiducial if fiducial else self._decon_readout
+        if deconvolve and not self._overwrite_outputs:
+            saved = store.load_local_deconvolved_image(
+                tile, round=round, bit=bit, channel=channel, return_future=False
+            )
+            if saved is not None:
+                return np.asarray(saved)
+
+        image = np.asarray(
+            store.load_local_corrected_image(
+                tile, round=round, bit=bit, channel=channel, return_future=False
+            )
+        )
+        if not deconvolve:
+            return image.astype(np.uint16) if fiducial else image
+
+        from ist3d.utils.rlgc import chunked_rlgc, chunked_rlgc_2d
+
+        metadata = store.load_local_image_metadata(
+            tile, round=round, bit=bit, channel=channel
+        )
+        psfs = cast("list[np.ndarray]", store.channel_psfs)
+        psf = psfs[metadata["psf_idx"]]
+        start_time = timeit.default_timer()
+        _release_worker_gpu_memory()
+
+        def remember_crop(successful_crop_yx: int) -> None:
+            """Reuse a smaller crop after a GPU memory fallback.
+
+            Parameters
+            ----------
+            successful_crop_yx : int
+                Lateral crop size in pixels that fit on the GPU.
+            """
+            if successful_crop_yx < min(self._crop_yx_decon, max(image.shape[-2:])):
                 if self._verbose >= 1:
                     print(
-                        time_stamp(), f"Resuming readout preprocessing for {tile_id}."
+                        time_stamp(),
+                        f"RLGC reduced crop_yx after GPU memory fallback: {self._crop_yx_decon} -> {successful_crop_yx}.",
                     )
-            else:
+                self._crop_yx_decon = successful_crop_yx
+
+        # A single-plane PSF reconstructs each plane of a Z stack independently.
+        if (
+            image.ndim == 3
+            and image.shape[0] > 1
+            and (psf.ndim == 2 or (psf.ndim == 3 and psf.shape[0] == 1))
+        ):
+            result = chunked_rlgc_2d(
+                image[None],
+                (psf,),
+                gpu_id=gpu_id,
+                crop_yx=self._crop_yx_decon,
+                release_memory=True,
+            )[0]
+        else:
+            result = chunked_rlgc(
+                image=image,
+                psf=psf,
+                gpu_id=gpu_id,
+                crop_yx=self._crop_yx_decon,
+                release_memory=True,
+                on_successful_crop_yx=remember_crop,
+            )
+        decon = result.clip(0, 65535).astype(np.uint16)
+        store.save_local_deconvolved_image(
+            decon, tile, round=round, bit=bit, channel=channel
+        )
+        _registration_diag(
+            f"decon tile={tile} round={round} bit={bit} channel={channel} "
+            f"image_shape={image.shape} elapsed_s={timeit.default_timer() - start_time:.2f}",
+            enabled=self._registration_diagnostics,
+        )
+        return decon
+
+    def register_all_tiles(self, *, process_readouts: bool = True) -> None:
+        """Register the tiles and optionally preprocess their readouts.
+
+        Parameters
+        ----------
+        process_readouts : bool, default True
+            Run readout deconvolution and U-FISH. False limits processing to
+            fiducial registration and any requested global fiducial fusion.
+        """
+        store = self._datastore
+        for tile_id in self._tile_ids:
+            self.tile_id = tile_id
+            # Round 1 is the reference for all local registrations in this tile.
+            if (
+                self._overwrite_outputs
+                or store.load_local_round_transform_zyx_um(tile_id, 0) is None
+                or (
+                    self._decon_fiducial
+                    and store.local_image_path(tile_id, "decon_data", round=0) is None
+                )
+            ):
                 self._generate_registrations()
             if process_readouts:
                 self._apply_registration_to_bits()
-            processed = True
-
-        if not processed and self._verbose >= 1:
-            print(
-                time_stamp(),
-                "All tiles already have complete preprocessing outputs.",
-            )
 
         if self._global_registration:
             self.global_register(fuse_segmentation=process_readouts)
@@ -1626,8 +1042,6 @@ class DataRegistration:
             Tile id
         """
         self.tile_id = tile_id
-        if tile_id not in self._tile_ids and tile_id not in range(len(self._tile_ids)):
-            return
         self._generate_registrations()
         self._apply_registration_to_bits()
 
@@ -1644,8 +1058,6 @@ class DataRegistration:
             Tile identifier.
         """
         self.tile_id = tile_id
-        if tile_id not in self._tile_ids and tile_id not in range(len(self._tile_ids)):
-            return
         self._apply_registration_to_bits()
 
     def load_global_fiducial_views(
@@ -1669,20 +1081,7 @@ class DataRegistration:
 
         stage_transform_key = "stage_metadata"
         global_transform_key = "global_registered"
-        voxel_zyx_um = round_spacing_um(self._datastore.voxel_size_zyx_um)
-        if (
-            voxel_zyx_um.shape != (3,)
-            or not np.all(np.isfinite(voxel_zyx_um))
-            or np.any(voxel_zyx_um <= 0)
-        ):
-            raise ValueError(
-                "Global registration requires three positive finite voxel sizes in Z, Y, X order."
-            )
-        scale = {
-            "z": float(voxel_zyx_um[0]),
-            "y": float(voxel_zyx_um[1]),
-            "x": float(voxel_zyx_um[2]),
-        }
+        scale = dict(zip("zyx", self._datastore.voxel_size_zyx_um, strict=True))
         reference_round_id = self._round_ids[0]
         msims = []
 
@@ -1698,18 +1097,15 @@ class DataRegistration:
                     tile_id, reference_round_id
                 )
             )
-            tile_grid_positions = {
-                "z": float(np.round(tile_position_zyx_um[0], 2)),
-                "y": float(np.round(tile_position_zyx_um[1], 2)),
-                "x": float(np.round(tile_position_zyx_um[2], 2)),
-            }
             array = self._datastore.load_local_fusion_image(
                 tile_id, round=reference_round_id, decon_fiducial=self._decon_fiducial
             )
             sim = _read_fiducial_sim(
                 array=array,
                 scale=scale,
-                translation=tile_grid_positions,
+                translation=dict(
+                    zip("zyx", np.round(tile_position_zyx_um, 2), strict=True)
+                ),
                 affine_zyx_px=affine_zyx_px,
                 transform_key=stage_transform_key,
             )
@@ -1719,11 +1115,6 @@ class DataRegistration:
                 affine_zyx_um, _origin_zyx_um, _spacing_zyx_um = (
                     self._datastore.load_global_coord_xforms_um(tile=tile_id)
                 )
-                if affine_zyx_um is None:
-                    raise RuntimeError(
-                        "Stored global transform is required for direct global "
-                        f"fusion, but none was found for tile {tile_id!r}."
-                    )
                 msi_utils.set_affine_transform(
                     msim,
                     param_utils.affine_to_xaffine(
@@ -1761,41 +1152,30 @@ class DataRegistration:
         fuse_segmentation : bool, default True
             Fuse configured segmentation sources on the same world grid.
         """
-        from multiview_stitcher import misc_utils
-
-        # downsample Y/X toward Z spacing for segmentation and ROI coordinates
-        voxel_zyx_um = round_spacing_um(self._datastore.voxel_size_zyx_um)
-        output_spacing = {
-            "z": voxel_zyx_um[0],
-            "y": round_pixel_size_um(
-                voxel_zyx_um[1] * np.round(voxel_zyx_um[0] / voxel_zyx_um[1], 1)
-            ),
-            "x": round_pixel_size_um(
-                voxel_zyx_um[2] * np.round(voxel_zyx_um[0] / voxel_zyx_um[2], 1)
-            ),
-        }
+        # Downsample square camera pixels toward the Z step in tenths of a pixel.
+        z_step, pixel_size, _ = self._datastore.voxel_size_zyx_um
+        fused_pixel = round_pixel_size_um(pixel_size * np.round(z_step / pixel_size, 1))
+        output_spacing = {"z": z_step, "y": fused_pixel, "x": fused_pixel}
 
         if self._verbose >= 1:
             print(time_stamp(), "Starting global fiducial fusion.")
         fusion_start_time = timeit.default_timer()
-        options = _direct_zarr_fusion_kwargs(
-            misc_utils=misc_utils,
-            fusion_workers=self._global_registration_config.fusion_workers,
-        )["batch_options"]
-        reference_path, metadata = _fuse_views_to_scene(
+        options = _fusion_batch_options(self._global_registration_config.fusion_workers)
+        grid = _fuse_views_to_scene(
             self._datastore,
             msims,
             fusion_type="fiducial",
             output_spacing=output_spacing,
-            output_chunksize=None,
             batch_options=options,
-            compression="blosc-zstd",
-            compression_level=1,
             verbose=self._verbose >= 1,
         )
-        affine = np.asarray(metadata["affine_zyx_um"], dtype=np.float32)
-        origin = np.asarray(metadata["origin_zyx_um"], dtype=np.float32)
-        spacing = np.asarray(metadata["spacing_zyx_um"], dtype=np.float32)
+        if fuse_segmentation:
+            self._fuse_segmentation_sources(grid, options)
+
+        fused_array, metadata = cast(
+            "tuple[TensorStore, dict[str, Any]]",
+            self._datastore.load_global_fused_image(return_future=None),
+        )
         if self._verbose >= 1:
             print(
                 time_stamp(),
@@ -1805,24 +1185,22 @@ class DataRegistration:
 
         gc.collect()
 
-        fused_image = self._datastore.load_global_fused_image(return_future=None)
-        if fused_image is None:
-            raise RuntimeError("The fused fiducial image was not published.")
-        fused_array, _ = fused_image
         projection = max_projection_from_fused_array(fused_array)
         self._datastore.save_global_fiducial_projection(
             projection,
-            affine_zyx_um=affine,
-            origin_zyx_um=origin,
-            spacing_zyx_um=spacing,
+            affine_zyx_um=metadata["affine_zyx_um"],
+            origin_zyx_um=metadata["origin_zyx_um"],
+            spacing_zyx_um=metadata["spacing_zyx_um"],
         )
 
         if create_max_proj_tiff:
             projection_start_time = timeit.default_timer()
-            cellpose_path = self._datastore.fiducial_projection_tiff_path()
-            cellpose_path.mkdir(parents=True, exist_ok=True)
-            filename_path = cellpose_path / "fiducial_max_projection.ome.tiff"
-            write_fiducial_projection_tiff(projection, filename_path, spacing)
+            self._datastore.save_calibrated_tiff(
+                projection,
+                self._datastore.fiducial_projection_tiff_path,
+                fused_pixel,
+                tile_shape_yx=(1024, 1024),
+            )
             if self._verbose >= 1:
                 print(
                     time_stamp(),
@@ -1830,21 +1208,7 @@ class DataRegistration:
                     f"elapsed_s={timeit.default_timer() - projection_start_time:.2f}",
                 )
 
-        del projection
-
-        if fuse_segmentation and self._datastore.segmentation_sources:
-            self._fuse_segmentation_sources(fused_array, metadata, options)
-            if any(
-                self._datastore.segmentation_fusion_type(role) != "fiducial"
-                for role in self._datastore.segmentation_sources
-            ):
-                self._datastore.publish_segmentation_grid(reference_path)
-
-        del fused_array
-
-        datastore_state = self._datastore.datastore_state.copy()
-        datastore_state.update({"GlobalRegistered": True, "Fused": True})
-        self._datastore.datastore_state = datastore_state
+        self._datastore.datastore_state = {"GlobalRegistered": True, "Fused": True}
 
         if self._verbose >= 1:
             print(
@@ -1855,41 +1219,22 @@ class DataRegistration:
 
     def _fuse_segmentation_sources(
         self,
-        reference_array: Any,
-        reference_metadata: dict[str, Any],
+        grid: dict[str, Any],
         batch_options: dict[str, Any],
     ) -> None:
         """Fuse distinct segmentation volumes on the registered fiducial grid.
 
         Parameters
         ----------
-        reference_array : tensorstore.TensorStore
-            Fused reference volume defining the output shape.
-        reference_metadata : dict
-            Reference world origin and physical voxel spacing.
+        grid : dict
+            Fiducial shape in pixels and world origin and spacing in micrometers.
         batch_options : dict
             Existing MVS fusion worker options.
         """
         from multiview_stitcher import msi_utils
 
-        from ist3d.utils.multiview_registration import round_to_world_affine_zyx_um
-
         datastore = self._datastore
-        axes = tuple(reference_array.domain.labels)
-        grid = {
-            "shape": {
-                dim: int(reference_array.shape[axes.index(dim)]) for dim in "zyx"
-            },
-            "origin": dict(
-                zip("zyx", reference_metadata["origin_zyx_um"], strict=True)
-            ),
-            "spacing": dict(
-                zip("zyx", reference_metadata["spacing_zyx_um"], strict=True)
-            ),
-        }
-        scale = dict(
-            zip("zyx", round_spacing_um(datastore.voxel_size_zyx_um), strict=True)
-        )
+        scale = dict(zip("zyx", datastore.voxel_size_zyx_um, strict=True))
         fused = {"fiducial"}
         for role, (round_idx, channel) in datastore.segmentation_sources.items():
             product = datastore.segmentation_fusion_type(role)
@@ -1928,12 +1273,8 @@ class DataRegistration:
                 datastore,
                 views,
                 fusion_type=product,
-                output_spacing=grid["spacing"],
-                output_chunksize=None,
                 output_stack_properties=grid,
                 batch_options=batch_options,
-                compression="blosc-zstd",
-                compression_level=1,
                 verbose=self._verbose >= 1,
             )
             fused.add(product)
@@ -1972,8 +1313,6 @@ class DataRegistration:
         )
         from multiview_stitcher import spatial_image_utils as si_utils
 
-        if not self._tile_ids:
-            raise ValueError("Global registration requires at least one tile.")
         if len(self._tile_ids) == 1:
             origin, _camera_to_stage = self._datastore.load_local_stage_position_zyx_um(
                 self._tile_ids[0], self._round_ids[0]
@@ -1981,12 +1320,10 @@ class DataRegistration:
             self._datastore.save_global_coord_xforms_um(
                 affine_zyx_um=np.eye(4, dtype=np.float32),
                 origin_zyx_um=np.round(origin, 2),
-                spacing_zyx_um=round_spacing_um(self._datastore.voxel_size_zyx_um),
+                spacing_zyx_um=self._datastore.voxel_size_zyx_um,
                 tile=self._tile_ids[0],
             )
-            state = self._datastore.datastore_state.copy()
-            state["GlobalRegistered"] = True
-            self._datastore.datastore_state = state
+            self._datastore.datastore_state = {"GlobalRegistered": True}
             if self._verbose >= 1:
                 print(
                     time_stamp(),
@@ -2050,7 +1387,7 @@ class DataRegistration:
                 f"elapsed_s={timeit.default_timer() - registration_start_time:.2f}",
             )
 
-        with self._datastore.batch_updates():
+        with edit_scene(self._datastore.tile_scene_path):
             for tile_idx, (msim, transform) in enumerate(
                 zip(msims, global_transforms, strict=True)
             ):
@@ -2095,11 +1432,6 @@ class DataRegistration:
     ) -> None:
         """Fuse fiducials, registering globally first when transforms are absent.
 
-        Existing per-tile global transforms are reused when every tile has one.
-        Before normal preprocessing, or for a partially registered datastore,
-        global registration is run from the first-round fiducials before the
-        fused OME-Zarr is created.
-
         Parameters
         ----------
         create_max_proj_tiff : bool, default=True
@@ -2108,13 +1440,7 @@ class DataRegistration:
         fuse_segmentation : bool, default True
             Also fuse configured segmentation sources. False fuses fiducials only.
         """
-        if not self._global_transforms_available():
-            if self._verbose >= 1:
-                print(
-                    time_stamp(),
-                    "Stored global transforms are incomplete; running global "
-                    "registration before fusion.",
-                )
+        if self._datastore.load_global_coord_xforms_um(self._tile_ids[0])[0] is None:
             self.global_register(
                 create_max_proj_tiff=create_max_proj_tiff,
                 fuse_segmentation=fuse_segmentation,
@@ -2142,16 +1468,6 @@ class DataRegistration:
                 "Finished global fiducial fusion from stored transforms.",
             )
 
-    def _global_transforms_available(self) -> bool:
-        """Check that every tile has a stored global affine transform."""
-        for tile_id in self._tile_ids:
-            affine_zyx_um, _origin_zyx_um, _spacing_zyx_um = (
-                self._datastore.load_global_coord_xforms_um(tile=tile_id)
-            )
-            if affine_zyx_um is None:
-                return False
-        return True
-
     def _generate_registrations(self) -> None:
         """Register fiducials to the first round and save local transforms.
 
@@ -2168,15 +1484,10 @@ class DataRegistration:
 
         import cupy as cp
 
-        from ist3d.utils.rlgc import chunked_rlgc, clear_rlgc_caches
+        from ist3d.utils.rlgc import clear_rlgc_caches
 
         cp.cuda.Device(0).use()
-        reference_image = _load_deconvolve_fiducial_round(
-            dr=self,
-            round_id=reference_round_id,
-            gpu_id=0,
-            chunked_rlgc=chunked_rlgc,
-        )
+        reference_image = self._load_registration_image(0, round=reference_round_id)
         self._datastore.save_local_round_transform_zyx_um(
             np.eye(4, dtype=np.float32),
             tile=self._tile_id,
@@ -2196,130 +1507,28 @@ class DataRegistration:
             gc.collect()
             return
 
-        result_queue = _SPAWN_CONTEXT.Queue()
-        num_workers = min(self._num_gpus, len(moving_rounds))
-        chunk_size = (len(moving_rounds) + num_workers - 1) // num_workers
-        processes = []
-
-        for gpu_id in range(num_workers):
-            start = gpu_id * chunk_size
-            end = min(start + chunk_size, len(moving_rounds))
-            if start >= end:
-                break
-
-            subset = moving_rounds[start:end]
-            process = _SPAWN_CONTEXT.Process(
-                target=_process_fiducial_rounds_on_gpu,
-                args=(self, subset, reference_image, gpu_id, result_queue),
-            )
-            process.start()
-            processes.append(process)
-
-        completed_rounds = set()
-        errors = []
-        while len(completed_rounds) + len(errors) < len(moving_rounds):
-            try:
-                status, round_id, payload = result_queue.get(timeout=5)
-            except queue.Empty:
-                if any(process.exitcode not in (None, 0) for process in processes):
-                    break
-                if all(process.exitcode is not None for process in processes):
-                    break
-                continue
-            if status == "result":
-                completed_rounds.add(round_id)
-                if payload is not None:
-                    requested_crop_yx = min(
-                        int(self._crop_yx_decon),
-                        int(max(reference_image.shape[-2:])),
-                    )
-                    if int(payload) < requested_crop_yx:
-                        self._crop_yx_decon = int(payload)
-            else:
-                errors.append(payload)
-
-        for process in processes:
-            process.join()
-            if process.exitcode not in (0, None):
-                errors.append(
-                    f"Fiducial worker pid={process.pid} failed with "
-                    f"exitcode={process.exitcode}."
+        rounds_per_gpu = ceil(len(moving_rounds) / self._num_gpus)
+        batches = list(batched(moving_rounds, rounds_per_gpu))
+        # Each process binds CUDA to one GPU. SOFIMA reads the saved affines.
+        with ProcessPoolExecutor(
+            max_workers=len(batches), mp_context=_SPAWN_CONTEXT, max_tasks_per_child=1
+        ) as workers:
+            registrations = [
+                workers.submit(
+                    _process_fiducial_rounds_on_gpu, self, rounds, reference_image, gpu
                 )
-
-        missing_rounds = [
-            round_id for round_id in moving_rounds if round_id not in completed_rounds
-        ]
-        if missing_rounds:
-            errors.append(f"Missing processed fiducial rounds: {missing_rounds}")
-        if errors:
-            raise RuntimeError("Fiducial registration failed:\n" + "\n".join(errors))
-
-        del reference_image
-        clear_rlgc_caches(clear_memory_pool=True)
-        gc.collect()
-
-        if self._perform_deformable_registration:
-            sofima_queue = _SPAWN_CONTEXT.Queue()
-            sofima_processes = []
-
-            for gpu_id in range(num_workers):
-                start = gpu_id * chunk_size
-                end = min(start + chunk_size, len(moving_rounds))
-                if start >= end:
-                    break
-
-                subset = moving_rounds[start:end]
-                process = _SPAWN_CONTEXT.Process(
-                    target=_process_sofima_rounds_on_gpu,
-                    args=(self, subset, gpu_id, sofima_queue),
-                )
-                process.start()
-                sofima_processes.append(process)
-
-            completed_sofima_rounds = set()
-            sofima_errors = []
-            while len(completed_sofima_rounds) + len(sofima_errors) < len(
-                moving_rounds
-            ):
-                try:
-                    status, round_id, payload = sofima_queue.get(timeout=5)
-                except queue.Empty:
-                    if any(
-                        process.exitcode not in (None, 0)
-                        for process in sofima_processes
-                    ):
-                        break
-                    if all(
-                        process.exitcode is not None for process in sofima_processes
-                    ):
-                        break
-                    continue
-                if status == "result":
-                    completed_sofima_rounds.add(round_id)
-                else:
-                    sofima_errors.append(payload)
-
-            for process in sofima_processes:
-                process.join()
-                if process.exitcode not in (0, None):
-                    sofima_errors.append(
-                        f"SOFIMA worker pid={process.pid} failed with "
-                        f"exitcode={process.exitcode}."
-                    )
-
-            missing_sofima_rounds = [
-                round_id
-                for round_id in moving_rounds
-                if round_id not in completed_sofima_rounds
+                for gpu, rounds in enumerate(batches)
             ]
-            if missing_sofima_rounds:
-                sofima_errors.append(
-                    f"Missing processed SOFIMA rounds: {missing_sofima_rounds}"
-                )
-            if sofima_errors:
-                raise RuntimeError(
-                    "SOFIMA registration failed:\n" + "\n".join(sofima_errors)
-                )
+            self._crop_yx_decon = min(job.result() for job in registrations)
+            del reference_image
+
+            if self._perform_deformable_registration:
+                residuals = [
+                    workers.submit(_process_sofima_rounds_on_gpu, self, rounds, gpu)
+                    for gpu, rounds in enumerate(batches)
+                ]
+                for job in residuals:
+                    job.result()
 
         _registration_diag(
             "fiducial_registration_all_done "
@@ -2331,37 +1540,41 @@ class DataRegistration:
 
     def _apply_registration_to_bits(self) -> None:
         """Optionally deconvolve readouts and save native-frame U-FISH outputs."""
-        # 1) How many GPUs do we have?
-        if self._num_gpus == 0:
-            raise RuntimeError(
-                "No GPUs detected. Cannot run _apply_registration_to_bits()."
-            )
-
-        # 2) Grab all bit IDs and split into `num_gpus` chunks
-        tasks = [("bit", bit) for bit in self._bit_ids]
+        tile_id = cast("str", self._tile_id)
+        source = "decon_data" if self._decon_readout else "corrected_data"
+        tasks: list[str | tuple[int, int]] = []
+        for bit in self._bit_ids:
+            if not self._overwrite_outputs:
+                metadata = self._datastore.load_local_image_metadata(
+                    tile_id, bit=bit, image_name=PREDICTOR_IMAGE
+                )
+                if metadata.get("source_image") == source:
+                    continue
+            tasks.append(bit)
         if self._decon_readout:
-            tasks.extend(
-                ("auxiliary", slot) for slot in self._datastore.auxiliary_channels
-            )
-        chunk_size = (len(tasks) + self._num_gpus - 1) // self._num_gpus
+            for r, channel in self._datastore.auxiliary_channels:
+                if (
+                    self._overwrite_outputs
+                    or self._datastore.local_image_path(
+                        tile_id, "decon_data", round=r, channel=channel
+                    )
+                    is None
+                ):
+                    tasks.append((r, channel))
+        if not tasks:
+            return
 
-        # 3) Launch one process per GPU (only as many as needed)
         processes = []
-        for gpu_id in range(self._num_gpus):
-            start = gpu_id * chunk_size
-            end = min(start + chunk_size, len(tasks))
-            if start >= end:
-                break
-            subset = tasks[start:end]
-            bits = [value for kind, value in subset if kind == "bit"]
-            auxiliary = [value for kind, value in subset if kind == "auxiliary"]
+        chunk_size = ceil(len(tasks) / self._num_gpus)
+        for gpu_id, subset in enumerate(batched(tasks, chunk_size)):
+            bits = [task for task in subset if isinstance(task, str)]
+            auxiliary = [task for task in subset if isinstance(task, tuple)]
             p = _SPAWN_CONTEXT.Process(
                 target=_apply_bits_on_gpu, args=(self, bits, gpu_id, auxiliary)
             )
             p.start()
             processes.append(p)
 
-        # 4) Wait for all GPU-workers to finish
         errors = []
         for p in processes:
             p.join()

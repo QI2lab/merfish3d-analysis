@@ -5,8 +5,8 @@ import pytest
 import typer
 from typer.testing import CliRunner
 
+from ist3d import istDatastore
 from ist3d.cli.qi2lab_microscopes import preprocess
-from ist3d.qi2labDataStore import qi2labDataStore
 
 
 @pytest.mark.integration
@@ -19,7 +19,7 @@ def test_global_fusion_only_creates_fusion_without_existing_transform(
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Single-tile datastore for the registration and fusion command.
     decon : bool
         Select the deconvolved fiducial when True, or corrected pixels when False.
@@ -29,9 +29,7 @@ def test_global_fusion_only_creates_fusion_without_existing_transform(
     image[:, 2:-2, 2:-2] = np.arange(144).reshape(3, 6, 8) + 1
     deconvolved_image = 2 * image
     image_datastore.save_local_corrected_image(image, tile=0, round=0)
-    image_datastore.save_local_deconvolved_fiducial_image(
-        deconvolved_image, tile=0, round=0
-    )
+    image_datastore.save_local_deconvolved_image(deconvolved_image, tile=0, round=0)
     image_datastore.save_local_stage_position_zyx_um(
         [10, 20, 30], np.eye(4), tile=0, round=0
     )
@@ -42,18 +40,18 @@ def test_global_fusion_only_creates_fusion_without_existing_transform(
     result = CliRunner().invoke(preprocess.app, args)
     assert result.exit_code == 0, (result.output, result.exception)
 
-    fused, affine, origin, spacing = image_datastore.load_global_fiducial_image(False)
+    fused, attrs = image_datastore.load_global_fused_image(return_future=False)
     projection, _, projection_origin, projection_spacing = (
         image_datastore.load_global_fiducial_projection(False)
     )
     expected = deconvolved_image if decon else image
     np.testing.assert_array_equal(np.squeeze(fused), expected)
     np.testing.assert_array_equal(projection, expected.max(axis=0))
-    np.testing.assert_array_equal(affine, np.eye(4))
-    np.testing.assert_array_equal(origin, [10, 20, 30])
-    np.testing.assert_array_equal(spacing, [1, 1, 1])
-    np.testing.assert_array_equal(projection_origin, origin)
-    np.testing.assert_array_equal(projection_spacing, spacing)
+    np.testing.assert_array_equal(attrs["affine_zyx_um"], np.eye(4))
+    np.testing.assert_array_equal(attrs["origin_zyx_um"], [10, 20, 30])
+    np.testing.assert_array_equal(attrs["spacing_zyx_um"], [1, 1, 1])
+    np.testing.assert_array_equal(projection_origin, attrs["origin_zyx_um"])
+    np.testing.assert_array_equal(projection_spacing, attrs["spacing_zyx_um"])
 
 
 @pytest.mark.integration
@@ -62,7 +60,7 @@ def test_global_fusion_only_reuses_stored_tile_transforms(image_datastore):
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
     datastore = image_datastore
@@ -91,16 +89,16 @@ def test_global_fusion_only_reuses_stored_tile_transforms(image_datastore):
     )
     assert result.exit_code == 0, (result.output, result.exception)
 
-    reopened = qi2labDataStore(datastore.datastore_path)
-    fused, affine, origin, spacing = reopened.load_global_fiducial_image(False)
+    reopened = istDatastore(datastore.datastore_path)
+    fused, attrs = reopened.load_global_fused_image(return_future=False)
     projection, _, projection_origin, projection_spacing = (
         reopened.load_global_fiducial_projection(False)
     )
     fused = np.squeeze(fused)
-    np.testing.assert_array_equal(affine, np.eye(4))
-    np.testing.assert_array_equal(spacing, [1, 1, 1])
-    np.testing.assert_array_equal(projection_origin, origin)
-    np.testing.assert_array_equal(projection_spacing, spacing)
+    np.testing.assert_array_equal(attrs["affine_zyx_um"], np.eye(4))
+    np.testing.assert_array_equal(attrs["spacing_zyx_um"], [1, 1, 1])
+    np.testing.assert_array_equal(projection_origin, attrs["origin_zyx_um"])
+    np.testing.assert_array_equal(projection_spacing, attrs["spacing_zyx_um"])
     np.testing.assert_array_equal(projection, fused.max(axis=0))
     for tile, (expected_affine, stage, bead_world, intensity) in enumerate(expected):
         stored_affine, stored_origin, stored_spacing = (
@@ -109,7 +107,9 @@ def test_global_fusion_only_reuses_stored_tile_transforms(image_datastore):
         np.testing.assert_array_equal(stored_affine, expected_affine)
         np.testing.assert_array_equal(stored_origin, stage)
         np.testing.assert_array_equal(stored_spacing, [1, 1, 1])
-        bead_index = np.rint((bead_world - origin) / spacing).astype(int)
+        bead_index = np.rint(
+            (bead_world - attrs["origin_zyx_um"]) / attrs["spacing_zyx_um"]
+        ).astype(int)
         assert fused[tuple(bead_index)] == intensity
 
 

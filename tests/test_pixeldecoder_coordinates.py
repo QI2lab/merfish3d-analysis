@@ -1,7 +1,9 @@
 import numpy as np
 import pytest
 
+from ist3d import istDatastore
 from ist3d.PixelDecoder import PixelDecoder
+from ist3d.storage._scene_update import read_scene
 
 
 @pytest.mark.unit
@@ -15,8 +17,8 @@ def test_warp_pixel_applies_spacing_origin_camera_and_global_in_order(camera_tra
     camera_transform : bool
         Apply the camera-to-stage transform.
     """
-    pixel = np.array([4, 6, 8])
-    spacing = np.array([0.5, 0.25, 0.125])
+    pixel = np.array([4, 6, 4])
+    spacing = np.array([0.5, 0.25, 0.25])
     origin = np.array([10, 20, 30])
     camera_to_stage = np.array(
         [[1, 0, 0, 0], [0, 0, -1, 0], [0, 1, 0, 0], [0, 0, 0, 1]]
@@ -53,7 +55,7 @@ def test_persisted_stage_camera_and_global_coordinates(
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     tile : int
         Zero-based tile index.
@@ -64,8 +66,6 @@ def test_persisted_stage_camera_and_global_coordinates(
     expected : list[float]
         Expected physical position after all transforms, in ZYX micrometers.
     """
-    from ist3d.qi2labDataStore import qi2labDataStore
-
     datastore = image_datastore
     camera = np.array(
         [[1, 0, 0, 0], [0, 0, -1, 0], [0, 1, 0, 0], [0, 0, 0, 1]],
@@ -73,22 +73,16 @@ def test_persisted_stage_camera_and_global_coordinates(
     )
     global_affine = np.eye(4, dtype=np.float32)
     global_affine[:3, 3] = global_shift
-    spacing = [2, 1, 0.5]
+    spacing = [2, 1, 1]
     datastore.save_local_stage_position_zyx_um(origin, camera, tile=tile, round=0)
     datastore.save_global_coord_xforms_um(global_affine, origin, spacing, tile=tile)
 
-    reopened = qi2labDataStore(datastore.datastore_path, validate=False)
-    loaded_origin, loaded_camera = reopened.load_local_stage_position_zyx_um(tile, 0)
-    loaded_global, global_origin, global_spacing = reopened.load_global_coord_xforms_um(
-        tile
-    )
-    np.testing.assert_array_equal(loaded_origin, global_origin)
-    observed = PixelDecoder._warp_pixel(
-        np.array([1, 2, 4]),
-        global_spacing,
-        global_origin,
-        loaded_global,
-        loaded_camera,
+    reopened = istDatastore(datastore.datastore_path)
+    decoder = PixelDecoder(reopened, merfish_bits=reopened.num_bits, decoder="cosid")
+    affine, grid_origin, grid_spacing, loaded_camera = decoder._tile_grid(tile)
+    np.testing.assert_array_equal(grid_origin, origin)
+    observed = decoder._warp_pixel(
+        np.array([1, 2, 2]), grid_spacing, grid_origin, affine, loaded_camera
     )
     np.testing.assert_array_equal(observed, expected)
 
@@ -100,14 +94,12 @@ def test_distinct_global_grid_and_stage_survive_reopen(image_datastore, global_f
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     global_first : bool
         Save the global grid before the native stage position.
     """
     from yaozarrs import open_group, v06
-
-    from ist3d.qi2labDataStore import qi2labDataStore
 
     datastore = image_datastore
     stage = np.array([10, 20, 30], dtype=np.float32)
@@ -118,7 +110,7 @@ def test_distinct_global_grid_and_stage_survive_reopen(image_datastore, global_f
     global_affine = np.eye(4, dtype=np.float32)
     global_affine[:3, 3] = [4, -2, 6]
     global_origin = np.array([3, 8, -2], dtype=np.float32)
-    global_spacing = np.array([2, 1, 0.5], dtype=np.float32)
+    global_spacing = np.array([2, 1, 1], dtype=np.float32)
     assert not np.array_equal(global_spacing, datastore.voxel_size_zyx_um)
 
     if global_first:
@@ -131,19 +123,19 @@ def test_distinct_global_grid_and_stage_survive_reopen(image_datastore, global_f
             global_affine, global_origin, global_spacing, tile=0
         )
 
-    reopened = qi2labDataStore(datastore.datastore_path, validate=False)
-    loaded_stage, loaded_camera = reopened.load_local_stage_position_zyx_um(0, 0)
-    loaded_affine, loaded_origin, loaded_spacing = reopened.load_global_coord_xforms_um(
-        0
-    )
-    np.testing.assert_array_equal(loaded_stage, stage)
+    reopened = istDatastore(datastore.datastore_path)
+    decoder = PixelDecoder(reopened, merfish_bits=reopened.num_bits, decoder="cosid")
+    loaded_affine, loaded_origin, loaded_spacing, loaded_camera = decoder._tile_grid(0)
+    measured = reopened.load_local_stage_position_zyx_um(0, 0)
+    assert measured is not None
+    np.testing.assert_array_equal(measured[0], stage)
     np.testing.assert_array_equal(loaded_camera, camera)
     np.testing.assert_array_equal(loaded_affine, global_affine)
     np.testing.assert_array_equal(loaded_origin, global_origin)
     np.testing.assert_array_equal(loaded_spacing, global_spacing)
     np.testing.assert_array_equal(
-        PixelDecoder._warp_pixel(
-            np.array([1, 2, 4]),
+        decoder._warp_pixel(
+            np.array([1, 2, 2]),
             loaded_spacing,
             loaded_origin,
             loaded_affine,
@@ -152,9 +144,8 @@ def test_distinct_global_grid_and_stage_survive_reopen(image_datastore, global_f
         [9, -2, 16],
     )
 
-    group = open_group(datastore.tile_scene_path).validate(strict=True)
-    scene = group.ome_metadata(strict=True)
-    transforms = {t.name: t for t in scene.scene.coordinateTransformations}
+    open_group(reopened.tile_scene_path).validate(strict=True)
+    transforms = read_scene(reopened.tile_scene_path).transforms
     stage_model = transforms["tile0000/round001/stage"]
     camera_model = transforms["tile0000/round001/camera"]
     global_model = transforms["tile0000/global"]
