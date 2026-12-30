@@ -13,7 +13,7 @@ from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Any
 
 from filelock import FileLock
-from yaozarrs import ZarrGroup, open_group, v06, validate_zarr_store
+from yaozarrs import open_group, v06, validate_zarr_store
 from yaozarrs.write._common._groups import _create_zarr3_group
 
 from ist3d import __version__
@@ -76,13 +76,16 @@ class SceneState:
 SceneUpdate = Callable[[v06.SceneDef, dict[str, Any]], v06.SceneDef]
 
 
-def _load_scene(path: Path | ZarrGroup) -> SceneState:
-    """Read a native Scene and its non-OME attributes through yaozarrs.
+@lru_cache(maxsize=2)
+def _load_scene(path: Path, revision: tuple[int, int, int, int]) -> SceneState:
+    """Read the Scene with yaozarrs once per published revision.
 
     Parameters
     ----------
-    path : pathlib.Path or yaozarrs.ZarrGroup
-        Canonical Scene path or an open Scene group.
+    path : pathlib.Path
+        Canonical Scene path.
+    revision : tuple of int
+        Root file identity, size and timestamps used as the cache key.
     """
     group = open_group(path)
     metadata = group.ome_metadata(strict=True)
@@ -106,20 +109,6 @@ def _revision(path: Path) -> tuple[int, int, int, int]:
     """
     info = (path / "zarr.json").stat()
     return info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
-
-
-@lru_cache(maxsize=2)
-def _cached_scene(path: Path, revision: tuple[int, int, int, int]) -> SceneState:
-    """Reuse parsed metadata until its atomic root file is replaced.
-
-    Parameters
-    ----------
-    path : pathlib.Path
-        Canonical Scene path.
-    revision : tuple of int
-        File identity and modification times forming the cache key.
-    """
-    return _load_scene(path)
 
 
 def _apply_update(state: SceneState, update: SceneUpdate) -> SceneState:
@@ -159,28 +148,26 @@ _BATCHES: ContextVar[dict[Path, _SceneBatch] | None] = ContextVar(
 )
 
 
-def read_scene(dest: str | PathLike | ZarrGroup) -> SceneState:
+def read_scene(dest: str | PathLike) -> SceneState:
     """Return the current revision or this worker's pending metadata view.
 
     Parameters
     ----------
-    dest : str, os.PathLike or yaozarrs.ZarrGroup
-        Existing local Scene directory or an already opened snapshot.
+    dest : str or os.PathLike
+        Existing local Scene directory.
 
     Notes
     -----
     The snapshot is read-only. Atomic root replacement invalidates cached
     metadata, including updates made in other processes.
     """
-    if isinstance(dest, ZarrGroup):
-        return _load_scene(dest)
     path = Path(dest).resolve(strict=True)
     batches = _BATCHES.get()
     if batches is not None and path in batches:
         return batches[path].state
     while True:
         revision = _revision(path)
-        state = _cached_scene(path, revision)
+        state = _load_scene(path, revision)
         if revision == _revision(path):
             return state
 
@@ -267,7 +254,7 @@ def update_scene(
         return
 
     with _scene_lock(path):
-        state = _apply_update(_load_scene(path), update)
+        state = _apply_update(read_scene(path), update)
         with TemporaryDirectory(
             prefix=f".{path.name}.validate-", dir=path.parent
         ) as temp:
