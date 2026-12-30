@@ -117,7 +117,7 @@ def components(
     fields = range(ds.num_tiles)
     if sample == "zhuang" and method.startswith("serval"):
         fields = json.loads((output / "fields.json").read_text())["eligible"]
-    targets = ds.load_codebook_parsed()[0]
+    targets = ds.codebook["gene_id"]
     for tile in fields:
         if method.startswith("serval"):
             path = output / method / f"fov_{tile:03d}_spots.csv.gz"
@@ -215,7 +215,7 @@ def sweep(
         Optional deposited Zhuang calls with no component distances or areas.
     """
     ds = istDatastore(resolve_datastore_path(output), validate=False)
-    targets = pd.Index(ds.load_codebook_parsed()[0], name="gene_id")
+    targets = pd.Index(ds.codebook["gene_id"], name="gene_id")
     expression = reference(bulk, targets)
     rows, sizes = [], {}
     genes = pd.DataFrame(index=targets)

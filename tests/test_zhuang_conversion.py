@@ -274,7 +274,7 @@ def test_aligned_zhuang_readouts(cuda, tmp_path):
     convert(tmp_path, output_path=path)
     ds = istDatastore(path)
     assert (ds.num_bits, ds.num_rounds) == (22, 11)
-    assert ds.load_codebook_parsed()[0][0] == "March1"
+    assert ds.codebook["gene_id"].iloc[0] == "March1"
     origin, camera = ds.load_local_stage_position_zyx_um(0, 0)
     np.testing.assert_allclose(camera[:3, :3] @ origin, [0, 400, 200], atol=0.01)
     np.testing.assert_allclose(camera[1, 1] * ds.voxel_size_zyx_um[1], 0.1085)

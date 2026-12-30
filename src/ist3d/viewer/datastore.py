@@ -1,9 +1,8 @@
 """Datastore access helpers for the viewer."""
 
 from dataclasses import dataclass
+from itertools import compress
 from pathlib import Path
-
-import numpy as np
 
 from ist3d import istDatastore
 from ist3d.utils.dataio import resolve_datastore_path
@@ -100,23 +99,19 @@ def codebook_gene_bits(datastore: istDatastore) -> dict[str, list[str]]:
     dict[str, list[str]]
         Gene names mapped to active bit identifiers.
     """
-    parsed = datastore.load_codebook_parsed()
-    if parsed is None:
+    codebook = datastore.codebook
+    if codebook is None:
         return {}
 
-    gene_ids, codebook_matrix = parsed
-    bit_ids = list(datastore.bit_ids or [])
-    codebook_array = np.asarray(codebook_matrix)
-    transcript_gene_to_bits: dict[str, list[str]] = {}
-    for gene_id, row in zip(gene_ids, codebook_array, strict=False):
-        selected_bits = [
-            bit_ids[bit_idx]
-            for bit_idx, value in enumerate(np.asarray(row).astype(bool))
-            if value and bit_idx < len(bit_ids)
-        ]
-        transcript_gene_to_bits[str(gene_id)] = selected_bits
-
-    return transcript_gene_to_bits
+    bit_ids = datastore.bit_ids or []
+    try:
+        active = codebook.iloc[:, 1:].to_numpy(dtype=int)
+    except (TypeError, ValueError):
+        return {}
+    return {
+        str(gene): list(compress(bit_ids, row))
+        for gene, row in zip(codebook["gene_id"], active, strict=True)
+    }
 
 
 def viewer_datastore_options(datastore: istDatastore) -> ViewerDatastoreOptions:

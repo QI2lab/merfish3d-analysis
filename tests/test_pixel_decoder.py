@@ -586,10 +586,11 @@ def test_unit_codebook_excludes_single_bit_targets(decoder_method, image_datasto
         ],
         columns=["gene_id", "bit1", "bit2", "bit3", "bit4", "bit5", "bit6"],
     )
-    genes, matrix = image_datastore.load_codebook_parsed()
-    assert genes == ["A", "Blank1", "single"]
+    codebook = image_datastore.codebook
+    assert codebook["gene_id"].tolist() == ["A", "Blank1", "single"]
     np.testing.assert_array_equal(
-        matrix, [[1, 1, 1, 1, 0, 0], [1, 1, 0, 0, 1, 1], [1, 0, 0, 0, 0, 0]]
+        codebook.iloc[:, 1:].to_numpy(),
+        [[1, 1, 1, 1, 0, 0], [1, 1, 0, 0, 1, 1], [1, 0, 0, 0, 0, 0]],
     )
     decoder = PixelDecoder(
         image_datastore, merfish_bits=6, num_gpus=0, verbose=0, decoder=decoder_method

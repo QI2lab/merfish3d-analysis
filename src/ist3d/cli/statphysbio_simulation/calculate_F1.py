@@ -49,7 +49,7 @@ def calculate_F1(
     # initialize datastore
     datastore_path = resolve_datastore_path(root_path / "sim_acquisition")
     datastore = istDatastore(datastore_path)
-    gene_ids, _ = datastore.load_codebook_parsed()
+    gene_ids = datastore.codebook["gene_id"].to_numpy()
     decoded_spots = datastore.load_global_filtered_decoded_spots(
         decode_run_key=decode_run_key
     )
@@ -60,7 +60,6 @@ def calculate_F1(
     if gt_path is None:
         gt_path = root_path / "GT_spots.csv"
     gt_spots = pd.read_csv(gt_path)
-    gene_ids = np.array(gene_ids)
     image = datastore.load_local_corrected_image(tile=0, round=0, return_future=False)
 
     # Decoded coordinates are in world micrometers. The simulation's centered

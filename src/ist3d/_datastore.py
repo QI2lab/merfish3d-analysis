@@ -42,6 +42,8 @@ class istDatastore:
         Check image arrays on open. Version checks always apply.
     """
 
+    fiducial_folder_name: ClassVar[str] = "fiducial"
+    feature_predictor_image_name: ClassVar[str] = "feature_predictor_data"
     _FUSED_SCENE_SELECTIONS: ClassVar[dict[str, str]] = {
         "fiducial": "fused/fiducial",
         "nucleus": "fused/nucleus",
@@ -65,8 +67,6 @@ class istDatastore:
         self._datastore_path = Path(datastore_path)
         self._tile_scene_path = self._datastore_path / "tiles.ome.zarr"
         self._datastore_state_json_path = self._datastore_path / DATASTORE_STATE_PATH
-        self.fiducial_folder_name = "fiducial"
-        self.feature_predictor_folder_name = "feature_predictor"
         self._fiducial_root_path = self._tile_scene_path / self.fiducial_folder_name
         self._feature_predictor_localizations_root_path = (
             self._datastore_path / "ufish" / "localizations"
@@ -511,11 +511,6 @@ class istDatastore:
                 continue
             return mvs_array(self._image_array(path), chunks)
         raise FileNotFoundError(f"Missing fusion input for {root}.")
-
-    @property
-    def feature_predictor_image_name(self) -> str:
-        """Native Scene product name for U-FISH prediction images."""
-        return f"{self.feature_predictor_folder_name}_data"
 
     def _predictor_source_revision(self, root: Path, name: str) -> str:
         """Return the current Scene revision of a U-FISH input.
@@ -2494,29 +2489,6 @@ class istDatastore:
                 for root in (base, *(base / "runs").glob("*"))
             ):
                 raise FileNotFoundError("filtered decoded spots missing.")
-
-    def load_codebook_parsed(
-        self,
-    ) -> tuple[Collection[str], ArrayLike] | None:
-        """Load and split codebook into gene_ids and codebook matrix.
-
-        Returns
-        -------
-        gene_ids : Collection[str]
-            Gene IDs.
-        codebook_matrix : ArrayLike
-            Codebook matrix.
-        """
-        try:
-            codebook_df = self.codebook
-            if codebook_df is None:
-                return None
-            gene_ids = codebook_df.iloc[:, 0].tolist()
-            codebook_matrix = codebook_df.iloc[:, 1:].to_numpy().astype(int)
-            return gene_ids, codebook_matrix
-        except (KeyError, ValueError, TypeError):
-            print("Error parsing codebook.")
-            return None
 
     def initialize_tile(
         self,

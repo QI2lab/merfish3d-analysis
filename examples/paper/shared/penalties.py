@@ -452,7 +452,7 @@ def search(sample: str, output: Path, bulk: Path, area: int) -> None:
     ds = istDatastore(resolve_datastore_path(output), validate=False)
     check_fields(ds, sample)
     training, validation = FIELDS[sample]
-    expression = reference(bulk, pd.Index(ds.load_codebook_parsed()[0]))
+    expression = reference(bulk, pd.Index(ds.codebook["gene_id"]))
     previous = ds.load_chromatic_affine_transforms_zyx_um()
     try:
         ds.save_chromatic_affine_transforms_zyx_um({})
