@@ -64,7 +64,6 @@ def test_fiducial_deconvolution_restores_generated_point_source(
     """
     from scipy.ndimage import convolve
 
-    from ist3d.DataRegistration import _load_deconvolve_fiducial_round
     from ist3d.utils.rlgc import chunked_rlgc
 
     # A normalized anisotropic PSF conserves photons when imaging a point
@@ -91,9 +90,7 @@ def test_fiducial_deconvolution_restores_generated_point_source(
     registration = DataRegistration(datastore, decon_fiducial=True, verbose=0)
     registration.tile_id = 0
 
-    recovered = _load_deconvolve_fiducial_round(
-        registration, "round001", 0, chunked_rlgc
-    )
+    recovered = registration._load_registration_image(0, round="round001")
 
     if psf_depth == 1:
         expected = np.stack([chunked_rlgc(plane, psf) for plane in native])
@@ -118,7 +115,7 @@ def test_fiducial_deconvolution_restores_generated_point_source(
         native,
     )
     decon_path = datastore.local_image_path(0, "decon_data", round=0)
-    resumed = _load_deconvolve_fiducial_round(registration, "round001", 0, chunked_rlgc)
+    resumed = registration._load_registration_image(0, round="round001")
     np.testing.assert_array_equal(resumed, recovered)
     assert datastore.local_image_path(0, "decon_data", round=0) == decon_path
 

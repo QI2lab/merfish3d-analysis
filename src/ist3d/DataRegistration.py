@@ -488,170 +488,6 @@ def _release_worker_gpu_memory(cp: Any) -> None:
     gc.collect()
 
 
-def _run_chunked_rlgc_remembering_crop(
-    dr: Any,
-    chunked_rlgc: Any,
-    image: np.ndarray,
-    psf: np.ndarray,
-    gpu_id: int,
-    release_memory: bool = False,
-) -> np.ndarray:
-    """Deconvolve and cache a smaller lateral crop after GPU memory fallback.
-
-    A single-plane PSF selects independent XY reconstructions. For a
-    volumetric PSF, reuse the successful crop for later images in the worker.
-
-    Parameters
-    ----------
-    dr : DataRegistration
-        Registration workflow whose successful lateral crop size is cached.
-    chunked_rlgc : Any
-        RLGC callable. It must accept ``on_successful_crop_yx``.
-    image : np.ndarray
-        Native image to deconvolve in ZYX order.
-    psf : np.ndarray
-        Channel point-spread function in YX or ZYX order.
-    gpu_id : int
-        CUDA device index.
-    release_memory : bool, default=False
-        If True, release the CuPy memory pools before returning.
-    """
-    image_arr = np.asarray(image)
-    if image_arr.ndim == 2:
-        image_max_yx = max(image_arr.shape)
-    else:
-        image_max_yx = max(image_arr.shape[-2:])
-
-    def _remember_successful_crop(successful_crop_yx: int) -> None:
-        """Cache a smaller lateral crop after GPU memory fallback.
-
-        Parameters
-        ----------
-        successful_crop_yx : int
-            Lateral crop size that completed without GPU memory fallback.
-        """
-        previous_crop_yx = int(dr._crop_yx_decon)
-        requested_crop_yx = min(previous_crop_yx, int(image_max_yx))
-        if int(successful_crop_yx) >= requested_crop_yx:
-            return
-
-        dr._crop_yx_decon = int(successful_crop_yx)
-        if dr._verbose >= 1:
-            print(
-                time_stamp(),
-                "RLGC reduced crop_yx after GPU memory fallback: "
-                f"{previous_crop_yx} -> {successful_crop_yx}.",
-            )
-
-    try:
-        import cupy as cp
-
-        _release_worker_gpu_memory(cp)
-    except Exception:
-        pass
-
-    if (
-        image_arr.ndim == 3
-        and image_arr.shape[0] > 1
-        and (psf.ndim == 2 or (psf.ndim == 3 and psf.shape[0] == 1))
-    ):
-        from ist3d.utils.rlgc import chunked_rlgc_2d
-
-        return chunked_rlgc_2d(
-            image_arr[None],
-            (psf,),
-            gpu_id=gpu_id,
-            crop_yx=dr._crop_yx_decon,
-            release_memory=release_memory,
-        )[0]
-
-    return chunked_rlgc(
-        image=image,
-        psf=psf,
-        gpu_id=gpu_id,
-        crop_yx=dr._crop_yx_decon,
-        release_memory=release_memory,
-        on_successful_crop_yx=_remember_successful_crop,
-    )
-
-
-def _load_deconvolve_fiducial_round(
-    dr,  # noqa: ANN001
-    round_id: str,
-    gpu_id: int,
-    chunked_rlgc: Any,
-) -> np.ndarray:
-    """Load one corrected fiducial and optionally save its deconvolution.
-
-    Return the native-frame image as uint16 in ZYX order.
-
-    Parameters
-    ----------
-    dr : DataRegistration
-        Registration object containing datastore and deconvolution settings.
-    round_id : str
-        Fiducial round identifier to load.
-    gpu_id : int
-        CUDA device index used for RLGC.
-    chunked_rlgc : Any
-        RLGC function imported in the process using this helper.
-    """
-    if dr._decon_fiducial and not dr._overwrite_outputs:
-        decon = dr._datastore.load_local_deconvolved_image(
-            tile=dr._tile_id, round=round_id, return_future=False
-        )
-        if decon is not None:
-            _registration_diag(
-                f"fiducial_decon_reuse tile={dr._tile_id} round={round_id}",
-                enabled=dr._registration_diagnostics,
-            )
-            return decon
-
-    raw = dr._datastore.load_local_corrected_image(
-        tile=dr._tile_id, round=round_id, return_future=False
-    )
-    _registration_diag(
-        "fiducial_decon_start "
-        f"tile={dr._tile_id} round={round_id} "
-        f"raw_shape={tuple(int(v) for v in raw.shape)}",
-        enabled=dr._registration_diagnostics,
-    )
-    start_time = timeit.default_timer()
-    if dr._decon_fiducial:
-        metadata = dr._datastore.load_image_metadata(
-            dr._datastore.local_image_path(
-                dr._tile_id, "corrected_data", round=round_id
-            )
-        )
-        decon = _run_chunked_rlgc_remembering_crop(
-            dr=dr,
-            chunked_rlgc=chunked_rlgc,
-            image=raw,
-            psf=dr._psfs[metadata["psf_idx"]],
-            gpu_id=gpu_id,
-            release_memory=True,
-        )
-        decon = decon.clip(0, 2**16 - 1).astype(np.uint16)
-        dr._datastore.save_local_deconvolved_image(
-            decon,
-            tile=dr._tile_id,
-            round=round_id,
-        )
-    else:
-        decon = raw.copy().astype(np.uint16)
-    _registration_diag(
-        "fiducial_decon_done "
-        f"tile={dr._tile_id} round={round_id} "
-        f"input_shape={tuple(int(v) for v in raw.shape)} "
-        f"output_shape={tuple(int(v) for v in decon.shape)} "
-        f"elapsed_s={timeit.default_timer() - start_time:.2f}",
-        enabled=dr._registration_diagnostics,
-    )
-    del raw
-    gc.collect()
-    return decon
-
-
 def _process_fiducial_rounds_on_gpu(
     dr,  # noqa: ANN001
     round_list: list,
@@ -695,18 +531,13 @@ def _process_fiducial_rounds_on_gpu(
         from ist3d.utils.multiview_registration import (
             register_pair_to_fixed,
         )
-        from ist3d.utils.rlgc import chunked_rlgc, clear_rlgc_caches
+        from ist3d.utils.rlgc import clear_rlgc_caches
 
         spacing_zyx_um = dr._datastore.voxel_size_zyx_um
         reference_float = reference_image.astype(np.float32, copy=False)
         with dr._datastore.batch_updates():
             for round_id in round_list:
-                decon = _load_deconvolve_fiducial_round(
-                    dr=dr,
-                    round_id=round_id,
-                    gpu_id=local_gpu_id,
-                    chunked_rlgc=chunked_rlgc,
-                )
+                decon = dr._load_registration_image(local_gpu_id, round=round_id)
                 clear_rlgc_caches(clear_memory_pool=True)
                 _release_worker_gpu_memory(cp)
 
@@ -1036,167 +867,66 @@ def _apply_bits_on_gpu(
     torch.cuda.set_device(local_gpu_id)
     cp.cuda.Device(local_gpu_id).use()
 
-    import os
-
     os.environ["ORT_LOG_SEVERITY_LEVEL"] = "3"
     import onnxruntime as ort
 
     ort.set_default_logger_severity(3)
     from ufish.api import UFish
 
-    from ist3d.utils.rlgc import chunked_rlgc, clear_rlgc_caches
+    from ist3d.utils.rlgc import clear_rlgc_caches
 
     datastore = dr._datastore
-    spacing_zyx_um = datastore.voxel_size_zyx_um
-    selections = [{"bit": bit} for bit in bit_list]
-    if dr._decon_readout:
-        selections.extend({"round": r, "channel": c} for r, c in auxiliary_channels)
+    tile_id = cast("str", dr._tile_id)
     with datastore.batch_updates():
-        for selection in selections:
-            bit_id = selection.get("bit")
-            decon_on_disk = (
-                dr._decon_readout
-                and not dr._overwrite_outputs
-                and datastore.local_image_path(
-                    dr._tile_id, "decon_data", **selection
-                ).exists()
-            )
-            corrected_image = datastore.load_local_corrected_image(
-                tile=dr._tile_id, return_future=False, **selection
-            )
-            if corrected_image is None:
-                raise FileNotFoundError(
-                    f"Corrected image missing: {dr._tile_id}, {selection}"
-                )
-            if bit_id is not None:
-                r_idx = (
-                    datastore.load_local_round_linker(tile=dr._tile_id, bit=bit_id) - 1
-                )
-                _registration_diag(
-                    "bit_start "
-                    f"tile={dr._tile_id} bit={bit_id} linked_round={dr._round_ids[r_idx]} "
-                    f"raw_shape={tuple(int(v) for v in corrected_image.shape)} "
-                    f"spacing_zyx_um={tuple(float(v) for v in spacing_zyx_um)}",
-                    enabled=dr._registration_diagnostics,
-                )
-
-            if decon_on_disk:
-                predictor_input_image = datastore.load_local_deconvolved_image(
-                    tile=dr._tile_id, return_future=False, **selection
-                )
-            elif dr._decon_readout:
-                start_time = timeit.default_timer()
-                metadata = datastore.load_image_metadata(
-                    datastore.local_image_path(
-                        dr._tile_id, "corrected_data", **selection
-                    )
-                )
-                predictor_input_image = (
-                    _run_chunked_rlgc_remembering_crop(
-                        dr=dr,
-                        chunked_rlgc=chunked_rlgc,
-                        image=corrected_image,
-                        psf=dr._psfs[metadata["psf_idx"]],
-                        gpu_id=local_gpu_id,
-                        release_memory=True,
-                    )
-                    .clip(0, 2**16 - 1)
-                    .astype(np.uint16)
-                )
-                if bit_id is not None:
-                    _registration_diag(
-                        "bit_decon "
-                        f"tile={dr._tile_id} bit={bit_id} "
-                        f"input_shape={tuple(int(v) for v in corrected_image.shape)} "
-                        f"output_shape={tuple(int(v) for v in predictor_input_image.shape)} "
-                        f"elapsed_s={timeit.default_timer() - start_time:.2f}",
-                        enabled=dr._registration_diagnostics,
-                    )
-                datastore.save_local_deconvolved_image(
-                    predictor_input_image, tile=dr._tile_id, **selection
-                )
-            else:
-                predictor_input_image = corrected_image
-
-            if bit_id is None:
-                del corrected_image, predictor_input_image
-                if dr._verbose >= 1:
-                    print(
-                        time_stamp(),
-                        f"Finished auxiliary tile={dr._tile_id}, {selection}.",
-                    )
-                continue
-
-            ufish = UFish(device=f"cuda:{local_gpu_id}").load_weights()
+        for bit_id in bit_list:
+            image = dr._load_registration_image(local_gpu_id, bit=bit_id)
+            # Each worker sees only its assigned GPU as cuda:0.
+            ufish = UFish(device="cuda").load_weights()
             start_time = timeit.default_timer()
-            feature_predictor_loc, feature_predictor_data = ufish.predict(
-                predictor_input_image, axes="zyx", blend_3d=False, batch_size=1
+            spots, prediction = ufish.predict(
+                image, axes="zyx", blend_3d=False, batch_size=1
             )
             _registration_diag(
-                "bit_ufish "
-                f"tile={dr._tile_id} bit={bit_id} "
-                f"image_shape={tuple(int(v) for v in predictor_input_image.shape)} "
-                f"spots={len(feature_predictor_loc)} "
-                f"elapsed_s={timeit.default_timer() - start_time:.2f}",
+                f"bit_ufish tile={tile_id} bit={bit_id} image_shape={image.shape} "
+                f"spots={len(spots)} elapsed_s={timeit.default_timer() - start_time:.2f}",
                 enabled=dr._registration_diagnostics,
-            )
-            feature_predictor_loc = feature_predictor_loc.rename(
-                columns={"axis-0": "z", "axis-1": "y", "axis-2": "x"}
             )
             del ufish
             torch.cuda.empty_cache()
             gc.collect()
 
-            _registration_diag(
-                "bit_feature_predictor_done "
-                f"tile={dr._tile_id} bit={bit_id} "
-                f"round={dr._round_ids[r_idx]} "
-                f"image_shape={tuple(int(v) for v in predictor_input_image.shape)} "
-                f"feature_shape={tuple(int(v) for v in feature_predictor_data.shape)} "
-                f"spots={len(feature_predictor_loc)}",
-                enabled=dr._registration_diagnostics,
-            )
-
-            # feature_predictor ROI sums
-            roi_z, roi_y, roi_x = 7, 5, 5
-
-            feature_predictor_loc["sum_prob_pixels"] = feature_predictor_loc.apply(
-                _sum_pixels_in_roi,
-                axis=1,
-                image=feature_predictor_data,
-                roi_dims=(roi_z, roi_y, roi_x),
-            )
-            feature_predictor_loc["sum_decon_pixels"] = feature_predictor_loc.apply(
-                _sum_pixels_in_roi,
-                axis=1,
-                image=predictor_input_image,
-                roi_dims=(roi_z, roi_y, roi_x),
-            )
-
-            feature_predictor_loc["tile_idx"] = dr._tile_ids.index(dr._tile_id)
-            feature_predictor_loc["bit_idx"] = dr._bit_ids.index(bit_id) + 1
-            feature_predictor_loc["tile_z_px"] = feature_predictor_loc["z"]
-            feature_predictor_loc["tile_y_px"] = feature_predictor_loc["y"]
-            feature_predictor_loc["tile_x_px"] = feature_predictor_loc["x"]
-
-            # save results
-            dr._datastore.save_local_feature_predictor_image(
-                feature_predictor_data,
-                tile=dr._tile_id,
+            spots = spots.rename(columns={"axis-0": "z", "axis-1": "y", "axis-2": "x"})
+            # Both sums use the same 7 x 5 x 5 voxel ROI on the native ZYX grid.
+            for column, pixels in (
+                ("sum_prob_pixels", prediction),
+                ("sum_decon_pixels", image),
+            ):
+                spots[column] = spots.apply(
+                    _sum_pixels_in_roi, axis=1, image=pixels, roi_dims=(7, 5, 5)
+                )
+            spots["tile_idx"] = dr._tile_ids.index(tile_id)
+            spots["bit_idx"] = dr._bit_ids.index(bit_id) + 1
+            spots[["tile_z_px", "tile_y_px", "tile_x_px"]] = spots[["z", "y", "x"]]
+            datastore.save_local_feature_predictor_image(
+                prediction,
+                tile=tile_id,
                 bit=bit_id,
                 source_image="decon_data" if dr._decon_readout else "corrected_data",
             )
-            dr._datastore.save_local_feature_predictor_spots(
-                feature_predictor_loc, tile=dr._tile_id, bit=bit_id
+            datastore.save_local_feature_predictor_spots(
+                spots, tile=tile_id, bit=bit_id
             )
             if dr._verbose >= 1:
                 print(
                     time_stamp(),
-                    f"Finished readout tile id: {dr._tile_id}; bit id: {bit_id}.",
+                    f"Finished readout tile id: {tile_id}; bit id: {bit_id}.",
                 )
-
-            del predictor_input_image, feature_predictor_data, feature_predictor_loc
+            del image, pixels, prediction, spots
             gc.collect()
+
+        if dr._decon_readout:
+            for r, channel in auxiliary_channels:
+                dr._load_registration_image(local_gpu_id, round=r, channel=channel)
 
     try:
         clear_rlgc_caches(clear_memory_pool=False)
@@ -1304,7 +1034,6 @@ class DataRegistration:
         self._tile_ids = self._datastore.tile_ids
         self._round_ids = self._datastore.round_ids
         self._bit_ids = self._datastore.bit_ids
-        self._psfs = self._datastore.channel_psfs
         self._num_gpus = num_gpus
         self._crop_yx_decon = crop_yx_decon
         self._perform_deformable_registration = perform_deformable_registration
@@ -1398,6 +1127,107 @@ class DataRegistration:
             Overwrite existing local transforms and preprocessing outputs.
         """
         self._overwrite_outputs = value
+
+    def _load_registration_image(
+        self,
+        gpu_id: int,
+        *,
+        round: int | str | None = None,
+        bit: str | None = None,
+        channel: int | None = None,
+    ) -> np.ndarray:
+        """Load a native image, running RLGC when requested.
+
+        Parameters
+        ----------
+        gpu_id : int
+            Local CUDA device index.
+        round : int or str or None
+            Zero-based round index or stored fiducial round identifier.
+        bit : str or None
+            Readout identifier in place of a round.
+        channel : int or None
+            Optical channel of a nonbarcoded stain in the selected round.
+        """
+        tile = cast("str", self._tile_id)
+        store = self._datastore
+        fiducial = bit is None and channel is None
+        deconvolve = self._decon_fiducial if fiducial else self._decon_readout
+        if deconvolve and not self._overwrite_outputs:
+            saved = store.load_local_deconvolved_image(
+                tile, round=round, bit=bit, channel=channel, return_future=False
+            )
+            if saved is not None:
+                return np.asarray(saved)
+
+        image = np.asarray(
+            store.load_local_corrected_image(
+                tile, round=round, bit=bit, channel=channel, return_future=False
+            )
+        )
+        if not deconvolve:
+            return image.astype(np.uint16) if fiducial else image
+
+        import cupy as cp
+
+        from ist3d.utils.rlgc import chunked_rlgc, chunked_rlgc_2d
+
+        path = store.local_image_path(
+            tile, "corrected_data", round=round, bit=bit, channel=channel
+        )
+        psfs = cast("list[np.ndarray]", store.channel_psfs)
+        psf = psfs[store.load_image_metadata(path)["psf_idx"]]
+        start_time = timeit.default_timer()
+        _release_worker_gpu_memory(cp)
+
+        def remember_crop(successful_crop_yx: int) -> None:
+            """Reuse a smaller crop after a GPU memory fallback.
+
+            Parameters
+            ----------
+            successful_crop_yx : int
+                Lateral crop size in pixels that fit on the GPU.
+            """
+            if successful_crop_yx < min(self._crop_yx_decon, max(image.shape[-2:])):
+                if self._verbose >= 1:
+                    print(
+                        time_stamp(),
+                        f"RLGC reduced crop_yx after GPU memory fallback: {self._crop_yx_decon} -> {successful_crop_yx}.",
+                    )
+                self._crop_yx_decon = successful_crop_yx
+
+        # A single-plane PSF reconstructs each plane of a Z stack independently.
+        if (
+            image.ndim == 3
+            and image.shape[0] > 1
+            and (psf.ndim == 2 or (psf.ndim == 3 and psf.shape[0] == 1))
+        ):
+            result = chunked_rlgc_2d(
+                image[None],
+                (psf,),
+                gpu_id=gpu_id,
+                crop_yx=self._crop_yx_decon,
+                release_memory=True,
+            )[0]
+        else:
+            result = chunked_rlgc(
+                image=image,
+                psf=psf,
+                gpu_id=gpu_id,
+                crop_yx=self._crop_yx_decon,
+                release_memory=True,
+                on_successful_crop_yx=remember_crop,
+            )
+        decon = result.clip(0, 65535).astype(np.uint16)
+        store.save_local_deconvolved_image(
+            decon, tile, round=round, bit=bit, channel=channel
+        )
+        _registration_diag(
+            f"decon tile={tile} round={round} bit={bit} channel={channel} "
+            f"image_shape={image.shape} elapsed_s={timeit.default_timer() - start_time:.2f}",
+            enabled=self._registration_diagnostics,
+        )
+        return decon
 
     def _readout_complete(self, tile_id: str, bit_id: str) -> bool:
         """Check for U-FISH outputs in the requested deconvolution mode.
@@ -2003,15 +1833,10 @@ class DataRegistration:
 
         import cupy as cp
 
-        from ist3d.utils.rlgc import chunked_rlgc, clear_rlgc_caches
+        from ist3d.utils.rlgc import clear_rlgc_caches
 
         cp.cuda.Device(0).use()
-        reference_image = _load_deconvolve_fiducial_round(
-            dr=self,
-            round_id=reference_round_id,
-            gpu_id=0,
-            chunked_rlgc=chunked_rlgc,
-        )
+        reference_image = self._load_registration_image(0, round=reference_round_id)
         self._datastore.save_local_round_transform_zyx_um(
             np.eye(4, dtype=np.float32),
             tile=self._tile_id,
