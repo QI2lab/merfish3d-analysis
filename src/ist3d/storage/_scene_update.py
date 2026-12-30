@@ -73,7 +73,7 @@ class SceneState:
         }
 
 
-SceneUpdate = Callable[[v06.Scene, dict[str, Any]], tuple[v06.Scene, dict[str, Any]]]
+SceneUpdate = Callable[[v06.SceneDef, dict[str, Any]], v06.SceneDef]
 
 
 def _load_scene(path: Path | ZarrGroup) -> SceneState:
@@ -132,7 +132,10 @@ def _apply_update(state: SceneState, update: SceneUpdate) -> SceneState:
     update : callable
         Pure metadata update; does not write pixels or other files.
     """
-    return SceneState(*update(state.metadata, dict(state.attrs)))
+    attrs = dict(state.attrs)
+    attrs["ist3d"] = dict(attrs["ist3d"])
+    definition = update(state.metadata.scene, attrs["ist3d"])
+    return SceneState(state.metadata.model_copy(update={"scene": definition}), attrs)
 
 
 @dataclass
@@ -214,22 +217,19 @@ def batch_scene_updates(dest: str | PathLike) -> Iterator[None]:
     if not batch.updates:
         return
 
-    def replay(
-        scene: v06.Scene, attrs: dict[str, Any]
-    ) -> tuple[v06.Scene, dict[str, Any]]:
-        """Apply the queued operations to the freshly locked root.
+    def replay(scene: v06.SceneDef, state: dict[str, Any]) -> v06.SceneDef:
+        """Apply queued changes to the latest published Scene.
 
         Parameters
         ----------
-        scene : yaozarrs.v06.Scene
-            Latest committed Scene metadata.
-        attrs : dict
-            Latest committed non-OME root attributes.
+        scene : yaozarrs.v06.SceneDef
+            Committed coordinate systems and transforms.
+        state : dict
+            Private copy of the ist3d attributes.
         """
-        state = SceneState(scene, attrs)
         for update in batch.updates:
-            state = _apply_update(state, update)
-        return state.metadata, state.attrs
+            scene = update(scene, state)
+        return scene
 
     update_scene(path, replay)
 
@@ -246,9 +246,9 @@ def update_scene(
         Local Scene directory. Different symlink paths to the same Scene use the
         same interprocess lock.
     update : callable
-        Metadata-only operation given the current Scene and its extra root
-        attributes, excluding the reserved ``ome`` key. Return the desired Scene
-        and attributes. Batched operations may be replayed against a newer root.
+        Return the updated Scene definition and edit the supplied ist3d
+        attributes. Replace nested values to preserve earlier snapshots.
+        Batched operations may be replayed against a newer root.
 
     Notes
     -----

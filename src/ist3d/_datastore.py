@@ -299,19 +299,16 @@ class istDatastore:
 
         path = self.fused_scene_path()
 
-        def update(
-            scene: v06.Scene, attributes: dict[str, Any]
-        ) -> tuple[v06.Scene, dict[str, Any]]:
+        def update(scene: v06.SceneDef, state: dict[str, Any]) -> v06.SceneDef:
             """Record the shared grid revision under the Scene lock.
 
             Parameters
             ----------
-            scene : yaozarrs.v06.Scene
+            scene : yaozarrs.v06.SceneDef
                 Current fused Scene.
-            attributes : dict
-                Current non-OME Scene metadata.
+            state : dict
+                Private copy of the ist3d attributes.
             """
-            state = attributes["ist3d"]
             reference = state["products"]["fused/fiducial"]
             if path / reference["path"] != reference_path:
                 raise ConcurrentSceneUpdateError("The fiducial fusion grid changed.")
@@ -320,7 +317,7 @@ class istDatastore:
                 if self._FUSED_SCENE_SELECTIONS[product] not in state["products"]:
                     raise ValueError(f"Missing fused {role} volume.")
             state["segmentation_grid_revision"] = reference["revision"]
-            return scene, attributes
+            return scene
 
         update_scene(path, update)
 
@@ -1651,26 +1648,22 @@ class istDatastore:
 
         from ist3d.storage._scene_update import update_scene
 
-        def update(
-            scene: v06.Scene, attributes: dict[str, Any]
-        ) -> tuple[v06.Scene, dict[str, Any]]:
+        def update(scene: v06.SceneDef, state: dict[str, Any]) -> v06.SceneDef:
             """Merge the entity update under the Scene lock.
 
             Parameters
             ----------
-            scene : yaozarrs.v06.Scene
-                Current Scene read while holding its metadata lock.
-            attributes : dict[str, Any]
-                Non-OME root attributes, including the ist3d processing state.
+            scene : yaozarrs.v06.SceneDef
+                Current coordinate systems and transforms.
+            state : dict[str, Any]
+                Private copy of the ist3d attributes.
             """
-            state = dict(attributes["ist3d"])
             metadata = dict(state.get("entity_metadata", {}))
             entity = dict(metadata.get(key, {}))
             entity.update(payload)
             metadata[key] = entity
             state["entity_metadata"] = metadata
-            attributes["ist3d"] = state
-            return scene, attributes
+            return scene
 
         update_scene(self._tile_scene_path, update)
 
@@ -2229,20 +2222,17 @@ class istDatastore:
         target_native = f"{tile_id}/{target_round}/{bit_id}/native"
         target_chromatic = f"{tile_id}/{target_round}/{bit_id}/chromatic"
 
-        def update(
-            scene: v06.Scene, attributes: dict[str, Any]
-        ) -> tuple[v06.Scene, dict[str, Any]]:
+        def update(scene: v06.SceneDef, state: dict[str, Any]) -> v06.SceneDef:
             """Move the bit's image and chromatic links in one Scene update.
 
             Parameters
             ----------
-            scene : yaozarrs.v06.Scene
-                Current Scene read while holding its metadata lock.
-            attributes : dict[str, Any]
-                Non-OME root attributes, including the ist3d processing state.
+            scene : yaozarrs.v06.SceneDef
+                Current coordinate systems and transforms.
+            state : dict[str, Any]
+                Private copy of the ist3d attributes.
             """
-            state = dict(attributes["ist3d"])
-            transforms = list(scene.scene.coordinateTransformations)
+            transforms = list(scene.coordinateTransformations)
             chromatic = next(
                 t
                 for t in transforms
@@ -2253,12 +2243,12 @@ class istDatastore:
             old_native = chromatic.input.name
             old_name = chromatic.name
             if old_name == target_chromatic:
-                return scene, attributes
+                return scene
             systems = [
                 system.model_copy(update={"name": target_native})
                 if system.name == old_native
                 else system
-                for system in scene.scene.coordinateSystems
+                for system in scene.coordinateSystems
             ]
             new_transforms = []
             for transform in transforms:
@@ -2303,17 +2293,12 @@ class istDatastore:
                 products=products,
                 round_links=links,
             )
-            attributes["ist3d"] = state
             return scene.model_copy(
                 update={
-                    "scene": scene.scene.model_copy(
-                        update={
-                            "coordinateSystems": systems,
-                            "coordinateTransformations": new_transforms,
-                        }
-                    )
+                    "coordinateSystems": systems,
+                    "coordinateTransformations": new_transforms,
                 }
-            ), attributes
+            )
 
         update_scene(self._tile_scene_path, update)
 

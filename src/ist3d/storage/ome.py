@@ -80,20 +80,20 @@ def _check_revision(
 
 
 def _image_frame(
-    scene: v06.Scene, image: v06.Image, frame: str
+    scene: v06.SceneDef, image: v06.Image, frame: str
 ) -> v06.CoordinateSystem:
     """Verify that an image can be linked to its requested Scene frame.
 
     Parameters
     ----------
-    scene : yaozarrs.v06.Scene
+    scene : yaozarrs.v06.SceneDef
         Scene containing the target coordinate system.
     image : yaozarrs.v06.Image
         Image metadata whose spatial axes must match the target frame.
     frame : str
         Name of the target Scene coordinate system.
     """
-    systems = {system.name: system for system in scene.scene.coordinateSystems or []}
+    systems = {system.name: system for system in scene.coordinateSystems or []}
     if frame not in systems:
         raise ValueError(f"Unknown image frame {frame!r}.")
     intrinsic = image.multiscales[0].intrinsic_coordinate_system
@@ -106,7 +106,7 @@ def _image_frame(
 
 
 def _expected_transform_index(
-    scene: v06.Scene,
+    scene: v06.SceneDef,
     statuses: Mapping[str, str],
     versions: Mapping[str, int],
     expected: v06.CoordinateTransformation,
@@ -117,7 +117,7 @@ def _expected_transform_index(
 
     Parameters
     ----------
-    scene : yaozarrs.v06.Scene
+    scene : yaozarrs.v06.SceneDef
         Scene containing the transform to replace.
     statuses : Mapping[str, str]
         Current calculation status indexed by transform name.
@@ -132,12 +132,12 @@ def _expected_transform_index(
     """
     matches = [
         i
-        for i, transform in enumerate(scene.scene.coordinateTransformations)
+        for i, transform in enumerate(scene.coordinateTransformations)
         if transform.name == expected.name
     ]
     if (
         len(matches) != 1
-        or scene.scene.coordinateTransformations[matches[0]] != expected
+        or scene.coordinateTransformations[matches[0]] != expected
         or statuses.get(expected.name) != expected_status
         or versions.get(expected.name) != expected_revision
     ):
@@ -147,7 +147,7 @@ def _expected_transform_index(
 
 def build_acquisition_scene(
     tile_ids: Sequence[str], bits_by_round: Mapping[str, Sequence[str]]
-) -> tuple[v06.Scene, dict[str, str]]:
+) -> tuple[v06.SceneDef, dict[str, str]]:
     """Describe pending acquisition relationships with NGFF identity models.
 
     The first round anchors each tile to world through stage, camera, and global
@@ -165,7 +165,7 @@ def build_acquisition_scene(
 
     Returns
     -------
-    tuple of (yaozarrs.v06.Scene, dict[str, str])
+    tuple of (yaozarrs.v06.SceneDef, dict[str, str])
         Acquisition Scene and pending status for each transform.
     """
     axes = [v06.SpaceAxis(name=axis, unit="micrometer") for axis in "zyx"]
@@ -238,11 +238,9 @@ def build_acquisition_scene(
                 native = add_system(f"{prefix}/{bit}/native")
                 add_identity(f"{prefix}/{bit}/chromatic", native, moving)
 
-    scene = v06.Scene(
-        scene=v06.SceneDef(
-            coordinateSystems=systems,
-            coordinateTransformations=transforms,
-        )
+    scene = v06.SceneDef(
+        coordinateSystems=systems,
+        coordinateTransformations=transforms,
     )
     return scene, statuses
 
@@ -332,19 +330,16 @@ def publish_acquisition_scene(
         },
     )
 
-    def update(
-        current: v06.Scene, attributes: dict[str, Any]
-    ) -> tuple[v06.Scene, dict[str, Any]]:
+    def update(current: v06.SceneDef, state: dict[str, Any]) -> v06.SceneDef:
         """Publish the graph without discarding concurrently created products.
 
         Parameters
         ----------
-        current : yaozarrs.v06.Scene
-            Current Scene read while holding its metadata lock.
-        attributes : dict[str, Any]
-            Non-OME root attributes, including the ist3d processing state.
+        current : yaozarrs.v06.SceneDef
+            Current coordinate systems and transforms.
+        state : dict[str, Any]
+            Private copy of the ist3d attributes.
         """
-        state = dict(attributes["ist3d"])
         if state.get("tile_ids"):
             # A second worker may have published this acquisition first.
             if (
@@ -352,7 +347,7 @@ def publish_acquisition_scene(
                 and state["experiment_order"] == experiment_order
                 and state["channels_in_data"] == channels_in_data
             ):
-                return current, attributes
+                return current
             raise ConcurrentSceneUpdateError("The acquisition Scene has changed.")
         products = state.get("products", {})
         if any(product.get("frame") != "world" for product in products.values()):
@@ -361,20 +356,14 @@ def publish_acquisition_scene(
             )
         product_edges = {product["edge"] for product in products.values()}
         retained = [
-            t
-            for t in current.scene.coordinateTransformations
-            if t.name in product_edges
+            t for t in current.coordinateTransformations if t.name in product_edges
         ]
         candidate = scene.model_copy(
             update={
-                "scene": scene.scene.model_copy(
-                    update={
-                        "coordinateTransformations": [
-                            *scene.scene.coordinateTransformations,
-                            *retained,
-                        ]
-                    }
-                )
+                "coordinateTransformations": [
+                    *scene.coordinateTransformations,
+                    *retained,
+                ]
             }
         )
         entity_metadata = {
@@ -398,8 +387,7 @@ def publish_acquisition_scene(
             entity_metadata=entity_metadata,
             round_links=round_links,
         )
-        attributes["ist3d"] = state
-        return candidate, attributes
+        return candidate
 
     update_scene(path, update)
 
@@ -431,23 +419,20 @@ def publish_transforms(
         Optional provenance stored with each replacement.
     """
 
-    def update(
-        scene: v06.Scene, attributes: dict[str, Any]
-    ) -> tuple[v06.Scene, dict[str, Any]]:
+    def update(scene: v06.SceneDef, state: dict[str, Any]) -> v06.SceneDef:
         """Replace transforms only when their expected revisions still match.
 
         Parameters
         ----------
-        scene : yaozarrs.v06.Scene
-            Current Scene read while holding its metadata lock.
-        attributes : dict[str, Any]
-            Non-OME root attributes, including the ist3d processing state.
+        scene : yaozarrs.v06.SceneDef
+            Current coordinate systems and transforms.
+        state : dict[str, Any]
+            Private copy of the ist3d attributes.
         """
-        state = dict(attributes["ist3d"])
         statuses = dict(state["transform_status"])
         versions = dict(state["transform_versions"])
         provenance_by_transform = dict(state.get("transform_provenance", {}))
-        transforms = list(scene.scene.coordinateTransformations)
+        transforms = list(scene.coordinateTransformations)
         indices = [
             _expected_transform_index(
                 scene,
@@ -469,20 +454,13 @@ def publish_transforms(
                 provenance_by_transform.pop(original.name, None)
             else:
                 provenance_by_transform[original.name] = dict(provenance)
-        candidate = scene.model_copy(
-            update={
-                "scene": scene.scene.model_copy(
-                    update={"coordinateTransformations": transforms}
-                )
-            }
-        )
+        candidate = scene.model_copy(update={"coordinateTransformations": transforms})
         state.update(
             transform_status=statuses,
             transform_versions=versions,
             transform_provenance=provenance_by_transform,
         )
-        attributes["ist3d"] = state
-        return candidate, attributes
+        return candidate
 
     update_scene(path, update)
 
@@ -511,19 +489,16 @@ def update_chromatic_metadata(
         validate_chromatic_affine,
     )
 
-    def update(
-        scene: v06.Scene, attributes: dict[str, Any]
-    ) -> tuple[v06.Scene, dict[str, Any]]:
+    def update(scene: v06.SceneDef, state: dict[str, Any]) -> v06.SceneDef:
         """Keep all channel relationships consistent with optimizer metadata.
 
         Parameters
         ----------
-        scene : yaozarrs.v06.Scene
-            Current Scene read while holding its metadata lock.
-        attributes : dict[str, Any]
-            Non-OME root attributes, including the ist3d processing state.
+        scene : yaozarrs.v06.SceneDef
+            Current coordinate systems and transforms.
+        state : dict[str, Any]
+            Private copy of the ist3d attributes.
         """
-        state = dict(attributes["ist3d"])
         wavelengths = dict(state.get("readout_wavelengths_um", {}))
         if wavelength is not None:
             tile, bit, values = wavelength
@@ -536,7 +511,7 @@ def update_chromatic_metadata(
         versions = dict(state.get("transform_versions", {}))
         provenance = dict(state.get("transform_provenance", {}))
         transforms = []
-        for transform in scene.scene.coordinateTransformations:
+        for transform in scene.coordinateTransformations:
             if not transform.name or not transform.name.endswith("/chromatic"):
                 transforms.append(transform)
                 continue
@@ -586,14 +561,7 @@ def update_chromatic_metadata(
             transform_versions=versions,
             transform_provenance=provenance,
         )
-        attributes["ist3d"] = state
-        return scene.model_copy(
-            update={
-                "scene": scene.scene.model_copy(
-                    update={"coordinateTransformations": transforms}
-                )
-            }
-        ), attributes
+        return scene.model_copy(update={"coordinateTransformations": transforms})
 
     update_scene(path, update)
 
@@ -651,7 +619,7 @@ def publish_sofima_field(
         raise ValueError("Field spacing and stride must be positive.")
 
     group = read_scene(path)
-    current = group.metadata
+    current = group.metadata.scene
     _expected_transform_index(
         current,
         group.attrs["ist3d"]["transform_status"],
@@ -754,25 +722,22 @@ def publish_sofima_field(
         ],
     )
 
-    def update(
-        scene: v06.Scene, attributes: dict[str, Any]
-    ) -> tuple[v06.Scene, dict[str, Any]]:
+    def update(scene: v06.SceneDef, state: dict[str, Any]) -> v06.SceneDef:
         """Publish the field and its pixel coordinate systems atomically.
 
         Parameters
         ----------
-        scene : yaozarrs.v06.Scene
-            Current Scene read while holding its metadata lock.
-        attributes : dict[str, Any]
-            Non-OME root attributes, including the ist3d processing state.
+        scene : yaozarrs.v06.SceneDef
+            Current coordinate systems and transforms.
+        state : dict[str, Any]
+            Private copy of the ist3d attributes.
         """
-        state = dict(attributes["ist3d"])
         statuses = dict(state["transform_status"])
         versions = dict(state["transform_versions"])
         _expected_transform_index(
             scene, statuses, versions, expected, expected_status, expected_revision
         )
-        systems = list(scene.scene.coordinateSystems)
+        systems = list(scene.coordinateSystems)
         existing_names = {system.name for system in systems}
         for name in (input_pixels, output_pixels):
             if name not in existing_names:
@@ -783,7 +748,7 @@ def publish_sofima_field(
                 )
         transforms = [
             t
-            for t in scene.scene.coordinateTransformations
+            for t in scene.coordinateTransformations
             if t.name not in {expected.name, to_pixels_name, to_physical_name}
         ]
         transforms.extend((to_pixels, deformation, to_physical))
@@ -793,17 +758,12 @@ def publish_sofima_field(
             transform_status=statuses,
             transform_versions=versions,
         )
-        attributes["ist3d"] = state
         return scene.model_copy(
             update={
-                "scene": scene.scene.model_copy(
-                    update={
-                        "coordinateSystems": systems,
-                        "coordinateTransformations": transforms,
-                    }
-                )
+                "coordinateSystems": systems,
+                "coordinateTransformations": transforms,
             }
-        ), attributes
+        )
 
     update_scene(path, update)
 
@@ -855,9 +815,8 @@ def publish_image(
         Published revision.
     """
     current = read_scene(path)
-    current_scene = current.metadata
     _check_revision(current.attrs["ist3d"]["products"], selection, expected_revision)
-    _image_frame(current_scene, image, frame)
+    _image_frame(current.metadata.scene, image, frame)
     revision = uuid4().hex
     relative_path = _image_revision_path(selection, revision)
     options = {
@@ -916,24 +875,21 @@ def publish_completed_image(
     relative_path = _image_revision_path(selection, revision)
     edge_name = f"image/{revision}"
 
-    def update(
-        scene: v06.Scene, attributes: dict[str, Any]
-    ) -> tuple[v06.Scene, dict[str, Any]]:
+    def update(scene: v06.SceneDef, state: dict[str, Any]) -> v06.SceneDef:
         """Publish a completed image and its frame together under the Scene lock.
 
         Parameters
         ----------
-        scene : yaozarrs.v06.Scene
-            Current Scene read while holding its metadata lock.
-        attributes : dict[str, Any]
-            Non-OME root attributes, including the ist3d processing state.
+        scene : yaozarrs.v06.SceneDef
+            Current coordinate systems and transforms.
+        state : dict[str, Any]
+            Private copy of the ist3d attributes.
         """
-        state = dict(attributes["ist3d"])
         products = dict(state["products"])
         previous = products.get(selection)
         _check_revision(products, selection, expected_revision)
         intrinsic = _image_frame(scene, image, frame)
-        transforms = list(scene.scene.coordinateTransformations)
+        transforms = list(scene.coordinateTransformations)
         if previous is not None:
             transforms = [t for t in transforms if t.name != previous["edge"]]
         source = v06.CoordinateSystemRef(name=intrinsic.name, path=relative_path)
@@ -941,9 +897,7 @@ def publish_completed_image(
         axes = [axis.name for axis in intrinsic.axes]
         dropped = [index for index, axis in enumerate(axes) if axis in ("t", "c")]
         target_axes = next(
-            system.axes
-            for system in scene.scene.coordinateSystems
-            if system.name == frame
+            system.axes for system in scene.coordinateSystems if system.name == frame
         )
         created = [0] if "z" not in axes and target_axes[0].name == "z" else None
         steps: list[v06.CoordinateTransformation] = []
@@ -983,13 +937,7 @@ def publish_completed_image(
                 name=edge_name, input=source, output=target, transformations=steps
             )
         transforms.append(link)
-        candidate = scene.model_copy(
-            update={
-                "scene": scene.scene.model_copy(
-                    update={"coordinateTransformations": transforms}
-                )
-            }
-        )
+        candidate = scene.model_copy(update={"coordinateTransformations": transforms})
         products[selection] = {
             "path": relative_path,
             "revision": revision,
@@ -997,8 +945,7 @@ def publish_completed_image(
             "frame": frame,
         }
         state["products"] = products
-        attributes["ist3d"] = state
-        return candidate, attributes
+        return candidate
 
     update_scene(path, update)
 
