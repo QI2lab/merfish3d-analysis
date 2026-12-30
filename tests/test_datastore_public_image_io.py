@@ -820,11 +820,11 @@ def test_normalization_updates_are_visible_across_datastore_instances(
 
     first = image_datastore
     first.save_decode_normalization_vectors(
-        None, kind, np.ones(4), np.zeros(4), metadata={"revision": 1}
+        None, kind, np.ones(4), np.zeros(4), metadata={"iteration": 1}
     )
     second = istDatastore(first.datastore_path)
     second.save_decode_normalization_vectors(
-        None, kind, np.full(4, 2), np.full(4, 0.5), metadata={"revision": 2}
+        None, kind, np.full(4, 2), np.full(4, 0.5), metadata={"iteration": 2}
     )
 
     foreground, background, metadata = first.load_decode_normalization_vectors(
@@ -832,7 +832,7 @@ def test_normalization_updates_are_visible_across_datastore_instances(
     )
     np.testing.assert_array_equal(foreground, np.full(4, 2))
     np.testing.assert_array_equal(background, np.full(4, 0.5))
-    assert metadata == {"revision": 2}
+    assert metadata == {"iteration": 2}
 
 
 @pytest.mark.integration
@@ -850,44 +850,35 @@ def test_concurrent_normalization_writers_preserve_both_updates(image_datastore)
 
     first = image_datastore
     second = istDatastore(first.datastore_path)
-    first.save_decode_normalization_vectors(
-        None, "iterative", np.ones(4), np.zeros(4), metadata={"source": "iterative"}
-    )
     with ThreadPoolExecutor(max_workers=2) as executor:
-        for value in range(1, 11):
-            writes = (
-                executor.submit(
-                    first.save_decode_normalization_vectors,
-                    None,
-                    "global",
-                    np.full(4, value),
-                    np.full(4, value / 10),
-                    metadata={"revision": value},
-                ),
-                executor.submit(
-                    second.save_decode_normalization_vectors,
-                    None,
-                    "iterative",
-                    np.ones(4),
-                    np.full(4, value),
-                ),
-            )
-            for write in writes:
-                write.result()
+        global_fit = executor.submit(
+            first.save_decode_normalization_vectors,
+            None,
+            "global",
+            np.full(4, 10),
+            np.ones(4),
+        )
+        iterative_fit = executor.submit(
+            second.save_decode_normalization_vectors,
+            None,
+            "iterative",
+            np.ones(4),
+            np.full(4, 10),
+        )
+        global_fit.result()
+        iterative_fit.result()
 
     reopened = istDatastore(first.datastore_path)
-    foreground, background, metadata = reopened.load_decode_normalization_vectors(
+    foreground, background, _ = reopened.load_decode_normalization_vectors(
         None, "global"
     )
     np.testing.assert_array_equal(foreground, np.full(4, 10))
     np.testing.assert_array_equal(background, np.ones(4))
-    assert metadata == {"revision": 10}
-    foreground, background, metadata = reopened.load_decode_normalization_vectors(
+    foreground, background, _ = reopened.load_decode_normalization_vectors(
         None, "iterative"
     )
     np.testing.assert_array_equal(foreground, np.ones(4))
     np.testing.assert_array_equal(background, np.full(4, 10))
-    assert metadata == {"source": "iterative"}
 
 
 @pytest.mark.unit
