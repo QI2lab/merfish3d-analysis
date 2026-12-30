@@ -370,7 +370,7 @@ def test_sofima_flow_field_datastore_roundtrip_preserves_warp(
     from tensorstore import Future, TensorStore
 
     from ist3d import istDatastore
-    from ist3d.utils.decode_warping import warp_bit_image_to_reference
+    from ist3d.PixelDecoder import PixelDecoder
     from ist3d.utils.local_registration import (
         warp_array_to_reference_with_affine_and_sofima_flow_gpu,
     )
@@ -409,6 +409,9 @@ def test_sofima_flow_field_datastore_roundtrip_preserves_warp(
         flow_field_box_start_xyz_px=map_box_start_xyz_px,
     )
     datastore.save_local_corrected_image(image, tile=0, bit=1)
+    datastore.save_local_feature_predictor_image(
+        np.ones_like(image), tile=0, bit=1, source_image="corrected_data"
+    )
     datastore.save_local_round_transform_zyx_um(affine, tile=0, round=1)
     datastore.save_local_sofima_flow_field(
         flow_field_xyz_px,
@@ -446,14 +449,6 @@ def test_sofima_flow_field_datastore_roundtrip_preserves_warp(
     assert future is not None and isinstance(future[0], Future)
     np.testing.assert_array_equal(future[0].result(), flow_field_xyz_px)
 
-    readout = datastore.load_local_readout_image(0, 1, return_future=False)
-    wavelengths = datastore.load_local_wavelengths_um(0, bit=1)
-    assert wavelengths is not None
-    reloaded_warp = warp_bit_image_to_reference(
-        readout,
-        datastore=datastore,
-        tile=0,
-        bit_id=datastore.bit_ids[1],
-        emission_wavelength_um=wavelengths[1],
-    )
+    decoder = PixelDecoder(datastore, merfish_bits=datastore.num_bits, verbose=0)
+    reloaded_warp, _ = decoder._load_registered_bit(0, datastore.bit_ids[1], gpu_id=0)
     np.testing.assert_array_equal(reloaded_warp, in_memory_warp)
