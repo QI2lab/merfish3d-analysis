@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 from typer.testing import CliRunner
 
-from ist3d.qi2labDataStore import qi2labDataStore
+from ist3d import istDatastore
 
 EXAMPLE_PATH = (
     Path(__file__).resolve().parents[1]
@@ -23,7 +23,7 @@ def test_global_registration_cli_creates_projection(
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     datastore_argument : bool
         Pass the datastore rather than its parent directory.
@@ -44,7 +44,7 @@ def test_global_registration_cli_creates_projection(
         ],
     )
     assert result.exit_code == 0, result.exception
-    reopened = qi2labDataStore(datastore_path)
+    reopened = istDatastore(datastore_path)
     fused, affine, origin, spacing = reopened.load_global_fiducial_image(False)
     projection, projection_affine, projection_origin, projection_spacing = (
         reopened.load_global_fiducial_projection(False)

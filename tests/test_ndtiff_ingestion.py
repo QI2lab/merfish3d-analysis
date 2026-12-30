@@ -6,8 +6,8 @@ import pytest
 from ndstorage import NDTiffDataset
 from tifffile import imwrite
 
+from ist3d import istDatastore
 from ist3d.cli.qi2lab_microscopes.create_datastore import convert_data
-from ist3d.qi2labDataStore import qi2labDataStore
 
 
 @pytest.mark.integration
@@ -75,7 +75,7 @@ def test_ndtiff_ingestion_preserves_channel_pixels_and_stage(
         noise_map_shape_yx=(16, 20),
     )
 
-    datastore = qi2labDataStore(tmp_path / "qi2labdatastore")
+    datastore = istDatastore(tmp_path / "qi2labdatastore")
     fiducial, readout = (
         ("F-Yellow", "F-Blue") if reversed_channels else ("F-Blue", "F-Yellow")
     )

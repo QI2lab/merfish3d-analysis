@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 from yaozarrs import open_group, v06
 
-from ist3d.qi2labDataStore import qi2labDataStore
+from ist3d import istDatastore
 
 
 @pytest.mark.unit
@@ -23,7 +23,7 @@ def test_stage_and_camera_roundtrip_through_scene(image_datastore, position, exp
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     position : list
         Stage position in micrometers, in YX or ZYX order.
@@ -36,7 +36,7 @@ def test_stage_and_camera_roundtrip_through_scene(image_datastore, position, exp
     assert image_datastore.load_local_stage_position_zyx_um(tile=0, round=0) is None
     image_datastore.save_local_stage_position_zyx_um(position, camera, tile=0, round=0)
 
-    reopened = qi2labDataStore(image_datastore.datastore_path)
+    reopened = istDatastore(image_datastore.datastore_path)
     stage, actual_camera = reopened.load_local_stage_position_zyx_um(tile=0, round=0)
     np.testing.assert_array_equal(stage, expected)
     np.testing.assert_array_equal(actual_camera, camera)
@@ -62,7 +62,7 @@ def test_invalid_stage_position_does_not_publish(image_datastore, position):
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     position : list
         Invalid stage-position components.
@@ -80,7 +80,7 @@ def test_concurrent_tile_stage_writes_preserve_both_transforms(image_datastore):
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
     camera = np.eye(4, dtype=np.float32)
@@ -98,7 +98,7 @@ def test_concurrent_tile_stage_writes_preserve_both_transforms(image_datastore):
         for future in futures:
             future.result()
 
-    reopened = qi2labDataStore(image_datastore.datastore_path)
+    reopened = istDatastore(image_datastore.datastore_path)
     for tile, expected in enumerate(([1, 2, 3], [4, 5, 6])):
         stage, actual_camera = reopened.load_local_stage_position_zyx_um(
             tile=tile, round=0

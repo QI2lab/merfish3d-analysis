@@ -13,7 +13,7 @@ def test_viewer_opens_store_and_populates_options(image_datastore, tmp_path, arg
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     tmp_path : Path
         Temporary directory for test data.

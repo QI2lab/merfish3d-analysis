@@ -9,7 +9,7 @@ def test_feature_predictor_spot_directory_creation_is_idempotent(image_datastore
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
     spot_df = pd.DataFrame({"z": [1], "y": [2], "x": [3]})
@@ -31,10 +31,10 @@ def test_feature_predictor_spots_preserve_tile_and_bit_on_reopen(image_datastore
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
-    from ist3d.qi2labDataStore import qi2labDataStore
+    from ist3d import istDatastore
 
     expected = {}
     for tile in range(2):
@@ -48,7 +48,7 @@ def test_feature_predictor_spots_preserve_tile_and_bit_on_reopen(image_datastore
     root = image_datastore.datastore_path / "ufish" / "localizations"
     assert (root / "tile0000" / "bit001.parquet").is_file()
     assert (root / "tile0001" / "bit002.parquet").is_file()
-    reopened = qi2labDataStore(image_datastore.datastore_path)
+    reopened = istDatastore(image_datastore.datastore_path)
     for (tile, bit), frame in expected.items():
         tile_id = f"tile{tile:04d}"
         bit_id = f"bit{bit + 1:03d}"
@@ -63,7 +63,7 @@ def test_spot_table_must_match_current_predictor_image(image_datastore):
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
     from ist3d.DataRegistration import DataRegistration
@@ -102,7 +102,7 @@ def test_failed_spot_write_preserves_previous_table_and_requires_resume(
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
     import os
@@ -132,9 +132,9 @@ import errno
 import resource
 import sys
 import pandas as pd
-from ist3d.qi2labDataStore import qi2labDataStore
+from ist3d import istDatastore
 
-datastore = qi2labDataStore(sys.argv[1])
+datastore = istDatastore(sys.argv[1])
 _, hard_limit = resource.getrlimit(resource.RLIMIT_FSIZE)
 resource.setrlimit(resource.RLIMIT_FSIZE, (0, hard_limit))
 try:
@@ -173,7 +173,7 @@ def test_untracked_spot_table_remains_readable_but_is_not_complete(image_datasto
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
     from ist3d.DataRegistration import DataRegistration

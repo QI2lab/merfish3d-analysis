@@ -15,12 +15,12 @@ def test_decoded_codewords_and_normalization_remain_isolated_by_run(image_datast
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
     import pandas as pd
 
-    from ist3d.qi2labDataStore import qi2labDataStore
+    from ist3d import istDatastore
 
     datastore = image_datastore
     for run, gene in ((None, "default"), ("run1", "named")):
@@ -44,7 +44,7 @@ def test_decoded_codewords_and_normalization_remain_isolated_by_run(image_datast
     ):
         assert (root / path).is_file()
 
-    reopened = qi2labDataStore(datastore.datastore_path, validate=False)
+    reopened = istDatastore(datastore.datastore_path, validate=False)
     for run, gene in ((None, "default"), ("run1", "named")):
         assert reopened.load_local_decoded_spots(0, run).iloc[0]["gene_id"] == gene
         assert (
@@ -64,15 +64,15 @@ def test_cosine_normalization_publishes_consistent_snapshots(image_datastore):
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Acquisition opened by concurrent writer and reader instances.
     """
     from concurrent.futures import ThreadPoolExecutor
 
-    from ist3d.qi2labDataStore import qi2labDataStore
+    from ist3d import istDatastore
 
     first = image_datastore
-    second = qi2labDataStore(first.datastore_path)
+    second = istDatastore(first.datastore_path)
     first.save_decode_normalization_vectors(
         None, "cosid", np.ones(4), np.ones(4), metadata={"revision": 1}
     )
@@ -112,7 +112,7 @@ def test_decoded_run_name_cannot_escape_its_product_folder(image_datastore, run)
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     run : str
         Invalid decoding-run name.
@@ -134,14 +134,14 @@ def test_validated_reopen_accepts_complete_named_decoding_run(
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     string_dtype : str or None
         Pandas dtype for gene identifiers.
     """
     import pandas as pd
 
-    from ist3d.qi2labDataStore import qi2labDataStore
+    from ist3d import istDatastore
 
     features = pd.DataFrame(
         {
@@ -155,7 +155,7 @@ def test_validated_reopen_accepts_complete_named_decoding_run(
     image_datastore.save_global_filtered_decoded_spots(features, decode_run_key="run1")
     image_datastore.datastore_state = {"DecodedSpots": True, "FilteredSpots": True}
 
-    reopened = qi2labDataStore(image_datastore.datastore_path)
+    reopened = istDatastore(image_datastore.datastore_path)
     pd.testing.assert_frame_equal(
         reopened.load_global_filtered_decoded_spots("run1"), features
     )
@@ -173,9 +173,9 @@ def test_calibration_images_written_before_tiles_reopen_with_channel_order(tmp_p
     import pandas as pd
     from yaozarrs import v06
 
-    from ist3d.qi2labDataStore import qi2labDataStore
+    from ist3d import istDatastore
 
-    datastore = qi2labDataStore(tmp_path / "qi2labdatastore")
+    datastore = istDatastore(tmp_path / "qi2labdatastore")
     datastore.channels_in_data = ["fiducial", "readout"]
     datastore.voxel_size_zyx_um = [0.4, 0.2, 0.4]
     datastore.num_tiles = 1
@@ -248,18 +248,18 @@ def test_calibration_images_written_before_tiles_reopen_with_channel_order(tmp_p
             assert attrs["psf_idx"] == psf_index
             assert model.datasets[0].transform.scale == datastore.voxel_size_zyx_um
 
-    reopened = qi2labDataStore(datastore.datastore_path)
+    reopened = istDatastore(datastore.datastore_path)
     np.testing.assert_array_equal(reopened.noise_map, noise)
     np.testing.assert_array_equal(reopened.channel_shading_maps, shading)
     assert reopened.load_local_image_metadata(tile=0, bit=0)["psf_idx"] == 1
     assert len(reopened.channel_psfs) == len(psfs)
     for actual, expected in zip(reopened.channel_psfs, psfs, strict=True):
         np.testing.assert_array_equal(actual, expected)
-    unchecked = qi2labDataStore(datastore.datastore_path, validate=False)
+    unchecked = istDatastore(datastore.datastore_path, validate=False)
     for actual, expected in zip(unchecked.channel_psfs, psfs, strict=True):
         np.testing.assert_array_equal(actual, expected)
     reopened.channel_psfs = psfs[:1]
-    reopened = qi2labDataStore(datastore.datastore_path)
+    reopened = istDatastore(datastore.datastore_path)
     assert len(reopened.channel_psfs) == 1
     np.testing.assert_array_equal(reopened.channel_psfs[0], psfs[0])
 
@@ -315,7 +315,7 @@ def test_native_images_are_published_in_the_acquisition_scene(
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Initialized datastore fixture.
     writer : str
         Datastore image writer method name.
@@ -332,7 +332,7 @@ def test_native_images_are_published_in_the_acquisition_scene(
     """
     from yaozarrs import v06
 
-    from ist3d.qi2labDataStore import qi2labDataStore
+    from ist3d import istDatastore
 
     datastore = image_datastore
     datastore.save_local_stage_position_zyx_um(
@@ -346,7 +346,7 @@ def test_native_images_are_published_in_the_acquisition_scene(
     )
     getattr(datastore, writer)(pixels, tile=0, **selection, **options)
 
-    reopened = qi2labDataStore(datastore.datastore_path, validate=False)
+    reopened = istDatastore(datastore.datastore_path, validate=False)
     path = reopened.local_image_path(0, image_name, **selection)
     scene = open_group(reopened.tile_scene_path).validate(strict=True)
     image_group = open_group(path)
@@ -412,12 +412,12 @@ def test_image_metadata_preserves_corrected_and_derived_provenance(
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     kind : str
         Fiducial round or barcode bit selector.
     """
-    from ist3d.qi2labDataStore import qi2labDataStore
+    from ist3d import istDatastore
 
     datastore = image_datastore
     selection = {kind: 0}
@@ -436,7 +436,7 @@ def test_image_metadata_preserves_corrected_and_derived_provenance(
         pixels, tile=0, psf_idx=1, shading_correction=True, **selection
     )
 
-    reopened = qi2labDataStore(datastore.datastore_path)
+    reopened = istDatastore(datastore.datastore_path)
     corrected = reopened.load_image_metadata(
         reopened.local_image_path(0, "corrected_data", **selection)
     )
@@ -488,12 +488,12 @@ def test_stale_deconvolution_is_not_selected_after_corrected_image_changes(
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     kind : str
         Fiducial round or barcode bit selector.
     """
-    from ist3d.qi2labDataStore import qi2labDataStore
+    from ist3d import istDatastore
 
     datastore = image_datastore
     selection = {kind: 0}
@@ -515,7 +515,7 @@ def test_stale_deconvolution_is_not_selected_after_corrected_image_changes(
 
     replacement = 9 * corrected
     datastore.save_local_corrected_image(replacement, tile=0, **selection)
-    reopened = qi2labDataStore(datastore.datastore_path)
+    reopened = istDatastore(datastore.datastore_path)
     assert reopened.local_deconvolution_source_is_current(0, **selection) is False
     if kind == "round":
         np.testing.assert_array_equal(
@@ -560,7 +560,7 @@ def test_stale_decon_without_predictor_falls_back_to_corrected(image_datastore):
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
     datastore = image_datastore
@@ -586,7 +586,7 @@ def test_untracked_deconvolution_remains_readable_but_does_not_satisfy_resume(
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     kind : str
         Fiducial round or barcode bit selector.
@@ -619,10 +619,10 @@ def test_round_linker_update_moves_the_readout_images_in_the_scene(image_datasto
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
-    from ist3d.qi2labDataStore import qi2labDataStore
+    from ist3d import istDatastore
 
     datastore = image_datastore
     pixels = np.ones((2, 3, 4), dtype=np.uint16)
@@ -630,7 +630,7 @@ def test_round_linker_update_moves_the_readout_images_in_the_scene(image_datasto
     datastore.save_local_feature_predictor_image(pixels, tile=0, bit=0)
     datastore.save_local_round_linker(2, tile=0, bit=0)
 
-    datastore = qi2labDataStore(datastore.datastore_path, validate=False)
+    datastore = istDatastore(datastore.datastore_path, validate=False)
     scene = open_group(datastore.tile_scene_path).validate(strict=True).ome_metadata()
     for image_name in ("corrected_data", "feature_predictor_data"):
         path = datastore.local_image_path(0, image_name, bit=0)
@@ -657,12 +657,12 @@ def test_chromatic_calibration_tracks_each_tile_and_late_wavelengths(image_datas
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
     from yaozarrs import v06
 
-    from ist3d.qi2labDataStore import qi2labDataStore
+    from ist3d import istDatastore
 
     datastore = image_datastore
     datastore.save_local_wavelengths_um((0.53, 0.58), tile=1, bit=0)
@@ -702,7 +702,7 @@ def test_chromatic_calibration_tracks_each_tile_and_late_wavelengths(image_datas
     # Per-tile emission can be published after calibration and can also change.
     datastore.save_local_wavelengths_um((0.63, 0.67), tile=1, bit=0)
     datastore.save_local_wavelengths_um((0.53, 0.58), tile=0, bit=0)
-    reopened = qi2labDataStore(datastore.datastore_path, validate=False)
+    reopened = istDatastore(datastore.datastore_path, validate=False)
     assert reopened.load_local_wavelengths_um(tile=1, bit=0) == (0.63, 0.67)
     assert reopened.load_local_wavelengths_um(tile=0, bit=0) == (0.53, 0.58)
     np.testing.assert_allclose(
@@ -760,7 +760,7 @@ def test_chromatic_scene_and_decoder_select_the_same_affine(image_datastore, cas
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     case : str
         Chromatic calibration metadata variant.
@@ -913,7 +913,7 @@ def test_public_image_write_and_read_modes(
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     writer : str
         Datastore image-saving method.
@@ -1022,7 +1022,7 @@ def test_preferred_image_reader_preserves_modes_with_corrected_fallback(
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     fiducial : bool
         Use a round fiducial instead of a readout bit.
@@ -1080,7 +1080,7 @@ def test_invalid_local_image_identifiers_return_none_without_io(
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     writer : str
         Datastore image-saving method.
@@ -1122,7 +1122,7 @@ def test_sofima_reference_round_is_validated_before_writing(image_datastore, ref
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     reference : int, float, str or None
         Invalid SOFIMA reference-round selector.
@@ -1174,7 +1174,7 @@ def test_public_reader_rejects_corrupt_image_metadata(
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     writer : str
         Datastore image-saving method.
@@ -1218,7 +1218,7 @@ def test_public_readers_return_none_for_absent_images(
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     writer : str
         Datastore image-saving method.
@@ -1245,7 +1245,7 @@ def test_predictor_source_selects_readout_for_decoding_and_fusion(
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     source : str or None
         Recorded predictor input image name.
@@ -1284,7 +1284,7 @@ def test_replacing_predictor_input_rejects_stale_prediction(image_datastore, sou
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     source : str or None
         Recorded predictor input image name.
@@ -1321,10 +1321,10 @@ def test_global_and_iterative_normalization_are_preserved_per_run(image_datastor
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
-    from ist3d.qi2labDataStore import qi2labDataStore
+    from ist3d import istDatastore
 
     for run_index, run in enumerate((None, "run1", "run2")):
         for kind_index, kind in enumerate(("global", "iterative")):
@@ -1334,7 +1334,7 @@ def test_global_and_iterative_normalization_are_preserved_per_run(image_datastor
                 run, kind, foreground, background, metadata={"source": f"{run}-{kind}"}
             )
 
-    reopened = qi2labDataStore(image_datastore.datastore_path)
+    reopened = istDatastore(image_datastore.datastore_path)
     for run_index, run in enumerate((None, "run1", "run2")):
         for kind_index, kind in enumerate(("global", "iterative")):
             expected = np.full(4, 1 + run_index * 2 + kind_index)
@@ -1357,18 +1357,18 @@ def test_normalization_updates_are_visible_across_datastore_instances(
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     kind : str
         Global or iterative normalization vectors.
     """
-    from ist3d.qi2labDataStore import qi2labDataStore
+    from ist3d import istDatastore
 
     first = image_datastore
     first.save_decode_normalization_vectors(
         None, kind, np.ones(4), np.zeros(4), metadata={"revision": 1}
     )
-    second = qi2labDataStore(first.datastore_path)
+    second = istDatastore(first.datastore_path)
     second.save_decode_normalization_vectors(
         None, kind, np.full(4, 2), np.full(4, 0.5), metadata={"revision": 2}
     )
@@ -1401,15 +1401,15 @@ def test_concurrent_normalization_writers_preserve_both_updates(image_datastore)
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
     from concurrent.futures import ThreadPoolExecutor
 
-    from ist3d.qi2labDataStore import qi2labDataStore
+    from ist3d import istDatastore
 
     first = image_datastore
-    second = qi2labDataStore(first.datastore_path)
+    second = istDatastore(first.datastore_path)
     first.save_decode_normalization_vectors(
         None, "iterative", np.ones(4), np.zeros(4), metadata={"source": "iterative"}
     )
@@ -1431,7 +1431,7 @@ def test_concurrent_normalization_writers_preserve_both_updates(image_datastore)
             for write in writes:
                 write.result()
 
-    reopened = qi2labDataStore(first.datastore_path)
+    reopened = istDatastore(first.datastore_path)
     foreground, background, metadata = reopened.load_decode_normalization_vectors(
         None, "global", include_metadata=True
     )
@@ -1457,7 +1457,7 @@ def test_decode_normalization_preserves_decode_mode_and_other_vectors(
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     run : str or None
         Optional named decoding run.
@@ -1466,7 +1466,7 @@ def test_decode_normalization_preserves_decode_mode_and_other_vectors(
     metadata : dict or None
         Normalization metadata to save with the vectors.
     """
-    from ist3d.qi2labDataStore import qi2labDataStore
+    from ist3d import istDatastore
 
     other_kind = "iterative" if kind == "global" else "global"
     image_datastore.save_decode_normalization_vectors(
@@ -1489,7 +1489,7 @@ def test_decode_normalization_preserves_decode_mode_and_other_vectors(
         run, kind, np.full(4, 2), np.full(4, 0.2)
     )
 
-    reopened = qi2labDataStore(image_datastore.datastore_path)
+    reopened = istDatastore(image_datastore.datastore_path)
     normalization, background = reopened.load_decode_normalization_vectors(run, kind)
     np.testing.assert_array_equal(normalization, np.full(4, 2))
     np.testing.assert_allclose(background, np.full(4, 0.2))
@@ -1520,10 +1520,10 @@ def test_both_decoder_normalizations_can_share_a_datastore(image_datastore):
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
-    from ist3d.qi2labDataStore import qi2labDataStore
+    from ist3d import istDatastore
 
     profiles = {
         "global": (np.ones(4), np.zeros(4)),
@@ -1535,7 +1535,7 @@ def test_both_decoder_normalizations_can_share_a_datastore(image_datastore):
             image_datastore.save_decode_normalization_vectors(
                 run, kind, *vectors, metadata={"method": kind}
             )
-    reopened = qi2labDataStore(image_datastore.datastore_path, validate=False)
+    reopened = istDatastore(image_datastore.datastore_path, validate=False)
     for run in (None, "comparison"):
         for kind, vectors in profiles.items():
             first, second, metadata = reopened.load_decode_normalization_vectors(

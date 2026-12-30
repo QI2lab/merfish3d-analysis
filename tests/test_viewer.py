@@ -55,7 +55,7 @@ def test_local_viewer_displays_native_sharded_processing_products(image_datastor
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
     datastore = image_datastore
@@ -109,7 +109,7 @@ def test_global_viewer_uses_fused_scene_world_coordinates(image_datastore):
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
     datastore = image_datastore
@@ -145,7 +145,7 @@ def test_ndv_transcript_and_boundary_align_with_anisotropic_fused_image(
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     monkeypatch : pytest.MonkeyPatch
         Scoped replacement of dependencies or environment settings.
@@ -255,7 +255,7 @@ def test_empty_cellpose_roi_zip_does_not_restore_legacy_outlines(image_datastore
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
     from roifile import roiwrite
@@ -412,7 +412,7 @@ def test_global_viewer_retains_projection_labels_on_fused_grid(
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     monkeypatch : pytest.MonkeyPatch
         Scoped replacement of dependencies or environment settings.
@@ -541,7 +541,7 @@ def test_qi2lab_datastore_lists_default_and_nested_proseg_runs(
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
     datastore = image_datastore
@@ -859,7 +859,7 @@ def test_local_baysor_boundaries_do_not_require_proseg_run(image_datastore) -> N
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
     from shapely.geometry import Polygon
@@ -1013,7 +1013,7 @@ def test_controller_enables_view_mode_after_datastore_load(image_datastore) -> N
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
     import os
@@ -1167,7 +1167,7 @@ def test_controller_local_apply_updates_existing_viewer(image_datastore) -> None
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
     import os

@@ -8,7 +8,7 @@ import pytest
 from roifile import roiread
 from typer.testing import CliRunner
 
-import ist3d.qi2labDataStore as datastore_module
+from ist3d import istDatastore
 from ist3d.cli.qi2lab_microscopes import segment_fiducial
 
 EXAMPLE_PATH = (
@@ -23,7 +23,7 @@ def test_zhuang_example_requires_the_fiducial_projection_scene(image_datastore):
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
     example = runpy.run_path(str(EXAMPLE_PATH))
@@ -38,7 +38,7 @@ def test_zhuang_example_segments_real_projection(image_datastore):
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
     import torch
@@ -57,7 +57,7 @@ def test_zhuang_example_segments_real_projection(image_datastore):
     example = runpy.run_path(str(EXAMPLE_PATH))
     result = CliRunner().invoke(example["app"], [str(datastore.datastore_path)])
     assert result.exit_code == 0, result.exception
-    reopened = datastore_module.qi2labDataStore(datastore.datastore_path)
+    reopened = istDatastore(datastore.datastore_path)
     masks = reopened.load_global_cellpose_segmentation_image(return_future=False)
     assert masks.shape == projection.shape
     assert np.any(masks)

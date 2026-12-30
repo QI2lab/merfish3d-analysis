@@ -12,7 +12,7 @@ def segmented_projection(image_datastore):
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
     from roifile import ImagejRoi, roiwrite
@@ -48,12 +48,12 @@ def test_replacing_projection_archives_existing_labels_and_outlines(
 
     Parameters
     ----------
-    segmented_projection : qi2labDataStore
+    segmented_projection : istDatastore
         Acquisition with a fused projection and saved labels.
     state_recorded : bool
         Record completion of cell segmentation.
     """
-    from ist3d.qi2labDataStore import qi2labDataStore
+    from ist3d import istDatastore
 
     datastore = segmented_projection
     datastore.datastore_state = {"SegmentedCells": state_recorded}
@@ -74,7 +74,7 @@ def test_replacing_projection_archives_existing_labels_and_outlines(
         datastore.voxel_size_zyx_um,
     )
 
-    reopened = qi2labDataStore(datastore.datastore_path)
+    reopened = istDatastore(datastore.datastore_path)
     assert not reopened.datastore_state["SegmentedCells"]
     assert reopened.load_global_cellpose_segmentation_image(False) is None
     boundaries = datastore.datastore_path / "cell_boundaries"
@@ -99,10 +99,10 @@ def test_failed_projection_publication_restores_existing_segmentation(
 
     Parameters
     ----------
-    segmented_projection : qi2labDataStore
+    segmented_projection : istDatastore
         Acquisition with a fused projection and saved labels.
     """
-    from ist3d.qi2labDataStore import qi2labDataStore
+    from ist3d import istDatastore
 
     datastore = segmented_projection
     files = (
@@ -120,7 +120,7 @@ def test_failed_projection_publication_restores_existing_segmentation(
         datastore.save_global_fiducial_projection(
             projection + 1, invalid_affine, [10, 20, 30], datastore.voxel_size_zyx_um
         )
-    reopened = qi2labDataStore(datastore.datastore_path)
+    reopened = istDatastore(datastore.datastore_path)
     assert reopened.datastore_state["SegmentedCells"]
     np.testing.assert_array_equal(
         reopened.load_global_fiducial_projection(False)[0], projection
@@ -140,7 +140,7 @@ def test_failed_state_write_preserves_segmented_projection(
 
     Parameters
     ----------
-    segmented_projection : qi2labDataStore
+    segmented_projection : istDatastore
         Acquisition with a fused projection and saved labels.
     fail_after_archival : bool
         Inject a failure after archiving the old labels.
@@ -151,7 +151,7 @@ def test_failed_state_write_preserves_segmented_projection(
 
     if os.name != "posix":
         pytest.skip("File size limits require POSIX")
-    from ist3d.qi2labDataStore import qi2labDataStore
+    from ist3d import istDatastore
 
     datastore = segmented_projection
     files = (
@@ -171,9 +171,9 @@ import errno
 import resource
 import sys
 import numpy as np
-from ist3d.qi2labDataStore import qi2labDataStore
+from ist3d import istDatastore
 
-datastore = qi2labDataStore(sys.argv[1])
+datastore = istDatastore(sys.argv[1])
 _, hard_limit = resource.getrlimit(resource.RLIMIT_FSIZE)
 resource.setrlimit(resource.RLIMIT_FSIZE, (int(sys.argv[2]), hard_limit))
 try:
@@ -201,7 +201,7 @@ else:
     assert result.returncode == 0, result.stderr
     assert state_path.read_bytes() == state_bytes
     assert [file.read_bytes() for file in files] == original
-    reopened = qi2labDataStore(datastore.datastore_path)
+    reopened = istDatastore(datastore.datastore_path)
     assert reopened.datastore_state["SegmentedCells"]
     assert reopened.load_global_cellpose_segmentation_image(False) is not None
     np.testing.assert_array_equal(
@@ -220,10 +220,10 @@ def test_segmentation_archive_collision_preserves_both_copies(segmented_projecti
 
     Parameters
     ----------
-    segmented_projection : qi2labDataStore
+    segmented_projection : istDatastore
         Acquisition with a fused projection and saved labels.
     """
-    from ist3d.qi2labDataStore import qi2labDataStore
+    from ist3d import istDatastore
 
     datastore = segmented_projection
     products = open_group(datastore.fiducial_projection_path()).attrs["ist3d"][
@@ -242,7 +242,7 @@ def test_segmentation_archive_collision_preserves_both_copies(segmented_projecti
             [10, 20, 30],
             datastore.voxel_size_zyx_um,
         )
-    reopened = qi2labDataStore(datastore.datastore_path)
+    reopened = istDatastore(datastore.datastore_path)
     assert reopened.datastore_state["SegmentedCells"]
     assert reopened.load_global_cellpose_segmentation_image(False) is not None
     assert pixel.read_bytes() == original
@@ -257,12 +257,12 @@ def test_competing_projection_publishers_preserve_segmentation_archive(
 
     Parameters
     ----------
-    segmented_projection : qi2labDataStore
+    segmented_projection : istDatastore
         Acquisition with a fused projection and saved labels.
     """
     from concurrent.futures import ThreadPoolExecutor
 
-    from ist3d.qi2labDataStore import qi2labDataStore
+    from ist3d import istDatastore
 
     datastore = segmented_projection
     scene = datastore.fiducial_projection_path()
@@ -275,7 +275,7 @@ def test_competing_projection_publishers_preserve_segmentation_archive(
         datastore.cellpose_outlines_path(),
     )
     contents = [path.read_bytes() for path in paths]
-    writers = [qi2labDataStore(datastore.datastore_path) for _ in range(2)]
+    writers = [istDatastore(datastore.datastore_path) for _ in range(2)]
     with ThreadPoolExecutor(max_workers=2) as executor:
         completions = [
             executor.submit(
@@ -289,7 +289,7 @@ def test_competing_projection_publishers_preserve_segmentation_archive(
         ]
         for completion in completions:
             completion.result()
-    reopened = qi2labDataStore(datastore.datastore_path)
+    reopened = istDatastore(datastore.datastore_path)
     assert not reopened.datastore_state["SegmentedCells"]
     assert reopened.load_global_cellpose_segmentation_image(False) is None
     boundaries = datastore.datastore_path / "cell_boundaries"
@@ -310,7 +310,7 @@ def test_replacing_projection_archives_standalone_rois_only(image_datastore):
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
     from roifile import ImagejRoi, roiwrite
@@ -343,10 +343,10 @@ def test_projection_scene_reopens_with_cellpose_labels(image_datastore):
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
-    from ist3d.qi2labDataStore import qi2labDataStore
+    from ist3d import istDatastore
 
     datastore = image_datastore
     projection = np.arange(80, dtype=np.uint16).reshape(8, 10)
@@ -367,7 +367,7 @@ def test_projection_scene_reopens_with_cellpose_labels(image_datastore):
         masks, downsampling=spacing / datastore.voxel_size_zyx_um
     )
 
-    reopened = qi2labDataStore(datastore.datastore_path)
+    reopened = istDatastore(datastore.datastore_path)
     loaded_projection, loaded_affine, loaded_origin, loaded_spacing = (
         reopened.load_global_fiducial_projection(return_future=False)
     )
@@ -447,15 +447,15 @@ def test_real_cellpose_segments_fused_projection_scene(image_datastore):
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
     import torch
-    from ist3d.qi2labDataStore import qi2labDataStore
     from roifile import roiread
     from scipy.ndimage import gaussian_filter
     from skimage import data
 
+    from ist3d import istDatastore
     from ist3d.cli.qi2lab_microscopes.segment_fiducial import run_cellpose
     from ist3d.DataRegistration import (
         DataRegistration,
@@ -495,7 +495,7 @@ def test_real_cellpose_segments_fused_projection_scene(image_datastore):
     np.testing.assert_allclose(affine[:3, 3], np.array([3, 0, 12]) * 0.107, atol=0.22)
     run_cellpose(datastore.datastore_path, use_gpu=True, roi_multiprocessing=False)
 
-    reopened = qi2labDataStore(datastore.datastore_path)
+    reopened = istDatastore(datastore.datastore_path)
     projection, affine, origin, spacing = reopened.load_global_fiducial_projection(
         return_future=False
     )
@@ -528,7 +528,7 @@ def test_real_cellpose_segments_fused_projection_scene(image_datastore):
     original_pixel, original_global = pixel_path.read_bytes(), global_path.read_bytes()
     registration.fuse_global_registered(create_max_proj_tiff=False)
 
-    reopened = qi2labDataStore(datastore.datastore_path)
+    reopened = istDatastore(datastore.datastore_path)
     assert not reopened.datastore_state["SegmentedCells"]
     assert reopened.load_global_cellpose_segmentation_image(False) is None
     assert reopened.load_global_cellpose_roi_zip() is None
@@ -546,7 +546,7 @@ def test_real_cellpose_segments_fused_projection_scene(image_datastore):
     )
 
     run_cellpose(datastore.datastore_path, use_gpu=True, roi_multiprocessing=False)
-    reopened = qi2labDataStore(datastore.datastore_path)
+    reopened = istDatastore(datastore.datastore_path)
     assert reopened.datastore_state["SegmentedCells"]
     regenerated_masks = reopened.load_global_cellpose_segmentation_image(False)
     assert regenerated_masks.shape == projection.shape

@@ -5,8 +5,9 @@ import os
 
 import numpy as np
 import pytest
-from ist3d.qi2labDataStore import qi2labDataStore
 from yaozarrs import open_group
+
+from ist3d import istDatastore
 
 
 @pytest.mark.unit
@@ -35,7 +36,7 @@ def test_spatial_transform_matches_image_axes(values, ndim, fill, expected):
     expected : list[float]
         Expected transform components for the target axes.
     """
-    assert qi2labDataStore._normalize_transform(values, ndim, fill) == expected
+    assert istDatastore._normalize_transform(values, ndim, fill) == expected
 
 
 @pytest.mark.unit
@@ -49,7 +50,7 @@ def test_incompatible_transform_is_rejected(values):
         Transform components to normalize.
     """
     with pytest.raises(ValueError, match="transform"):
-        qi2labDataStore._normalize_transform(values, 3, 1)
+        istDatastore._normalize_transform(values, 3, 1)
 
 
 @pytest.mark.unit
@@ -58,7 +59,7 @@ def test_failed_image_write_propagates_before_success_metadata(image_datastore):
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
     scene = image_datastore.tile_scene_path
@@ -89,7 +90,7 @@ def test_ome_zarr_v3_write_and_all_read_modes(tmp_path, spacing):
     """
     path = tmp_path / "image.ome.zarr"
     pixels = np.arange(60, dtype=np.uint16).reshape(3, 4, 5)
-    qi2labDataStore._save_to_zarr_array(pixels, path, ome_scale=spacing)
+    istDatastore._save_to_zarr_array(pixels, path, ome_scale=spacing)
     group = open_group(path)
     assert json.loads((path / "zarr.json").read_text())["zarr_format"] == 3
     model = group.ome_metadata(strict=True)
@@ -100,7 +101,7 @@ def test_ome_zarr_v3_write_and_all_read_modes(tmp_path, spacing):
     assert multiscale.datasets[0].transform.scale == spacing
     assert not (path / ".zattrs").exists()
     for mode in (False, True, None):
-        loaded = qi2labDataStore._load_from_zarr_array(path, mode)
+        loaded = istDatastore._load_from_zarr_array(path, mode)
         if mode is True:
             loaded = loaded.result()
         elif mode is None:
@@ -124,7 +125,7 @@ def test_mask_ome_spacing_matches_saved_downsampling(
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     native_spacing : list[float]
         Native ZYX voxel spacing in micrometers.
@@ -174,7 +175,7 @@ def test_fused_image_writer_uses_caller_spacing_without_resampling(tmp_path, spa
     spacing : list[float]
         ZYX voxel spacing in micrometers.
     """
-    datastore = qi2labDataStore(tmp_path / "qi2labdatastore")
+    datastore = istDatastore(tmp_path / "qi2labdatastore")
     datastore.voxel_size_zyx_um = [0.4, 0.2, 0.3]
     pixels = np.arange(60, dtype=np.uint16).reshape(3, 4, 5)
     datastore.save_global_fiducial_image(
@@ -201,7 +202,7 @@ def test_invalid_mask_downsampling_is_rejected_before_writing(image_datastore, f
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     factors : list[float]
         Invalid ZYX downsampling factors.
@@ -222,10 +223,10 @@ def test_missing_optional_json_is_distinct_from_corrupt_json(tmp_path):
         Temporary directory for test data.
     """
     path = tmp_path / "attributes.json"
-    assert qi2labDataStore._load_from_json(path) == {}
+    assert istDatastore._load_from_json(path) == {}
     path.write_text('{"incomplete":')
     with pytest.raises(json.JSONDecodeError):
-        qi2labDataStore._load_from_json(path)
+        istDatastore._load_from_json(path)
 
 
 @pytest.mark.unit
@@ -239,7 +240,7 @@ def test_invalid_metadata_is_rejected_before_opening_output(tmp_path):
     """
     path = tmp_path / "attributes.json"
     with pytest.raises(TypeError):
-        qi2labDataStore._save_to_json({"invalid": object()}, path)
+        istDatastore._save_to_json({"invalid": object()}, path)
     assert not path.exists()
 
 
@@ -250,7 +251,7 @@ def test_invalid_tile_or_round_index_returns_none(image_datastore, tile, round_i
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     tile : int
         Zero-based tile index.
@@ -273,7 +274,7 @@ def test_invalid_mask_does_not_publish_labels(image_datastore, masks, error):
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     masks : ndarray
         Invalid segmentation shape or dtype.
@@ -302,7 +303,7 @@ def test_local_image_path_rejects_out_of_range_indices(
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     tile : int
         Zero-based tile index.
@@ -326,7 +327,7 @@ def test_local_image_path_accepts_first_and_last_indices(image_datastore, index,
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     index : int
         Zero-based tile and round or bit index.

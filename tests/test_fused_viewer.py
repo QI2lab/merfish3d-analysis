@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 import tensorstore as ts
 
-from ist3d.qi2labDataStore import qi2labDataStore
+from ist3d import istDatastore
 from ist3d.viewer.fused import load_fused_channels
 
 
@@ -14,7 +14,7 @@ def test_viewer_loads_real_scene_owned_fusion(image_datastore):
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Datastore fixture with two overlapping tiles.
     """
     from ist3d.DataRegistration import (
@@ -57,7 +57,7 @@ def test_all_channels_setter_replaces_its_own_scene_image(image_datastore):
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
     from yaozarrs import open_group, v06
@@ -109,7 +109,7 @@ def test_fused_channels_remain_lazy_and_respect_each_grid(image_datastore, same_
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     same_grid : bool
         Use the same world grid for both fused channels.
@@ -153,7 +153,7 @@ def test_fused_viewer_displays_distinct_channel_pixels_and_physical_coordinates(
 
     from ist3d.viewer.fused import view_fused_channels
 
-    datastore = qi2labDataStore(tmp_path / "qi2labdatastore")
+    datastore = istDatastore(tmp_path / "qi2labdatastore")
     pixels = np.arange(120, dtype=np.uint16).reshape(1, 3, 2, 4, 5)
     datastore.save_global_fiducial_image(
         pixels,

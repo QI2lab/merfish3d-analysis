@@ -5,9 +5,8 @@ import os
 
 import numpy as np
 import pytest
-from ist3d.qi2labDataStore import qi2labDataStore
 
-from ist3d import __version__
+from ist3d import __version__, istDatastore
 
 
 @pytest.mark.unit
@@ -35,7 +34,7 @@ def test_invalid_voxel_calibration_does_not_replace_valid_calibration(tmp_path, 
     value : float or array-like
         Invalid ZYX voxel spacing in micrometers.
     """
-    datastore = qi2labDataStore(tmp_path / "store")
+    datastore = istDatastore(tmp_path / "store")
     datastore.voxel_size_zyx_um = [0.4, 0.2, 0.2]
     path = (
         datastore.datastore_path / "acquisition/acquisition_metadata/acquisition.json"
@@ -56,7 +55,7 @@ def test_invalid_stored_voxel_calibration_is_not_exposed_as_usable(
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     value : float or array-like
         Invalid persisted ZYX voxel spacing.
@@ -69,7 +68,7 @@ def test_invalid_stored_voxel_calibration_is_not_exposed_as_usable(
     metadata["voxel_size_zyx_um"] = value
     path.write_text(json.dumps(metadata))
     with pytest.raises(ValueError, match="voxel"):
-        qi2labDataStore(image_datastore.datastore_path)
+        istDatastore(image_datastore.datastore_path)
 
 
 @pytest.mark.unit
@@ -81,7 +80,7 @@ def test_missing_required_calibration_metadata_is_not_optional(tmp_path):
     tmp_path : Path
         Temporary directory for test data.
     """
-    datastore = qi2labDataStore(tmp_path / "store")
+    datastore = istDatastore(tmp_path / "store")
     (
         datastore.datastore_path / "acquisition/acquisition_metadata/acquisition.json"
     ).unlink()
@@ -110,7 +109,7 @@ def test_failed_calibration_image_write_does_not_update_cache(
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     name : str
         Calibration property to update.
@@ -141,7 +140,7 @@ def test_processing_flags_cannot_change_datastore_version(image_datastore):
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
     state = image_datastore.datastore_state
@@ -149,7 +148,7 @@ def test_processing_flags_cannot_change_datastore_version(image_datastore):
     with pytest.raises(ValueError, match="version"):
         image_datastore.datastore_state = state
     assert image_datastore.datastore_state["Version"] == __version__
-    reopened = qi2labDataStore(image_datastore.datastore_path)
+    reopened = istDatastore(image_datastore.datastore_path)
     assert reopened.datastore_state == image_datastore.datastore_state
 
 
@@ -159,7 +158,7 @@ def test_failed_state_write_does_not_change_cached_success_flags(image_datastore
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
     datastore = image_datastore
@@ -177,7 +176,7 @@ def test_failed_voxel_metadata_write_preserves_cached_calibration(image_datastor
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
     datastore = image_datastore
@@ -211,10 +210,10 @@ def test_corrupt_image_metadata_is_not_reported_as_a_valid_shape(
         Relative metadata file path to corrupt.
     """
     path = tmp_path / "image.ome.zarr"
-    qi2labDataStore._save_to_zarr_array(np.ones((2, 3, 4), dtype=np.uint16), path)
+    istDatastore._save_to_zarr_array(np.ones((2, 3, 4), dtype=np.uint16), path)
     (path / metadata_file).write_text('{"broken":')
     with pytest.raises(ValueError):
-        qi2labDataStore.image_shape(path)
+        istDatastore.image_shape(path)
 
 
 @pytest.mark.unit
@@ -223,7 +222,7 @@ def test_fused_state_requires_projection_scene_when_reopening(image_datastore):
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
     datastore = image_datastore
@@ -237,7 +236,7 @@ def test_fused_state_requires_projection_scene_when_reopening(image_datastore):
     assert not datastore.fiducial_projection_path().exists()
 
     with pytest.raises(FileNotFoundError, match=r"[Pp]rojection"):
-        qi2labDataStore(datastore.datastore_path, validate=True)
+        istDatastore(datastore.datastore_path, validate=True)
 
 
 @pytest.mark.unit
@@ -246,7 +245,7 @@ def test_segmented_state_requires_cellpose_labels_when_reopening(image_datastore
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
     from roifile import roiwrite
@@ -265,4 +264,4 @@ def test_segmented_state_requires_cellpose_labels_when_reopening(image_datastore
     assert datastore.load_global_cellpose_segmentation_image(False) is None
 
     with pytest.raises(FileNotFoundError, match="Cellpose"):
-        qi2labDataStore(datastore.datastore_path, validate=True)
+        istDatastore(datastore.datastore_path, validate=True)

@@ -6,8 +6,8 @@ import pandas as pd
 import pytest
 from ndstorage import NDTiffDataset
 
+from ist3d import istDatastore
 from ist3d.cli.qi2lab_microscopes import create_datastore
-from ist3d.qi2labDataStore import qi2labDataStore
 from ist3d.utils.imageprocessing import (
     _readout_bit_ids,
     _sample_readout_tile_bit_pairs,
@@ -200,7 +200,7 @@ def test_fiducial_sampling_is_capped_but_corrects_every_tile(
             noise_map_shape_yx=(32, 48),
         )
 
-    datastore = qi2labDataStore(tmp_path / "qi2labdatastore")
+    datastore = istDatastore(tmp_path / "qi2labdatastore")
     assert json.loads(datastore.shading_flatfield_tile_ids_path().read_text()) == [
         datastore.tile_ids[tile] for tile in range(empty_count, 2)
     ]

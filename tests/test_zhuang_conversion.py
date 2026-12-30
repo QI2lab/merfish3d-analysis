@@ -10,7 +10,7 @@ import pandas as pd
 import pytest
 from tifffile import TiffFile, imread, imwrite
 
-from ist3d.qi2labDataStore import qi2labDataStore
+from ist3d import istDatastore
 
 
 @pytest.fixture
@@ -109,7 +109,7 @@ def test_zhuang_conversion_estimates_and_applies_real_flatfields(
     with pytest.warns(UserWarning, match="fiducial tiles contain signal"):
         zhuang_conversion(tmp_path, output_path=output)
 
-    datastore = qi2labDataStore(output)
+    datastore = istDatastore(output)
     assert datastore.datastore_state["Corrected"] is True
     assert json.loads(datastore.shading_flatfield_tile_ids_path().read_text()) == list(
         datastore.tile_ids[:signal_tiles]
@@ -190,7 +190,7 @@ def test_zhuang_failed_estimation_does_not_mark_conversion_complete(
     output = tmp_path / "qi2labdatastore"
     with pytest.raises(RuntimeError, match="estimation failed"):
         zhuang_conversion(tmp_path, output_path=output)
-    datastore = qi2labDataStore(output, validate=False)
+    datastore = istDatastore(output, validate=False)
     assert datastore.datastore_state["Corrected"] is False
 
 
@@ -214,7 +214,7 @@ def test_zhuang_no_signal_stops_before_flatfield_fitting(zhuang_conversion, tmp_
     output = tmp_path / "qi2labdatastore"
     with pytest.raises(ValueError, match="No fiducial tiles"):
         zhuang_conversion(tmp_path, output_path=output, max_flatfield_images=1)
-    datastore = qi2labDataStore(output, validate=False)
+    datastore = istDatastore(output, validate=False)
     assert json.loads(datastore.shading_flatfield_tile_ids_path().read_text()) == []
     assert datastore.datastore_state["Corrected"] is False
 
@@ -272,7 +272,7 @@ def test_aligned_zhuang_readouts(cuda, tmp_path):
         )
     path = tmp_path / "qi2labdatastore"
     convert(tmp_path, output_path=path)
-    ds = qi2labDataStore(path)
+    ds = istDatastore(path)
     assert (ds.num_bits, ds.num_rounds) == (22, 11)
     assert ds.load_codebook_parsed()[0][0] == "March1"
     origin, camera = ds.load_local_stage_position_zyx_um(0, 0)

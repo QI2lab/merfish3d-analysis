@@ -26,9 +26,9 @@ def test_new_scene_is_valid_and_has_no_measured_position(tmp_path):
     tmp_path : Path
         Temporary directory for test data.
     """
-    from ist3d.qi2labDataStore import qi2labDataStore
+    from ist3d import istDatastore
 
-    datastore = qi2labDataStore(tmp_path / "qi2labdatastore")
+    datastore = istDatastore(tmp_path / "qi2labdatastore")
     assert datastore.tile_scene_path == datastore.datastore_path / "tiles.ome.zarr"
     assert not (datastore.datastore_path / "zarr.json").exists()
     group = open_group(datastore.tile_scene_path).validate(strict=True)
@@ -59,10 +59,11 @@ def test_open_requires_current_scene_schema(tmp_path, schema_version):
     schema_version : str or None
         Incompatible schema version, or None to omit the application namespace.
     """
-    from ist3d.qi2labDataStore import qi2labDataStore
     from yaozarrs.write.v06 import write_scene
 
-    datastore = qi2labDataStore(tmp_path / "qi2labdatastore")
+    from ist3d import istDatastore
+
+    datastore = istDatastore(tmp_path / "qi2labdatastore")
     group = open_group(datastore.tile_scene_path)
     attrs = {}
     if schema_version is not None:
@@ -76,7 +77,7 @@ def test_open_requires_current_scene_schema(tmp_path, schema_version):
         overwrite=True,
     )
     with pytest.raises(ValueError, match="regenerate"):
-        qi2labDataStore(datastore.datastore_path, validate=False)
+        istDatastore(datastore.datastore_path, validate=False)
 
 
 @pytest.mark.unit
@@ -88,12 +89,12 @@ def test_previous_root_scene_requires_regenerating_datastore(tmp_path):
     tmp_path : Path
         Temporary directory for test data.
     """
-    from ist3d.qi2labDataStore import qi2labDataStore
+    from ist3d import istDatastore
 
     path = tmp_path / "qi2labdatastore"
     initialize_scene(path)
     with pytest.raises(ValueError, match="regenerate"):
-        qi2labDataStore(path)
+        istDatastore(path)
 
 
 @pytest.mark.unit
@@ -123,7 +124,7 @@ def test_pending_scene_covers_every_tile_round_and_readout(image_datastore):
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
     datastore = image_datastore
@@ -195,7 +196,7 @@ def test_public_stage_write_updates_its_scene_transforms(image_datastore):
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
     camera = np.array([[1, 0, 0, 0], [0, 0, -1, 0], [0, 1, 0, 0], [0, 0, 0, 1]])
@@ -226,7 +227,7 @@ def test_public_local_registration_updates_scene_transform(image_datastore):
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
     transform = np.array([[1, 0, 0, 2], [0, 0, -1, 3], [0, 1, 0, 4], [0, 0, 0, 1]])
@@ -257,7 +258,7 @@ def test_conflicting_stage_batch_does_not_replace_committed_pair(image_datastore
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
     path = image_datastore.tile_scene_path
@@ -310,10 +311,10 @@ def test_disjoint_worker_transform_updates_survive_reopen(image_datastore):
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
-    from ist3d.qi2labDataStore import qi2labDataStore
+    from ist3d import istDatastore
 
     path = image_datastore.tile_scene_path
     group = open_group(path)
@@ -323,7 +324,7 @@ def test_disjoint_worker_transform_updates_survive_reopen(image_datastore):
     }
     alias = image_datastore.datastore_path.parent / "scene-alias"
     alias.symlink_to(image_datastore.datastore_path, target_is_directory=True)
-    alias_datastore = qi2labDataStore(alias, validate=False)
+    alias_datastore = istDatastore(alias, validate=False)
 
     with ProcessPoolExecutor(max_workers=2, mp_context=get_context("spawn")) as pool:
         futures = [
@@ -352,7 +353,7 @@ def test_disjoint_worker_transform_updates_survive_reopen(image_datastore):
     statuses = group.attrs["ist3d"]["transform_status"]
     assert all(statuses[name] == "calculated" for name in names + cameras)
     assert statuses["tile0000/round002/local"] == "pending"
-    reopened = qi2labDataStore(image_datastore.datastore_path, validate=False)
+    reopened = istDatastore(image_datastore.datastore_path, validate=False)
     for tile in range(2):
         stage, camera = reopened.load_local_stage_position_zyx_um(tile=tile, round=0)
         np.testing.assert_array_equal(stage, [tile + 1, -2, 3])
@@ -365,10 +366,10 @@ def test_concurrent_tile_metadata_updates_survive_reopen(image_datastore):
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
-    from ist3d.qi2labDataStore import qi2labDataStore
+    from ist3d import istDatastore
 
     with ProcessPoolExecutor(max_workers=2, mp_context=get_context("spawn")) as pool:
         futures = [
@@ -385,7 +386,7 @@ def test_concurrent_tile_metadata_updates_survive_reopen(image_datastore):
 
     pixels = np.arange(24, dtype=np.uint16).reshape(2, 3, 4)
     image_datastore.save_local_corrected_image(pixels, tile=0, round=1)
-    reopened = qi2labDataStore(image_datastore.datastore_path, validate=False)
+    reopened = istDatastore(image_datastore.datastore_path, validate=False)
     assert reopened.load_local_bit_linker(tile=0, round=1) == [0, 2]
     np.testing.assert_allclose(
         reopened.load_local_wavelengths_um(tile=0, round=1), (0.53, 0.61)
@@ -407,11 +408,12 @@ def test_scene_preserves_nominal_channel_slots_and_linker_overrides(image_datast
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
     import pandas as pd
-    from ist3d.qi2labDataStore import qi2labDataStore
+
+    from ist3d import istDatastore
 
     datastore = image_datastore
     original = datastore.experiment_order.copy()
@@ -432,7 +434,7 @@ def test_scene_preserves_nominal_channel_slots_and_linker_overrides(image_datast
 
     assert path.read_bytes() == original_parquet
     pd.testing.assert_frame_equal(datastore.experiment_order, original)
-    reopened = qi2labDataStore(datastore.datastore_path, validate=False)
+    reopened = istDatastore(datastore.datastore_path, validate=False)
     assert reopened.load_local_bit_linker(tile=0, round=0) == [0, 1]
     np.testing.assert_array_equal(
         reopened.load_local_corrected_image(tile=0, round=0, return_future=False),
@@ -444,7 +446,7 @@ def test_scene_preserves_nominal_channel_slots_and_linker_overrides(image_datast
 
     changed.to_parquet(path, engine="pyarrow", index=False)
     with pytest.raises(ValueError, match="Experiment order"):
-        qi2labDataStore(datastore.datastore_path, validate=False)
+        istDatastore(datastore.datastore_path, validate=False)
 
 
 @pytest.mark.unit
@@ -453,12 +455,12 @@ def test_scene_preserves_acquisition_channel_order(image_datastore):
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
     import json
 
-    from ist3d.qi2labDataStore import qi2labDataStore
+    from ist3d import istDatastore
 
     datastore = image_datastore
     channels = list(datastore.channels_in_data)
@@ -474,7 +476,7 @@ def test_scene_preserves_acquisition_channel_order(image_datastore):
     assert path.read_bytes() == original_metadata
     assert datastore.channels_in_data == channels
 
-    reopened = qi2labDataStore(datastore.datastore_path, validate=False)
+    reopened = istDatastore(datastore.datastore_path, validate=False)
     assert reopened.channels_in_data == channels
     assert (
         open_group(reopened.tile_scene_path).attrs["ist3d"]["channels_in_data"]
@@ -485,7 +487,7 @@ def test_scene_preserves_acquisition_channel_order(image_datastore):
     metadata["channels_in_data"] = changed
     path.write_text(json.dumps(metadata))
     with pytest.raises(ValueError, match="Acquisition channels"):
-        qi2labDataStore(datastore.datastore_path, validate=False)
+        istDatastore(datastore.datastore_path, validate=False)
 
 
 @pytest.mark.unit
@@ -495,7 +497,7 @@ def test_scene_preserves_acquisition_counts(image_datastore, name):
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     name : str
         Acquisition-count property to change.
@@ -512,9 +514,9 @@ def test_scene_preserves_acquisition_counts(image_datastore, name):
     assert getattr(datastore, name) == count
     assert path.read_bytes() == original_metadata
     if name == "num_bits":
-        from ist3d.qi2labDataStore import qi2labDataStore
+        from ist3d import istDatastore
 
-        reopened = qi2labDataStore(datastore.datastore_path)
+        reopened = istDatastore(datastore.datastore_path)
         assert reopened.num_bits == count
         assert reopened.bit_ids == datastore.bit_ids
 
@@ -528,9 +530,9 @@ def test_setting_bit_count_before_scene_updates_bit_ids(tmp_path):
     tmp_path : Path
         Temporary directory for test data.
     """
-    from ist3d.qi2labDataStore import qi2labDataStore
+    from ist3d import istDatastore
 
-    datastore = qi2labDataStore(tmp_path / "qi2labdatastore")
+    datastore = istDatastore(tmp_path / "qi2labdatastore")
     datastore.num_bits = 2
     assert datastore.bit_ids == ["bit001", "bit002"]
     datastore.num_bits = 3
@@ -560,9 +562,10 @@ def test_rejected_experiment_order_preserves_acquisition(
         Acquisition count that differs from the invalid order.
     """
     import pandas as pd
-    from ist3d.qi2labDataStore import qi2labDataStore
 
-    datastore = qi2labDataStore(tmp_path / "qi2labdatastore")
+    from ist3d import istDatastore
+
+    datastore = istDatastore(tmp_path / "qi2labdatastore")
     datastore.channels_in_data = ["fiducial", "readout1", "readout2"]
     datastore.experiment_order = np.array([[1, 1, 3], [2, 2, 4]])
     original = datastore.experiment_order.copy()
@@ -638,7 +641,7 @@ def test_calculated_identity_is_distinct_from_pending_identity(image_datastore):
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
     path = image_datastore.tile_scene_path
@@ -682,7 +685,7 @@ def test_transform_publication_preserves_existing_image_pixels(image_datastore):
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
     pixels = np.arange(24, dtype=np.uint16).reshape(2, 3, 4)
@@ -705,7 +708,7 @@ def test_published_image_supports_native_reads_reopen_and_replacement(image_data
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
     pixels = np.arange(60, dtype=np.uint16).reshape(3, 4, 5)
@@ -734,7 +737,7 @@ def test_concurrent_image_writers_cannot_replace_each_other(image_datastore):
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
     pixels = np.ones((2, 3, 4), dtype=np.uint16)
@@ -782,7 +785,7 @@ def test_sofima_field_uses_xyz_pixels_and_patch_centered_lattice(image_datastore
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Datastore fixture with a reference and moving fiducial round.
     """
     image_datastore.voxel_size_zyx_um = (2, 1, 0.5)
@@ -882,9 +885,9 @@ def test_sofima_field_uses_xyz_pixels_and_patch_centered_lattice(image_datastore
         reference_shape_zyx_px=(8, 10, 12),
         moving_shape_zyx_px=(8, 10, 12),
     )
-    from ist3d.qi2labDataStore import qi2labDataStore
+    from ist3d import istDatastore
 
-    datastore = qi2labDataStore(image_datastore.datastore_path, validate=False)
+    datastore = istDatastore(image_datastore.datastore_path, validate=False)
     updated, metadata = datastore.load_local_sofima_flow_field(
         tile=0, round=1, return_future=False
     )
@@ -913,11 +916,12 @@ def test_batched_acquisition_products_remain_readable_and_aligned(image_datastor
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition initialized through the datastore API.
     """
     import pandas as pd
-    from ist3d.qi2labDataStore import qi2labDataStore
+
+    from ist3d import istDatastore
 
     datastore = image_datastore
     pixels = np.arange(60, dtype=np.uint16).reshape(3, 4, 5)
@@ -945,7 +949,7 @@ def test_batched_acquisition_products_remain_readable_and_aligned(image_datastor
         )
         assert (path / "zarr.json").read_bytes() == before
     open_group(path).validate(strict=True)
-    reopened = qi2labDataStore(datastore.datastore_path, validate=False)
+    reopened = istDatastore(datastore.datastore_path, validate=False)
     origin, affine = reopened.load_local_stage_position_zyx_um(0, 0)
     np.testing.assert_array_equal(origin, [1, 2, 3])
     np.testing.assert_array_equal(affine, camera)
@@ -969,7 +973,7 @@ def test_batch_preserves_concurrent_disjoint_products(image_datastore):
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition initialized through the datastore API.
     """
     datastore = image_datastore
@@ -995,7 +999,7 @@ def test_batch_conflict_preserves_other_workers_committed_image(image_datastore)
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition initialized through the datastore API.
     """
     datastore = image_datastore

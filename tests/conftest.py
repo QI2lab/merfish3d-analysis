@@ -95,9 +95,9 @@ def image_datastore(tmp_path, request):
     import numpy as np
     import pandas as pd
 
-    from ist3d.qi2labDataStore import qi2labDataStore
+    from ist3d import istDatastore
 
-    datastore = qi2labDataStore(tmp_path / "qi2labdatastore")
+    datastore = istDatastore(tmp_path / "qi2labdatastore")
     six_bits = getattr(request, "param", None) in {"six_bits", "six_bits_one_tile"}
     zero_slot = getattr(request, "param", None) == "zero_slot"
     six_tiles = getattr(request, "param", None) == "six_tiles"
@@ -164,7 +164,7 @@ def pending_scene(image_datastore):
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
     return image_datastore.tile_scene_path
