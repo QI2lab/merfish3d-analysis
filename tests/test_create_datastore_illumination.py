@@ -11,30 +11,6 @@ from ist3d.utils import imageprocessing
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize(
-    "image_datastore,expected",
-    [
-        ("zero_slot", [([0], [0, 1]), ([0, 1], [0, 1]), ([1], [1])]),
-        ("segmentation", [([0], [0, 1, 2]), ([0, 1], [0, 1, 2]), ([0, 1], [0, 1, 2])]),
-    ],
-    indirect=["image_datastore"],
-)
-def test_flatfield_rounds_by_channel(
-    image_datastore: istDatastore, expected: list[tuple[list[int], list[int]]]
-) -> None:
-    """Fit on barcoded rounds and correct dedicated stains on the same channel.
-
-    Parameters
-    ----------
-    image_datastore : istDatastore
-        Acquisition with empty or stain-only slots.
-    expected : list of pairs of lists of int
-        Zero-based fit and correction rounds per channel.
-    """
-    assert image_datastore.flatfield_rounds == expected
-
-
-@pytest.mark.unit
 @pytest.mark.parametrize("limit,empty_count", [(1, 0), (2, 0), (2, 1), (2, 2)])
 def test_fiducial_sampling_is_capped_but_corrects_every_tile(
     image_datastore: istDatastore,

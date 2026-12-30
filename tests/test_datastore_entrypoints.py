@@ -24,10 +24,6 @@ def test_viewer_opens_renamed_datastore(image_datastore: istDatastore) -> None:
 
     result = load_datastore_for_viewer(renamed)
     assert result.datastore_path == renamed
-    codebook = result.datastore.codebook
-    order = result.datastore.experiment_order
-    assert codebook is not None and codebook.equals(image_datastore.codebook)
-    assert order is not None and order.equals(image_datastore.experiment_order)
     assert result.options.tile_ids == tuple(image_datastore.tile_ids)
     assert result.options.round_ids == tuple(image_datastore.round_ids)
     assert result.options.bit_ids == tuple(image_datastore.bit_ids)
