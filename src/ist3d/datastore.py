@@ -1129,40 +1129,33 @@ class istDatastore:
 
     @staticmethod
     def _image_model(
-        shape: tuple[int, ...],
-        spacing: Sequence[float] | np.ndarray | None = None,
-        origin: Sequence[float] | np.ndarray | None = None,
-        *,
-        axes: str | None = None,
+        axes: str,
+        spacing: Sequence[float] | np.ndarray = (1, 1, 1),
+        origin: Sequence[float] | np.ndarray = (0, 0, 0),
     ) -> v06.Image:
-        """Describe a single resolution on the acquisition or fusion grid.
+        """Describe one resolution. The yaozarrs writer takes sizes from the pixels.
 
         Parameters
         ----------
-        shape : tuple of int
-            Pixel counts in stored axis order.
-        spacing : sequence of float, numpy.ndarray or None
-            Spatial spacing in ZYX micrometers, or unit spacing if omitted.
-        origin : sequence of float, numpy.ndarray or None
-            Spatial origin in ZYX micrometers, or zero if omitted.
-        axes : str or None
-            Camera axes YX or CYX. Other products use the trailing TCZYX axes.
+        axes : str
+            Stored axis order, such as "yx", "cyx" or "zyx".
+        spacing : sequence of float or numpy.ndarray
+            ZYX spacing in micrometers, defaulting to unit spacing.
+        origin : sequence of float or numpy.ndarray
+            ZYX origin in micrometers, defaulting to zero.
         """
-        names = axes or "tczyx"[-len(shape) :]
         dims = []
-        for i, (axis, size) in enumerate(zip(names, shape, strict=True), -len(shape)):
+        for axis in axes:
             if axis in "zyx":
+                i = "zyx".index(axis)
                 dim = DimSpec(
                     name=axis,
-                    size=size,
                     unit="micrometer",
-                    scale=spacing[i] if spacing is not None else 1.0,
-                    translation=float(origin[i]) if origin is not None else 0.0,
+                    scale=spacing[i],
+                    translation=origin[i],
                 )
             else:
-                dim = DimSpec(
-                    name=axis, size=size, unit="second" if axis == "t" else None
-                )
+                dim = DimSpec(name=axis, unit="second" if axis == "t" else None)
             dims.append(dim)
         return v06.Image(multiscales=[v06.Multiscale.from_dims(dims)])
 
@@ -1229,7 +1222,7 @@ class istDatastore:
         if pixels.dtype == np.float64:
             pixels = pixels.astype(np.float32)
         scene = read_scene(self.tile_scene_path)
-        model = self._image_model(pixels.shape, self.voxel_size_zyx_um)
+        model = self._image_model("zyx"[-pixels.ndim :], self.voxel_size_zyx_um)
         selection = f"{key}/{name}"
         # YX images add a Z axis. Replacing pixels on the same axes needs no Scene edit.
         link_type = (
@@ -1324,13 +1317,12 @@ class istDatastore:
         """
         attrs: dict[str, Any] = {"calibration_type": kind}
         if psf_idx is None:
-            axes = "cyx" if pixels.ndim == 3 else "yx"
-            image = self._image_model(pixels.shape, axes=axes)
+            image = self._image_model("cyx"[-pixels.ndim :])
             attrs["channel_indices"] = (
                 list(range(pixels.shape[0])) if pixels.ndim == 3 else None
             )
         else:
-            image = self._image_model(pixels.shape, self.voxel_size_zyx_um)
+            image = self._image_model("zyx"[-pixels.ndim :], self.voxel_size_zyx_um)
             attrs["psf_idx"] = psf_idx
         write_image(
             path,
@@ -2156,7 +2148,7 @@ class istDatastore:
         affine = np.asarray(affine_zyx_um, dtype=np.float32)
         origin = np.asarray(origin_zyx_um, dtype=np.float32)
         spacing = round_spacing_um(spacing_zyx_um)
-        image = self._image_model(pixels.shape, spacing, origin)
+        image = self._image_model("yx", spacing, origin)
         attrs = {
             "affine_zyx_um": affine.tolist(),
             "origin_zyx_um": origin.tolist(),
@@ -2284,7 +2276,7 @@ class istDatastore:
         pixels = np.asarray(fused_image, dtype=np.uint16)
         origin = np.asarray(origin_zyx_um, dtype=np.float32)
         spacing = round_spacing_um(spacing_zyx_um)
-        model = self._image_model(pixels.shape, spacing, origin)
+        model = self._image_model("tczyx"[-pixels.ndim :], spacing, origin)
         path = add_scene_image(
             self.fused_scene_path(fusion_type),
             f"fused/{fusion_type}",
