@@ -804,6 +804,9 @@ def publish_completed_image(
             )
         if affine_zyx_um is not None:
             affine = np.asarray(affine_zyx_um, dtype=np.float32)
+            # NGFF drops the last row of the affine retained in the image attributes.
+            if not np.array_equal(affine[3], [0, 0, 0, 1]):
+                raise ValueError("Image affine must be homogeneous.")
             steps.append(v06.AffineTransformation(affine=affine[:3].tolist()))
         if not steps:
             link = v06.IdentityTransformation(
