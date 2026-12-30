@@ -149,16 +149,9 @@ def _populate_masked_acquisition(datastore, shape=(2, 32, 32)):
     shape : tuple[int, int, int], default (2, 32, 32)
         Readout shape in ZYX order.
     """
-    import pandas as pd
-
     datastore.microscope_type = "2D"
-    codebook = np.array([[1, 1, 1, 1, 0, 0], [1, 1, 0, 0, 1, 1]])
-    datastore.codebook = pd.DataFrame(
-        {
-            "gene_id": ["A", "Blank1"],
-            **{f"bit{i + 1:02}": codebook[:, i] for i in range(6)},
-        }
-    )
+    datastore.codebook = datastore.codebook.assign(gene_id=["A", "Blank1"])
+    codebook = datastore.codebook.iloc[:, 1:].to_numpy()
     gains = np.array([80, 100, 120, 160, 200, 240])
     images = np.full((6, *shape), 900, dtype=np.float32)
     predictions = np.zeros_like(images)
@@ -170,8 +163,11 @@ def _populate_masked_acquisition(datastore, shape=(2, 32, 32)):
     fiducial[:, 5:10, 5:10] = 1000
     for tile in range(datastore.num_tiles):
         datastore.save_local_corrected_image(fiducial, tile=tile, round=0)
+        for round_id in datastore.round_ids[1:]:
+            datastore.save_local_round_transform_zyx_um(
+                np.eye(4), tile=tile, round=round_id
+            )
         for bit in range(6):
-            datastore.save_local_round_linker(1, tile=tile, bit=bit)
             datastore.save_local_corrected_image(images[bit], tile=tile, bit=bit)
             datastore.save_local_feature_predictor_image(
                 predictions[bit], tile=tile, bit=bit

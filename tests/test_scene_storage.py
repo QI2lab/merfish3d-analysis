@@ -268,7 +268,9 @@ def test_concurrent_tile_metadata_updates_survive_reopen(image_datastore):
 
     with ProcessPoolExecutor(max_workers=2, mp_context=get_context("spawn")) as pool:
         futures = [
-            pool.submit(image_datastore.save_local_bit_linker, [0, 2], tile=0, round=1),
+            pool.submit(
+                image_datastore.save_local_wavelengths_um, (0.63, 0.68), tile=0, bit=1
+            ),
             pool.submit(
                 image_datastore.save_local_wavelengths_um,
                 (0.53, 0.61),
@@ -282,7 +284,7 @@ def test_concurrent_tile_metadata_updates_survive_reopen(image_datastore):
     pixels = np.arange(24, dtype=np.uint16).reshape(2, 3, 4)
     image_datastore.save_local_corrected_image(pixels, tile=0, round=1)
     reopened = istDatastore(image_datastore.datastore_path)
-    assert reopened.load_local_bit_linker(tile=0, round=1) == [0, 2]
+    assert reopened.load_local_wavelengths_um(tile=0, bit=1) == (0.63, 0.68)
     np.testing.assert_allclose(
         reopened.load_local_wavelengths_um(tile=0, round=1), (0.53, 0.61)
     )
@@ -298,8 +300,8 @@ def test_concurrent_tile_metadata_updates_survive_reopen(image_datastore):
 
 @pytest.mark.unit
 @pytest.mark.parametrize("image_datastore", ["zero_slot"], indirect=True)
-def test_scene_preserves_nominal_channel_slots_and_linker_overrides(image_datastore):
-    """Scene preserves nominal channel slots and linker overrides.
+def test_scene_preserves_empty_channel_slots(image_datastore):
+    """Read the original channel order, including the empty optical slot.
 
     Parameters
     ----------
@@ -313,7 +315,6 @@ def test_scene_preserves_nominal_channel_slots_and_linker_overrides(image_datast
     datastore = image_datastore
     pixels = np.arange(24, dtype=np.uint16).reshape(2, 3, 4)
     datastore.save_local_corrected_image(pixels, tile=0, round=0)
-    datastore.save_local_bit_linker([0, 1], tile=0, round=0)
 
     reopened = istDatastore(datastore.datastore_path)
     assert reopened.datastore_state["Version"] == __version__
@@ -321,7 +322,7 @@ def test_scene_preserves_nominal_channel_slots_and_linker_overrides(image_datast
     assert reopened.channels_in_data == datastore.channels_in_data
     assert reopened.num_rounds == 2
     assert reopened.num_bits == 3
-    assert reopened.load_local_bit_linker(tile=0, round=0) == [0, 1]
+    assert reopened.load_local_bit_linker(tile=0, round=0) == [1, 0]
     np.testing.assert_array_equal(
         reopened.load_local_corrected_image(tile=0, round=0, return_future=False),
         pixels,

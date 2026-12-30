@@ -445,45 +445,6 @@ def test_deconvolved_images_can_be_saved_on_their_own(image_datastore, kind) -> 
 
 
 @pytest.mark.unit
-def test_round_linker_update_moves_the_readout_images_in_the_scene(image_datastore):
-    """Round linker update moves the readout images in the scene.
-
-    Parameters
-    ----------
-    image_datastore : istDatastore
-        Synthetic acquisition datastore.
-    """
-    from ist3d import istDatastore
-
-    datastore = image_datastore
-    pixels = np.ones((2, 3, 4), dtype=np.uint16)
-    datastore.save_local_corrected_image(pixels, tile=0, bit=0)
-    datastore.save_local_deconvolved_image(pixels, tile=0, bit=0)
-    datastore.save_local_feature_predictor_image(pixels, tile=0, bit=0)
-    datastore.save_local_round_linker(2, tile=0, bit=0)
-
-    datastore = istDatastore(datastore.datastore_path)
-    scene = open_group(datastore.tile_scene_path).validate(strict=True).ome_metadata()
-    for image_name in ("corrected_data", "decon_data", "feature_predictor_data"):
-        path = datastore.local_image_path(0, image_name, bit=0)
-        relative_path = str(path.relative_to(datastore.tile_scene_path))
-        link = next(
-            transform
-            for transform in scene.scene.coordinateTransformations
-            if transform.input.path == relative_path
-        )
-        assert link.output.name == "tile0000/round002/bit001/native"
-    assert datastore.load_local_round_linker(tile=0, bit=0) == 2
-    chromatic = next(
-        transform
-        for transform in scene.scene.coordinateTransformations
-        if transform.name == "tile0000/round002/bit001/chromatic"
-    )
-    assert chromatic.output.name == "tile0000/round002/moving"
-    assert datastore.load_local_round_linker(tile=1, bit=0) == 1
-
-
-@pytest.mark.unit
 def test_chromatic_calibration_tracks_each_tile_and_late_wavelengths(image_datastore):
     """Chromatic calibration tracks each tile and late wavelengths.
 
@@ -498,7 +459,6 @@ def test_chromatic_calibration_tracks_each_tile_and_late_wavelengths(image_datas
 
     datastore = image_datastore
     datastore.save_local_wavelengths_um((0.53, 0.58), tile=1, bit=0)
-    datastore.save_local_round_linker(2, tile=0, bit=1)
     affine = np.eye(4)
     affine[1, 2] = 0.1
     affine[1, 3] = 0.25

@@ -20,7 +20,6 @@ from ist3d import __version__
 from ist3d.storage import (
     DATASTORE_STATE_PATH,
     IMAGE_CHUNKS_TCZYX,
-    NATIVE_IMAGES,
     PREDICTOR_IMAGE,
 )
 from ist3d.storage._scene_update import edit_scene, read_scene
@@ -1390,28 +1389,6 @@ class istDatastore:
         scene = read_scene(self.tile_scene_path)
         return scene.attrs["ist3d"]["entity_metadata"][key]["bit_linker"].copy()
 
-    def save_local_bit_linker(
-        self,
-        bit_linker: Sequence[int],
-        tile: int | str,
-        round: int | str,
-    ) -> None:
-        """Save the bit assignment for each optical channel in a round.
-
-        Parameters
-        ----------
-        bit_linker : Sequence[int]
-            One-based bits in channel order. Zero indicates no readout bit.
-        tile : int or str
-            Zero-based tile index or identifier.
-        round : int or str
-            Zero-based round index or identifier.
-        """
-        key = self._local_key(tile, round)
-        with edit_scene(self.tile_scene_path) as scene:
-            metadata = scene.attrs["ist3d"]["entity_metadata"][key]
-            metadata["bit_linker"] = list(map(int, bit_linker))
-
     def load_local_round_linker(
         self,
         tile: int | str,
@@ -1429,49 +1406,6 @@ class istDatastore:
         key = self._local_key(tile, bit=bit)
         scene = read_scene(self.tile_scene_path)
         return scene.attrs["ist3d"]["entity_metadata"][key]["round_linker"]
-
-    def save_local_round_linker(
-        self,
-        round_linker: int,
-        tile: int | str,
-        bit: int | str,
-    ) -> None:
-        """Move a readout and its chromatic transform to another fiducial round.
-
-        Parameters
-        ----------
-        round_linker : int
-            One-based fiducial round number linked to this readout.
-        tile : int or str
-            Zero-based tile index or identifier.
-        bit : int or str
-            Zero-based bit index or identifier.
-        """
-        previous = self.load_local_round_linker(tile, bit)
-        if previous == round_linker:
-            return
-
-        key = self._local_key(tile, bit=bit)
-        tile_id, bit_id = key.split("/")
-        source = f"{tile_id}/{self.round_ids[previous - 1]}/{bit_id}"
-        target = f"{tile_id}/{self.round_ids[round_linker - 1]}"
-        with edit_scene(self.tile_scene_path) as scene:
-            native = scene.systems.pop(f"{source}/native")
-            native.name = f"{target}/{bit_id}/native"
-            scene.systems[native.name] = native
-
-            chromatic = scene.transforms.pop(f"{source}/chromatic")
-            chromatic.name = f"{target}/{bit_id}/chromatic"
-            chromatic.input = v06.CoordinateSystemRef(name=native.name)
-            chromatic.output = scene.transforms[f"{target}/local"].input
-            scene.transforms[chromatic.name] = chromatic
-            for name in NATIVE_IMAGES:
-                link = scene.transforms.get(f"{key}/{name}")
-                if link is not None:
-                    link.output = chromatic.input
-            scene.attrs["ist3d"]["entity_metadata"][key]["round_linker"] = int(
-                round_linker
-            )
 
     def load_local_stage_position_zyx_um(
         self,

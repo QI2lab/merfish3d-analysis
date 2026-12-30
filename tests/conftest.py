@@ -92,15 +92,12 @@ def image_datastore(tmp_path, request):
     request : pytest.FixtureRequest
         Acquisition configuration selected by the parametrized test.
     """
-    import numpy as np
     import pandas as pd
 
     from ist3d import istDatastore
 
     datastore = istDatastore(tmp_path / "istdatastore")
-    six_bits = getattr(request, "param", None) in {"six_bits", "six_bits_one_tile"}
-    zero_slot = getattr(request, "param", None) == "zero_slot"
-    six_tiles = getattr(request, "param", None) == "six_tiles"
+    case = getattr(request, "param", None)
     segmentation_sources = {
         "segmentation": {"nucleus": (2, 1), "cell": (2, 2)},
         "segmentation_fiducial": {"nucleus": (0, 0), "cell": (2, 2)},
@@ -108,28 +105,31 @@ def image_datastore(tmp_path, request):
         "segmentation_readout": {"nucleus": (0, 1), "cell": (2, 2)},
         "segmentation_nucleus_only": {"nucleus": (2, 1)},
         "segmentation_cell_first_round": {"cell": (0, 2)},
-    }.get(getattr(request, "param", None))
-    one_tile = segmentation_sources is not None or getattr(request, "param", None) in {
-        "one_tile",
-        "six_bits_one_tile",
-    }
-    shading_tiles = {"shading_16": 16, "shading_100": 100}.get(
-        getattr(request, "param", None)
-    )
-    datastore.channels_in_data = ["fiducial", "readout1", "readout2"]
+    }.get(case)
+    order = [[1, 1, 3], [2, 2, 4]]
+    six_bits = [[1, 1, 2], [2, 3, 4], [3, 5, 6]]
+    if segmentation_sources:
+        order.append([3, 0, 0])
+    # Each row lists the round followed by one bit per optical channel.
+    tiles, order = {
+        "one_tile": (1, order),
+        "six_tiles": (6, order),
+        "shading_16": (16, order),
+        "shading_100": (100, order),
+        "zero_slot": (2, [[1, 1, 0], [2, 2, 3]]),
+        "segmentation_cell_first_round": (1, [[1, 1, 0], [2, 2, 3], [3, 4, 0]]),
+        "moving_readouts": (1, [[1, 3, 4], [2, 1, 2]]),
+        "six_bits": (2, six_bits),
+        "six_bits_one_tile": (1, six_bits),
+        "alternating_bits": (1, [[1, 1, 3, 5], [2, 2, 4, 6]]),
+        "six_bits_two_rounds": (1, [[1, 1, 2, 3], [2, 4, 5, 6]]),
+    }.get(case, (1 if segmentation_sources else 2, order))
+    datastore.channels_in_data = ["fiducial", "readout1", "readout2", "readout3"][
+        : len(order[0])
+    ]
     datastore.voxel_size_zyx_um = [0.4, 0.4, 0.4]
-    datastore.num_tiles = shading_tiles or (1 if one_tile else 6 if six_tiles else 2)
-    datastore.experiment_order = np.array(
-        [[1, 1, 2], [2, 3, 4], [3, 5, 6]]
-        if six_bits
-        else [[1, 1, 0], [2, 2, 3], [3, 4, 0]]
-        if getattr(request, "param", None) == "segmentation_cell_first_round"
-        else [[1, 1, 3], [2, 2, 4], [3, 0, 0]]
-        if segmentation_sources is not None
-        else [[1, 1, 0], [2, 2, 3]]
-        if zero_slot
-        else [[1, 1, 3], [2, 2, 4]]
-    )
+    datastore.num_tiles = tiles
+    datastore.experiment_order = order
     if segmentation_sources is not None:
         datastore.segmentation_sources = segmentation_sources
     datastore.tile_overlap = 0.1
@@ -139,15 +139,12 @@ def image_datastore(tmp_path, request):
     datastore.ri = 1.5
     datastore.microscope_type = "synthetic"
     datastore.camera_model = "synthetic"
-    datastore.codebook = pd.DataFrame(
-        {
-            "gene_id": ["gene"],
-            **{
-                f"bit{bit:02}": [1]
-                for bit in range(1, 7 if six_bits else 4 if zero_slot else 5)
-            },
-        }
-    )
+    if datastore.num_bits == 6:
+        datastore.codebook = pd.DataFrame(
+            [["A", 1, 1, 1, 1, 0, 0], ["B", 1, 1, 0, 0, 1, 1]]
+        )
+    else:
+        datastore.codebook = pd.DataFrame([["gene", *([1] * datastore.num_bits)]])
     datastore.initialize_acquisition()
     for tile in range(datastore.num_tiles):
         for bit in range(datastore.num_bits):

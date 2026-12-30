@@ -308,10 +308,7 @@ def test_decode_and_refilter_collapse_shifted_adjacent_plane_copies(
     spacing = [1.5, 0.081, 0.081]
     datastore.voxel_size_zyx_um = spacing
     datastore.microscope_type = "2D"
-    codebook = np.array([[1, 1, 1, 1, 0, 0], [1, 1, 0, 0, 1, 1]], dtype=np.float32)
-    datastore.codebook = pd.DataFrame(
-        {"gene_id": ["A", "B"], **{f"bit{i + 1:02}": codebook[:, i] for i in range(6)}}
-    )
+    codebook = datastore.codebook.iloc[:, 1:].to_numpy(dtype=np.float32)
     shape = (2, 20, 20)
     readouts = np.zeros((6, *shape), dtype=np.float32)
     readouts[:, 0, 3:5, 3:5] = codebook[0, :, None, None] * 0.75
@@ -321,8 +318,9 @@ def test_decode_and_refilter_collapse_shifted_adjacent_plane_copies(
     readouts[:, 0, 10:12, 3:5] = codebook[1, :, None, None] * 0.75
     readouts[:, 1, 10:12, 7:9] = codebook[1, :, None, None] * 0.75
     datastore.save_local_corrected_image(readouts.max(axis=0), tile=0, round=0)
+    for round_id in datastore.round_ids[1:]:
+        datastore.save_local_round_transform_zyx_um(np.eye(4), tile=0, round=round_id)
     for bit, image in enumerate(readouts):
-        datastore.save_local_round_linker(1, tile=0, bit=bit)
         datastore.save_local_corrected_image(image, tile=0, bit=bit)
         datastore.save_local_feature_predictor_image(
             np.ones(shape, dtype=np.float32), tile=0, bit=bit
@@ -471,6 +469,7 @@ def test_decode_and_extract_generated_transcripts_with_physical_coordinates(
 
 @pytest.mark.unit
 @pytest.mark.gpu
+@pytest.mark.parametrize("image_datastore", ["moving_readouts"], indirect=True)
 @pytest.mark.parametrize("stored_global", [False, True])
 @pytest.mark.parametrize("decoder_method", ["iterative", "cosid"])
 def test_readout_prediction_precedes_warp_and_crop(
@@ -509,7 +508,6 @@ def test_readout_prediction_precedes_warp_and_crop(
     for bit, image in enumerate((native, native * 2, native, native * 2)):
         datastore.save_local_corrected_image(image, tile=0, bit=bit)
         datastore.save_local_feature_predictor_image(prediction, tile=0, bit=bit)
-        datastore.save_local_round_linker(2, tile=0, bit=bit)
     round_transform = np.eye(4)
     round_transform[:3, 3] = [0.5, 0.25, 0.5]
     datastore.save_local_round_transform_zyx_um(round_transform, tile=0, round=1)
@@ -763,7 +761,7 @@ def test_blank_fraction_handles_constant_features(cuda, image_datastore):
 @pytest.mark.gpu
 @pytest.mark.parametrize("use_flow", [False, True])
 @pytest.mark.parametrize("use_chromatic", [False, True])
-@pytest.mark.parametrize("image_datastore", ["six_bits_one_tile"], indirect=True)
+@pytest.mark.parametrize("image_datastore", ["six_bits_two_rounds"], indirect=True)
 @pytest.mark.parametrize("decoder_method", ["iterative", "cosid"])
 def test_bits_decode_in_round_one_before_world_mapping(
     decoder_method, cuda, image_datastore, use_flow, use_chromatic
@@ -787,10 +785,7 @@ def test_bits_decode_in_round_one_before_world_mapping(
 
     datastore = image_datastore
     datastore.voxel_size_zyx_um = [0.5, 0.25, 0.25]
-    codebook = np.array([[1, 1, 1, 1, 0, 0], [1, 1, 0, 0, 1, 1]], dtype=np.float32)
-    datastore.codebook = pd.DataFrame(
-        {"gene_id": ["A", "B"], **{f"bit{i + 1:02}": codebook[:, i] for i in range(6)}}
-    )
+    codebook = datastore.codebook.iloc[:, 1:].to_numpy(dtype=np.float32)
     shape = (8, 12, 32)
     reference = np.zeros((6, *shape), dtype=np.float32)
     reference[:, 2:4, 3:5, 12:14] = codebook[0, :, None, None, None] * 0.75
@@ -805,7 +800,7 @@ def test_bits_decode_in_round_one_before_world_mapping(
     chromatic[2, 3] = 0.25
     for bit in range(6):
         native = np.zeros(shape, dtype=np.float32)
-        if bit == 0:
+        if datastore.load_local_round_linker(0, bit) == 1:
             native[:] = reference[bit]
         else:
             # Derive native sample locations directly in pixels. The local
@@ -813,10 +808,9 @@ def test_bits_decode_in_round_one_before_world_mapping(
             # translated Y, after the row-dependent flow displacement.
             for z, y, x in np.argwhere(reference[bit] > 0):
                 native_x = x + int(use_flow and y >= 6) - 2
-                if use_chromatic and bit >= 3:
+                if use_chromatic:
                     native_x -= y + 2
                 native[z + 1, y + 1, native_x] = reference[bit, z, y, x]
-        datastore.save_local_round_linker(1 if bit == 0 else 2, tile=0, bit=bit)
         datastore.save_local_wavelengths_um(
             (0.5, 0.6) if bit < 3 else (0.6, 0.7), tile=0, bit=bit
         )
