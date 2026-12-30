@@ -57,9 +57,11 @@ def test_fused_product_rejects_stale_publication(image_datastore, fusion_type):
     }
     datastore.save_global_fiducial_image(pixels, **kwargs)
     scene_path = datastore.fused_scene_path(fusion_type)
-    image_path = datastore.fused_image_path(
-        None if fusion_type == "fiducial" else "full_dataset"
-    )
+    image_path = datastore.fused_image_path(fusion_type)
+    if fusion_type == "fiducial":
+        assert image_path == datastore.fused_image_path()
+        with pytest.raises(ValueError, match="fusion_type"):
+            datastore.fused_image_path("unknown")
     image = open_group(image_path).ome_metadata(strict=True)
     staged_path, revision, expected = datastore.prepare_global_fused_image(fusion_type)
     write_image(staged_path, image, pixels, writer="tensorstore")
@@ -127,8 +129,8 @@ def test_multichannel_fusion_pyramid_preserves_pixels_and_codec(
         open_group(fused_scene).validate(strict=True).ome_metadata(), v06.Scene
     )
     assert not (datastore.datastore_path / "fiducial_fusion.ome.zarr").exists()
-    assert datastore.fused_image_path("full_dataset").is_relative_to(fused_scene)
-    group = open_group(datastore.fused_image_path("full_dataset")).validate(strict=True)
+    assert datastore.fused_image_path("all_channels").is_relative_to(fused_scene)
+    group = open_group(datastore.fused_image_path("all_channels")).validate(strict=True)
     model = group.ome_metadata(strict=True)
     assert isinstance(model, v06.Image)
     datasets = model.multiscales[0].datasets
@@ -171,7 +173,7 @@ def test_multichannel_fusion_pyramid_preserves_pixels_and_codec(
             compression=compression,
             compression_level=level,
         )
-        serial = open_group(datastore.fused_image_path("full_dataset"))
+        serial = open_group(datastore.fused_image_path("all_channels"))
         for dataset, parallel_pixels in zip(datasets, (full, reduced), strict=True):
             serial_pixels = serial[dataset.path].to_tensorstore().read().result()
             np.testing.assert_array_equal(parallel_pixels, serial_pixels)

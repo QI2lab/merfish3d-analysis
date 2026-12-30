@@ -123,12 +123,12 @@ def test_fuseall_writes_tiffs_in_fused_directory_after_fiducial_fusion(
             compression_level=2,
         )
     output = datastore.fused_tiff_path()
-    group = open_group(datastore.fused_image_path("full_dataset"))
+    group = open_group(datastore.fused_image_path("all_channels"))
     image = group.ome_metadata(strict=True)
     assert isinstance(image, v06.Image)
     fused_scene = datastore.datastore_path / "fused.ome.zarr"
     scene = open_group(fused_scene).validate(strict=True).ome_metadata()
-    relative = str(datastore.fused_image_path("full_dataset").relative_to(fused_scene))
+    relative = str(datastore.fused_image_path("all_channels").relative_to(fused_scene))
     assert any(
         t.input.path == relative and t.output.name == "world"
         for t in scene.scene.coordinateTransformations

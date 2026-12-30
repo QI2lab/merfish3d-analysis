@@ -75,7 +75,7 @@ def test_all_channels_setter_replaces_its_own_scene_image(image_datastore):
             [1, 2, 3],
             fusion_type="all_channels",
         )
-        path = datastore.fused_image_path("fused_all_channels_zyx")
+        path = datastore.fused_image_path("all_channels")
         group = open_group(path).validate(strict=True)
         model = group.ome_metadata(strict=True)
         assert isinstance(model, v06.Image)

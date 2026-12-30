@@ -117,18 +117,16 @@ class istDatastore:
         Path
             Scene path; the Scene is not created by this method.
         """
-        names = {
-            "fiducial": "fiducial_fusion.ome.zarr",
-            "nucleus": "fiducial_fusion.ome.zarr",
-            "cell": "fiducial_fusion.ome.zarr",
-            "all_channels": "fused.ome.zarr",
-        }
-        try:
-            return self._datastore_path / names[fusion_type]
-        except KeyError as exc:
+        if fusion_type not in self._FUSED_SCENE_SELECTIONS:
             raise ValueError(
                 "fusion_type must be 'fiducial', 'nucleus', 'cell', or 'all_channels'."
-            ) from exc
+            )
+        name = (
+            "fused.ome.zarr"
+            if fusion_type == "all_channels"
+            else "fiducial_fusion.ome.zarr"
+        )
+        return self._datastore_path / name
 
     def _ensure_fused_scene(self, fusion_type: str) -> Path:
         """Atomically create a product Scene because MVS writes its images later.
@@ -154,13 +152,13 @@ class istDatastore:
                         os.rename(candidate, path)
         return path
 
-    def fused_image_path(self, image_name: str | None = None) -> Path:
+    def fused_image_path(self, fusion_type: str = "fiducial") -> Path:
         """Return the OME-Zarr path for a fused image.
 
         Parameters
         ----------
-        image_name : str or None
-            Logical image name. None selects the fiducial; configured
+        fusion_type : str, default "fiducial"
+            "fiducial", "nucleus", "cell", or "all_channels". Configured
             segmentation roles select their shared downsampled volume.
 
         Returns
@@ -168,14 +166,8 @@ class istDatastore:
         Path
             Fused image directory, without opening or creating it.
         """
-        if image_name is None:
-            fusion_type = "fiducial"
-        elif image_name in self.segmentation_sources:
-            fusion_type = self.segmentation_fusion_type(image_name)
-        elif image_name in ("nucleus", "cell"):
-            fusion_type = image_name
-        else:
-            fusion_type = "all_channels"
+        if fusion_type in self.segmentation_sources:
+            fusion_type = self.segmentation_fusion_type(fusion_type)
         scene_path = self.fused_scene_path(fusion_type)
         if scene_path.exists():
             state = read_scene(scene_path).attrs["ist3d"]
@@ -215,15 +207,9 @@ class istDatastore:
         """
         from uuid import uuid4
 
-        try:
-            selection = self._FUSED_SCENE_SELECTIONS[fusion_type]
-        except KeyError as exc:
-            raise ValueError(
-                "fusion_type must be 'fiducial', 'nucleus', 'cell', or 'all_channels'."
-            ) from exc
         scene_path = self._ensure_fused_scene(fusion_type)
         products = read_scene(scene_path).attrs["ist3d"]["products"]
-        previous = products.get(selection)
+        previous = products.get(self._FUSED_SCENE_SELECTIONS[fusion_type])
         revision = uuid4().hex
         return (
             scene_path / f"image_{revision}.ome.zarr",
@@ -258,15 +244,9 @@ class istDatastore:
         """
         from ist3d.storage.ome import publish_completed_image
 
-        try:
-            selection = self._FUSED_SCENE_SELECTIONS[fusion_type]
-        except KeyError as exc:
-            raise ValueError(
-                "fusion_type must be 'fiducial', 'nucleus', 'cell', or 'all_channels'."
-            ) from exc
         publish_completed_image(
             self.fused_scene_path(fusion_type),
-            selection,
+            self._FUSED_SCENE_SELECTIONS[fusion_type],
             "world",
             image,
             revision,
@@ -4468,13 +4448,7 @@ class istDatastore:
         tuple or None
             Fused image and image metadata, or None when unavailable.
         """
-        if fusion_type not in self._FUSED_SCENE_SELECTIONS:
-            raise ValueError(
-                "fusion_type must be 'fiducial', 'nucleus', 'cell', or 'all_channels'."
-            )
-        image_path = self.fused_image_path(
-            None if fusion_type == "fiducial" else fusion_type
-        )
+        image_path = self.fused_image_path(fusion_type)
         if not image_path.exists():
             return None
         return (
