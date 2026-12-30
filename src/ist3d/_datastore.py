@@ -138,10 +138,6 @@ class istDatastore:
         Path
             Scene path; the Scene is not created by this method.
         """
-        if fusion_type not in self._FUSED_SCENE_SELECTIONS:
-            raise ValueError(
-                "fusion_type must be 'fiducial', 'nucleus', 'cell', or 'all_channels'."
-            )
         name = (
             "fused.ome.zarr"
             if fusion_type == "all_channels"
@@ -313,25 +309,6 @@ class istDatastore:
 
         update_scene(path, update)
 
-    @staticmethod
-    def _resolve_id(identifier: int | str, ids: Sequence[str], kind: str) -> str:
-        """Resolve a zero-based index or stored identifier.
-
-        Parameters
-        ----------
-        identifier : int or str
-            Index or identifier to resolve.
-        ids : sequence of str
-            Identifiers in acquisition order.
-        kind : str
-            Entity name used in error messages.
-        """
-        if isinstance(identifier, int) and 0 <= identifier < len(ids):
-            return ids[identifier]
-        if isinstance(identifier, str) and identifier in ids:
-            return identifier
-        raise ValueError(f"Invalid {kind}: {identifier}")
-
     def _local_entity_root(
         self,
         tile: int | str,
@@ -353,20 +330,12 @@ class istDatastore:
         channel : int or None, default None
             Optical channel in the selected round. None or 0 selects its fiducial.
         """
-        if (round is None) == (bit is None) or (channel is not None and round is None):
-            raise ValueError("Specify one round (optionally with channel) or bit.")
-        tile_id = self._resolve_id(tile, self._tile_ids, "tile")
+        tile_id = self._tiles[tile]
         if bit is not None:
-            entity_id = self._resolve_id(bit, self._bit_ids, "bit")
-            return self._readouts_root_path / tile_id / entity_id
-        round_id = self._resolve_id(round, self._round_ids, "round")
+            return self._readouts_root_path / tile_id / self._bits[bit]
+        round_id = self._rounds[round]
         if channel is None or channel == 0:
             return self._fiducial_root_path / tile_id / round_id
-        if (
-            not isinstance(channel, (int, np.integer))
-            or not 0 < channel < self.experiment_order.shape[1]
-        ):
-            raise ValueError(f"Invalid optical channel: {channel}")
         r = self._round_ids.index(round_id)
         number = int(self.experiment_order.iloc[r, channel])
         if number > 0:
@@ -632,10 +601,10 @@ class istDatastore:
         Path
             Localization Parquet path; the file may not yet exist.
         """
-        if tile not in self._tile_ids or bit not in self._bit_ids:
-            raise ValueError(f"Invalid tile or bit: {tile}, {bit}")
         return (
-            self._feature_predictor_localizations_root_path / tile / (bit + ".parquet")
+            self._feature_predictor_localizations_root_path
+            / self._tiles[tile]
+            / f"{self._bits[bit]}.parquet"
         )
 
     def local_feature_predictor_spots_are_current(
@@ -1274,14 +1243,28 @@ class istDatastore:
         if self.num_bits is None:
             self.num_bits = num_bits
 
+    @staticmethod
+    def _index_ids(names: list[str]) -> dict[int | str, str]:
+        """Index stored names by both zero-based position and identifier.
+
+        Parameters
+        ----------
+        names : list of str
+            Tile, round, or bit identifiers in acquisition order.
+        """
+        return {key: name for i, name in enumerate(names) for key in (i, name)}
+
     def _index_acquisition(self) -> None:
         """Index tiles from zero and rounds and bits from one."""
         if self.num_tiles is not None:
             self._tile_ids = [f"tile{i:04d}" for i in range(self.num_tiles)]
+            self._tiles = self._index_ids(self._tile_ids)
         if self.num_rounds is not None:
             self._round_ids = [f"round{i + 1:03d}" for i in range(self.num_rounds)]
+            self._rounds = self._index_ids(self._round_ids)
         if self.num_bits is not None:
             self._bit_ids = [f"bit{i + 1:03d}" for i in range(self.num_bits)]
+            self._bits = self._index_ids(self._bit_ids)
 
     def _validate_scene_experiment_order(self, order: pd.DataFrame) -> None:
         """Keep acquisition channel slots consistent with the initialized Scene.
@@ -2390,8 +2373,6 @@ class istDatastore:
             print("Assign number of tiles before creating tiles.")
             return None
 
-        self._resolve_id(tile, self._tile_ids, "tile")
-
         if not getattr(self, "_scene_acquisition_initialized", False):
             from ist3d.storage.ome import (
                 ConcurrentSceneUpdateError,
@@ -2524,7 +2505,7 @@ class istDatastore:
 
         from ist3d.storage._scene_update import update_scene
 
-        target_round = self._resolve_id(int(round_linker) - 1, self._round_ids, "round")
+        target_round = self._round_ids[int(round_linker) - 1]
         target_native = f"{tile_id}/{target_round}/{bit_id}/native"
         target_chromatic = f"{tile_id}/{target_round}/{bit_id}/chromatic"
 
@@ -3086,9 +3067,7 @@ class istDatastore:
         entity_root = self._local_entity_root(tile, round, None)
         tile_id, round_id = entity_root.parts[-2:]
 
-        reference_round_id = self._resolve_id(
-            reference_round, self._round_ids, "reference round"
-        )
+        reference_round_id = self._rounds[reference_round]
         if reference_round_id != self._round_ids[0]:
             print("SOFIMA reference round must be the first round")
             return None
@@ -3450,7 +3429,7 @@ class istDatastore:
         spacing_zyx_um : ArrayLike or None
             Global spacing registration transform for one tile.
         """
-        tile_id = self._resolve_id(tile, self._tile_ids, "tile")
+        tile_id = self._tiles[tile]
 
         group = read_scene(self._tile_scene_path)
         names = [
@@ -3497,7 +3476,7 @@ class istDatastore:
         tile : int or str
             Tile index or tile id.
         """
-        tile_id = self._resolve_id(tile, self._tile_ids, "tile")
+        tile_id = self._tiles[tile]
 
         matrix = np.asarray(affine_zyx_um, dtype=np.float32)
         origin = np.asarray(origin_zyx_um, dtype=np.float32)
@@ -3846,7 +3825,7 @@ class istDatastore:
         tile_features : pandas.DataFrame or None
             Decoded spots and features for one tile.
         """
-        tile_id = self._resolve_id(tile, self._tile_ids, "tile")
+        tile_id = self._tiles[tile]
 
         path = self._decode_path("tiles", decode_run_key) / f"{tile_id}.parquet"
         if not path.exists():
@@ -3871,7 +3850,7 @@ class istDatastore:
         decode_run_key : str or None, default None
             Optional decoded-output run key.
         """
-        tile_id = self._resolve_id(tile, self._tile_ids, "tile")
+        tile_id = self._tiles[tile]
 
         root = self._decode_path("tiles", decode_run_key)
         root.mkdir(parents=True, exist_ok=True)

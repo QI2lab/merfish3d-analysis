@@ -21,8 +21,8 @@ remains `0.6`.
 
 Pass a zero-based index or a stored identifier for each tile, round, or bit.
 For example, `tile=0, round=0` and `tile="tile0000", round="round001"`
-select the same acquisition. Invalid selections raise `ValueError`. Native
-image readers return `None` when the selected product has yet to be written.
+select the same acquisition. Native image readers return `None` for empty
+optical channels and products that have yet to be written.
 
 ## Important considerations
 

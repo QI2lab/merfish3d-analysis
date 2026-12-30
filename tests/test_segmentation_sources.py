@@ -66,8 +66,6 @@ def test_auxiliary_images_share_round_coordinates_without_barcode_bits(
     assert reopened.local_image_path(
         0, "corrected_data", round=0, channel=1
     ) == reopened.local_image_path(0, "corrected_data", bit=0)
-    with pytest.raises(ValueError, match="Invalid optical channel"):
-        reopened.local_image_path(0, "corrected_data", round=0, channel=3)
     with pytest.raises(ValueError, match="shapes differ"):
         reopened.save_local_corrected_image(image[:2], 0, round=2, channel=1, psf_idx=1)
 
