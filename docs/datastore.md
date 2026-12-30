@@ -123,7 +123,7 @@ segmentation is unavailable.
 Preprocessing registers all acquisition rounds and deconvolves dedicated stains
 according to the readout setting, without U-FISH. Global fusion places the
 configured segmentation volumes on the downsampled fiducial world grid.
-The Scene publishes these volumes together. Fusing only the fiducial
+Fusing only the fiducial
 replaces the grid and removes links to stains from the previous fusion.
 Access the full 3D volumes with
 `datastore.load_global_fused_image("nucleus", return_future=None)` and
@@ -374,11 +374,8 @@ coordinate transformations. For example, `fusion_type="all_channels"` selects
 image's target frame. An identity transform marks a pending registration.
 A fitted identity is stored as an affine.
 
-Group related tile writes in `with datastore.batch_updates():`. The writer
-can read pending images within the context. Other workers see the previous
-Scene until yaozarrs publishes the combined metadata on successful exit.
-Updates to different products are merged. A batch fails if a competing
-writer has changed the same image link or transform.
+Each datastore call writes its own changes. Tile workers share a lock only
+when updating the Scene metadata.
 
 U-FISH saves one Parquet spot table per tile and bit in `ufish/localizations/`.
 

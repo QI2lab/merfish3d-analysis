@@ -9,7 +9,6 @@ from yaozarrs import open_group, v06
 
 from ist3d import __version__
 from ist3d.storage.ome import (
-    ConcurrentSceneUpdateError,
     initialize_scene,
 )
 
@@ -208,30 +207,6 @@ def test_public_local_registration_updates_scene_transform(image_datastore):
     assert isinstance(transforms["tile0001/round002/local"], v06.IdentityTransformation)
 
 
-@pytest.mark.integration
-def test_conflicting_stage_batch_does_not_replace_committed_pair(image_datastore):
-    """Conflicting stage batch does not replace committed pair.
-
-    Parameters
-    ----------
-    image_datastore : istDatastore
-        Synthetic acquisition datastore.
-    """
-    store = image_datastore
-    camera = np.diag([1, -1, 1, 1])
-    with ProcessPoolExecutor(max_workers=1, mp_context=get_context("spawn")) as pool:
-        with pytest.raises(ConcurrentSceneUpdateError), store.batch_updates():
-            store.save_local_stage_position_zyx_um([4, 5, 6], np.eye(4), 0, 0)
-            pool.submit(
-                store.save_local_stage_position_zyx_um, [1, 2, 3], camera, 0, 0
-            ).result()
-
-    open_group(store.tile_scene_path).validate(strict=True)
-    stored_stage, stored_camera = store.load_local_stage_position_zyx_um(0, 0)
-    np.testing.assert_array_equal(stored_stage, [1, 2, 3])
-    np.testing.assert_array_equal(stored_camera, camera)
-
-
 @pytest.mark.unit
 def test_disjoint_worker_transform_updates_survive_reopen(image_datastore):
     """Disjoint worker transform updates survive reopen.
@@ -355,32 +330,6 @@ def test_scene_preserves_nominal_channel_slots_and_linker_overrides(image_datast
         reopened.load_local_corrected_image(tile=0, round=0, return_future=False),
         pixels,
     )
-
-
-@pytest.mark.integration
-def test_concurrent_local_registration_updates(image_datastore):
-    """Keep the worker's committed affine when a batch edits the same round.
-
-    Parameters
-    ----------
-    image_datastore : istDatastore
-        Synthetic acquisition datastore.
-    """
-    store = image_datastore
-    committed = np.eye(4)
-    pending = np.eye(4)
-    pending[:3, 3] = [4, 5, 6]
-    with ProcessPoolExecutor(max_workers=1, mp_context=get_context("spawn")) as pool:
-        for shift in ([1, 2, 3], [2, 3, 4]):
-            committed[:3, 3] = shift
-            with pytest.raises(ConcurrentSceneUpdateError), store.batch_updates():
-                store.save_local_round_transform_zyx_um(pending, 0, 1)
-                pool.submit(
-                    store.save_local_round_transform_zyx_um, committed, 0, 1
-                ).result()
-            np.testing.assert_array_equal(
-                store.load_local_round_transform_zyx_um(0, 1), committed
-            )
 
 
 @pytest.mark.unit
@@ -588,8 +537,8 @@ def test_sofima_field_uses_xyz_pixels_and_patch_centered_lattice(image_datastore
 
 
 @pytest.mark.integration
-def test_batched_acquisition_products_remain_readable_and_aligned(image_datastore):
-    """Publish related images and physical transforms together.
+def test_acquisition_products_reopen_with_their_coordinates(image_datastore):
+    """Read images, localizations and transforms from the same acquisition.
 
     Parameters
     ----------
@@ -607,24 +556,14 @@ def test_batched_acquisition_products_remain_readable_and_aligned(image_datastor
     transform = np.eye(4, dtype=np.float32)
     transform[:3, 3] = [0.4, 0.2, -0.4]
     path = datastore.tile_scene_path
-    before = (path / "zarr.json").read_bytes()
-    with datastore.batch_updates():
-        datastore.save_local_stage_position_zyx_um([1, 2, 3], camera, 0, 0)
-        datastore.save_local_round_transform_zyx_um(transform, 0, 1)
-        datastore.save_local_corrected_image(pixels, tile=0, bit=0)
-        datastore.save_local_wavelengths_um((0.65, 0.69), tile=0, bit=0)
-        datastore.save_local_feature_predictor_image(
-            pixels.astype(np.float32), tile=0, bit=0, source_image="corrected_data"
-        )
-        datastore.save_local_feature_predictor_spots(spots, tile=0, bit=0)
-        np.testing.assert_array_equal(
-            datastore.load_local_corrected_image(0, bit=0, return_future=False),
-            pixels,
-        )
-        pd.testing.assert_frame_equal(
-            datastore.load_local_feature_predictor_spots(0, 0), spots
-        )
-        assert (path / "zarr.json").read_bytes() == before
+    datastore.save_local_stage_position_zyx_um([1, 2, 3], camera, 0, 0)
+    datastore.save_local_round_transform_zyx_um(transform, 0, 1)
+    datastore.save_local_corrected_image(pixels, tile=0, bit=0)
+    datastore.save_local_wavelengths_um((0.65, 0.69), tile=0, bit=0)
+    datastore.save_local_feature_predictor_image(
+        pixels.astype(np.float32), tile=0, bit=0, source_image="corrected_data"
+    )
+    datastore.save_local_feature_predictor_spots(spots, tile=0, bit=0)
     open_group(path).validate(strict=True)
     reopened = istDatastore(datastore.datastore_path)
     origin, affine = reopened.load_local_stage_position_zyx_um(0, 0)
@@ -644,8 +583,8 @@ def test_batched_acquisition_products_remain_readable_and_aligned(image_datastor
 
 
 @pytest.mark.integration
-def test_batch_preserves_concurrent_disjoint_products(image_datastore):
-    """Commit a real tile batch over another worker's disjoint update.
+def test_workers_save_images_for_different_tiles(image_datastore):
+    """Read images saved by separate tile workers.
 
     Parameters
     ----------
@@ -654,48 +593,21 @@ def test_batch_preserves_concurrent_disjoint_products(image_datastore):
     """
     datastore = image_datastore
     pixels = np.ones((2, 3, 4), dtype=np.uint16)
-    with ProcessPoolExecutor(max_workers=1, mp_context=get_context("spawn")) as pool:
-        with datastore.batch_updates():
-            datastore.save_local_corrected_image(pixels, tile=0, bit=0)
+    with ProcessPoolExecutor(max_workers=2, mp_context=get_context("spawn")) as pool:
+        writes = [
             pool.submit(
-                datastore.save_local_corrected_image, pixels * 2, tile=1, bit=0
-            ).result()
-            datastore.save_local_round_transform_zyx_um(np.eye(4), 0, 0)
+                datastore.save_local_corrected_image,
+                pixels * (tile + 1),
+                tile=tile,
+                bit=0,
+            )
+            for tile in range(2)
+        ]
+        for write in writes:
+            write.result()
     for tile in range(2):
         np.testing.assert_array_equal(
             datastore.load_local_corrected_image(tile, bit=0, return_future=False),
             pixels * (tile + 1),
         )
-    open_group(datastore.tile_scene_path).validate(strict=True)
-
-
-@pytest.mark.integration
-@pytest.mark.parametrize("replace_image", [False, True])
-def test_batch_conflict_preserves_other_workers_committed_image(
-    image_datastore, replace_image
-):
-    """Overlapping image writes invalidate the whole pending batch.
-
-    Parameters
-    ----------
-    image_datastore : istDatastore
-        Synthetic acquisition initialized through the datastore API.
-    replace_image : bool
-        Whether the two workers are replacing an existing image.
-    """
-    datastore = image_datastore
-    pixels = np.ones((2, 3, 4), dtype=np.uint16)
-    if replace_image:
-        datastore.save_local_corrected_image(pixels * 3, tile=0, bit=0)
-    with ProcessPoolExecutor(max_workers=1, mp_context=get_context("spawn")) as pool:
-        with pytest.raises(ConcurrentSceneUpdateError), datastore.batch_updates():
-            datastore.save_local_corrected_image(pixels, tile=0, bit=0)
-            datastore.save_local_round_transform_zyx_um(np.eye(4), 0, 0)
-            pool.submit(
-                datastore.save_local_corrected_image, pixels * 2, tile=0, bit=0
-            ).result()
-    np.testing.assert_array_equal(
-        datastore.load_local_corrected_image(0, bit=0, return_future=False), pixels * 2
-    )
-    assert datastore.load_local_round_transform_zyx_um(0, 0) is None
     open_group(datastore.tile_scene_path).validate(strict=True)

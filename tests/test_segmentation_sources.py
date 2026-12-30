@@ -23,15 +23,12 @@ def test_auxiliary_images_share_round_coordinates_without_barcode_bits(
     datastore = image_datastore
     image = np.arange(5 * 12 * 16, dtype=np.uint16).reshape(5, 12, 16)
     datastore.save_local_corrected_image(image, 0, round=2)
-    with datastore.batch_updates():
-        datastore.save_local_corrected_image(
-            image, 0, round=2, channel=1, psf_idx=1, shading_correction=True
-        )
-        datastore.save_local_wavelengths_um((0.561, 0.59), 0, round=2, channel=1)
-        datastore.save_local_corrected_image(
-            image + 1, 0, round=2, channel=2, psf_idx=2
-        )
-        datastore.save_local_wavelengths_um((0.647, 0.67), 0, round=2, channel=2)
+    datastore.save_local_corrected_image(
+        image, 0, round=2, channel=1, psf_idx=1, shading_correction=True
+    )
+    datastore.save_local_wavelengths_um((0.561, 0.59), 0, round=2, channel=1)
+    datastore.save_local_corrected_image(image + 1, 0, round=2, channel=2, psf_idx=2)
+    datastore.save_local_wavelengths_um((0.647, 0.67), 0, round=2, channel=2)
     reopened = istDatastore(datastore.datastore_path)
     assert reopened.segmentation_sources == {"nucleus": (2, 1), "cell": (2, 2)}
     assert reopened.num_rounds == 3
@@ -118,25 +115,22 @@ def test_segmentation_volumes_and_cellpose_use_registered_world_grid(
     drift = np.eye(4)
     drift[:3, 3] = [0, 0.8, 0.4]
     shifted = np.roll(image, (2, 1), axis=(1, 2))
-    with datastore.batch_updates():
-        for r in range(datastore.num_rounds):
-            datastore.save_local_stage_position_zyx_um(stage, camera, 0, r)
-            datastore.save_local_wavelengths_um((0.473, 0.520), 0, round=r)
-            datastore.save_local_corrected_image(
-                shifted if r == 2 else image, 0, round=r
-            )
-            datastore.save_local_round_transform_zyx_um(
-                drift if r == 2 else np.eye(4), 0, r
-            )
-        for bit in range(datastore.num_bits):
-            datastore.save_local_corrected_image(image, 0, bit=bit)
-        for r, c in datastore.auxiliary_channels:
-            datastore.save_local_corrected_image(
-                shifted if r == 2 else image, 0, round=r, channel=c, psf_idx=c
-            )
-            datastore.save_local_wavelengths_um(
-                (0.561, 0.59) if c == 1 else (0.647, 0.67), 0, round=r, channel=c
-            )
+    for r in range(datastore.num_rounds):
+        datastore.save_local_stage_position_zyx_um(stage, camera, 0, r)
+        datastore.save_local_wavelengths_um((0.473, 0.520), 0, round=r)
+        datastore.save_local_corrected_image(shifted if r == 2 else image, 0, round=r)
+        datastore.save_local_round_transform_zyx_um(
+            drift if r == 2 else np.eye(4), 0, r
+        )
+    for bit in range(datastore.num_bits):
+        datastore.save_local_corrected_image(image, 0, bit=bit)
+    for r, c in datastore.auxiliary_channels:
+        datastore.save_local_corrected_image(
+            shifted if r == 2 else image, 0, round=r, channel=c, psf_idx=c
+        )
+        datastore.save_local_wavelengths_um(
+            (0.561, 0.59) if c == 1 else (0.647, 0.67), 0, round=r, channel=c
+        )
     datastore.datastore_state = {"Corrected": True}
     registration = DataRegistration(
         datastore,

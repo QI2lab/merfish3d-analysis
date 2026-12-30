@@ -651,47 +651,46 @@ def convert_data(
                     position_list, tile_idx, ndtiff_metadata
                 )
 
-                with datastore.batch_updates():
-                    datastore.save_local_stage_position_zyx_um(
-                        stage_pos_zyx_um, affine_zyx_px, tile=tile_idx, round=round_idx
-                    )
+                datastore.save_local_stage_position_zyx_um(
+                    stage_pos_zyx_um, affine_zyx_px, tile=tile_idx, round=round_idx
+                )
 
-                    for channel_idx in range(num_ch):
-                        slot = (round_idx, channel_idx)
-                        bit_number = int(experiment_order[slot])
-                        if (
-                            channel_idx
-                            and bit_number == 0
-                            and slot not in datastore.auxiliary_channels
-                        ):
-                            continue
-                        data_camera_corrected = _correct_channel_image(
-                            raw_image, channel_idx, illuminations
+                for channel_idx in range(num_ch):
+                    slot = (round_idx, channel_idx)
+                    bit_number = int(experiment_order[slot])
+                    if (
+                        channel_idx
+                        and bit_number == 0
+                        and slot not in datastore.auxiliary_channels
+                    ):
+                        continue
+                    data_camera_corrected = _correct_channel_image(
+                        raw_image, channel_idx, illuminations
+                    )
+                    wavelengths_um = (
+                        ex_wavelengths_um[channel_idx],
+                        em_wavelengths_um[channel_idx],
+                    )
+                    if slot in datastore.auxiliary_channels:
+                        data_camera_corrected = data_camera_corrected.reshape(
+                            raw_image[channel_idx].shape
                         )
-                        wavelengths_um = (
-                            ex_wavelengths_um[channel_idx],
-                            em_wavelengths_um[channel_idx],
-                        )
-                        if slot in datastore.auxiliary_channels:
-                            data_camera_corrected = data_camera_corrected.reshape(
-                                raw_image[channel_idx].shape
-                            )
-                        datastore.save_local_corrected_image(
-                            data_camera_corrected,
-                            tile=tile_idx,
-                            round=round_idx,
-                            channel=channel_idx,
-                            psf_idx=channel_idx,
-                            gain_correction=gain_corrected,
-                            hotpixel_correction=hot_pixel_corrected,
-                            shading_correction=illuminations is not None,
-                        )
-                        datastore.save_local_wavelengths_um(
-                            wavelengths_um,
-                            tile=tile_idx,
-                            round=round_idx,
-                            channel=channel_idx,
-                        )
+                    datastore.save_local_corrected_image(
+                        data_camera_corrected,
+                        tile=tile_idx,
+                        round=round_idx,
+                        channel=channel_idx,
+                        psf_idx=channel_idx,
+                        gain_correction=gain_corrected,
+                        hotpixel_correction=hot_pixel_corrected,
+                        shading_correction=illuminations is not None,
+                    )
+                    datastore.save_local_wavelengths_um(
+                        wavelengths_um,
+                        tile=tile_idx,
+                        round=round_idx,
+                        channel=channel_idx,
+                    )
 
         datastore.datastore_state = {"Corrected": True}
 

@@ -46,21 +46,18 @@ def convert(folder: Path, output: Path) -> istDatastore:
     ds.ri = None
     ds.channel_psfs = [np.load(folder.parent / "psf_yx.npy")[None]]
     ds.initialize_acquisition()
-    with ds.batch_updates():
-        for r, pair in enumerate(order.to_numpy()):
-            images = counts[pair - 1]
-            ds.save_local_stage_position_zyx_um(np.zeros(3), np.eye(4), tile=0, round=r)
-            ds.save_local_round_transform_zyx_um(np.eye(4), tile=0, round=r)
-            for channel, bit, image in zip(order.columns, pair, images, strict=True):
-                ds.save_local_corrected_image(
-                    image[None], tile=0, bit=int(bit - 1), hotpixel_correction=False
-                )
-                ds.save_local_wavelengths_um(
-                    (0.0, channel / 1000), tile=0, bit=int(bit - 1)
-                )
-        ds.save_global_coord_xforms_um(
-            np.eye(4), np.zeros(3), ds.voxel_size_zyx_um, tile=0
-        )
+    for r, pair in enumerate(order.to_numpy()):
+        images = counts[pair - 1]
+        ds.save_local_stage_position_zyx_um(np.zeros(3), np.eye(4), tile=0, round=r)
+        ds.save_local_round_transform_zyx_um(np.eye(4), tile=0, round=r)
+        for channel, bit, image in zip(order.columns, pair, images, strict=True):
+            ds.save_local_corrected_image(
+                image[None], tile=0, bit=int(bit - 1), hotpixel_correction=False
+            )
+            ds.save_local_wavelengths_um(
+                (0.0, channel / 1000), tile=0, bit=int(bit - 1)
+            )
+    ds.save_global_coord_xforms_um(np.eye(4), np.zeros(3), ds.voxel_size_zyx_um, tile=0)
     return ds
 
 
@@ -78,31 +75,28 @@ def predict_fine_tuned(ds: istDatastore, weights: Path) -> None:
 
     model = UFish(device="cuda:0").load_weights(weights_path=str(weights))
     psf = ds.channel_psfs[0]
-    with ds.batch_updates():
-        for index, bit in enumerate(ds.bit_ids, start=1):
-            image = ds.load_local_deconvolved_image(0, bit=bit, return_future=False)
-            if image is None:
-                raw = ds.load_local_corrected_image(0, bit=bit, return_future=False)
-                image = chunked_rlgc(raw, psf).clip(0, 65535).astype(np.uint16)
-                ds.save_local_deconvolved_image(image, tile=0, bit=bit)
-            spots, response = model.predict(
-                image, axes="zyx", blend_3d=False, batch_size=1
+    for index, bit in enumerate(ds.bit_ids, start=1):
+        image = ds.load_local_deconvolved_image(0, bit=bit, return_future=False)
+        if image is None:
+            raw = ds.load_local_corrected_image(0, bit=bit, return_future=False)
+            image = chunked_rlgc(raw, psf).clip(0, 65535).astype(np.uint16)
+            ds.save_local_deconvolved_image(image, tile=0, bit=bit)
+        spots, response = model.predict(image, axes="zyx", blend_3d=False, batch_size=1)
+        spots = spots.rename(columns={"axis-0": "z", "axis-1": "y", "axis-2": "x"})
+        for column, values in (
+            ("sum_prob_pixels", response),
+            ("sum_decon_pixels", image),
+        ):
+            spots[column] = spots.apply(
+                _sum_pixels_in_roi, axis=1, image=values, roi_dims=(7, 5, 5)
             )
-            spots = spots.rename(columns={"axis-0": "z", "axis-1": "y", "axis-2": "x"})
-            for column, values in (
-                ("sum_prob_pixels", response),
-                ("sum_decon_pixels", image),
-            ):
-                spots[column] = spots.apply(
-                    _sum_pixels_in_roi, axis=1, image=values, roi_dims=(7, 5, 5)
-                )
-            spots["tile_idx"] = 0
-            spots["bit_idx"] = index
-            spots[["tile_z_px", "tile_y_px", "tile_x_px"]] = spots[["z", "y", "x"]]
-            ds.save_local_feature_predictor_image(
-                response, tile=0, bit=bit, source_image="decon_data"
-            )
-            ds.save_local_feature_predictor_spots(spots, tile=0, bit=bit)
+        spots["tile_idx"] = 0
+        spots["bit_idx"] = index
+        spots[["tile_z_px", "tile_y_px", "tile_x_px"]] = spots[["z", "y", "x"]]
+        ds.save_local_feature_predictor_image(
+            response, tile=0, bit=bit, source_image="decon_data"
+        )
+        ds.save_local_feature_predictor_spots(spots, tile=0, bit=bit)
 
 
 def save_references(ds: istDatastore) -> None:
@@ -113,22 +107,21 @@ def save_references(ds: istDatastore) -> None:
     ds : istDatastore
         Single field with aligned readouts and no acquired fiducials.
     """
-    with ds.batch_updates():
-        for r, pair in enumerate(ds.experiment_order.to_numpy()[:, 1:]):
-            predictions = [
-                ds.load_local_feature_predictor_image(
-                    0, bit=int(b - 1), return_future=False
-                )
-                for b in pair
-            ]
-            ds.save_local_corrected_image(
-                np.maximum(*predictions),
-                tile=0,
-                round=r,
-                gain_correction=False,
-                hotpixel_correction=False,
+    for r, pair in enumerate(ds.experiment_order.to_numpy()[:, 1:]):
+        predictions = [
+            ds.load_local_feature_predictor_image(
+                0, bit=int(b - 1), return_future=False
             )
-            ds.save_local_wavelengths_um((0.0, 0.0), tile=0, round=r)
+            for b in pair
+        ]
+        ds.save_local_corrected_image(
+            np.maximum(*predictions),
+            tile=0,
+            round=r,
+            gain_correction=False,
+            hotpixel_correction=False,
+        )
+        ds.save_local_wavelengths_um((0.0, 0.0), tile=0, round=r)
 
 
 if __name__ == "__main__":

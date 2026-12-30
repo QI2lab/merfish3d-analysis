@@ -12,7 +12,7 @@ from yaozarrs import DimSpec, v06
 from yaozarrs.write.v06 import write_image, write_scene
 
 from ist3d import __version__
-from ist3d.storage._scene_update import SceneState, read_scene, update_scene
+from ist3d.storage._scene_update import edit_scene, read_scene
 
 if TYPE_CHECKING:
     from collections.abc import Generator, Mapping, Sequence
@@ -24,10 +24,6 @@ if TYPE_CHECKING:
 
 # The datastore exposes eager, asynchronous and lazy reads of the same pixels.
 type ImageRead = np.ndarray | Future[np.ndarray] | TensorStore
-
-
-class ConcurrentSceneUpdateError(RuntimeError):
-    """A Scene product or transform changed after a worker read it."""
 
 
 def read_array(array: ZarrArray, return_future: bool | None) -> ImageRead:
@@ -177,21 +173,12 @@ def publish_acquisition_scene(
                 native = add_system(f"{prefix}/{bit}/native")
                 add_identity(f"{prefix}/{bit}/chromatic", native, moving)
 
-    def update(scene: SceneState) -> None:
-        """Set up the acquisition before writing the first image.
-
-        Parameters
-        ----------
-        scene : SceneState
-            Tile Scene with the world coordinate system.
-        """
+    with edit_scene(path) as scene:
         attrs = scene.attrs["ist3d"]
         if "round_links" not in attrs:
             scene.systems.update(systems)
             scene.transforms.update(transforms)
             attrs.update(entity_metadata=metadata, round_links=round_links)
-
-    update_scene(path, update)
 
 
 def publish_transforms(
@@ -206,26 +193,12 @@ def publish_transforms(
     replacements : mapping of str to yaozarrs.v06.CoordinateTransformation
         New transform values keyed by their names in the acquisition Scene.
     """
-    transforms = read_scene(path).transforms
-    previous = {name: transforms[name] for name in replacements}
-
-    def update(scene: SceneState) -> None:
-        """Keep each transform's acquisition frames.
-
-        Parameters
-        ----------
-        scene : SceneState
-            Tile Scene being edited.
-        """
+    with edit_scene(path) as scene:
         for name, transform in replacements.items():
-            old = previous[name]
-            if scene.transforms[name] != old:
-                raise ConcurrentSceneUpdateError(f"Transform {name!r} has changed.")
+            old = scene.transforms[name]
             scene.transforms[name] = transform.model_copy(
                 update={"name": name, "input": old.input, "output": old.output}
             )
-
-    update_scene(path, update)
 
 
 def update_chromatic_metadata(
@@ -248,14 +221,7 @@ def update_chromatic_metadata(
     """
     from ist3d.utils.decode_warping import optimizer_chromatic_affine
 
-    def update(scene: SceneState) -> None:
-        """Apply the optimizer estimate to all affected readouts.
-
-        Parameters
-        ----------
-        scene : SceneState
-            Tile Scene being edited.
-        """
+    with edit_scene(path) as scene:
         state = scene.attrs["ist3d"]
         wavelengths = state.setdefault("readout_wavelengths_um", {})
         if wavelength is not None:
@@ -291,8 +257,6 @@ def update_chromatic_metadata(
                     output=transform.output,
                     affine=matrix[:3].tolist(),
                 )
-
-    update_scene(path, update)
 
 
 def publish_sofima_field(
@@ -399,25 +363,12 @@ def publish_sofima_field(
         ],
     )
 
-    def update(scene: SceneState) -> None:
-        """Connect the XYZ pixel lattice to the round's physical frames.
-
-        Parameters
-        ----------
-        scene : SceneState
-            Tile Scene being edited.
-        """
-        if scene.transforms[transform_name] != previous:
-            raise ConcurrentSceneUpdateError(
-                f"Transform {transform_name!r} has changed."
-            )
+    with edit_scene(path) as scene:
         for name in (input_pixels, output_pixels):
             scene.systems[name] = v06.CoordinateSystem(name=name, axes=[x, y, z])
         scene.transforms[to_pixels_name] = to_pixels
         scene.transforms[transform_name] = deformation
         scene.transforms[to_physical_name] = to_physical
-
-    update_scene(path, update)
 
 
 @contextmanager
@@ -452,7 +403,6 @@ def scene_image(
     Path
         New image directory for yaozarrs or the MVS block writer.
     """
-    previous = read_scene(path).transforms.get(selection)
     # Lazy readers may still be using the previous pixels during a replacement.
     relative_path = f"image_{selection.replace('/', '_')}_{uuid4().hex}.ome.zarr"
     yield path / relative_path
@@ -491,19 +441,8 @@ def scene_image(
         update={"name": selection, "input": source, "output": target}
     )
 
-    def update(scene: SceneState) -> None:
-        """Switch the link after all image levels have been written.
-
-        Parameters
-        ----------
-        scene : SceneState
-            Destination Scene being edited.
-        """
-        if scene.transforms.get(selection) != previous:
-            raise ConcurrentSceneUpdateError(f"Image {selection!r} has changed.")
+    with edit_scene(path) as scene:
         # A new fiducial grid replaces the stains in this downsampled Scene.
         if selection == "fused/fiducial":
             scene.transforms.clear()
         scene.transforms[selection] = link
-
-    update_scene(path, update)

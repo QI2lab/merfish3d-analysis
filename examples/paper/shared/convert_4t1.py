@@ -134,36 +134,34 @@ def convert(source: Path, output: Path, tissue: bool) -> None:
     camera[1:3, 3] = (np.array([height, width]) - 1) * xy
     for tile, (x, y) in enumerate(tqdm(positions, desc="4T1 FOVs")):
         origin = np.linalg.solve(camera[:3, :3], [0, y, x])
-        with ds.batch_updates():
-            for r, channels in enumerate(pages):
-                raw = memmap(
-                    images / f"merFISH_merged_{r + 1:02d}_{tile:03d}.tiff", mode="r"
+        for r, channels in enumerate(pages):
+            raw = memmap(
+                images / f"merFISH_merged_{r + 1:02d}_{tile:03d}.tiff", mode="r"
+            )
+            if raw.shape != (channels.size, height, width):
+                raise ValueError(
+                    f"Unexpected TIFF dimensions for FOV {tile}, round {r + 1}."
                 )
-                if raw.shape != (channels.size, height, width):
-                    raise ValueError(
-                        f"Unexpected TIFF dimensions for FOV {tile}, round {r + 1}."
-                    )
-                ds.save_local_stage_position_zyx_um(origin, camera, tile, r)
-                for c, indices in enumerate(channels):
-                    data = (raw[indices].astype(np.float32) - 100) * ds.e_per_ADU
-                    ds.save_local_corrected_image(
-                        data.clip(0, 65535).astype(np.uint16),
-                        tile=tile,
-                        round=r,
-                        channel=c,
-                        psf_idx=c,
-                        gain_correction=True,
-                        hotpixel_correction=False,
-                        shading_correction=False,
-                    )
-                    ds.save_local_wavelengths_um(
-                        wavelengths[c], tile=tile, round=r, channel=c
-                    )
-                    del data
-    with ds.batch_updates():
-        shading = estimate_and_apply_illumination(
-            ds, output_path=output / "illuminations.ome.tif"
-        )
+            ds.save_local_stage_position_zyx_um(origin, camera, tile, r)
+            for c, indices in enumerate(channels):
+                data = (raw[indices].astype(np.float32) - 100) * ds.e_per_ADU
+                ds.save_local_corrected_image(
+                    data.clip(0, 65535).astype(np.uint16),
+                    tile=tile,
+                    round=r,
+                    channel=c,
+                    psf_idx=c,
+                    gain_correction=True,
+                    hotpixel_correction=False,
+                    shading_correction=False,
+                )
+                ds.save_local_wavelengths_um(
+                    wavelengths[c], tile=tile, round=r, channel=c
+                )
+                del data
+    shading = estimate_and_apply_illumination(
+        ds, output_path=output / "illuminations.ome.tif"
+    )
     ds.channel_shading_maps = shading
     ds.datastore_state = {"Corrected": True}
 

@@ -436,42 +436,41 @@ def convert_data(
                 [stage_z, corrected_y, corrected_x], dtype=np.float32
             )
 
-            with datastore.batch_updates():
-                datastore.save_local_stage_position_zyx_um(
-                    stage_pos_zyx_um, affine_zyx_px, tile=tile_idx, round=round_idx
-                )
-                for channel_idx in range(3):
-                    image = np.squeeze(raw_image[channel_idx, :]).astype(np.uint16)
-                    if channel_idx and synthetic_chromatic_aberration:
-                        image = _apply_synthetic_chromatic_aberration(
-                            image,
-                            emission_wavelength_um=em_wavelengths_um[channel_idx],
-                            voxel_size_zyx_um=voxel_size_zyx_um,
-                            emission_wavelengths_um=em_wavelengths_um[1:],
-                            shift_scale=synthetic_chromatic_aberration_scale,
-                            edge_shifts_px=synthetic_chromatic_edge_shifts_px,
-                            z_shifts_px=synthetic_chromatic_z_shifts_px,
-                            max_z_shifts_px=synthetic_chromatic_max_z_shifts_px,
-                        )
-                    datastore.save_local_corrected_image(
+            datastore.save_local_stage_position_zyx_um(
+                stage_pos_zyx_um, affine_zyx_px, tile=tile_idx, round=round_idx
+            )
+            for channel_idx in range(3):
+                image = np.squeeze(raw_image[channel_idx, :]).astype(np.uint16)
+                if channel_idx and synthetic_chromatic_aberration:
+                    image = _apply_synthetic_chromatic_aberration(
                         image,
-                        tile=tile_idx,
-                        round=round_idx,
-                        channel=channel_idx,
-                        psf_idx=channel_idx,
-                        gain_correction=gain_corrected,
-                        hotpixel_correction=hot_pixel_corrected,
-                        shading_correction=False,
+                        emission_wavelength_um=em_wavelengths_um[channel_idx],
+                        voxel_size_zyx_um=voxel_size_zyx_um,
+                        emission_wavelengths_um=em_wavelengths_um[1:],
+                        shift_scale=synthetic_chromatic_aberration_scale,
+                        edge_shifts_px=synthetic_chromatic_edge_shifts_px,
+                        z_shifts_px=synthetic_chromatic_z_shifts_px,
+                        max_z_shifts_px=synthetic_chromatic_max_z_shifts_px,
                     )
-                    datastore.save_local_wavelengths_um(
-                        (
-                            ex_wavelengths_um[channel_idx],
-                            em_wavelengths_um[channel_idx],
-                        ),
-                        tile=tile_idx,
-                        round=round_idx,
-                        channel=channel_idx,
-                    )
+                datastore.save_local_corrected_image(
+                    image,
+                    tile=tile_idx,
+                    round=round_idx,
+                    channel=channel_idx,
+                    psf_idx=channel_idx,
+                    gain_correction=gain_corrected,
+                    hotpixel_correction=hot_pixel_corrected,
+                    shading_correction=False,
+                )
+                datastore.save_local_wavelengths_um(
+                    (
+                        ex_wavelengths_um[channel_idx],
+                        em_wavelengths_um[channel_idx],
+                    ),
+                    tile=tile_idx,
+                    round=round_idx,
+                    channel=channel_idx,
+                )
 
     datastore.noise_map = np.zeros(
         (3, correct_shape[1], correct_shape[2]), dtype=np.float32

@@ -18,11 +18,9 @@ from yaozarrs.write.v06 import LabelsBuilder, write_image
 from ist3d import __version__
 from ist3d.storage import DATASTORE_STATE_PATH, PREDICTOR_IMAGE
 from ist3d.storage._scene_update import (
-    SceneState,
     _scene_lock,
-    batch_scene_updates,
+    edit_scene,
     read_scene,
-    update_scene,
 )
 from ist3d.storage.ome import (
     ImageRead,
@@ -163,27 +161,6 @@ class istDatastore:
         """Return the current projection image directory within its Scene."""
         scene = read_scene(self.fiducial_projection_path())
         return cast("Path", scene.image_path("projection/fiducial"))
-
-    def batch_updates(
-        self, *, fusion_type: str | None = None
-    ) -> AbstractContextManager[None]:
-        """Publish a group of image and transform updates in one Scene write.
-
-        Array writes are synchronous. Pending metadata is visible inside the
-        batch and published atomically on exit.
-
-        Parameters
-        ----------
-        fusion_type : str or None, default None
-            None selects the tile Scene. Use "fiducial" for the shared
-            fiducial and segmentation grid or "all_channels" for full fusion.
-        """
-        path = (
-            self._tile_scene_path
-            if fusion_type is None
-            else self._ensure_fused_scene(fusion_type)
-        )
-        return batch_scene_updates(path)
 
     def fused_scene_path(self, fusion_type: str = "fiducial") -> Path:
         """Return the Scene for downsampled volumes or full-data fusion.
@@ -1348,18 +1325,9 @@ class istDatastore:
         """
         key = entity_root_path.relative_to(self._tile_scene_path).as_posix()
 
-        def update(scene: SceneState) -> None:
-            """Merge the measurements for one acquisition.
-
-            Parameters
-            ----------
-            scene : SceneState
-                Tile Scene being edited.
-            """
+        with edit_scene(self._tile_scene_path) as scene:
             metadata = scene.attrs["ist3d"]["entity_metadata"]
             metadata.setdefault(key, {}).update(updates)
-
-        update_scene(self._tile_scene_path, update)
 
     def _entity_frame(self, root: Path) -> str:
         """Return the native Scene frame of an acquisition image.
@@ -1636,14 +1604,7 @@ class istDatastore:
         target_native = f"{tile_id}/{target_round}/{bit_id}/native"
         target_chromatic = f"{tile_id}/{target_round}/{bit_id}/chromatic"
 
-        def update(scene: SceneState) -> None:
-            """Move the native frame and chromatic link together.
-
-            Parameters
-            ----------
-            scene : SceneState
-                Tile Scene being edited.
-            """
+        with edit_scene(self._tile_scene_path) as scene:
             state = scene.attrs["ist3d"]
             links = state["round_links"]
             previous_round = links[f"{tile_id}/{bit_id}"]
@@ -1674,8 +1635,6 @@ class istDatastore:
                         update={"output": new_ref}
                     )
             links[f"{tile_id}/{bit_id}"] = target_round
-
-        update_scene(self._tile_scene_path, update)
 
     def _round_key(self, tile: int | str, round: int | str) -> str:
         """Return the shared Scene prefix for one tile's round transforms.

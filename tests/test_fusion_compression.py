@@ -7,48 +7,6 @@ from yaozarrs import open_group, v06
 from ist3d.cli.qi2lab_microscopes.fuseall import fuse_all_channels
 
 
-@pytest.mark.unit
-@pytest.mark.parametrize("fusion_type", ["fiducial", "all_channels"])
-def test_fused_product_rejects_stale_publication(image_datastore, fusion_type):
-    """Fused product rejects stale publication.
-
-    Parameters
-    ----------
-    image_datastore : istDatastore
-        Synthetic acquisition datastore.
-    fusion_type : str
-        Fused fiducial or all-channel product.
-    """
-    from yaozarrs.write.v06 import write_image
-
-    from ist3d.storage.ome import ConcurrentSceneUpdateError
-
-    datastore = image_datastore
-    pixels = np.arange(48, dtype=np.uint16).reshape(3, 4, 4)
-    kwargs = {
-        "affine_zyx_um": np.eye(4),
-        "origin_zyx_um": [0, 0, 0],
-        "spacing_zyx_um": datastore.voxel_size_zyx_um,
-        "fusion_type": fusion_type,
-    }
-    datastore.save_global_fused_image(pixels, **kwargs)
-    scene_path = datastore.fused_scene_path(fusion_type)
-    image_path = datastore.fused_image_path(fusion_type)
-    if fusion_type == "fiducial":
-        assert image_path == datastore.fused_image_path()
-    image = open_group(image_path).ome_metadata(strict=True)
-    with (
-        pytest.raises(ConcurrentSceneUpdateError),
-        datastore.fused_image_writer(fusion_type, image) as staged_path,
-    ):
-        write_image(staged_path, image, pixels, writer="tensorstore")
-        datastore.save_global_fused_image(pixels + 1, **kwargs)
-
-    assert staged_path.parent == scene_path
-    actual, _ = datastore.load_global_fused_image(fusion_type, return_future=False)
-    np.testing.assert_array_equal(actual, pixels + 1)
-
-
 @pytest.mark.integration
 @pytest.mark.parametrize(
     "compression, level, workers",
