@@ -415,8 +415,8 @@ class istDatastore:
         products = read_scene(self._tile_scene_path).attrs["ist3d"]["products"]
         return products.get(f"{root.parent.name}/{root.name}/{name}")
 
-    def _entity_image_path(self, entity_root: Path, image_name: str) -> Path:
-        """Resolve an image product or its unpublished logical path.
+    def _entity_image_path(self, entity_root: Path, image_name: str) -> Path | None:
+        """Return the active product path, or None before Scene publication.
 
         Parameters
         ----------
@@ -426,9 +426,7 @@ class istDatastore:
             Native image product name.
         """
         product = self._image_product(entity_root, image_name)
-        if product is not None:
-            return self._tile_scene_path / product["path"]
-        return entity_root / f"{image_name}.ome.zarr"
+        return self._tile_scene_path / product["path"] if product is not None else None
 
     def local_image_path(
         self,
@@ -461,7 +459,9 @@ class istDatastore:
             Image path without loading pixels or creating directories.
         """
         root = self._local_entity_root(tile, round, bit, channel=channel, strict=True)
-        return self._entity_image_path(root, image_name)
+        return (
+            self._entity_image_path(root, image_name) or root / f"{image_name}.ome.zarr"
+        )
 
     def load_local_fusion_image(
         self,
@@ -508,7 +508,7 @@ class istDatastore:
         elif decon_readout is None and root.parent.parent == self._readouts_root_path:
             names = (self.local_readout_image_name(tile, root.name),)
         elif decon_readout:
-            if not self._deconvolution_is_current(root):
+            if not self._deconvolution_is_current(root, for_resume=True):
                 raise FileNotFoundError(
                     f"Current deconvolution missing: {root.name}, {tile}."
                 )
@@ -517,12 +517,12 @@ class istDatastore:
             names = ("corrected_data",)
         for name in names:
             path = self._entity_image_path(root, name)
-            if not path.exists():
+            if path is None:
                 continue
             if (
                 fiducial
                 and name == "decon_data"
-                and self._deconvolution_source_is_current(root) is False
+                and not self._deconvolution_is_current(root)
             ):
                 continue
             return mvs_array(self._image_array(path), chunks)
@@ -568,7 +568,7 @@ class istDatastore:
         """
         root = self._local_entity_root(tile, None, bit, strict=True)
         predictor = self._entity_image_path(root, self.feature_predictor_image_name)
-        if predictor.exists():
+        if predictor is not None:
             attributes = self.load_image_metadata(predictor)
             source = attributes.get("source_image")
             if source is not None:
@@ -579,38 +579,15 @@ class istDatastore:
                         f"Feature predictor input for {tile_id}/{bit_id} changed; "
                         "rerun readout preprocessing."
                     )
-                if (
-                    source == "decon_data"
-                    and self._deconvolution_source_is_current(root) is False
-                ):
+                if source == "decon_data" and not self._deconvolution_is_current(root):
                     raise ValueError(
                         f"Deconvolved input for {tile_id}/{bit_id} changed; "
                         "rerun readout preprocessing."
                     )
                 return source
-        if (
-            self._entity_image_path(root, "decon_data").exists()
-            and self._deconvolution_source_is_current(root) is not False
-        ):
+        if self._deconvolution_is_current(root):
             return "decon_data"
         return "corrected_data"
-
-    def _deconvolution_source_is_current(self, entity_root: Path) -> bool | None:
-        """Compare the deconvolution's source revision with its corrected image.
-
-        Parameters
-        ----------
-        entity_root : Path
-            Logical tile-and-channel entity path.
-        """
-        path = self._entity_image_path(entity_root, "decon_data")
-        if not path.exists():
-            return None
-        revision = self.load_image_metadata(path).get("source_revision")
-        if revision is None:
-            return None
-        source = self._image_product(entity_root, "corrected_data")
-        return source is not None and source["revision"] == revision
 
     def local_deconvolution_is_current(
         self,
@@ -634,21 +611,33 @@ class istDatastore:
             Zero-based optical channel in the selected round.
         """
         root = self._local_entity_root(tile, round, bit, channel=channel, strict=True)
-        return self._deconvolution_is_current(root)
+        return self._deconvolution_is_current(root, for_resume=True)
 
-    def _deconvolution_is_current(self, root: Path) -> bool:
-        """Check a native deconvolved image against its corrected source.
+    def _deconvolution_is_current(
+        self, root: Path, *, for_resume: bool = False
+    ) -> bool:
+        """Check the source revision before reading or reusing a deconvolution.
 
         Parameters
         ----------
         root : Path
-            Logical acquisition image entity path.
+            Logical acquisition image entity.
+        for_resume : bool, default False
+            Require a tracked source and matching grids to skip preprocessing.
+            Direct reads also accept manually supplied images without a source.
         """
-        shape = self.image_shape(self._entity_image_path(root, "corrected_data"))
-        return (
-            shape is not None
-            and self.image_shape(self._entity_image_path(root, "decon_data")) == shape
-            and self._deconvolution_source_is_current(root) is True
+        path = self._entity_image_path(root, "decon_data")
+        if path is None:
+            return False
+        group = open_group(path)
+        revision = group.attrs.get("source_revision")
+        if revision is None:
+            return not for_resume
+        source = self._image_product(root, "corrected_data")
+        if source is None or source["revision"] != revision:
+            return False
+        return not for_resume or self._image_array(group).shape == self.image_shape(
+            self._tile_scene_path / source["path"]
         )
 
     def local_feature_predictor_spots_path(self, tile: str, bit: str) -> Path:
@@ -1865,7 +1854,7 @@ class istDatastore:
 
     def _load_entity_attributes(
         self,
-        entity_root_path: Path | str,
+        entity_root_path: Path,
         image_names: Sequence[str] | None = None,
     ) -> dict[str, Any]:
         """
@@ -1873,7 +1862,7 @@ class istDatastore:
 
         Parameters
         ----------
-        entity_root_path : Path | str
+        entity_root_path : Path
             Logical tile-and-round or tile-and-bit path.
         image_names : Sequence[str] | None
             Optional image names whose extra attributes should be merged.
@@ -1883,11 +1872,8 @@ class istDatastore:
         dict[str, Any]
             Merged entity metadata.
         """
-        entity_root = Path(entity_root_path)
-        relative = entity_root.relative_to(self._tile_scene_path)
+        relative = entity_root_path.relative_to(self._tile_scene_path)
         kind, tile_id, entity_id = relative.parts
-        if kind not in {"fiducial", "readouts", "auxiliary"}:
-            raise ValueError("Expected a native acquisition image entity.")
         merged: dict[str, Any] = {}
 
         default_images = (
@@ -1897,10 +1883,9 @@ class istDatastore:
         )
         candidate_names = image_names if image_names is not None else default_images
         for image_name in candidate_names:
-            image_path = self._entity_image_path(entity_root, image_name)
-            if not image_path.exists():
-                continue
-            merged.update(self.load_image_metadata(image_path))
+            image_path = self._entity_image_path(entity_root_path, image_name)
+            if image_path is not None:
+                merged.update(self.load_image_metadata(image_path))
 
         state = read_scene(self._tile_scene_path).attrs["ist3d"]
         merged.update(
@@ -1920,7 +1905,7 @@ class istDatastore:
 
     def _save_entity_attributes(
         self,
-        entity_root_path: Path | str,
+        entity_root_path: Path,
         updates: Mapping[str, Any],
     ) -> None:
         """
@@ -1928,21 +1913,12 @@ class istDatastore:
 
         Parameters
         ----------
-        entity_root_path : Path | str
+        entity_root_path : Path
             Logical tile-and-round or tile-and-bit path.
         updates : Mapping[str, Any]
             Metadata updates to persist.
         """
-        if not updates:
-            return
-
-        entity_root = Path(entity_root_path)
-        if entity_root.parent.parent not in (
-            self._fiducial_root_path,
-            self._readouts_root_path,
-        ):
-            raise ValueError("Expected a tile fiducial or readout entity.")
-        key = entity_root.relative_to(self._tile_scene_path).as_posix()
+        key = entity_root_path.relative_to(self._tile_scene_path).as_posix()
         payload = self._to_json_compatible(updates)
 
         from ist3d.storage._scene_update import update_scene
@@ -2066,11 +2042,7 @@ class istDatastore:
             Logical fiducial or readout entity path.
         """
         path = self._entity_image_path(root, "corrected_data")
-        attributes = self.load_image_metadata(path) if path.exists() else {}
-        # Previously written images may contain copies of these Scene fields.
-        for key in ("bit_linker", "round_linker", "excitation_um", "emission_um"):
-            attributes.pop(key, None)
-        return attributes
+        return self.load_image_metadata(path) if path is not None else {}
 
     def _save_core_image(
         self,
@@ -2133,9 +2105,9 @@ class istDatastore:
             names.add(self.feature_predictor_image_name)
         shapes = {name: shape} if shape is not None else {}
         for other in names - {name}:
-            other_shape = self.image_shape(self._entity_image_path(root, other))
-            if other_shape is not None:
-                shapes[other] = other_shape
+            path = self._entity_image_path(root, other)
+            if path is not None:
+                shapes[other] = self._image_array(path).shape
         if len(set(shapes.values())) > 1:
             raise ValueError(
                 f"Image shape mismatch in {root.parent.name}/{root.name}: {shapes}"
@@ -2291,7 +2263,7 @@ class istDatastore:
         tile, entity = root.parts[-2:]
         fiducial = root.parent.parent == self._fiducial_root_path
         path = self._entity_image_path(root, "corrected_data")
-        group = open_group(path) if path.is_dir() else None
+        group = open_group(path) if path is not None else None
 
         if self._datastore_state["Corrected"]:
             kind = "fiducial" if fiducial else "readout"
@@ -2956,10 +2928,10 @@ class istDatastore:
         if root is None:
             return None
         path = self._entity_image_path(root, name)
+        if path is None:
+            return None
         try:
             return read_array(self._image_array(path), return_future)
-        except FileNotFoundError:
-            return None
         except (OSError, ValueError) as error:
             print(f"Error loading {path}: {error}")
             return None
@@ -3355,7 +3327,7 @@ class istDatastore:
         if (
             root is not None
             and root.parent.parent == self._tile_scene_path / "auxiliary"
-            and not self._deconvolution_is_current(root)
+            and not self._deconvolution_is_current(root, for_resume=True)
         ):
             return None
         return self._read_native_image(root, "decon_data", return_future)
@@ -3439,7 +3411,7 @@ class istDatastore:
             Deconvolved fiducial image if available, otherwise corrected image.
         """
         root = self._local_entity_root(tile, round, None, strict=True)
-        if self._deconvolution_source_is_current(root) is not False:
+        if self._deconvolution_is_current(root):
             image = self._read_native_image(root, "decon_data", return_future)
             if image is not None:
                 return image
