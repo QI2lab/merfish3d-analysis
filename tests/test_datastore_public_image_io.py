@@ -466,13 +466,21 @@ def test_predictor_source_selects_readout_for_decoding_and_fusion(
     np.testing.assert_array_equal(
         datastore.load_local_fusion_image(0, bit=0)[:], expected
     )
-    decon = datastore.local_image_path(0, "decon_data", bit=0)
-    predictor = datastore.local_image_path(0, "feature_predictor_data", bit=0)
-    assert decon is not None and predictor is not None
-    assert datastore.load_image_metadata(decon) == {}
-    assert datastore.load_image_metadata(predictor) == (
-        {"source_image": source} if source else {}
-    )
+
+    # Wavelengths belong to the channel. Only the prediction records its input.
+    products = {
+        "decon_data": {},
+        "feature_predictor_data": {"source_image": source} if source else {},
+    }
+    for name, metadata in products.items():
+        path = datastore.local_image_path(0, name, bit=0)
+        assert path is not None
+        assert datastore.load_image_metadata(path) == metadata
+        assert datastore.load_local_image_metadata(0, bit=0, image_name=name) == {
+            **metadata,
+            "excitation_um": 0.63,
+            "emission_um": 0.67,
+        }
 
 
 @pytest.mark.unit
@@ -487,13 +495,21 @@ def test_normalizations_reopen_by_run_and_method(image_datastore: istDatastore) 
     profiles: dict[
         Literal["global", "iterative", "cosid"], tuple[np.ndarray, np.ndarray]
     ] = {
-        "global": (np.ones(4), np.zeros(4)),
-        "iterative": (np.full(4, 2), np.full(4, 0.25)),
-        "cosid": (np.arange(1, 5), np.full(4, 0.8)),
+        "global": (np.ones(4, dtype=np.float32), np.zeros(4, dtype=np.float32)),
+        "iterative": (
+            np.full(4, 2, dtype=np.float32),
+            np.full(4, 0.25, dtype=np.float32),
+        ),
+        "cosid": (np.arange(1, 5, dtype=np.float64), np.full(4, 0.8)),
     }
     runs = {None: 1, "comparison": 2}
     for run, scale in runs.items():
         for kind, (first, second) in profiles.items():
+            assert image_datastore.load_decode_normalization_vectors(run, kind) == (
+                None,
+                None,
+                None,
+            )
             image_datastore.save_decode_normalization_vectors(
                 run,
                 kind,
@@ -508,8 +524,8 @@ def test_normalizations_reopen_by_run_and_method(image_datastore: istDatastore) 
             foreground, background, metadata = (
                 reopened.load_decode_normalization_vectors(run, kind)
             )
-            np.testing.assert_array_equal(foreground, first * scale)
-            np.testing.assert_array_equal(background, second * scale)
+            np.testing.assert_array_equal(foreground, first * scale, strict=True)
+            np.testing.assert_array_equal(background, second * scale, strict=True)
             assert metadata == {"method": kind, "scale": scale}
 
 
