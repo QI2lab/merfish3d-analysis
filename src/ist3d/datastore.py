@@ -1133,16 +1133,10 @@ class istDatastore:
         )
         if norm_key not in run_attrs:
             return None, None, None
-        if kind == "cosid":
-            metadata = run_attrs.get("metadata")
-        elif decode_run_key is None:
-            metadata = run_attrs.get("decode_normalization_metadata", {}).get(kind)
-        else:
-            metadata = run_attrs.get(f"{kind}_metadata")
         return (
             np.asarray(run_attrs[norm_key], dtype=dtype),
             np.asarray(run_attrs[background_key], dtype=dtype),
-            metadata,
+            run_attrs.get(f"{kind}_metadata"),
         )
 
     def save_decode_normalization_vectors(
@@ -1185,18 +1179,10 @@ class istDatastore:
             attrs = self._load_from_json(path)
             attrs[norm_key] = norm
             attrs[background_key] = background
-            if kind == "cosid":
-                attrs["metadata"] = metadata
-            else:
-                if decode_mode is not None:
-                    attrs["decode_mode"] = str(decode_mode)
-                if metadata is not None:
-                    if decode_run_key is None:
-                        attrs.setdefault("decode_normalization_metadata", {})[kind] = (
-                            metadata
-                        )
-                    else:
-                        attrs[f"{kind}_metadata"] = metadata
+            if decode_mode is not None:
+                attrs["decode_mode"] = decode_mode
+            if metadata is not None or kind == "cosid":
+                attrs[f"{kind}_metadata"] = metadata
             self._save_to_json(self._to_json_compatible(attrs), path)
 
     def _init_datastore(self) -> None:
