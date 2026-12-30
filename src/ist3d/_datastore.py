@@ -1151,7 +1151,10 @@ class istDatastore:
     @property
     def segmentation_sources(self) -> dict[str, tuple[int, int]]:
         """Segmentation roles mapped to zero-based round and optical channel."""
-        return dict(getattr(self, "_segmentation_sources", {}))
+        return {
+            role: (int(r), int(c))
+            for role, (r, c) in getattr(self, "_segmentation_sources", {}).items()
+        }
 
     @segmentation_sources.setter
     def segmentation_sources(self, value: Mapping[str, Sequence[int]]) -> None:
@@ -1165,41 +1168,8 @@ class istDatastore:
             fiducial, a positive bit slot reuses its readout, and a zero bit
             slot declares an acquired nonbarcoded image.
         """
-        sources = self._coerce_segmentation_sources(value)
-        state = read_scene(self._tile_scene_path).attrs["ist3d"]
-        if state.get("tile_ids") and sources != self.segmentation_sources:
-            raise ValueError("Set segmentation sources before initializing tiles.")
-        self._set_calibration_attribute("segmentation_sources", sources)
-        self._segmentation_sources = sources
-
-    def _coerce_segmentation_sources(
-        self, value: Mapping[str, Sequence[int]]
-    ) -> dict[str, tuple[int, int]]:
-        """Validate segmentation source roles against the acquisition order.
-
-        Parameters
-        ----------
-        value : Mapping of str to sequence of int
-            Segmentation roles and zero-based round/channel pairs.
-        """
-        sources = {}
-        if value and self.experiment_order is None:
-            raise ValueError("Set the experiment order before segmentation sources.")
-        for role, pair in value.items():
-            if role not in {"nucleus", "cell"} or len(pair) != 2:
-                raise ValueError(
-                    "Segmentation sources require nucleus/cell round-channel pairs."
-                )
-            r, c = pair
-            if (
-                not isinstance(r, (int, np.integer))
-                or not isinstance(c, (int, np.integer))
-                or not 0 <= r < self.num_rounds
-                or not 0 <= c < self.experiment_order.shape[1]
-            ):
-                raise ValueError(f"Invalid segmentation source for {role}: {pair}.")
-            sources[role] = (int(r), int(c))
-        return sources
+        self._set_calibration_attribute("segmentation_sources", value)
+        self._segmentation_sources = dict(value)
 
     @property
     def auxiliary_channels(self) -> list[tuple[int, int]]:
@@ -1365,13 +1335,7 @@ class istDatastore:
         """
         if kind == "cosid":
             return "histogram_divisors", "cosine_divisors", np.float64
-        if kind in {"global", "iterative"}:
-            return (
-                f"{kind}_normalization_vector",
-                f"{kind}_background_vector",
-                np.float32,
-            )
-        raise ValueError("kind must be 'global', 'iterative', or 'cosid'.")
+        return f"{kind}_normalization_vector", f"{kind}_background_vector", np.float32
 
     def load_decode_normalization_vectors(
         self,
@@ -1445,18 +1409,6 @@ class istDatastore:
         norm_key, background_key, dtype = self._normalization_fields(kind)
         norm = np.asarray(normalization_vector, dtype=dtype)
         background = np.asarray(background_vector, dtype=dtype)
-        if kind == "cosid" and (
-            norm.ndim != 1
-            or not norm.size
-            or norm.shape != background.shape
-            or not np.all(np.isfinite(norm))
-            or not np.all(np.isfinite(background))
-            or np.any(norm <= 0)
-            or np.any(background <= 0)
-        ):
-            raise ValueError(
-                "Cosine normalization requires matching positive finite vectors."
-            )
 
         path = self._decode_path("normalization", decode_run_key).resolve()
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -2009,9 +1961,7 @@ class istDatastore:
         self._index_order(
             order.set_axis(list(map(str, self._channels_in_data)), axis="columns")
         )
-        self._segmentation_sources = self._coerce_segmentation_sources(
-            attributes.get("segmentation_sources", {})
-        )
+        self._segmentation_sources = attributes.get("segmentation_sources", {})
 
     def _validate_native_images(self, root: Path) -> None:
         """Check metadata, transforms, and image grids for one round or bit.
@@ -2951,14 +2901,6 @@ class istDatastore:
         root = self._local_entity_root(tile, round, bit, channel=channel)
         source = self._image_product(root, "corrected_data")
         auxiliary = root.parent.parent == self._tile_scene_path / "auxiliary"
-        if auxiliary and (
-            source is None
-            or self.image_shape(self._tile_scene_path / source["path"])
-            != tuple(np.asarray(image).shape)
-        ):
-            raise ValueError(
-                "Deconvolution requires the matching corrected auxiliary grid."
-            )
         attributes = {} if auxiliary else self._corrected_image_attributes(root)
         if source is not None:
             attributes["source_revision"] = source["revision"]

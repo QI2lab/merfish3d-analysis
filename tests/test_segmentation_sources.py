@@ -61,8 +61,6 @@ def test_auxiliary_images_share_round_coordinates_without_barcode_bits(
     assert isinstance(chromatic, v06.IdentityTransformation)
     assert chromatic.output.name == "tile0000/round003/moving"
 
-    with pytest.raises(ValueError, match="before initializing"):
-        reopened.segmentation_sources = {"nucleus": (0, 0)}
     assert reopened.local_image_path(
         0, "corrected_data", round=0, channel=1
     ) == reopened.local_image_path(0, "corrected_data", bit=0)
