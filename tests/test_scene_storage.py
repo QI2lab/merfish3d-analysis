@@ -122,17 +122,12 @@ def test_pending_scene_covers_every_tile_round_and_readout(image_datastore):
         for bit in bits
     )
     assert transforms.keys() == expected_names
-    state = group.attrs["ist3d"]
     for tile in datastore.tile_ids:
-        for round_id, row in zip(
-            datastore.round_ids, datastore.experiment_order.to_numpy(), strict=True
-        ):
-            assert state["entity_metadata"][f"fiducial/{tile}/{round_id}"][
-                "bit_linker"
-            ] == [int(value) for value in row[1:]]
+        for r, row in enumerate(datastore.experiment_order.to_numpy()):
+            assert datastore.load_local_bit_linker(tile, r) == row[1:].tolist()
             for bit in row[1:]:
                 if bit:
-                    assert state["round_links"][f"{tile}/bit{int(bit):03d}"] == round_id
+                    assert datastore.load_local_round_linker(tile, bit - 1) == r + 1
     assert all(isinstance(t, v06.IdentityTransformation) for t in transforms.values())
 
     # The reference pixel-to-world chain adds stage before camera and global.

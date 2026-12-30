@@ -9,7 +9,7 @@ from tensorstore import Future, TensorStore
 from yaozarrs import DimSpec, v06
 from yaozarrs.write.v06 import write_image, write_scene
 
-from ist3d.storage._scene_update import edit_scene, read_scene
+from ist3d.storage._scene_update import SceneState, edit_scene, read_scene
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -124,8 +124,7 @@ def publish_acquisition_scene(
         )
 
     reference_round = next(iter(experiment_order))
-    metadata = {}
-    round_links: dict[str, str] = {}
+    metadata: dict[str, dict[str, Any]] = {}
     for tile in tile_ids:
         reference = add_system(f"{tile}/reference")
         stage = add_system(f"{tile}/{reference_round}/after_stage")
@@ -142,13 +141,11 @@ def publish_acquisition_scene(
         add_identity(f"{tile}/decoder_spacing", pixel_grid, scaled_grid)
         add_identity(f"{tile}/decoder_origin", scaled_grid, stage)
 
-        for round_id, row in experiment_order.items():
-            # Keep zero slots for camera channel lookup, including auxiliary stains.
-            metadata[f"fiducial/{tile}/{round_id}"] = {"bit_linker": row[1:]}
-            bits = [bit_ids[n - 1] for n in row[1:] if n > 0]
-            for bit in bits:
-                round_links.setdefault(f"{tile}/{bit}", round_id)
+        for number, (round_id, row) in enumerate(experiment_order.items(), start=1):
             prefix = f"{tile}/{round_id}"
+            # Keep zero slots for camera channel lookup, including auxiliary stains.
+            metadata[prefix] = {"bit_linker": row[1:]}
+            bits = [bit_ids[n - 1] for n in row[1:] if n > 0]
             deformed = add_system(f"{prefix}/deformed")
             moving = add_system(f"{prefix}/moving")
             add_identity(f"{prefix}/deformable", reference, deformed)
@@ -159,13 +156,14 @@ def publish_acquisition_scene(
                 add_identity(f"{prefix}/stage", moving, measured_stage)
                 add_identity(f"{prefix}/camera", measured_stage, measured_camera)
             for bit in [*bits, *auxiliary_by_round.get(round_id, ())]:
+                metadata.setdefault(f"{tile}/{bit}", {"round_linker": number})
                 native = add_system(f"{prefix}/{bit}/native")
                 add_identity(f"{prefix}/{bit}/chromatic", native, moving)
 
     with edit_scene(path) as scene:
         scene.systems.update(systems)
         scene.transforms.update(transforms)
-        scene.attrs["ist3d"] = {"entity_metadata": metadata, "round_links": round_links}
+        scene.attrs["ist3d"] = {"entity_metadata": metadata}
 
 
 def publish_transforms(
@@ -188,65 +186,42 @@ def publish_transforms(
             )
 
 
-def update_chromatic_metadata(
-    path: Path,
-    *,
-    calibration: Mapping[str, Any] | None = None,
-    wavelength: tuple[str, str, tuple[float, float]] | None = None,
-) -> None:
-    """Update wavelength links and optimizer transforms together.
+def update_chromatic_transforms(scene: SceneState, key: str | None = None) -> None:
+    """Apply the optimizer fit to channels with a recorded emission wavelength.
 
     Parameters
     ----------
-    path : Path
-        Acquisition Scene path.
-    calibration : Mapping[str, Any] or None
-        Updated optimizer chromatic calibration, if supplied.
-    wavelength : tuple or None
-        Tile identifier, bit identifier, and excitation/emission wavelengths
-        in micrometers, if updating a readout link.
+    scene : SceneState
+        Acquisition Scene being edited.
+    key : str or None
+        Tile and channel whose wavelengths changed. A new fit updates all channels.
     """
     from ist3d.utils.decode_warping import optimizer_chromatic_affine
 
-    with edit_scene(path) as scene:
-        state = scene.attrs["ist3d"]
-        wavelengths = state.setdefault("readout_wavelengths_um", {})
-        if wavelength is not None:
-            tile, bit, values = wavelength
-            wavelengths[f"{tile}/{bit}"] = list(values)
-            # The acquisition already has identity transforms before the first fit.
-            if calibration is None and "chromatic_calibration" not in state:
-                return
-        if calibration is not None:
-            state["chromatic_calibration"] = dict(calibration)
-        current_calibration = state.get("chromatic_calibration", {})
-        for name, transform in scene.transforms.items():
-            if not name.endswith("/chromatic"):
-                continue
-            tile, _, bit, _ = name.split("/")
-            if (
-                wavelength is not None
-                and calibration is None
-                and (tile, bit) != wavelength[:2]
-            ):
-                continue
-            pair = wavelengths.get(f"{tile}/{bit}")
-            matrix = (
-                optimizer_chromatic_affine(current_calibration, pair[1])
-                if pair
-                else None
+    state = scene.attrs["ist3d"]
+    calibration = state["chromatic_calibration"]
+    for name, transform in scene.transforms.items():
+        if not name.endswith("/chromatic"):
+            continue
+        tile, _, channel, _ = name.split("/")
+        selection = f"{tile}/{channel}"
+        if key is not None and key != selection:
+            continue
+        emission = state["entity_metadata"][selection].get("emission_um")
+        if emission is None:
+            continue
+        matrix = optimizer_chromatic_affine(calibration, emission)
+        if matrix is None:
+            scene.transforms[name] = v06.IdentityTransformation(
+                name=name, input=transform.input, output=transform.output
             )
-            if matrix is None:
-                scene.transforms[name] = v06.IdentityTransformation(
-                    name=name, input=transform.input, output=transform.output
-                )
-            else:
-                scene.transforms[name] = v06.AffineTransformation(
-                    name=name,
-                    input=transform.input,
-                    output=transform.output,
-                    affine=matrix[:3].tolist(),
-                )
+        else:
+            scene.transforms[name] = v06.AffineTransformation(
+                name=name,
+                input=transform.input,
+                output=transform.output,
+                affine=matrix[:3].tolist(),
+            )
 
 
 def publish_sofima_field(
@@ -365,9 +340,9 @@ def publish_sofima_field(
 def add_scene_image(
     path: Path,
     selection: str,
-    frame: str,
     image: v06.Image,
     *,
+    target: v06.CoordinateSystemRef | None = None,
     affine_zyx_um: ArrayLike | None = None,
     missing_z_origin_um: float = 0,
 ) -> Path:
@@ -379,10 +354,10 @@ def add_scene_image(
         Scene directory.
     selection : str
         Image name in the Scene, such as tile0000/bit001/corrected_data.
-    frame : str
-        Target coordinate system in the Scene.
     image : yaozarrs.v06.Image
         Intrinsic coordinates of the image being written.
+    target : yaozarrs.v06.CoordinateSystemRef or None
+        Existing native frame. Fused images and projections default to world.
     affine_zyx_um : ArrayLike or None, default None
         Homogeneous 4x4 image-to-Scene affine in ZYX micrometers.
     missing_z_origin_um : float, default 0
@@ -393,12 +368,11 @@ def add_scene_image(
     Path
         Image directory used for both initial writes and replacements.
     """
-    if not path.exists():
+    if target is None and not path.exists():
         initialize_scene(path)
     relative_path = f"image_{selection.replace('/', '_')}.ome.zarr"
     intrinsic = image.multiscales[0].intrinsic_coordinate_system
     source = v06.CoordinateSystemRef(name=intrinsic.name, path=relative_path)
-    target = v06.CoordinateSystemRef(name=frame)
     axes = [axis.name for axis in intrinsic.axes]
     dropped = [index for index, axis in enumerate(axes) if axis in ("t", "c")]
     # All acquisition and world frames are ZYX, including for YX projections.
@@ -426,12 +400,12 @@ def add_scene_image(
         link = steps[0]
     else:
         link = v06.SequenceTransformation(transformations=steps)
-    link = link.model_copy(
-        update={"name": selection, "input": source, "output": target}
-    )
+    link.name = selection
+    link.input = source
+    link.output = target or v06.CoordinateSystemRef(name="world")
 
     # A pixel overwrite can reuse the native image link.
-    if frame != "world" and read_scene(path).transforms.get(selection) == link:
+    if target is not None and read_scene(path).transforms.get(selection) == link:
         return path / relative_path
 
     with edit_scene(path) as scene:

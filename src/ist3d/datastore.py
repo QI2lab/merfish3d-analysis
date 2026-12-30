@@ -29,7 +29,7 @@ from ist3d.storage.ome import (
     publish_sofima_field,
     publish_transforms,
     read_array,
-    update_chromatic_metadata,
+    update_chromatic_transforms,
 )
 from ist3d.utils.spacing import round_spacing_um
 
@@ -95,7 +95,6 @@ class istDatastore:
         self._datastore_path = Path(datastore_path)
         self._tile_scene_path = self._datastore_path / "tiles.ome.zarr"
         self._datastore_state_json_path = self._datastore_path / DATASTORE_STATE_PATH
-        self._fiducial_root_path = self._tile_scene_path / "fiducial"
         self._feature_predictor_localizations_root_path = (
             self._datastore_path / "ufish" / "localizations"
         )
@@ -110,7 +109,6 @@ class istDatastore:
         self._psf_manifest_path = (
             self._datastore_path / "psfs/psf_metadata/manifest.json"
         )
-        self._readouts_root_path = self._tile_scene_path / "readouts"
 
         if not self._datastore_path.exists():
             self._init_datastore()
@@ -219,21 +217,20 @@ class istDatastore:
         return add_scene_image(
             self.fused_scene_path(fusion_type),
             f"fused/{fusion_type}",
-            "world",
             image,
             affine_zyx_um=scene_affine,
             missing_z_origin_um=missing_z_origin_um,
         )
 
-    def _local_entity_root(
+    def _local_key(
         self,
         tile: int | str,
-        round: int | str | None,
-        bit: int | str | None,
+        round: int | str | None = None,
+        bit: int | str | None = None,
         *,
         channel: int | None = None,
-    ) -> Path:
-        """Resolve a native acquisition image entity.
+    ) -> str:
+        """Return the tile and channel prefix of a native Scene transform.
 
         Parameters
         ----------
@@ -248,41 +245,34 @@ class istDatastore:
         """
         tile_id = _acquisition_id(self.tile_ids, tile)
         if bit is not None:
-            return (
-                self._readouts_root_path / tile_id / _acquisition_id(self.bit_ids, bit)
-            )
-        # A native image is selected by bit or by its round and optical channel.
+            return f"{tile_id}/{_acquisition_id(self.bit_ids, bit)}"
         r = (
             self.round_ids.index(round)
             if isinstance(round, str)
             else cast("int", round)
         )
-        if channel is None or channel == 0:
-            return self._fiducial_root_path / tile_id / self.round_ids[r]
-        number = int(self._experiment_order.iloc[r, channel])
-        if number > 0:
-            return self._readouts_root_path / tile_id / self.bit_ids[number - 1]
-        # Zero slots may be empty or contain a nonbarcoded segmentation image.
-        return (
-            self._tile_scene_path
-            / "auxiliary"
-            / tile_id
-            / self._auxiliary_id(r, channel)
-        )
+        if not channel:
+            return f"{tile_id}/{self.round_ids[r]}"
 
-    def _entity_image_path(self, root: Path, name: str | None) -> Path | None:
+        number = int(self._experiment_order.iloc[r, channel])
+        # Zero slots may be empty or contain a nonbarcoded segmentation image.
+        channel_id = (
+            self.bit_ids[number - 1] if number else self._auxiliary_id(r, channel)
+        )
+        return f"{tile_id}/{channel_id}"
+
+    def _entity_image_path(self, key: str, name: str | None) -> Path | None:
         """Find an image in the tile Scene.
 
         Parameters
         ----------
-        root : Path
-            Logical tile and acquisition channel.
+        key : str
+            Tile and acquisition channel in the Scene.
         name : str or None
             Product name. None selects the U-FISH input when recorded,
             otherwise the deconvolution or the corrected image.
         """
         scene = read_scene(self._tile_scene_path)
-        key = f"{root.parent.name}/{root.name}"
         if name is None:
             name = (
                 "decon_data"
@@ -323,8 +313,8 @@ class istDatastore:
         Path or None
             Path recorded by the tile Scene, or None before the image is saved.
         """
-        root = self._local_entity_root(tile, round, bit, channel=channel)
-        return self._entity_image_path(root, image_name)
+        key = self._local_key(tile, round, bit, channel=channel)
+        return self._entity_image_path(key, image_name)
 
     def load_local_fusion_image(
         self,
@@ -365,17 +355,17 @@ class istDatastore:
         """
         from ist3d.storage.mvs import mvs_array
 
-        root = self._local_entity_root(tile, round, bit, channel=channel)
-        if root.parent.parent == self._fiducial_root_path:
+        key = self._local_key(tile, round, bit, channel=channel)
+        if bit is None and not channel:
             name = None if decon_fiducial else "corrected_data"
-        elif decon_readout is None and root.parent.parent == self._readouts_root_path:
+        elif decon_readout is None and "/bit" in key:
             name = None
         else:
             name = "decon_data" if decon_readout else "corrected_data"
 
-        path = self._entity_image_path(root, name)
+        path = self._entity_image_path(key, name)
         if path is None:
-            raise FileNotFoundError(f"Missing fusion input for {root}.")
+            raise FileNotFoundError(f"Missing fusion input for {key}.")
         return mvs_array(self._image_array(path), chunks)
 
     def local_feature_predictor_spots_path(
@@ -428,30 +418,16 @@ class istDatastore:
         dict[str, Any]
             Merged image metadata, with Scene entity values taking precedence.
         """
-        root = self._local_entity_root(tile, round, bit, channel=channel)
-        relative = root.relative_to(self._tile_scene_path)
-        kind, tile_id, entity_id = relative.parts
+        key = self._local_key(tile, round, bit, channel=channel)
+        scene = read_scene(self._tile_scene_path)
         merged: dict[str, Any] = {}
-
-        for image_name in image_names:
-            image_path = self._entity_image_path(root, image_name)
-            if image_path is not None:
-                merged.update(self.load_image_metadata(image_path))
-
-        state = read_scene(self._tile_scene_path).attrs["ist3d"]
-        merged.update(
-            deepcopy(state.get("entity_metadata", {}).get(relative.as_posix(), {}))
-        )
-
-        if kind != "fiducial":
-            selection = f"{tile_id}/{entity_id}"
-            wavelengths = state.get("readout_wavelengths_um", {}).get(selection)
-            if wavelengths is not None:
-                merged.update(excitation_um=wavelengths[0], emission_um=wavelengths[1])
-            linked_round = state.get("round_links", {}).get(selection)
-            if linked_round is not None:
-                merged["round_linker"] = self.round_ids.index(linked_round) + 1
-
+        for name in image_names:
+            path = scene.image_path(f"{key}/{name}")
+            if path is not None:
+                merged.update(self.load_image_metadata(path))
+        # An empty optical slot has no acquisition metadata.
+        metadata = scene.attrs["ist3d"]["entity_metadata"].get(key, {})
+        merged.update(deepcopy(metadata))
         return merged
 
     @property
@@ -579,10 +555,11 @@ class istDatastore:
             calibration["voxel_size_zyx_um"] = round_spacing_um(
                 calibration["voxel_size_zyx_um"]
             ).tolist()
-        update_chromatic_metadata(
-            self._tile_scene_path,
-            calibration=self._to_json_compatible(calibration),
-        )
+        with edit_scene(self._tile_scene_path) as scene:
+            scene.attrs["ist3d"]["chromatic_calibration"] = self._to_json_compatible(
+                calibration
+            )
+            update_chromatic_transforms(scene)
 
     def load_chromatic_affine_transforms_zyx_um(self) -> dict[str, Any]:
         """
@@ -1337,57 +1314,10 @@ class istDatastore:
             return [istDatastore._to_json_compatible(v) for v in value]
         return value
 
-    def _save_entity_attributes(
-        self,
-        entity_root_path: Path,
-        updates: Mapping[str, float | list[int]],
-    ) -> None:
-        """Merge wavelengths or bit assignments into the current Scene.
-
-        Parameters
-        ----------
-        entity_root_path : Path
-            Logical tile-and-round or tile-and-bit path.
-        updates : Mapping[str, float or list of int]
-            Wavelengths in micrometers or one-based bit assignments.
-        """
-        key = entity_root_path.relative_to(self._tile_scene_path).as_posix()
-
-        with edit_scene(self._tile_scene_path) as scene:
-            metadata = scene.attrs["ist3d"]["entity_metadata"]
-            metadata.setdefault(key, {}).update(updates)
-
-    def _entity_frame(self, root: Path) -> str:
-        """Return the native Scene frame of an acquisition image.
-
-        Parameters
-        ----------
-        root : Path
-            Logical fiducial, readout, or auxiliary entity path.
-        """
-        kind, tile_id, entity_id = root.parts[-3:]
-        if kind == "fiducial":
-            return (
-                f"{tile_id}/reference"
-                if entity_id == self.round_ids[0]
-                else f"{tile_id}/{entity_id}/moving"
-            )
-        if kind == "readouts":
-            links = read_scene(self._tile_scene_path).attrs["ist3d"]["round_links"]
-            round_id = links[f"{tile_id}/{entity_id}"]
-        else:
-            r = next(
-                r
-                for r, c in self.auxiliary_channels
-                if self._auxiliary_id(r, c) == entity_id
-            )
-            round_id = self.round_ids[r]
-        return f"{tile_id}/{round_id}/{entity_id}/native"
-
     def _save_core_image(
         self,
         image: ArrayLike,
-        root: Path,
+        key: str,
         name: str,
         attributes: Mapping[str, Any],
         *,
@@ -1400,8 +1330,8 @@ class istDatastore:
         ----------
         image : ArrayLike
             Native ZYX image.
-        root : Path
-            Logical acquisition entity path.
+        key : str
+            Tile and acquisition channel in the Scene.
         name : str
             Image product name.
         attributes : mapping
@@ -1412,19 +1342,24 @@ class istDatastore:
         pixels = np.asarray(image)
         if pixels.dtype == np.float64:
             pixels = pixels.astype(np.float32)
+        scene = read_scene(self._tile_scene_path)
         # Derived images inherit camera corrections and the PSF association.
-        if (
-            name != "corrected_data"
-            and root.parent.parent != self._tile_scene_path / "auxiliary"
-        ):
-            corrected = self._entity_image_path(root, "corrected_data")
+        if name != "corrected_data":
+            corrected = scene.image_path(f"{key}/corrected_data")
             if corrected is not None:
                 attributes = {**self.load_image_metadata(corrected), **attributes}
 
-        key = f"{root.parent.name}/{root.name}/{name}"
+        # The stage and chromatic inputs already identify the native NGFF frames.
+        metadata = scene.attrs["ist3d"]["entity_metadata"][key]
+        if "round_linker" in metadata:
+            tile_id, channel_id = key.split("/")
+            round_id = self.round_ids[metadata["round_linker"] - 1]
+            transform = scene.transforms[f"{tile_id}/{round_id}/{channel_id}/chromatic"]
+        else:
+            transform = scene.transforms[f"{key}/stage"]
         model = self._image_model(pixels.shape, self.voxel_size_zyx_um)
         path = add_scene_image(
-            self._tile_scene_path, key, self._entity_frame(root), model
+            self._tile_scene_path, f"{key}/{name}", model, target=transform.input
         )
         write_image(
             path,
@@ -1583,8 +1518,10 @@ class istDatastore:
         round : int or str
             Zero-based round index or identifier.
         """
-        root = self._local_entity_root(tile, round, None)
-        self._save_entity_attributes(root, {"bit_linker": list(map(int, bit_linker))})
+        key = self._local_key(tile, round)
+        with edit_scene(self._tile_scene_path) as scene:
+            metadata = scene.attrs["ist3d"]["entity_metadata"][key]
+            metadata["bit_linker"] = list(map(int, bit_linker))
 
     def load_local_round_linker(
         self,
@@ -1626,17 +1563,16 @@ class istDatastore:
         bit : int or str
             Zero-based bit index or identifier.
         """
-        entity_root = self._local_entity_root(tile, None, bit)
-        tile_id, bit_id = entity_root.parts[-2:]
+        key = self._local_key(tile, bit=bit)
+        tile_id, bit_id = key.split("/")
 
         target_round = self.round_ids[int(round_linker) - 1]
         target_native = f"{tile_id}/{target_round}/{bit_id}/native"
         target_chromatic = f"{tile_id}/{target_round}/{bit_id}/chromatic"
 
         with edit_scene(self._tile_scene_path) as scene:
-            state = scene.attrs["ist3d"]
-            links = state["round_links"]
-            previous_round = links[f"{tile_id}/{bit_id}"]
+            metadata = scene.attrs["ist3d"]["entity_metadata"][key]
+            previous_round = self.round_ids[metadata["round_linker"] - 1]
             if previous_round == target_round:
                 return
             old_native = f"{tile_id}/{previous_round}/{bit_id}/native"
@@ -1663,21 +1599,7 @@ class istDatastore:
                     scene.transforms[name] = transform.model_copy(
                         update={"output": new_ref}
                     )
-            links[f"{tile_id}/{bit_id}"] = target_round
-
-    def _round_key(self, tile: int | str, round: int | str) -> str:
-        """Return the shared Scene prefix for one tile's round transforms.
-
-        Parameters
-        ----------
-        tile : int or str
-            Zero-based tile index or identifier.
-        round : int or str
-            Zero-based round index or identifier.
-        """
-        tile_id = _acquisition_id(self.tile_ids, tile)
-        round_id = _acquisition_id(self.round_ids, round)
-        return f"{tile_id}/{round_id}"
+            metadata["round_linker"] = int(round_linker)
 
     def load_local_stage_position_zyx_um(
         self,
@@ -1700,7 +1622,7 @@ class istDatastore:
             after translation. Both are absent until the position is recorded.
         """
         transforms = read_scene(self._tile_scene_path).transforms
-        prefix = self._round_key(tile, round)
+        prefix = self._local_key(tile, round)
         stage = transforms[f"{prefix}/stage"]
         camera = transforms[f"{prefix}/camera"]
         if not isinstance(stage, v06.TranslationTransformation) or not isinstance(
@@ -1737,7 +1659,7 @@ class istDatastore:
         if len(stage) == 2:
             stage.insert(0, 0.0)
         camera = np.asarray(affine_zyx_px, dtype=np.float32)
-        prefix = self._round_key(tile, round)
+        prefix = self._local_key(tile, round)
         publish_transforms(
             self._tile_scene_path,
             {
@@ -1806,34 +1728,30 @@ class istDatastore:
         channel : int or None
             Zero-based optical channel in the round. None selects the fiducial.
         """
-        root = self._local_entity_root(tile, round, bit, channel=channel)
+        key = self._local_key(tile, round, bit, channel=channel)
         excitation, emission = map(float, wavelengths_um)
-        if root.parent.parent == self._fiducial_root_path:
-            self._save_entity_attributes(
-                root, {"excitation_um": excitation, "emission_um": emission}
-            )
-            return
-
-        update_chromatic_metadata(
-            self._tile_scene_path,
-            wavelength=(root.parent.name, root.name, (excitation, emission)),
-        )
+        with edit_scene(self._tile_scene_path) as scene:
+            state = scene.attrs["ist3d"]
+            metadata = state["entity_metadata"][key]
+            metadata.update(excitation_um=excitation, emission_um=emission)
+            if "round_linker" in metadata and "chromatic_calibration" in state:
+                update_chromatic_transforms(scene, key)
 
     def _read_native_image(
-        self, root: Path, name: str | None, return_future: bool | None
+        self, key: str, name: str | None, return_future: bool | None
     ) -> ImageRead | None:
         """Read the native image, returning None before publication.
 
         Parameters
         ----------
-        root : Path
-            Resolved acquisition entity.
+        key : str
+            Tile and acquisition channel in the Scene.
         name : str or None
             Native product name, or None for the preferred input image.
         return_future : bool or None
             True for a future, False for pixels, or None for a TensorStore handle.
         """
-        path = self._entity_image_path(root, name)
+        path = self._entity_image_path(key, name)
         if path is None:
             return None
         return read_array(self._image_array(path), return_future)
@@ -1867,8 +1785,8 @@ class istDatastore:
         corrected_image : numpy.ndarray or tensorstore.Future or tensorstore.TensorStore or None
             Corrected native ZYX image.
         """
-        root = self._local_entity_root(tile, round, bit, channel=channel)
-        return self._read_native_image(root, "corrected_data", return_future)
+        key = self._local_key(tile, round, bit, channel=channel)
+        return self._read_native_image(key, "corrected_data", return_future)
 
     def save_local_corrected_image(
         self,
@@ -1912,7 +1830,7 @@ class istDatastore:
             library chunks without sharding.
 
         """
-        entity_root = self._local_entity_root(tile, round, bit, channel=channel)
+        key = self._local_key(tile, round, bit, channel=channel)
         attributes = {
             "gain_correction": bool(gain_correction),
             "hotpixel_correction": bool(hotpixel_correction),
@@ -1921,7 +1839,7 @@ class istDatastore:
         }
         self._save_core_image(
             image,
-            entity_root,
+            key,
             "corrected_data",
             attributes,
             chunks=chunks,
@@ -1975,7 +1893,7 @@ class istDatastore:
             the requested moving round. Returns None when the transform is not
             present.
         """
-        name = f"{self._round_key(tile, round)}/local"
+        name = f"{self._local_key(tile, round)}/local"
         transform = read_scene(self._tile_scene_path).transforms[name]
         # A pending edge is an NGFF identity. A fitted identity is an affine.
         if not isinstance(transform, v06.AffineTransformation):
@@ -2009,7 +1927,7 @@ class istDatastore:
         publish_transforms(
             self._tile_scene_path,
             {
-                f"{self._round_key(tile, round)}/local": v06.AffineTransformation(
+                f"{self._local_key(tile, round)}/local": v06.AffineTransformation(
                     affine=np.linalg.inv(matrix)[:3].tolist()
                 ),
             },
@@ -2043,7 +1961,7 @@ class istDatastore:
             order and gives the reference-grid coordinate of the first flow
             sample. SOFIMA places this sample at the first patch center.
         """
-        name = f"{self._round_key(tile, round)}/deformable"
+        name = f"{self._local_key(tile, round)}/deformable"
         transform = read_scene(self._tile_scene_path).transforms[name]
         if not isinstance(transform, v06.DisplacementsTransformation):
             return None
@@ -2188,8 +2106,8 @@ class istDatastore:
         numpy.ndarray or tensorstore.Future or tensorstore.TensorStore or None
             Deconvolved ZYX pixels, or None if unavailable.
         """
-        root = self._local_entity_root(tile, round, bit, channel=channel)
-        return self._read_native_image(root, "decon_data", return_future)
+        key = self._local_key(tile, round, bit, channel=channel)
+        return self._read_native_image(key, "decon_data", return_future)
 
     def save_local_deconvolved_image(
         self,
@@ -2219,9 +2137,9 @@ class istDatastore:
         chunks, shards : sequence of int or None
             Inner chunk and outer shard shapes. By default images are unsharded.
         """
-        root = self._local_entity_root(tile, round, bit, channel=channel)
+        key = self._local_key(tile, round, bit, channel=channel)
         self._save_core_image(
-            image, root, "decon_data", {}, chunks=chunks, shards=shards
+            image, key, "decon_data", {}, chunks=chunks, shards=shards
         )
 
     def load_local_fiducial_image(
@@ -2248,8 +2166,8 @@ class istDatastore:
         numpy.ndarray or tensorstore.Future or tensorstore.TensorStore or None
             Native ZYX pixels, or None if neither product exists.
         """
-        root = self._local_entity_root(tile, round, None)
-        return self._read_native_image(root, None, return_future)
+        key = self._local_key(tile, round)
+        return self._read_native_image(key, None, return_future)
 
     def load_local_readout_image(
         self,
@@ -2276,8 +2194,8 @@ class istDatastore:
         numpy.ndarray or tensorstore.Future or tensorstore.TensorStore or None
             The feature predictor input, or the best available readout image.
         """
-        root = self._local_entity_root(tile, None, bit)
-        return self._read_native_image(root, None, return_future)
+        key = self._local_key(tile, bit=bit)
+        return self._read_native_image(key, None, return_future)
 
     def load_local_feature_predictor_image(
         self,
@@ -2301,8 +2219,8 @@ class istDatastore:
         feature_predictor_image : numpy.ndarray or tensorstore.Future or tensorstore.TensorStore or None
             Prediction image on the native readout grid.
         """
-        root = self._local_entity_root(tile, None, bit)
-        return self._read_native_image(root, PREDICTOR_IMAGE, return_future)
+        key = self._local_key(tile, bit=bit)
+        return self._read_native_image(key, PREDICTOR_IMAGE, return_future)
 
     def save_local_feature_predictor_image(
         self,
@@ -2332,10 +2250,10 @@ class istDatastore:
             None leaves the input unspecified for manually supplied predictions.
 
         """
-        entity_root = self._local_entity_root(tile, None, bit)
+        key = self._local_key(tile, bit=bit)
         self._save_core_image(
             feature_predictor_image,
-            entity_root,
+            key,
             PREDICTOR_IMAGE,
             {"source_image": source_image} if source_image else {},
             chunks=chunks,
@@ -2504,7 +2422,6 @@ class istDatastore:
         path = add_scene_image(
             self.fiducial_projection_path(),
             "projection/fiducial",
-            "world",
             image,
             affine_zyx_um=affine,
             missing_z_origin_um=float(origin[0] + 10 * spacing[0]),
