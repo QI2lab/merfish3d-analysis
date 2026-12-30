@@ -1079,6 +1079,17 @@ def publish_completed_image(
     update_scene(path, update)
 
 
+def projection_label_names(path: Path) -> list[str]:
+    """Read published label names, or an empty list before the first segmentation.
+
+    Parameters
+    ----------
+    path : Path
+        Labels group of the fiducial projection image.
+    """
+    return open_group(path).ome_metadata(strict=True).labels if path.exists() else []
+
+
 def publish_projection_labels(path: str | Path, labels: Any) -> None:
     """Stage labels before publication because yaozarrs lists them before writing.
 
@@ -1097,16 +1108,14 @@ def publish_projection_labels(path: str | Path, labels: Any) -> None:
     from yaozarrs.write._common._groups import _update_zarr3_group
     from yaozarrs.write.v06 import LabelsBuilder
 
-    from ist3d.storage._scene_update import _scene_lock
+    from ist3d.storage._scene_update import _scene_lock, _sync_path
 
     path = Path(path)
     root = read_scene(path)
     product = root.attrs["ist3d"]["products"]["projection/fiducial"]
     image_path = path / product["path"]
     target = image_path / "labels"
-    previous_labels = (
-        open_group(target).ome_metadata(strict=True).labels if target.exists() else []
-    )
+    previous_labels = projection_label_names(target)
     source = open_group(image_path)
     model = source.ome_metadata(strict=True)
     dataset = model.multiscales[0].datasets[0]
@@ -1134,11 +1143,7 @@ def publish_projection_labels(path: str | Path, labels: Any) -> None:
             current = read_scene(path).attrs["ist3d"]["products"]["projection/fiducial"]
             if current["revision"] != product["revision"]:
                 raise ConcurrentSceneUpdateError("The fiducial projection has changed.")
-            current_labels = (
-                open_group(target).ome_metadata(strict=True).labels
-                if target.exists()
-                else []
-            )
+            current_labels = projection_label_names(target)
             if current_labels != previous_labels:
                 raise ConcurrentSceneUpdateError("The projection labels have changed.")
             if not target.exists():
@@ -1150,13 +1155,8 @@ def publish_projection_labels(path: str | Path, labels: Any) -> None:
                 names.append(name)
                 os.rename(staged_labels / name, target / name)
                 _update_zarr3_group(target, v06.LabelsGroup(labels=names))
-                with (target / "zarr.json").open("rb") as stream:
-                    os.fsync(stream.fileno())
-                directory = os.open(target, os.O_RDONLY)
-                try:
-                    os.fsync(directory)
-                finally:
-                    os.close(directory)
+                _sync_path(target / "zarr.json")
+                _sync_path(target)
 
 
 def _axis_aligned_grid(

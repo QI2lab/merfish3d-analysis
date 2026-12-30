@@ -46,6 +46,21 @@ def _scene_lock(path: Path) -> FileLock:
     return FileLock(str(path.parent / f".{path.name}.metadata.lock"))
 
 
+def _sync_path(path: Path) -> None:
+    """Flush local metadata after a write or rename by yaozarrs or ist3d.
+
+    Parameters
+    ----------
+    path : pathlib.Path
+        Group metadata file or directory containing a new entry.
+    """
+    descriptor = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
 @dataclass(frozen=True)
 class SceneState:
     """In-memory Scene metadata for a single published or pending revision.
@@ -283,12 +298,7 @@ def update_scene(
                 if child.name != "zarr.json":
                     (candidate / child.name).symlink_to(child.resolve())
             candidate_metadata = candidate / "zarr.json"
-            with candidate_metadata.open("rb") as stream:
-                os.fsync(stream.fileno())
+            _sync_path(candidate_metadata)
             open_group(candidate).validate(strict=True)
             os.replace(candidate_metadata, path / "zarr.json")
-            directory = os.open(path, os.O_RDONLY)
-            try:
-                os.fsync(directory)
-            finally:
-                os.close(directory)
+            _sync_path(path)

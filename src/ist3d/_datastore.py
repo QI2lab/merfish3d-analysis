@@ -5289,6 +5289,8 @@ class istDatastore:
         fused_image : numpy.ndarray or tensorstore.Future or tensorstore.TensorStore or None
             Cellpose max projection, downsampled segmentation image.
         """
+        from ist3d.storage.ome import projection_label_names
+
         path = self.fiducial_projection_path()
         if not path.exists():
             return None
@@ -5296,9 +5298,7 @@ class istDatastore:
             scene = read_scene(path)
             product = scene.attrs["ist3d"]["products"]["projection/fiducial"]
             labels_path = path / product["path"] / "labels"
-            if not labels_path.exists():
-                return None
-            labels = open_group(labels_path).ome_metadata(strict=True).labels
+            labels = projection_label_names(labels_path)
             name = next((item for item in labels if item.startswith("cellpose_")), None)
             if name is None:
                 return None
