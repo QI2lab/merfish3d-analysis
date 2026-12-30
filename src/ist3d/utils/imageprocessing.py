@@ -6,7 +6,6 @@ This module provides hot-pixel correction, signal screening, and shading estimat
 """
 
 import gc
-import json
 import warnings
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -309,9 +308,7 @@ def estimate_and_apply_illumination(
         if image_has_signal(image):
             fiducial_tiles.append(tile)
         del image
-    path = datastore.shading_flatfield_tile_ids_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps([datastore.tile_ids[tile] for tile in fiducial_tiles]))
+    datastore.flatfield_tile_ids = fiducial_tiles
     if not fiducial_tiles:
         raise ValueError("No fiducial tiles contain signal above background.")
     if len(fiducial_tiles) < min(datastore.num_tiles, max_flatfield_images):

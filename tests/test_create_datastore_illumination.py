@@ -1,4 +1,3 @@
-import json
 from contextlib import nullcontext
 
 import numpy as np
@@ -201,7 +200,7 @@ def test_fiducial_sampling_is_capped_but_corrects_every_tile(
         )
 
     datastore = istDatastore(tmp_path / "istdatastore")
-    assert json.loads(datastore.shading_flatfield_tile_ids_path().read_text()) == [
+    assert datastore.flatfield_tile_ids == [
         datastore.tile_ids[tile] for tile in range(empty_count, 2)
     ]
     if not available:

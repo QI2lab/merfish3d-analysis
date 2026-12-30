@@ -1,6 +1,5 @@
 """Zhuang illumination correction with generated images and real persistence."""
 
-import json
 import runpy
 from pathlib import Path
 from unittest.mock import Mock
@@ -111,9 +110,7 @@ def test_zhuang_conversion_estimates_and_applies_real_flatfields(
 
     datastore = istDatastore(output)
     assert datastore.datastore_state["Corrected"] is True
-    assert json.loads(datastore.shading_flatfield_tile_ids_path().read_text()) == list(
-        datastore.tile_ids[:signal_tiles]
-    )
+    assert datastore.flatfield_tile_ids == datastore.tile_ids[:signal_tiles]
     with TiffFile(tmp_path / "illuminations.ome.tif") as tif:
         flatfields = tif.asarray()
         assert tif.series[0].axes == "CYX"
@@ -215,7 +212,7 @@ def test_zhuang_no_signal_stops_before_flatfield_fitting(zhuang_conversion, tmp_
     with pytest.raises(ValueError, match="No fiducial tiles"):
         zhuang_conversion(tmp_path, output_path=output, max_flatfield_images=1)
     datastore = istDatastore(output)
-    assert json.loads(datastore.shading_flatfield_tile_ids_path().read_text()) == []
+    assert datastore.flatfield_tile_ids == []
     assert datastore.datastore_state["Corrected"] is False
 
 

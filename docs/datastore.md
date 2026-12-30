@@ -256,6 +256,9 @@ Every new flatfield fit must call `BaSiC.autotune()` before `BaSiC.fit()`
 on the same model and maximum-Z projections. BaSiCPy selects the smoothness
 separately for each optical channel. The converter prints the selected value.
 
+Use `datastore.flatfield_tile_ids` to read all tiles that passed the first-round
+fiducial signal screen, including eligible tiles omitted by subsampling.
+
 ## SOFIMA deformable registration convention
 
 When deformable local registration is enabled, preprocessing estimates a SOFIMA
@@ -296,7 +299,7 @@ overwrites the same image. Reopen any lazy readers after a write.
     │   └── camera_metadata/camera.json
     ├── shading/
     │   ├── shading_maps.ome.zarr/
-    │   └── shading_metadata/
+    │   └── shading_metadata/flatfield_tile_ids.json
     ├── psfs/
     │   ├── images/psf_000.ome.zarr/
     │   └── psf_metadata/manifest.json

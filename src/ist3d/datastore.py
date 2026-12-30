@@ -98,6 +98,9 @@ class istDatastore:
         self._order_path = acquisition / "experiment_order/experiment_order.parquet"
         self._codebook_path = acquisition / "codebook/codebook.parquet"
         self._camera_path = self._datastore_path / "camera/camera_metadata/camera.json"
+        self._flatfield_tile_ids_path = (
+            self._datastore_path / "shading/shading_metadata/flatfield_tile_ids.json"
+        )
         self._psf_manifest_path = (
             self._datastore_path / "psfs/psf_metadata/manifest.json"
         )
@@ -538,10 +541,6 @@ class istDatastore:
             },
         )
 
-    def shading_flatfield_tile_ids_path(self) -> Path:
-        """Return the selected illumination-estimation tiles JSON path."""
-        return self._datastore_path / "shading/shading_metadata/flatfield_tile_ids.json"
-
     def _set_calibration_attribute(self, key: str, value: object) -> None:
         """Save a calibration field in its product's metadata file.
 
@@ -818,6 +817,24 @@ class istDatastore:
         self._noise_map = pixels
 
     @property
+    def flatfield_tile_ids(self) -> list[str]:
+        """Tile IDs with first-round fiducial signal, before subsampling."""
+        return json.loads(self._flatfield_tile_ids_path.read_text(encoding="utf-8"))
+
+    @flatfield_tile_ids.setter
+    def flatfield_tile_ids(self, value: Sequence[int | str]) -> None:
+        """Save the tiles eligible for flatfield estimation.
+
+        Parameters
+        ----------
+        value : sequence of int or str
+            Zero-based tile indices or stored tile identifiers.
+        """
+        names = [_acquisition_id(self.tile_ids, tile) for tile in value]
+        self._flatfield_tile_ids_path.parent.mkdir(parents=True, exist_ok=True)
+        self._save_to_json(names, self._flatfield_tile_ids_path)
+
+    @property
     def channel_shading_maps(self) -> np.ndarray | None:
         """Shading maps in CYX order, or None before calibration."""
         if not hasattr(self, "_shading_maps"):
@@ -845,7 +862,6 @@ class istDatastore:
             shading_maps,
             "channel_shading",
         )
-        (self._datastore_path / "shading/shading_metadata").mkdir(exist_ok=True)
         self._shading_maps = shading_maps
 
     @property
@@ -1436,17 +1452,17 @@ class istDatastore:
             return {}
 
     @staticmethod
-    def _save_to_json(dictionary: dict[str, Any], path: Path) -> None:
+    def _save_to_json(data: dict[str, Any] | list[str], path: Path) -> None:
         """Save datastore metadata.
 
         Parameters
         ----------
-        dictionary : dict[str, Any]
-            Fields to serialize.
+        data : dict[str, Any] or list of str
+            Metadata fields or tile identifiers to serialize.
         path : Path
             Destination JSON file.
         """
-        path.write_text(json.dumps(dictionary, indent=4), encoding="utf-8")
+        path.write_text(json.dumps(data, indent=4), encoding="utf-8")
 
     @staticmethod
     def _image_array(image_path: Path | str | ZarrGroup) -> "ZarrArray":

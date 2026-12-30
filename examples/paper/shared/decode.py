@@ -240,10 +240,7 @@ def check_fields(ds: istDatastore, sample: str) -> list[int]:
         Acquisition key in FIELDS.
     """
     training, validation = FIELDS[sample]
-    eligible = [
-        ds.tile_ids.index(t)
-        for t in json.loads(ds.shading_flatfield_tile_ids_path().read_text())
-    ]
+    eligible = [ds.tile_ids.index(tile) for tile in ds.flatfield_tile_ids]
     if not set(training + validation).issubset(eligible):
         raise ValueError(
             "The comparison fields did not pass the fiducial signal screen."
