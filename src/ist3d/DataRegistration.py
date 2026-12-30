@@ -38,6 +38,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from ist3d import istDatastore
+from ist3d.utils.multiview_registration import _clear_cupy_memory
 from ist3d.utils.sofima_registration import SofimaRegistrationConfig
 from ist3d.utils.spacing import round_pixel_size_um, round_spacing_um
 
@@ -498,13 +499,7 @@ def _release_worker_gpu_memory(cp: Any) -> None:
         Imported CuPy module for the worker process.
     """
     gc.collect()
-    cp.cuda.Stream.null.synchronize()
-    try:
-        cp.fft.config.get_plan_cache().clear()
-    except Exception:
-        pass
-    cp.get_default_memory_pool().free_all_blocks()
-    cp.get_default_pinned_memory_pool().free_all_blocks()
+    _clear_cupy_memory(cp, collect=False)
     try:
         import torch
 

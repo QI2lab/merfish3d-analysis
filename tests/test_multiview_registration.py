@@ -3,6 +3,8 @@ import warnings
 import numpy as np
 import pytest
 
+SPACING_ZYX_UM = (0.32, 0.098, 0.098)
+
 
 def _low_snr_shifted_fiducials() -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Create correlated broad signal with decorrelated high-frequency noise."""
@@ -110,15 +112,14 @@ def test_register_pair_to_fixed_rejects_known_one_plane_alias(cuda) -> None:
     from ist3d.utils.multiview_registration import register_pair_to_fixed
 
     fixed, moving = _cucim_tiny_overlap_alias_images()
-    spacing_zyx_um = (0.32, 0.098, 0.098)
 
     transform = register_pair_to_fixed(
         fixed,
         moving,
-        spacing_zyx_um=spacing_zyx_um,
+        spacing_zyx_um=SPACING_ZYX_UM,
     )
 
-    recovered_shift_zyx_px = np.asarray(transform[:3, 3]) / np.asarray(spacing_zyx_um)
+    recovered_shift_zyx_px = np.asarray(transform[:3, 3]) / SPACING_ZYX_UM
     np.testing.assert_allclose(recovered_shift_zyx_px, (1.0, 0.0, 0.0), atol=1e-5)
 
 
@@ -162,13 +163,12 @@ def test_register_pair_to_fixed_recovers_z_shift_for_warp_contract(
         mode="constant",
         cval=0.0,
     ).astype(np.float32)
-    spacing_zyx_um = (0.32, 0.098, 0.098)
     transform = register_pair_to_fixed(
         fixed,
         moving,
-        spacing_zyx_um=spacing_zyx_um,
+        spacing_zyx_um=SPACING_ZYX_UM,
     )
-    recovered_shift_zyx_px = np.asarray(transform[:3, 3]) / np.asarray(spacing_zyx_um)
+    recovered_shift_zyx_px = np.asarray(transform[:3, 3]) / SPACING_ZYX_UM
     np.testing.assert_allclose(
         recovered_shift_zyx_px,
         true_shift_zyx_px,
@@ -182,17 +182,17 @@ def test_register_pair_to_fixed_recovers_z_shift_for_warp_contract(
         for t in scene.scene.coordinateTransformations
         if t.name == "tile0000/round002/local"
     )
-    moving_landmark = np.array([10 * spacing_zyx_um[0], 0, 0, 1])
+    moving_landmark = np.array([10 * SPACING_ZYX_UM[0], 0, 0, 1])
     np.testing.assert_allclose(
         np.asarray(local.affine) @ moving_landmark,
-        [8 * spacing_zyx_um[0], 0, 0],
-        atol=0.25 * spacing_zyx_um[0],
+        [8 * SPACING_ZYX_UM[0], 0, 0],
+        atol=0.25 * SPACING_ZYX_UM[0],
     )
 
     warped = warp_array_to_reference_gpu(
         moving,
         transform_zyx_um=image_datastore.load_local_round_transform_zyx_um(0, 1),
-        spacing_zyx_um=spacing_zyx_um,
+        spacing_zyx_um=SPACING_ZYX_UM,
         reference_shape=fixed.shape,
         gpu_id=0,
     )
@@ -230,17 +230,16 @@ def test_register_pair_to_fixed_residual_uses_valid_lateral_overlap(cuda) -> Non
         mode="constant",
         cval=0.0,
     ).astype(np.float32)
-    spacing_zyx_um = (0.32, 0.098, 0.098)
 
     with warnings.catch_warnings():
         warnings.simplefilter("error", UserWarning)
         transform = register_pair_to_fixed(
             fixed,
             moving,
-            spacing_zyx_um=spacing_zyx_um,
+            spacing_zyx_um=SPACING_ZYX_UM,
         )
 
-    recovered_shift_zyx_px = np.asarray(transform[:3, 3]) / np.asarray(spacing_zyx_um)
+    recovered_shift_zyx_px = np.asarray(transform[:3, 3]) / SPACING_ZYX_UM
     np.testing.assert_allclose(
         recovered_shift_zyx_px,
         true_shift_zyx_px,

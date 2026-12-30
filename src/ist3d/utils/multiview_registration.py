@@ -27,13 +27,16 @@ def _diag(message: str, *, enabled: bool) -> None:
         print(f"[multiview-registration] {message}", flush=True)
 
 
-def _clear_cupy_memory(cp: Any) -> None:
+def _clear_cupy_memory(cp: Any, *, collect: bool = True) -> None:
     """Synchronize and release CuPy allocations and FFT plans.
 
     Parameters
     ----------
     cp : Any
         Imported ``cupy`` module.
+    collect : bool, default True
+        Collect Python objects here unless the worker manages collection
+        across both CuPy and Torch.
     """
     cp.cuda.Stream.null.synchronize()
     try:
@@ -42,7 +45,8 @@ def _clear_cupy_memory(cp: Any) -> None:
         pass
     cp.get_default_memory_pool().free_all_blocks()
     cp.get_default_pinned_memory_pool().free_all_blocks()
-    gc.collect()
+    if collect:
+        gc.collect()
 
 
 def _max_z_projection_gpu(image: np.ndarray, cp: Any) -> Any:
