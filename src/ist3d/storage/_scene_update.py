@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -175,7 +175,7 @@ def read_scene(dest: str | PathLike) -> SceneState:
 
 
 @contextmanager
-def batch_scene_updates(dest: str | PathLike) -> Iterator[None]:
+def batch_scene_updates(dest: str | PathLike) -> Generator[None]:
     """Publish related Scene changes in one validated atomic metadata update.
 
     Parameters

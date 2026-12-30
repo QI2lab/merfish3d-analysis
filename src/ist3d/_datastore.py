@@ -3,7 +3,7 @@
 import gzip
 import json
 import re
-from collections.abc import Collection, Iterator, Mapping, Sequence
+from collections.abc import Collection, Generator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from copy import deepcopy
 from itertools import product
@@ -37,7 +37,7 @@ if TYPE_CHECKING:
 
 
 @contextmanager
-def _staged_file(path: Path) -> Iterator[Path]:
+def _staged_file(path: Path) -> Generator[Path]:
     """Replace a shared product only after its writer has closed the file.
 
     Parameters
