@@ -312,7 +312,6 @@ def convert_data(
     datastore.channels_in_data = channel_names
 
     # parameters from qi2lab microscope metadata
-    datastore.num_rounds = num_rounds
     datastore.codebook = codebook
     datastore.experiment_order = experiment_order
     datastore.num_tiles = num_tiles

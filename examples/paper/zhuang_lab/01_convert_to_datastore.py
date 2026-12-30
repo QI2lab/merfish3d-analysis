@@ -153,7 +153,6 @@ def convert_data(
 
     # setup global datastore properties
     datastore = istDatastore(datastore_path)
-    datastore.num_rounds = len(rounds)
     datastore.codebook = codebook
     datastore.channels_in_data = channel_names
     datastore.experiment_order = experiment_order

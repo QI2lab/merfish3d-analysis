@@ -382,174 +382,20 @@ def test_scene_preserves_nominal_channel_slots_and_linker_overrides(image_datast
     from ist3d import istDatastore
 
     datastore = image_datastore
-    original = datastore.experiment_order.copy()
-    changed = original.copy()
-    changed.iloc[0, 1:] = [0, 1]
-    path = (
-        datastore.datastore_path
-        / "acquisition/experiment_order/experiment_order.parquet"
-    )
-    original_parquet = path.read_bytes()
     pixels = np.arange(24, dtype=np.uint16).reshape(2, 3, 4)
     datastore.save_local_corrected_image(pixels, tile=0, round=0)
     datastore.save_local_bit_linker([0, 1], tile=0, round=0)
 
-    datastore.experiment_order = original.copy()
-    with pytest.raises(ValueError, match="Experiment order"):
-        datastore.experiment_order = changed
-
-    assert path.read_bytes() == original_parquet
-    pd.testing.assert_frame_equal(datastore.experiment_order, original)
-    reopened = istDatastore(datastore.datastore_path, validate=False)
+    reopened = istDatastore(datastore.datastore_path)
+    pd.testing.assert_frame_equal(reopened.experiment_order, datastore.experiment_order)
+    assert reopened.channels_in_data == datastore.channels_in_data
+    assert reopened.num_rounds == 2
+    assert reopened.num_bits == 3
     assert reopened.load_local_bit_linker(tile=0, round=0) == [0, 1]
     np.testing.assert_array_equal(
         reopened.load_local_corrected_image(tile=0, round=0, return_future=False),
         pixels,
     )
-    assert open_group(reopened.tile_scene_path).attrs["ist3d"]["experiment_order"] == (
-        original.to_numpy().tolist()
-    )
-
-    changed.to_parquet(path, engine="pyarrow", index=False)
-    with pytest.raises(ValueError, match="Experiment order"):
-        istDatastore(datastore.datastore_path, validate=False)
-
-
-@pytest.mark.unit
-def test_scene_preserves_acquisition_channel_order(image_datastore):
-    """Scene preserves acquisition channel order.
-
-    Parameters
-    ----------
-    image_datastore : istDatastore
-        Synthetic acquisition datastore.
-    """
-    import json
-
-    from ist3d import istDatastore
-
-    datastore = image_datastore
-    channels = list(datastore.channels_in_data)
-    changed = [channels[0], channels[2], channels[1]]
-    path = (
-        datastore.datastore_path / "acquisition/acquisition_metadata/acquisition.json"
-    )
-    datastore.channels_in_data = channels.copy()
-    original_metadata = path.read_bytes()
-
-    with pytest.raises(ValueError, match="Acquisition channels"):
-        datastore.channels_in_data = changed
-    assert path.read_bytes() == original_metadata
-    assert datastore.channels_in_data == channels
-
-    reopened = istDatastore(datastore.datastore_path, validate=False)
-    assert reopened.channels_in_data == channels
-    assert (
-        open_group(reopened.tile_scene_path).attrs["ist3d"]["channels_in_data"]
-        == channels
-    )
-
-    metadata = json.loads(original_metadata)
-    metadata["channels_in_data"] = changed
-    path.write_text(json.dumps(metadata))
-    with pytest.raises(ValueError, match="Acquisition channels"):
-        istDatastore(datastore.datastore_path, validate=False)
-
-
-@pytest.mark.unit
-@pytest.mark.parametrize("name", ["num_rounds", "num_tiles", "num_bits"])
-def test_scene_preserves_acquisition_counts(image_datastore, name):
-    """Scene preserves acquisition counts.
-
-    Parameters
-    ----------
-    image_datastore : istDatastore
-        Synthetic acquisition datastore.
-    name : str
-        Acquisition-count property to change.
-    """
-    datastore = image_datastore
-    count = getattr(datastore, name)
-    path = (
-        datastore.datastore_path / "acquisition/acquisition_metadata/acquisition.json"
-    )
-    setattr(datastore, name, count)
-    original_metadata = path.read_bytes()
-    with pytest.raises(ValueError, match="does not match the tile Scene"):
-        setattr(datastore, name, count + 1)
-    assert getattr(datastore, name) == count
-    assert path.read_bytes() == original_metadata
-    if name == "num_bits":
-        from ist3d import istDatastore
-
-        reopened = istDatastore(datastore.datastore_path)
-        assert reopened.num_bits == count
-        assert reopened.bit_ids == datastore.bit_ids
-
-
-@pytest.mark.unit
-def test_setting_bit_count_before_scene_updates_bit_ids(tmp_path):
-    """Setting bit count before scene updates bit IDs.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Temporary directory for test data.
-    """
-    from ist3d import istDatastore
-
-    datastore = istDatastore(tmp_path / "istdatastore")
-    datastore.num_bits = 2
-    assert datastore.bit_ids == ["bit001", "bit002"]
-    datastore.num_bits = 3
-    assert datastore.bit_ids == ["bit001", "bit002", "bit003"]
-
-
-@pytest.mark.unit
-@pytest.mark.parametrize(
-    "invalid_order, mismatch",
-    [
-        ([[1, 1, 3], [2, 2, 4], [3, 5, 6]], "rounds"),
-        ([[1, 1, 3], [2, 2, 5]], "bits"),
-    ],
-)
-def test_rejected_experiment_order_preserves_acquisition(
-    tmp_path, invalid_order, mismatch
-):
-    """Rejected experiment order preserves acquisition.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Temporary directory for test data.
-    invalid_order : list[list[int]]
-        Inconsistent round and bit order table.
-    mismatch : str
-        Acquisition count that differs from the invalid order.
-    """
-    import pandas as pd
-
-    from ist3d import istDatastore
-
-    datastore = istDatastore(tmp_path / "istdatastore")
-    datastore.channels_in_data = ["fiducial", "readout1", "readout2"]
-    datastore.experiment_order = np.array([[1, 1, 3], [2, 2, 4]])
-    original = datastore.experiment_order.copy()
-    path = (
-        datastore.datastore_path
-        / "acquisition/experiment_order/experiment_order.parquet"
-    )
-    original_bytes = path.read_bytes()
-
-    with pytest.raises(AssertionError, match=f"Number of {mismatch}"):
-        datastore.experiment_order = np.asarray(invalid_order)
-
-    pd.testing.assert_frame_equal(datastore.experiment_order, original)
-    assert path.read_bytes() == original_bytes
-    assert datastore.num_rounds == 2
-    assert datastore.num_bits == 4
-    assert datastore.round_ids == ["round001", "round002"]
-    assert datastore.bit_ids == ["bit001", "bit002", "bit003", "bit004"]
 
 
 @pytest.mark.unit

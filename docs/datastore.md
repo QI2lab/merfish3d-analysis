@@ -141,9 +141,8 @@ root_path = Path(r"/path/to/dataset/")
 raw_path = root_path / "raw_data"
 datastore = istDatastore(root_path / "istdatastore")
 
-# required metadata
+# The experiment order determines the round and bit counts.
 datastore.channels_in_data = ["alexa488", "alexa561", "alexa647"]
-datastore.num_rounds = 1
 datastore.codebook = pd.read_csv(raw_path / "codebook.csv")
 datastore.experiment_order = pd.read_csv(raw_path / "exp_order.csv").to_numpy()
 datastore.num_tiles = 1

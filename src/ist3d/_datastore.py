@@ -866,48 +866,14 @@ class istDatastore:
         self._camera_model = value
 
     @property
-    def num_rounds(self) -> int | None:
+    def num_rounds(self) -> int:
         """Number of acquired rounds, including nonbarcoded rounds."""
-        return getattr(self, "_num_rounds", None)
-
-    @num_rounds.setter
-    def num_rounds(self, value: int) -> None:
-        """Set the number of rounds.
-
-        Parameters
-        ----------
-        value : int
-            New number of rounds.
-        """
-        state = read_scene(self._tile_scene_path).attrs["ist3d"]
-        if state.get("tile_ids") and value != len(state["experiment_order"]):
-            raise ValueError("Number of rounds does not match the tile Scene.")
-        self._set_calibration_attribute("num_rounds", value)
-        self._num_rounds = value
-        self._index_acquisition()
+        return len(self._round_ids)
 
     @property
-    def num_bits(self) -> int | None:
-        """Number of barcode readout bits."""
-        return getattr(self, "_num_bits", None)
-
-    @num_bits.setter
-    def num_bits(self, value: int) -> None:
-        """Set the number of bits.
-
-        Parameters
-        ----------
-        value : int
-            Number of bits.
-        """
-        state = read_scene(self._tile_scene_path).attrs["ist3d"]
-        if state.get("tile_ids") and value != int(
-            np.max(np.asarray(state["experiment_order"])[:, 1:])
-        ):
-            raise ValueError("Number of bits does not match the tile Scene.")
-        self._set_calibration_attribute("num_bits", value)
-        self._num_bits = value
-        self._index_acquisition()
+    def num_bits(self) -> int:
+        """Number of barcode bits in the experiment order."""
+        return len(self._bit_ids)
 
     @property
     def num_tiles(self) -> int | None:
@@ -923,12 +889,8 @@ class istDatastore:
         value : int
             New number of tiles.
         """
-        state = read_scene(self._tile_scene_path).attrs["ist3d"]
-        if state.get("tile_ids") and value != len(state["tile_ids"]):
-            raise ValueError("Number of tiles does not match the tile Scene.")
         self._set_calibration_attribute("num_tiles", value)
-        self._num_tiles = value
-        self._index_acquisition()
+        self._index_tiles(value)
 
     @property
     def channels_in_data(self) -> Collection[str | int] | None:
@@ -945,21 +907,8 @@ class istDatastore:
             Channel names or indices in acquisition order.
         """
         channels = self._to_json_compatible(list(value))
-        self._validate_scene_channels(channels)
         self._set_calibration_attribute("channels_in_data", channels)
         self._channels_in_data = channels
-
-    def _validate_scene_channels(self, channels: list[Any] | None) -> None:
-        """Keep acquisition channel identities consistent with the Scene.
-
-        Parameters
-        ----------
-        channels : list[Any] or None
-            Acquisition channel names or indices in their stored order.
-        """
-        state = read_scene(self._tile_scene_path).attrs["ist3d"]
-        if state.get("tile_ids") and state.get("channels_in_data") != channels:
-            raise ValueError("Acquisition channels do not match the tile Scene.")
 
     @property
     def tile_overlap(self) -> float | None:
@@ -1222,26 +1171,9 @@ class istDatastore:
                 value, columns=list(map(str, self._channels_in_data)), dtype="int64"
             )
         )
-        self._validate_scene_experiment_order(order)
-        value = order.to_numpy()
-        num_rounds = int(value[-1, 0])
-        num_bits = int(np.max(value[:, 1:]))
-        if self.num_rounds is not None:
-            assert self.num_rounds == num_rounds, (
-                "Number of rounds does not match experiment order file."
-            )
-        if self.num_bits is not None:
-            assert self.num_bits == num_bits, (
-                "Number of bits does not match experiment order file."
-            )
-
         self._order_path.parent.mkdir(parents=True, exist_ok=True)
         order.to_parquet(self._order_path, engine="pyarrow", index=False)
-        self._experiment_order = order
-        if self.num_rounds is None:
-            self.num_rounds = num_rounds
-        if self.num_bits is None:
-            self.num_bits = num_bits
+        self._index_order(order)
 
     @staticmethod
     def _index_ids(names: list[str]) -> dict[int | str, str]:
@@ -1254,31 +1186,32 @@ class istDatastore:
         """
         return {key: name for i, name in enumerate(names) for key in (i, name)}
 
-    def _index_acquisition(self) -> None:
-        """Index tiles from zero and rounds and bits from one."""
-        if self.num_tiles is not None:
-            self._tile_ids = [f"tile{i:04d}" for i in range(self.num_tiles)]
-            self._tiles = self._index_ids(self._tile_ids)
-        if self.num_rounds is not None:
-            self._round_ids = [f"round{i + 1:03d}" for i in range(self.num_rounds)]
-            self._rounds = self._index_ids(self._round_ids)
-        if self.num_bits is not None:
-            self._bit_ids = [f"bit{i + 1:03d}" for i in range(self.num_bits)]
-            self._bits = self._index_ids(self._bit_ids)
+    def _index_tiles(self, count: int) -> None:
+        """Index tiles from zero.
 
-    def _validate_scene_experiment_order(self, order: pd.DataFrame) -> None:
-        """Keep acquisition channel slots consistent with the initialized Scene.
+        Parameters
+        ----------
+        count : int
+            Number of acquired tiles.
+        """
+        self._num_tiles = count
+        self._tile_ids = [f"tile{i:04d}" for i in range(count)]
+        self._tiles = self._index_ids(self._tile_ids)
+
+    def _index_order(self, order: pd.DataFrame) -> None:
+        """Index rounds and barcode bits from the one-based acquisition table.
 
         Parameters
         ----------
         order : pandas.DataFrame
-            Proposed round-by-channel acquisition order, including empty channel slots.
+            Round numbers followed by bit numbers, with zero for nonbarcoded slots.
         """
-        state = read_scene(self._tile_scene_path).attrs["ist3d"]
-        if state.get("tile_ids") and not np.array_equal(
-            order.to_numpy(), np.asarray(state.get("experiment_order"))
-        ):
-            raise ValueError("Experiment order does not match the tile Scene.")
+        self._experiment_order = order
+        num_bits = int(order.to_numpy()[:, 1:].max())
+        self._round_ids = [f"round{i + 1:03d}" for i in range(len(order))]
+        self._bit_ids = [f"bit{i + 1:03d}" for i in range(num_bits)]
+        self._rounds = self._index_ids(self._round_ids)
+        self._bits = self._index_ids(self._bit_ids)
 
     @property
     def segmentation_sources(self) -> dict[str, tuple[int, int]]:
@@ -2157,18 +2090,10 @@ class istDatastore:
         )
 
     def _load_acquisition(self) -> None:
-        """Check acquisition order and channels even before calibrations are complete."""
+        """Restore calibration metadata and index the acquisition order."""
         attributes = json.loads(self._acquisition_path.read_text(encoding="utf-8"))
-        order = pd.read_parquet(self._order_path)
-        self._validate_scene_experiment_order(order)
-        self._validate_scene_channels(attributes.get("channels_in_data"))
-        if not self._datastore_state["Calibrations"]:
-            return
-
         attributes.update(self._load_from_json(self._camera_path))
-        self._num_rounds = attributes["num_rounds"]
-        self._num_tiles = attributes["num_tiles"]
-        self._num_bits = attributes["num_bits"]
+        self._index_tiles(attributes["num_tiles"])
         self._channels_in_data = attributes["channels_in_data"]
         self._tile_overlap = attributes["tile_overlap"]
         self._binning = attributes["binning"]
@@ -2182,13 +2107,13 @@ class istDatastore:
         )
 
         self._codebook = pd.read_parquet(self._codebook_path)
-        self._experiment_order = order.astype("int64").set_axis(
-            list(map(str, self._channels_in_data)), axis="columns"
+        order = pd.read_parquet(self._order_path).astype("int64")
+        self._index_order(
+            order.set_axis(list(map(str, self._channels_in_data)), axis="columns")
         )
         self._segmentation_sources = self._coerce_segmentation_sources(
             attributes.get("segmentation_sources", {})
         )
-        self._index_acquisition()
 
     def _validate_native_images(self, root: Path) -> None:
         """Check metadata, transforms, and image grids for one round or bit.
@@ -2261,7 +2186,7 @@ class istDatastore:
             )
         scene_state = read_scene(self._tile_scene_path).attrs["ist3d"]
 
-        if self._datastore_state["Calibrations"] or scene_state.get("tile_ids"):
+        if self._datastore_state["Calibrations"]:
             self._load_acquisition()
         if not validate:
             return
@@ -2269,12 +2194,11 @@ class istDatastore:
             _ = self.channel_psfs
 
         if self._datastore_state["Corrected"]:
-            bits_by_round = scene_state.get("bits_by_round", {})
             if (
-                scene_state.get("tile_ids") != self._tile_ids
-                or set(bits_by_round) != set(self._round_ids)
-                or {bit for bits in bits_by_round.values() for bit in bits}
-                != set(self._bit_ids)
+                scene_state["tile_ids"] != self._tile_ids
+                or scene_state["channels_in_data"] != self._channels_in_data
+                or scene_state["experiment_order"]
+                != self._experiment_order.to_numpy().tolist()
             ):
                 raise ValueError("Datastore acquisition does not match the tile Scene.")
 
