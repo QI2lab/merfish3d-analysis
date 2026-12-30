@@ -500,7 +500,7 @@ def _load_fiducial_source_image(
         )
     if source == "decon":
         return (
-            datastore.load_local_deconvolved_fiducial_image(
+            datastore.load_local_deconvolved_image(
                 tile=tile, round=round_id, return_future=False
             ),
             "fiducial decon",
@@ -537,7 +537,7 @@ def _load_bit_source_image(
         )
     if source == "decon":
         return (
-            datastore.load_local_deconvolved_readout_image(
+            datastore.load_local_deconvolved_image(
                 tile=tile, bit=bit_id, return_future=False
             ),
             "decon",

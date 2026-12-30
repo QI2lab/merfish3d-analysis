@@ -352,7 +352,7 @@ def test_two_tile_registration_fuses_directly_to_zarr(
         storage = {"chunks": (8, 64, 64), "shards": (48, 192, 192)} if sharded else {}
         image_datastore.save_local_corrected_image(image, tile=tile, round=0, **storage)
         if not register_rounds:
-            image_datastore.save_local_deconvolved_fiducial_image(
+            image_datastore.save_local_deconvolved_image(
                 image, tile=tile, round=0, **storage
             )
         image_datastore.save_local_stage_position_zyx_um(

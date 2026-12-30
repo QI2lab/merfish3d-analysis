@@ -110,9 +110,7 @@ def test_fiducial_deconvolution_restores_generated_point_source(
     forward = convolve(recovered.astype(float), psf, mode="constant")
     assert np.abs(forward - native).sum() / native.sum() < 0.05
     np.testing.assert_array_equal(
-        datastore.load_local_deconvolved_fiducial_image(
-            tile=0, round=0, return_future=False
-        ),
+        datastore.load_local_deconvolved_image(tile=0, round=0, return_future=False),
         recovered,
     )
     np.testing.assert_array_equal(
@@ -193,7 +191,9 @@ def test_readout_processing_switches_from_deconvolved_to_corrected_images(
     registration.register_all_tiles()
     for r, c in datastore.auxiliary_channels:
         assert datastore.local_deconvolution_is_current(0, round=r, channel=c)
-    old_deconvolved = datastore.load_local_deconvolved_readout_image(0, 0, False)
+    old_deconvolved = datastore.load_local_deconvolved_image(
+        0, bit=0, return_future=False
+    )
     assert old_deconvolved is not None
     assert not np.array_equal(old_deconvolved, image)
 
@@ -297,7 +297,9 @@ def test_readout_processing_switches_from_deconvolved_to_corrected_images(
     datastore = istDatastore(datastore.datastore_path)
     assert datastore.datastore_state["LocalRegistered"]
     for round_id in datastore.round_ids:
-        fiducial = datastore.load_local_deconvolved_fiducial_image(0, round_id, False)
+        fiducial = datastore.load_local_deconvolved_image(
+            0, round=round_id, return_future=False
+        )
         assert fiducial is not None
         assert not np.array_equal(fiducial, image)
     np.testing.assert_allclose(
@@ -322,7 +324,8 @@ def test_readout_processing_switches_from_deconvolved_to_corrected_images(
             == "corrected_data"
         )
     np.testing.assert_array_equal(
-        datastore.load_local_deconvolved_readout_image(0, 0, False), old_deconvolved
+        datastore.load_local_deconvolved_image(0, bit=0, return_future=False),
+        old_deconvolved,
     )
     for r, c in datastore.auxiliary_channels:
         np.testing.assert_array_equal(
@@ -709,9 +712,7 @@ def test_tile_completion_requires_requested_readout_deconvolution(
     for bit in range(4):
         registration.datastore.save_local_corrected_image(image, tile=0, bit=bit)
         if present:
-            registration.datastore.save_local_deconvolved_readout_image(
-                image, tile=0, bit=bit
-            )
+            registration.datastore.save_local_deconvolved_image(image, tile=0, bit=bit)
         registration.datastore.save_local_feature_predictor_image(
             image,
             tile=0,
@@ -742,7 +743,7 @@ def test_predictor_completion_requires_current_input_revision(registration, sour
     image = np.ones((2, 3, 4), dtype=np.uint16)
     datastore.save_local_corrected_image(image, tile=0, bit=0)
     if source == "decon_data":
-        datastore.save_local_deconvolved_readout_image(image * 2, tile=0, bit=0)
+        datastore.save_local_deconvolved_image(image * 2, tile=0, bit=0)
     datastore.save_local_feature_predictor_image(
         image,
         tile=0,
@@ -755,7 +756,7 @@ def test_predictor_completion_requires_current_input_revision(registration, sour
     registration._decon_readout = source == "decon_data"
     assert registration._has_valid_feature_predictor_outputs("tile0000", "bit001")
     if source == "decon_data":
-        datastore.save_local_deconvolved_readout_image(image * 3, tile=0, bit=0)
+        datastore.save_local_deconvolved_image(image * 3, tile=0, bit=0)
     else:
         datastore.save_local_corrected_image(image * 3, tile=0, bit=0)
     assert not registration._has_valid_feature_predictor_outputs("tile0000", "bit001")

@@ -598,39 +598,6 @@ class istDatastore:
             return "decon_data"
         return "corrected_data"
 
-    def local_deconvolution_source_is_current(
-        self,
-        tile: int | str,
-        *,
-        round: int | str | None = None,
-        bit: int | str | None = None,
-        channel: int | None = None,
-    ) -> bool | None:
-        """Compare deconvolution provenance with the corrected Scene revision.
-
-        Parameters
-        ----------
-        tile : int or str
-            Tile index or identifier.
-        round : int or str or None
-            Fiducial round index or identifier; excludes bit.
-        bit : int or str or None
-            Readout bit index or identifier; excludes round.
-
-        channel : int or None
-            Zero-based optical channel in the selected round.
-
-        Returns
-        -------
-        bool or None
-            Whether the source is current, or None when the image or its source
-            revision is absent.
-        """
-        entity_root = self._local_entity_root(
-            tile, round, bit, channel=channel, strict=True
-        )
-        return self._deconvolution_source_is_current(entity_root)
-
     def _deconvolution_source_is_current(self, entity_root: Path) -> bool | None:
         """Compare the deconvolution's source revision with its corrected image.
 
@@ -4077,24 +4044,6 @@ class istDatastore:
             print("Error saving deconvolved image.")
             raise
 
-    def load_local_deconvolved_fiducial_image(
-        self, tile: int | str, round: int | str, return_future: bool | None = True
-    ) -> "np.ndarray | Future | TensorStore | None":
-        """Load native deconvolved fiducial pixels.
-
-        Parameters
-        ----------
-        tile : int or str
-            Tile index or identifier.
-        round : int or str
-            Round index or identifier.
-        return_future : bool or None
-            True returns a read future, False pixels, None a lazy TensorStore.
-        """
-        return self.load_local_deconvolved_image(
-            tile, round=round, return_future=return_future
-        )
-
     def load_local_fiducial_image(
         self,
         tile: int | str,
@@ -4121,8 +4070,9 @@ class istDatastore:
         numpy.ndarray or tensorstore.Future or tensorstore.TensorStore or None
             Deconvolved fiducial image if available, otherwise corrected image.
         """
-        if self.local_deconvolution_source_is_current(tile, round=round) is not False:
-            image = self.load_local_deconvolved_fiducial_image(
+        root = self._local_entity_root(tile, round, None, strict=True)
+        if self._deconvolution_source_is_current(root) is not False:
+            image = self.load_local_deconvolved_image(
                 tile=tile,
                 round=round,
                 return_future=return_future,
@@ -4133,50 +4083,6 @@ class istDatastore:
             tile=tile,
             round=round,
             return_future=return_future,
-        )
-
-    def save_local_deconvolved_fiducial_image(
-        self,
-        image: ArrayLike,
-        tile: int | str,
-        round: int | str,
-        *,
-        chunks: Sequence[int] | None = None,
-        shards: Sequence[int] | None = None,
-    ) -> None:
-        """Save native deconvolved fiducial pixels.
-
-        Parameters
-        ----------
-        image : ArrayLike
-            Deconvolved ZYX image.
-        tile : int or str
-            Tile index or identifier.
-        round : int or str
-            Round index or identifier.
-        chunks, shards : sequence of int or None
-            Inner chunk and outer shard shapes; None uses default chunks or no sharding.
-        """
-        self.save_local_deconvolved_image(
-            image, tile, round=round, chunks=chunks, shards=shards
-        )
-
-    def load_local_deconvolved_readout_image(
-        self, tile: int | str, bit: int | str, return_future: bool | None = True
-    ) -> "np.ndarray | Future | TensorStore | None":
-        """Load native deconvolved readout pixels.
-
-        Parameters
-        ----------
-        tile : int or str
-            Tile index or identifier.
-        bit : int or str
-            Bit index or identifier.
-        return_future : bool or None
-            True returns a read future, False pixels, None a lazy TensorStore.
-        """
-        return self.load_local_deconvolved_image(
-            tile, bit=bit, return_future=return_future
         )
 
     def load_local_readout_image(
@@ -4206,37 +4112,11 @@ class istDatastore:
             The feature predictor input, or the best available readout image.
         """
         if self.local_readout_image_name(tile, bit) == "decon_data":
-            return self.load_local_deconvolved_readout_image(
+            return self.load_local_deconvolved_image(
                 tile=tile, bit=bit, return_future=return_future
             )
         return self.load_local_corrected_image(
             tile=tile, bit=bit, return_future=return_future
-        )
-
-    def save_local_deconvolved_readout_image(
-        self,
-        image: ArrayLike,
-        tile: int | str,
-        bit: int | str,
-        *,
-        chunks: Sequence[int] | None = None,
-        shards: Sequence[int] | None = None,
-    ) -> None:
-        """Save native deconvolved readout pixels.
-
-        Parameters
-        ----------
-        image : ArrayLike
-            Deconvolved ZYX image.
-        tile : int or str
-            Tile index or identifier.
-        bit : int or str
-            Bit index or identifier.
-        chunks, shards : sequence of int or None
-            Inner chunk and outer shard shapes; None uses default chunks or no sharding.
-        """
-        self.save_local_deconvolved_image(
-            image, tile, bit=bit, chunks=chunks, shards=shards
         )
 
     def load_local_feature_predictor_image(

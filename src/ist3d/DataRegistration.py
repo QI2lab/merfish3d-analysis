@@ -624,7 +624,7 @@ def _load_deconvolve_fiducial_round(
         and not dr._overwrite_outputs
         and dr._datastore.local_deconvolution_is_current(dr._tile_id, round=round_id)
     ):
-        decon = dr._datastore.load_local_deconvolved_fiducial_image(
+        decon = dr._datastore.load_local_deconvolved_image(
             tile=dr._tile_id, round=round_id, return_future=False
         )
         if decon is not None:
@@ -659,7 +659,7 @@ def _load_deconvolve_fiducial_round(
             release_memory=True,
         )
         decon = decon.clip(0, 2**16 - 1).astype(np.uint16)
-        dr._datastore.save_local_deconvolved_fiducial_image(
+        dr._datastore.save_local_deconvolved_image(
             decon,
             tile=dr._tile_id,
             round=round_id,

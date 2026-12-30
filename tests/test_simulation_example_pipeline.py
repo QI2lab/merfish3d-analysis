@@ -1025,21 +1025,25 @@ def test_published_simulation_cli_preprocessing_at_1_5_um(
     for round_id in datastore.round_ids:
         transform = datastore.load_local_round_transform_zyx_um(0, round_id)
         assert transform is not None and np.isfinite(transform).all()
-        fiducial = datastore.load_local_deconvolved_fiducial_image(0, round_id, None)
+        fiducial = datastore.load_local_deconvolved_image(
+            0, round=round_id, return_future=None
+        )
         assert (fiducial is not None) == (workflow == "statphysbio")
     for bit in datastore.bit_ids:
         corrected = datastore.load_local_corrected_image(0, bit=bit, return_future=None)
         prediction = datastore.load_local_feature_predictor_image(0, bit, None)
         assert prediction is not None and prediction.shape == corrected.shape
         assert datastore.load_local_feature_predictor_spots(0, bit) is not None
-        readout = datastore.load_local_deconvolved_readout_image(0, bit, None)
+        readout = datastore.load_local_deconvolved_image(0, bit=bit, return_future=None)
         assert (readout is not None) == (workflow == "statphysbio")
     projection = datastore.load_global_fiducial_projection(False)
     if workflow == "zhuang":
         assert projection is None
     else:
         assert projection is not None
-        fiducial = datastore.load_local_deconvolved_fiducial_image(0, 0, False)
+        fiducial = datastore.load_local_deconvolved_image(
+            0, round=0, return_future=False
+        )
         np.testing.assert_array_equal(projection[0], fiducial.max(axis=0))
 
 
@@ -1086,18 +1090,27 @@ def test_qi2lab_fiducial_only_then_no_decon_preprocessing(
     for round_id in datastore.round_ids:
         assert datastore.load_local_round_transform_zyx_um(0, round_id) is not None
         assert (
-            datastore.load_local_deconvolved_fiducial_image(0, round_id, None) is None
+            datastore.load_local_deconvolved_image(
+                0, round=round_id, return_future=None
+            )
+            is None
         )
     assert datastore.load_global_fiducial_projection(False) is not None
     for bit in datastore.bit_ids:
-        assert datastore.load_local_deconvolved_readout_image(0, bit, None) is None
+        assert (
+            datastore.load_local_deconvolved_image(0, bit=bit, return_future=None)
+            is None
+        )
         assert datastore.load_local_feature_predictor_image(0, bit, None) is None
         assert datastore.load_local_feature_predictor_spots(0, bit) is None
 
     datastore = run_preprocess(fiducial_only=False)
     assert datastore.datastore_state["LocalRegistered"]
     for bit in datastore.bit_ids:
-        assert datastore.load_local_deconvolved_readout_image(0, bit, None) is None
+        assert (
+            datastore.load_local_deconvolved_image(0, bit=bit, return_future=None)
+            is None
+        )
         corrected = datastore.load_local_corrected_image(0, bit=bit, return_future=None)
         np.testing.assert_array_equal(
             datastore.load_local_readout_image(0, bit, False),
@@ -1204,7 +1217,9 @@ def test_qi2lab_commands_decode_simulation_ground_truth(
     assert datastore.datastore_state["LocalRegistered"]
     for bit in datastore.bit_ids:
         corrected = datastore.load_local_corrected_image(0, bit=bit, return_future=None)
-        deconvolved = datastore.load_local_deconvolved_readout_image(0, bit, None)
+        deconvolved = datastore.load_local_deconvolved_image(
+            0, bit=bit, return_future=None
+        )
         prediction = datastore.load_local_feature_predictor_image(0, bit, None)
         assert deconvolved is not None and deconvolved.shape == corrected.shape
         assert prediction is not None and prediction.shape == corrected.shape

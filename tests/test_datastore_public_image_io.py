@@ -289,13 +289,13 @@ def test_calibration_images_written_before_tiles_reopen_with_channel_order(tmp_p
             "tile0000/round002/bit002/native",
         ),
         (
-            "save_local_deconvolved_fiducial_image",
+            "save_local_deconvolved_image",
             "decon_data",
             {"round": 1},
             "tile0000/round002/moving",
         ),
         (
-            "save_local_deconvolved_readout_image",
+            "save_local_deconvolved_image",
             "decon_data",
             {"bit": 1},
             "tile0000/round002/bit002/native",
@@ -380,8 +380,7 @@ def test_native_images_are_published_in_the_acquisition_scene(
     np.testing.assert_allclose(grid.scale, datastore.voxel_size_zyx_um[-len(shape) :])
     reader = {
         "save_local_corrected_image": reopened.load_local_corrected_image,
-        "save_local_deconvolved_fiducial_image": reopened.load_local_deconvolved_fiducial_image,
-        "save_local_deconvolved_readout_image": reopened.load_local_deconvolved_readout_image,
+        "save_local_deconvolved_image": reopened.load_local_deconvolved_image,
         "save_local_feature_predictor_image": reopened.load_local_feature_predictor_image,
     }[writer]
     lazy = reader(tile=0, return_future=None, **selection)
@@ -427,10 +426,8 @@ def test_image_metadata_preserves_corrected_and_derived_provenance(
     datastore.save_local_corrected_image(
         pixels, tile=0, psf_idx=0, shading_correction=False, **selection
     )
-    if kind == "round":
-        datastore.save_local_deconvolved_fiducial_image(pixels, tile=0, round=0)
-    else:
-        datastore.save_local_deconvolved_readout_image(pixels, tile=0, bit=0)
+    datastore.save_local_deconvolved_image(pixels, tile=0, **selection)
+    if kind == "bit":
         datastore.save_local_feature_predictor_image(pixels, tile=0, bit=0)
     datastore.save_local_corrected_image(
         pixels, tile=0, psf_idx=1, shading_correction=True, **selection
@@ -500,27 +497,25 @@ def test_stale_deconvolution_is_not_selected_after_corrected_image_changes(
     corrected = np.ones((2, 3, 4), dtype=np.uint16)
     deconvolved = 2 * corrected
     datastore.save_local_corrected_image(corrected, tile=0, **selection)
-    if kind == "round":
-        datastore.save_local_deconvolved_fiducial_image(deconvolved, tile=0, round=0)
-    else:
+    datastore.save_local_deconvolved_image(deconvolved, tile=0, **selection)
+    if kind == "bit":
         import pandas as pd
 
-        datastore.save_local_deconvolved_readout_image(deconvolved, tile=0, bit=0)
         datastore.save_local_feature_predictor_image(
             corrected, tile=0, bit=0, source_image="decon_data"
         )
         spots = pd.DataFrame({"z": [0.0], "y": [1.0], "x": [2.0]})
         datastore.save_local_feature_predictor_spots(spots, tile=0, bit=0)
-    assert datastore.local_deconvolution_source_is_current(0, **selection) is True
+    assert datastore.local_deconvolution_is_current(0, **selection)
 
     replacement = 9 * corrected
     datastore.save_local_corrected_image(replacement, tile=0, **selection)
     reopened = istDatastore(datastore.datastore_path)
-    assert reopened.local_deconvolution_source_is_current(0, **selection) is False
+    np.testing.assert_array_equal(
+        reopened.load_local_deconvolved_image(0, **selection, return_future=False),
+        deconvolved,
+    )
     if kind == "round":
-        np.testing.assert_array_equal(
-            reopened.load_local_deconvolved_fiducial_image(0, 0, False), deconvolved
-        )
         np.testing.assert_array_equal(
             reopened.load_local_fiducial_image(0, 0, False), replacement
         )
@@ -529,9 +524,6 @@ def test_stale_deconvolution_is_not_selected_after_corrected_image_changes(
         )
         assert not reopened.local_deconvolution_is_current("tile0000", round="round001")
     else:
-        np.testing.assert_array_equal(
-            reopened.load_local_deconvolved_readout_image(0, 0, False), deconvolved
-        )
         assert not reopened.local_deconvolution_is_current("tile0000", bit="bit001")
         with pytest.raises(ValueError, match="rerun readout preprocessing"):
             reopened.load_local_readout_image(0, 0, False)
@@ -566,7 +558,7 @@ def test_stale_decon_without_predictor_falls_back_to_corrected(image_datastore):
     datastore = image_datastore
     corrected = np.ones((2, 3, 4), dtype=np.uint16)
     datastore.save_local_corrected_image(corrected, tile=0, bit=0)
-    datastore.save_local_deconvolved_readout_image(2 * corrected, tile=0, bit=0)
+    datastore.save_local_deconvolved_image(2 * corrected, tile=0, bit=0)
     datastore.save_local_corrected_image(3 * corrected, tile=0, bit=0)
 
     np.testing.assert_array_equal(
@@ -593,12 +585,11 @@ def test_untracked_deconvolution_remains_readable_but_does_not_satisfy_resume(
     """
     datastore = image_datastore
     pixels = np.ones((2, 3, 4), dtype=np.uint16)
-    if kind == "round":
-        datastore.save_local_deconvolved_fiducial_image(pixels, tile=0, round=0)
-    else:
-        datastore.save_local_deconvolved_readout_image(pixels, tile=0, bit=0)
+    datastore.save_local_deconvolved_image(pixels, tile=0, **{kind: 0})
     datastore.save_local_corrected_image(2 * pixels, tile=0, **{kind: 0})
-    assert datastore.local_deconvolution_source_is_current(0, **{kind: 0}) is None
+    assert "source_revision" not in datastore.load_image_metadata(
+        datastore.local_image_path(0, "decon_data", **{kind: 0})
+    )
     if kind == "round":
         np.testing.assert_array_equal(
             datastore.load_local_fiducial_image(0, 0, False), pixels
@@ -828,16 +819,16 @@ IMAGE_CASES = [
         (2, 3, 4),
     ),
     (
-        "save_local_deconvolved_fiducial_image",
-        "load_local_deconvolved_fiducial_image",
+        "save_local_deconvolved_image",
+        "load_local_deconvolved_image",
         {"tile": 0, "round": 0},
         {},
         "fiducial/tile0000/round001/decon_data.ome.zarr",
         (2, 3, 4),
     ),
     (
-        "save_local_deconvolved_readout_image",
-        "load_local_deconvolved_readout_image",
+        "save_local_deconvolved_image",
+        "load_local_deconvolved_image",
         {"tile": 0, "bit": 0},
         {},
         "readouts/tile0000/bit001/decon_data.ome.zarr",
@@ -890,8 +881,7 @@ IMAGE_CASES = [
 
 NATIVE_WRITERS = {
     "save_local_corrected_image",
-    "save_local_deconvolved_fiducial_image",
-    "save_local_deconvolved_readout_image",
+    "save_local_deconvolved_image",
     "save_local_feature_predictor_image",
 }
 
@@ -1035,13 +1025,8 @@ def test_preferred_image_reader_preserves_modes_with_corrected_fallback(
     datastore.save_local_corrected_image(corrected, **selection)
     expected = corrected
     if deconvolved:
-        writer = (
-            datastore.save_local_deconvolved_fiducial_image
-            if fiducial
-            else datastore.save_local_deconvolved_readout_image
-        )
         expected = corrected * 2
-        writer(expected, **selection)
+        datastore.save_local_deconvolved_image(expected, **selection)
     reader = (
         datastore.load_local_fiducial_image
         if fiducial
@@ -1254,7 +1239,7 @@ def test_predictor_source_selects_readout_for_decoding_and_fusion(
     corrected = np.full((3, 8, 10), 11, dtype=np.uint16)
     deconvolved = np.full_like(corrected, 23)
     datastore.save_local_corrected_image(corrected, tile=0, bit=0)
-    datastore.save_local_deconvolved_readout_image(deconvolved, tile=0, bit=0)
+    datastore.save_local_deconvolved_image(deconvolved, tile=0, bit=0)
     datastore.save_local_feature_predictor_image(
         np.full(corrected.shape, 0.5, dtype=np.float32),
         tile=0,
@@ -1292,14 +1277,14 @@ def test_replacing_predictor_input_rejects_stale_prediction(image_datastore, sou
     datastore = image_datastore
     image = np.ones((3, 8, 10), dtype=np.uint16)
     datastore.save_local_corrected_image(image, tile=0, bit=0)
-    datastore.save_local_deconvolved_readout_image(image * 2, tile=0, bit=0)
+    datastore.save_local_deconvolved_image(image * 2, tile=0, bit=0)
     datastore.save_local_feature_predictor_image(
         image, tile=0, bit=0, source_image=source
     )
     writer = (
         datastore.save_local_corrected_image
         if source == "corrected_data"
-        else datastore.save_local_deconvolved_readout_image
+        else datastore.save_local_deconvolved_image
     )
     writer(image * 3, tile=0, bit=0)
 
@@ -1310,7 +1295,7 @@ def test_replacing_predictor_input_rejects_stale_prediction(image_datastore, sou
     reader = (
         datastore.load_local_corrected_image
         if source == "corrected_data"
-        else datastore.load_local_deconvolved_readout_image
+        else datastore.load_local_deconvolved_image
     )
     np.testing.assert_array_equal(reader(0, bit=0, return_future=False), image * 3)
 

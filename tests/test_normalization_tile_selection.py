@@ -118,7 +118,7 @@ def test_normalization_selects_persisted_fiducial_signal(decoder, deconvolved):
             image = datastore.load_local_corrected_image(
                 tile=tile, round=0, return_future=False
             )
-            datastore.save_local_deconvolved_fiducial_image(image, tile=tile, round=0)
+            datastore.save_local_deconvolved_image(image, tile=tile, round=0)
     assert decoder._select_normalization_tiles(1)[0] in {2, 4, 5}
 
 

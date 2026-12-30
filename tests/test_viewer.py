@@ -68,13 +68,9 @@ def test_local_viewer_displays_native_sharded_processing_products(image_datastor
     readout_decon = (1000 * feature).astype(np.uint16)
     layout = {"chunks": (2, 6, 8), "shards": (4, 12, 16)}
     datastore.save_local_corrected_image(fiducial, tile=0, round=1, **layout)
-    datastore.save_local_deconvolved_fiducial_image(
-        fiducial_decon, tile=0, round=1, **layout
-    )
+    datastore.save_local_deconvolved_image(fiducial_decon, tile=0, round=1, **layout)
     datastore.save_local_corrected_image(readout, tile=0, bit=1, **layout)
-    datastore.save_local_deconvolved_readout_image(
-        readout_decon, tile=0, bit=1, **layout
-    )
+    datastore.save_local_deconvolved_image(readout_decon, tile=0, bit=1, **layout)
     datastore.save_local_feature_predictor_image(
         feature, tile=0, bit=1, source_image="decon_data", **layout
     )

@@ -29,9 +29,7 @@ def test_global_fusion_only_creates_fusion_without_existing_transform(
     image[:, 2:-2, 2:-2] = np.arange(144).reshape(3, 6, 8) + 1
     deconvolved_image = 2 * image
     image_datastore.save_local_corrected_image(image, tile=0, round=0)
-    image_datastore.save_local_deconvolved_fiducial_image(
-        deconvolved_image, tile=0, round=0
-    )
+    image_datastore.save_local_deconvolved_image(deconvolved_image, tile=0, round=0)
     image_datastore.save_local_stage_position_zyx_um(
         [10, 20, 30], np.eye(4), tile=0, round=0
     )

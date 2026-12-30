@@ -49,7 +49,7 @@ def test_fuseall_writes_tiffs_in_fused_directory_after_fiducial_fusion(
         image = np.zeros((4, 12, 16), dtype=np.uint16)
         image[2, 5, 5] = 30000 if tile == 0 else 15000
         datastore.save_local_corrected_image(image, tile=tile, round=0, **storage)
-        datastore.save_local_deconvolved_fiducial_image(
+        datastore.save_local_deconvolved_image(
             image // 2, tile=tile, round=0, **storage
         )
         for bit in range(4):
@@ -59,9 +59,7 @@ def test_fuseall_writes_tiffs_in_fused_directory_after_fiducial_fusion(
                 readout, tile=tile, bit=bit, **bit_storage
             )
             if bit == 0:
-                datastore.save_local_deconvolved_readout_image(
-                    readout * 2, tile=tile, bit=bit
-                )
+                datastore.save_local_deconvolved_image(readout * 2, tile=tile, bit=bit)
     if sharded:
         msim = fuseall._load_tile_multichannel_msim(
             datastore=datastore,
@@ -73,8 +71,8 @@ def test_fuseall_writes_tiffs_in_fused_directory_after_fiducial_fusion(
         assert fuseall.si_utils.is_xarray_zarr_backed(sim)
         roi = (slice(1, 4), slice(3, 11), slice(5, 16))
         expected = [
-            datastore.load_local_deconvolved_fiducial_image(0, 0, return_future=None),
-            datastore.load_local_deconvolved_readout_image(0, 0, return_future=None),
+            datastore.load_local_deconvolved_image(0, round=0, return_future=None),
+            datastore.load_local_deconvolved_image(0, bit=0, return_future=None),
             *[
                 datastore.load_local_corrected_image(0, bit=bit, return_future=None)
                 for bit in range(1, 4)
