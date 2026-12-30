@@ -765,7 +765,7 @@ class istDatastore:
         rounds = [([0], list(range(self.num_rounds)))]
         stains = self.auxiliary_channels
         for channel in range(1, self._experiment_order.shape[1]):
-            bits = self._experiment_order.iloc[:, channel].astype(int)
+            bits = self._experiment_order.iloc[:, channel]
             readouts = np.flatnonzero((bits > 0) & ~bits.duplicated()).tolist()
             auxiliary = [r for r, c in stains if c == channel]
             rounds.append((readouts or auxiliary, readouts + auxiliary))
@@ -903,12 +903,8 @@ class istDatastore:
     @property
     def segmentation_sources(self) -> dict[str, tuple[int, int]]:
         """Segmentation roles mapped to zero-based round and optical channel."""
-        return {
-            role: (int(r), int(c))
-            for role, (r, c) in self._calibration.get(
-                "segmentation_sources", {}
-            ).items()
-        }
+        sources = self._calibration.get("segmentation_sources", {})
+        return {role: (r, c) for role, (r, c) in sources.items()}
 
     @segmentation_sources.setter
     def segmentation_sources(self, value: Mapping[str, Sequence[int]]) -> None:
@@ -931,7 +927,7 @@ class istDatastore:
             {
                 (r, c)
                 for r, c in self.segmentation_sources.values()
-                if c > 0 and int(self._experiment_order.iloc[r, c]) == 0
+                if c > 0 and self._experiment_order.iat[r, c] == 0
             }
         )
 
@@ -1166,10 +1162,8 @@ class istDatastore:
         value : object
             Metadata scalar, array, or nested collection for a Scene or JSON file.
         """
-        if isinstance(value, np.ndarray):
+        if isinstance(value, (np.ndarray, np.generic)):
             return value.tolist()
-        if isinstance(value, np.generic):
-            return value.item()
         if isinstance(value, Mapping):
             return {
                 str(k): istDatastore._to_json_compatible(v) for k, v in value.items()
