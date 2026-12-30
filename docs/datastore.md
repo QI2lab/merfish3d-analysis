@@ -17,7 +17,7 @@ Opening the datastore checks `Version` against the installed package version
 and reads the processing flags and acquisition metadata. Each Scene declares
 OME-NGFF version `0.6`. yaozarrs reads its metadata on first use.
 
-Images, PSFs and processing results are read on demand. Replacing an
+The codebook, images, PSFs and processing results are read on demand. Replacing an
 input leaves saved results available. Writes go directly to their
 final paths. After an interrupted run or a change to input pixels or registration
 settings, rerun preprocessing with `overwrite_outputs=True` or
@@ -372,6 +372,14 @@ Use `round=` for a fiducial and `bit=` for a readout when calling
 fiducial, `load_local_fiducial_image` prefers a saved deconvolution.
 `load_local_readout_image` uses the corrected or deconvolved input recorded by
 U-FISH. Without a recorded input it also prefers the deconvolution.
+Use `load_local_decode_images` to open the readout and its prediction together.
+Both use the native image grid.
+
+```python
+readout, prediction = datastore.load_local_decode_images(0, 0, return_future=None)
+intensity_plane = readout[0].read().result()
+prediction_plane = prediction[0].read().result()
+```
 
 Read or write normalization vectors as a pair. The third return value
 contains their provenance when available.
