@@ -24,12 +24,6 @@ from ist3d.utils.imageprocessing import (
     estimate_and_apply_illumination,
     replace_hot_pixels,
 )
-from ist3d.utils.imageprocessing import (
-    _readout_bit_ids as _readout_bit_ids,
-)
-from ist3d.utils.imageprocessing import (
-    _sample_readout_tile_bit_pairs as _sample_readout_tile_bit_pairs,
-)
 from ist3d.utils.psf import (
     QI2LAB_DEFAULT_IMMERSION_RI,
     QI2LAB_DEFAULT_NA,

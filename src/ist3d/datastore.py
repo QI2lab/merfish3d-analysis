@@ -12,6 +12,7 @@ import numpy as np
 import pandas as pd
 from numpy.typing import ArrayLike
 from yaozarrs import DimSpec, ZarrGroup, open_group, v06
+from yaozarrs.write._common._groups import _write_group_json
 from yaozarrs.write.v06 import LabelsBuilder, write_image
 
 from ist3d import __version__
@@ -815,6 +816,23 @@ class istDatastore:
             "camera_noise",
         )
         self._noise_map = pixels
+
+    @property
+    def flatfield_rounds(self) -> list[tuple[list[int], list[int]]]:
+        """Zero-based fitting and correction rounds for each optical channel.
+
+        Fit the fiducial on round zero and each readout on distinct bits.
+        Dedicated stains share the channel flatfield and supply the fit when
+        the channel has no readouts.
+        """
+        rounds = [([0], list(range(self.num_rounds)))]
+        stains = self.auxiliary_channels
+        for channel in range(1, self._experiment_order.shape[1]):
+            bits = self._experiment_order.iloc[:, channel].astype(int)
+            readouts = np.flatnonzero((bits > 0) & ~bits.duplicated()).tolist()
+            auxiliary = [r for r, c in stains if c == channel]
+            rounds.append((readouts or auxiliary, readouts + auxiliary))
+        return rounds
 
     @property
     def flatfield_tile_ids(self) -> list[str]:
@@ -1925,6 +1943,31 @@ class istDatastore:
             chunks=chunks,
             shards=shards,
         )
+
+    def save_local_shaded_image(
+        self, image: np.ndarray, tile: int | str, round: int | str, channel: int
+    ) -> None:
+        """Store flatfield-corrected pixels in the existing native image.
+
+        Parameters
+        ----------
+        image : numpy.ndarray
+            Shading-corrected pixels in native ZYX order.
+        tile : int or str
+            Zero-based tile index or tile ID.
+        round : int or str
+            Zero-based acquisition round or round ID.
+        channel : int
+            Optical channel index, with zero for the fiducial.
+        """
+        path = cast(
+            "Path",
+            self.local_image_path(tile, "corrected_data", round=round, channel=channel),
+        )
+        group = open_group(path)
+        # write_image recreates the array. Keep its chunks, shards and camera metadata.
+        self._image_array(group).to_tensorstore().write(image).result()
+        _write_group_json(path, {**group.attrs, "shading_correction": True})
 
     def load_local_round_transform_zyx_um(
         self,

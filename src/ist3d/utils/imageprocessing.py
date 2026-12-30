@@ -8,7 +8,7 @@ This module provides hot-pixel correction, signal screening, and shading estimat
 import gc
 import warnings
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 import numpy as np
 from numpy.typing import ArrayLike
@@ -43,8 +43,8 @@ def replace_hot_pixels(
         hotpixel corrected data
     """
     # GPU
-    import cupy as cp  # type: ignore
-    from cupyx.scipy import ndimage  # type: ignore
+    import cupy as cp
+    from cupyx.scipy import ndimage
 
     data = cp.asarray(data, dtype=cp.float32)
     noise_map = cp.asarray(noise_map, dtype=cp.float32)
@@ -189,73 +189,6 @@ def estimate_shading(images: "Iterable[Future]") -> np.ndarray:
     return shading_correction
 
 
-def _readout_bit_ids(
-    experiment_order: np.ndarray,
-    channel_idx: int,
-    bit_ids: list[str],
-) -> list[str]:
-    """Return bit IDs acquired through one readout channel.
-
-    Parameters
-    ----------
-    experiment_order : numpy.ndarray
-        Round-by-channel acquisition table containing one-based bit numbers.
-    channel_idx : int
-        Acquisition-table column for the selected readout channel.
-    bit_ids : list[str]
-        Ordered datastore bit identifiers indexed by one-based acquisition bits.
-    """
-    bit_numbers = np.asarray(experiment_order[:, channel_idx], dtype=np.int64)
-    unique_bit_numbers = dict.fromkeys(int(bit_number) for bit_number in bit_numbers)
-
-    channel_bit_ids = []
-    for bit_number in unique_bit_numbers:
-        if bit_number == 0:
-            continue
-        if bit_number < 1 or bit_number > len(bit_ids):
-            raise ValueError(
-                f"Invalid bit number {bit_number} in readout channel {channel_idx}."
-            )
-        channel_bit_ids.append(bit_ids[bit_number - 1])
-    return channel_bit_ids
-
-
-def _sample_readout_tile_bit_pairs(
-    bit_ids: list[str],
-    num_tiles: int,
-    max_images: int,
-    rng: np.random.Generator,
-) -> list[tuple[int, str]]:
-    """Assign unique sampled tile IDs across the bits for one dye.
-
-    Parameters
-    ----------
-    bit_ids : list[str]
-        Readout bit identifiers acquired with one dye.
-    num_tiles : int
-        Number of available acquisition tiles.
-    max_images : int
-        Maximum number of distinct tiles sampled for shading estimation.
-    rng : numpy.random.Generator
-        Random generator used to sample tiles and distribute bit identifiers.
-    """
-    if max_images < 1:
-        raise ValueError("max_images must be at least 1.")
-    if num_tiles < 1 or not bit_ids:
-        raise ValueError("At least one tile and bit are required.")
-
-    sample_count = min(num_tiles, max_images)
-    tile_indices = rng.choice(num_tiles, size=sample_count, replace=False)
-    bit_cycle = np.asarray(bit_ids, dtype=object)
-    rng.shuffle(bit_cycle)
-    sample_bit_ids = np.resize(bit_cycle, sample_count)
-    rng.shuffle(sample_bit_ids)
-    return [
-        (int(tile_idx), str(bit_id))
-        for tile_idx, bit_id in zip(tile_indices, sample_bit_ids, strict=True)
-    ]
-
-
 def _apply_illumination(
     image: np.ndarray, illumination: np.ndarray | None
 ) -> np.ndarray:
@@ -305,7 +238,7 @@ def estimate_and_apply_illumination(
         range(datastore.num_tiles), desc="fiducial flatfield data", leave=False
     ):
         image = datastore.load_local_corrected_image(tile, round=0, return_future=False)
-        if image_has_signal(image):
+        if image_has_signal(cast("np.ndarray", image)):
             fiducial_tiles.append(tile)
         del image
     datastore.flatfield_tile_ids = fiducial_tiles
@@ -318,56 +251,35 @@ def estimate_and_apply_illumination(
         )
 
     rng = np.random.default_rng(0)
-    order = datastore.experiment_order.to_numpy()
-    sampled_tiles = rng.choice(
-        fiducial_tiles,
-        size=min(len(fiducial_tiles), max_flatfield_images),
-        replace=False,
-    ).tolist()
+    count = min(len(fiducial_tiles), max_flatfield_images)
     maps = []
-    for channel in tqdm(range(order.shape[1]), desc="channel flatfields"):
-        if channel == 0:
-            selections = [{"round": r} for r in range(datastore.num_rounds)]
-            samples = [(tile, {"round": 0}) for tile in sampled_tiles]
-        else:
-            bits = _readout_bit_ids(order, channel, list(datastore.bit_ids))
-            auxiliary = [r for r, c in datastore.auxiliary_channels if c == channel]
-            selections = [
-                *({"bit": bit} for bit in bits),
-                *({"round": r, "channel": channel} for r in auxiliary),
-            ]
-            training = {bit: {"bit": bit} for bit in bits} or {
-                str(r): {"round": r, "channel": channel} for r in auxiliary
-            }
-            if not training:
-                maps.append(np.ones_like(maps[0]))
-                continue
-            samples = [
-                (fiducial_tiles[tile], training[key])
-                for tile, key in _sample_readout_tile_bit_pairs(
-                    list(training), len(fiducial_tiles), max_flatfield_images, rng
-                )
-            ]
+    for channel, (training, targets) in enumerate(
+        tqdm(datastore.flatfield_rounds, desc="channel flatfields")
+    ):
+        if not training:
+            maps.append(np.ones_like(maps[0]))
+            continue
+
+        # Sample each tile once and spread readout samples evenly across rounds.
+        tiles = rng.choice(fiducial_tiles, size=count, replace=False)
+        rounds = np.resize(rng.permutation(training), count)
+        if channel:
+            rng.shuffle(rounds)
         illumination = estimate_shading(
-            datastore.load_local_corrected_image(tile, **selection)
-            for tile, selection in samples
+            cast(
+                "Future",
+                datastore.load_local_corrected_image(tile, round=r, channel=channel),
+            )
+            for tile, r in zip(tiles.tolist(), rounds.tolist(), strict=True)
         )
         maps.append(illumination)
-        for selection in tqdm(selections, desc="channel images", leave=False):
+        for r in tqdm(targets, desc="channel images", leave=False):
             for tile in range(datastore.num_tiles):
                 image = datastore.load_local_corrected_image(
-                    tile, return_future=False, **selection
+                    tile, round=r, channel=channel, return_future=False
                 )
-                corrected = _apply_illumination(image, illumination)
-                datastore.save_local_corrected_image(
-                    corrected,
-                    tile,
-                    psf_idx=channel,
-                    gain_correction=True,
-                    hotpixel_correction=False,
-                    shading_correction=True,
-                    **selection,
-                )
+                corrected = _apply_illumination(cast("np.ndarray", image), illumination)
+                datastore.save_local_shaded_image(corrected, tile, r, channel)
                 del image, corrected
         gc.collect()
 

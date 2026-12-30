@@ -7,104 +7,30 @@ from ndstorage import NDTiffDataset
 
 from ist3d import istDatastore
 from ist3d.cli.qi2lab_microscopes import create_datastore
-from ist3d.utils.imageprocessing import (
-    _readout_bit_ids,
-    _sample_readout_tile_bit_pairs,
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "image_datastore,expected",
+    [
+        ("zero_slot", [([0], [0, 1]), ([0, 1], [0, 1]), ([1], [1])]),
+        ("segmentation", [([0], [0, 1, 2]), ([0, 1], [0, 1, 2]), ([0, 1], [0, 1, 2])]),
+    ],
+    indirect=["image_datastore"],
 )
-
-
-@pytest.mark.unit
-def test_readout_bit_ids_groups_bits_by_acquisition_channel() -> None:
-    """Group readout bits by acquisition channel."""
-    experiment_order = np.asarray(
-        [
-            [1, 1, 2],
-            [2, 3, 4],
-            [3, 5, 6],
-        ],
-        dtype=np.int64,
-    )
-    bit_ids = [f"bit{bit_number:03d}" for bit_number in range(1, 7)]
-
-    assert _readout_bit_ids(experiment_order, 1, bit_ids) == [
-        "bit001",
-        "bit003",
-        "bit005",
-    ]
-    assert _readout_bit_ids(experiment_order, 2, bit_ids) == [
-        "bit002",
-        "bit004",
-        "bit006",
-    ]
-
-
-@pytest.mark.unit
-def test_readout_bit_ids_keeps_each_bit_once() -> None:
-    """Retain one entry per readout bit."""
-    experiment_order = np.asarray([[1, 1], [2, 2], [3, 1]], dtype=np.int64)
-
-    assert _readout_bit_ids(experiment_order, 1, ["bit001", "bit002"]) == [
-        "bit001",
-        "bit002",
-    ]
-
-
-@pytest.mark.unit
-def test_sample_readout_tile_bit_pairs_uses_unique_tiles_across_bits() -> None:
-    """Sample distinct tiles across the bits of an optical channel."""
-    pairs = _sample_readout_tile_bit_pairs(
-        ["bit001", "bit003", "bit005"],
-        num_tiles=4,
-        max_images=4,
-        rng=np.random.default_rng(4),
-    )
-
-    tile_indices = [tile_idx for tile_idx, _bit_id in pairs]
-    sampled_bit_ids = [bit_id for _tile_idx, bit_id in pairs]
-    assert len(pairs) == 4
-    assert set(tile_indices) == {0, 1, 2, 3}
-    assert len(tile_indices) == len(set(tile_indices))
-    assert set(sampled_bit_ids) == {"bit001", "bit003", "bit005"}
-
-
-@pytest.mark.unit
-@pytest.mark.parametrize("num_tiles,limit", [(2, 10), (448, 100)])
-def test_sample_readout_tile_bit_pairs_caps_samples_at_the_number_of_tiles(
-    num_tiles, limit
+def test_flatfield_rounds_by_channel(
+    image_datastore: istDatastore, expected: list[tuple[list[int], list[int]]]
 ) -> None:
-    """Cap readout training samples at the tile count.
+    """Fit on barcoded rounds and correct dedicated stains on the same channel.
 
     Parameters
     ----------
-    num_tiles : int
-        Number of eligible FOVs.
-    limit : int
-        Maximum number of flatfield training images.
+    image_datastore : istDatastore
+        Acquisition with empty or stain-only slots.
+    expected : list of pairs of lists of int
+        Zero-based fit and correction rounds per channel.
     """
-    pairs = _sample_readout_tile_bit_pairs(
-        ["bit001", "bit003"],
-        num_tiles=num_tiles,
-        max_images=limit,
-        rng=np.random.default_rng(2),
-    )
-
-    assert len(pairs) == min(num_tiles, limit)
-    assert len({tile_idx for tile_idx, _bit_id in pairs}) == len(pairs)
-    assert {bit_id for _tile_idx, bit_id in pairs} <= {"bit001", "bit003"}
-    if num_tiles > limit:
-        assert max(tile_idx for tile_idx, _bit_id in pairs) >= limit
-
-
-@pytest.mark.unit
-def test_sample_readout_tile_bit_pairs_requires_a_positive_limit() -> None:
-    """Require a positive flatfield sample count."""
-    with pytest.raises(ValueError, match="max_images"):
-        _sample_readout_tile_bit_pairs(
-            ["bit001"],
-            num_tiles=1,
-            max_images=0,
-            rng=np.random.default_rng(1),
-        )
+    assert image_datastore.flatfield_rounds == expected
 
 
 @pytest.mark.unit

@@ -404,6 +404,17 @@ def test_native_image_supports_lazy_reads_and_overwrite(image_datastore, shards)
         assert isinstance(lazy, TensorStore)
         np.testing.assert_array_equal(lazy[region].read().result(), image[region])
 
+    metadata = image_datastore.load_local_image_metadata(0, bit=1)
+    shaded = pixels * 2
+    image_datastore.save_local_shaded_image(shaded, tile=0, round=1, channel=1)
+    updated = image_datastore.load_local_corrected_image(0, bit=1, return_future=None)
+    assert updated.chunk_layout == lazy.chunk_layout
+    np.testing.assert_array_equal(updated[region].read().result(), shaded[region])
+    assert image_datastore.load_local_image_metadata(0, bit=1) == {
+        **metadata,
+        "shading_correction": True,
+    }
+
     open_group(image_datastore.tile_scene_path).validate(strict=True)
 
 
