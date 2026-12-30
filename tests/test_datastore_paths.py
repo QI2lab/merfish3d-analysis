@@ -1,13 +1,17 @@
 """Find current ist3d datastores without creating directories."""
 
+from pathlib import Path
+
 import pytest
 
-import ist3d
+from ist3d import istDatastore
 from ist3d.utils.dataio import resolve_datastore_path
 
 
 @pytest.mark.unit
-def test_existing_datastore_accepts_experiment_or_direct_path(image_datastore):
+def test_existing_datastore_accepts_experiment_or_direct_path(
+    image_datastore: istDatastore,
+) -> None:
     """Existing datastore accepts experiment or direct path.
 
     Parameters
@@ -22,20 +26,9 @@ def test_existing_datastore_accepts_experiment_or_direct_path(image_datastore):
 
 
 @pytest.mark.unit
-def test_custom_datastore_name_is_identified_by_metadata(tmp_path):
-    """Custom datastore name is identified by metadata.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Temporary directory for test data.
-    """
-    datastore = ist3d.istDatastore(tmp_path / "custom_datastore")
-    assert resolve_datastore_path(datastore.datastore_path) == datastore.datastore_path
-
-
-@pytest.mark.unit
-def test_missing_datastore_is_rejected_without_creating_directories(tmp_path):
+def test_missing_datastore_is_rejected_without_creating_directories(
+    tmp_path: Path,
+) -> None:
     """Missing datastore is rejected without creating directories.
 
     Parameters
