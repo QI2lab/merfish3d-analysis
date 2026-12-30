@@ -502,8 +502,9 @@ def test_viewer_indexes_proseg_runs_in_global_and_tile_coordinates(
     image_datastore : istDatastore
         Acquisition with a translated first tile.
     """
-    from shapely.geometry import MultiPolygon, Polygon, mapping
+    from shapely.geometry import GeometryCollection, MultiPolygon, Polygon, mapping
 
+    assert image_datastore.load_proseg_cell_polygons_3d() is None
     image_datastore.save_global_coord_xforms_um(
         np.eye(4), [0, 1, 1], np.ones(3), tile=0
     )
@@ -520,21 +521,27 @@ def test_viewer_indexes_proseg_runs_in_global_and_tile_coordinates(
         pd.DataFrame({"gene": [gene], "x": [x], "y": [4], "z": [1]}).to_csv(
             path / "transcript_metadata_3D.csv.gz", index=False
         )
-        cell = {
-            "type": "Feature",
-            "properties": {"cell": 7},
-            "geometry": mapping(geometry),
-        }
+        # Empty GeoJSON geometries have no outline to display.
+        features = [
+            {
+                "type": "Feature",
+                "properties": {"cell": cell},
+                "geometry": mapping(boundary),
+            }
+            for cell, boundary in enumerate(
+                (geometry, MultiPolygon(), GeometryCollection()), start=7
+            )
+        ]
         with gzip.open(
             path / "cell_polygons_3D.geojson.gz", "wt", encoding="utf-8"
         ) as file:
-            json.dump({"type": "FeatureCollection", "features": [cell]}, file)
+            json.dump({"type": "FeatureCollection", "features": features}, file)
 
     loaded = load_datastore_for_viewer(image_datastore.datastore_path)
     assert loaded.options.proseg_runs == ("default", "fdr.75")
     for run, polygon in zip(loaded.options.proseg_runs, (first, second), strict=True):
         cells = loaded.datastore.load_proseg_cell_polygons_3d(run)
-        assert cells is not None
+        assert cells is not None and set(cells) == {7}
         np.testing.assert_array_equal(cells[7], polygon.exterior.coords)
 
     repository = ViewerDataRepository()
