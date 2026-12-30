@@ -852,7 +852,7 @@ class istDatastore:
             )
             path = self._datastore_path / "acquisition" / product
             path.parent.mkdir(parents=True, exist_ok=True)
-            self._save_to_parquet(value, path)
+            value.to_parquet(path, engine="pyarrow", index=False)
             return
         if key == "psf_manifest":
             path = self._datastore_path / "psfs/psf_metadata/manifest.json"
@@ -2370,38 +2370,6 @@ class istDatastore:
             file.write(serialized)
 
     @staticmethod
-    def _load_from_microjson(dictionary_path: Path | str) -> dict:
-        """Load cell outlines microjson as dictionary.
-
-        Parameters
-        ----------
-        dictionary_path : Path or str
-            Path to microjson file.
-
-        Returns
-        -------
-        outlines : dict
-            Cell outlines dictionary.
-        """
-        try:
-            with open(dictionary_path) as f:
-                data = json.load(f)
-                outlines = {}
-                for feature in data["features"]:
-                    cell_id = feature["properties"]["cell_id"]
-                    coordinates = feature["geometry"]["coordinates"][0]
-                    outlines[cell_id] = np.array(coordinates)
-        except (
-            FileNotFoundError,
-            json.JSONDecodeError,
-            KeyError,
-            TypeError,
-            ValueError,
-        ):
-            outlines = {}
-        return outlines
-
-    @staticmethod
     def _image_array(image_path: Path | str) -> "ZarrArray":
         """Open the full-resolution array named by the NGFF image metadata.
 
@@ -2580,48 +2548,6 @@ class istDatastore:
             datasets=image_array,
             **write_options,
         )
-
-    @staticmethod
-    def _load_from_parquet(parquet_path: Path | str) -> pd.DataFrame:
-        """Load dataframe from parquet.
-
-        Parameters
-        ----------
-        parquet_path : Path or str
-            Path to parquet file.
-
-        Returns
-        -------
-        df : pd.DataFrame
-            Dataframe from parquet file.
-        """
-        return pd.read_parquet(parquet_path)
-
-    @staticmethod
-    def _save_to_parquet(df: pd.DataFrame, parquet_path: Path | str) -> None:
-        """Save dataframe to parquet.
-
-        Parameters
-        ----------
-        df : pd.DataFrame
-            Dataframe to save.
-        parquet_path : Path or str
-            Path to parquet file.
-        """
-        df.to_parquet(parquet_path, engine="pyarrow", index=False)
-
-    @staticmethod
-    def _save_to_csv_gz(df: pd.DataFrame, csv_gz_path: Path | str) -> None:
-        """Save dataframe to gzipped CSV.
-
-        Parameters
-        ----------
-        df : pd.DataFrame
-            Dataframe to save.
-        csv_gz_path : Path or str
-            Path to gzipped CSV file.
-        """
-        df.to_csv(csv_gz_path, index=False, compression="gzip")
 
     def _parse_datastore(self, validate: bool = True) -> None:
         """
@@ -4138,7 +4064,7 @@ class istDatastore:
                     f"Feature predictor image for {tile_id}/{bit_id} changed; "
                     "rerun readout preprocessing."
                 )
-        return self._load_from_parquet(path)
+        return pd.read_parquet(path)
 
     def save_local_feature_predictor_spots(
         self,
@@ -4669,16 +4595,11 @@ class istDatastore:
         if tile_id is None:
             return None
 
-        current_tile_features_path = self._decoded_run_root(decode_run_key) / Path(
-            tile_id + ".parquet"
-        )
-
-        if not current_tile_features_path.exists():
+        path = self._decoded_run_root(decode_run_key) / f"{tile_id}.parquet"
+        if not path.exists():
             print("Decoded spots not found.")
             return None
-        else:
-            tile_features = self._load_from_parquet(current_tile_features_path)
-            return tile_features
+        return pd.read_parquet(path)
 
     def save_local_decoded_spots(
         self,
@@ -4701,11 +4622,11 @@ class istDatastore:
         if tile_id is None:
             return None
 
-        decoded_root_path = self._decoded_run_root(decode_run_key)
-        decoded_root_path.mkdir(parents=True, exist_ok=True)
-        current_tile_features_path = decoded_root_path / Path(tile_id + ".parquet")
-
-        self._save_to_parquet(features_df, current_tile_features_path)
+        root = self._decoded_run_root(decode_run_key)
+        root.mkdir(parents=True, exist_ok=True)
+        features_df.to_parquet(
+            root / f"{tile_id}.parquet", engine="pyarrow", index=False
+        )
 
     def load_global_filtered_decoded_spots(
         self,
@@ -4729,38 +4650,26 @@ class istDatastore:
         all_tiles_filtered : pandas.DataFrame or None
             All decoded and filtered spots.
         """
-        current_global_filtered_decoded_dir_path = self._global_filtered_decoded_root(
-            decode_run_key
-        )
-        current_global_filtered_decoded_path = (
-            current_global_filtered_decoded_dir_path / Path("decoded_features.parquet")
-        )
+        import pyarrow.compute as pc
 
-        if not current_global_filtered_decoded_path.exists():
+        path = (
+            self._global_filtered_decoded_root(decode_run_key)
+            / "decoded_features.parquet"
+        )
+        if not path.exists():
             print("Global, filtered, decoded spots not found.")
             return None
-        elif gene_ids is not None or columns is not None:
-            selected_gene_ids = (
-                [str(gene_id) for gene_id in gene_ids] if gene_ids is not None else []
-            )
-            filters = (
-                [("gene_id", "in", selected_gene_ids)] if gene_ids is not None else None
-            )
-            all_tiles_filtered = pd.read_parquet(
-                current_global_filtered_decoded_path,
-                columns=None if columns is None else list(columns),
-                filters=filters,
-            )
-            if gene_ids is not None and "gene_id" in all_tiles_filtered.columns:
-                all_tiles_filtered = all_tiles_filtered[
-                    all_tiles_filtered["gene_id"].astype(str).isin(selected_gene_ids)
-                ]
-            return all_tiles_filtered
-        else:
-            all_tiles_filtered = self._load_from_parquet(
-                current_global_filtered_decoded_path
-            )
-            return all_tiles_filtered
+        filters = None
+        if gene_ids is not None:
+            # An empty Arrow value set has null type and cannot match a string column.
+            ids = [str(gene) for gene in gene_ids]
+            filters = pc.field("gene_id").isin(ids) if ids else pc.scalar(False)
+        return pd.read_parquet(
+            path,
+            engine="pyarrow",
+            columns=None if columns is None else list(columns),
+            filters=filters,
+        )
 
     def save_global_filtered_decoded_spots(
         self,
@@ -4776,24 +4685,12 @@ class istDatastore:
         decode_run_key : str or None, default None
             Optional decoded-output run key.
         """
-        current_global_filtered_decoded_dir_path = self._global_filtered_decoded_root(
-            decode_run_key
+        root = self._global_filtered_decoded_root(decode_run_key)
+        root.mkdir(parents=True, exist_ok=True)
+        filtered_decoded_df.to_parquet(
+            root / "decoded_features.parquet", engine="pyarrow", index=False
         )
-
-        if not current_global_filtered_decoded_dir_path.exists():
-            current_global_filtered_decoded_dir_path.mkdir(parents=True)
-
-        current_global_filtered_decoded_path = (
-            current_global_filtered_decoded_dir_path / Path("decoded_features.parquet")
-        )
-        current_global_filtered_decoded_csv_gz_path = (
-            current_global_filtered_decoded_dir_path / Path("decoded_features.csv.gz")
-        )
-
-        self._save_to_parquet(filtered_decoded_df, current_global_filtered_decoded_path)
-        self._save_to_csv_gz(
-            filtered_decoded_df, current_global_filtered_decoded_csv_gz_path
-        )
+        filtered_decoded_df.to_csv(root / "decoded_features.csv.gz", index=False)
 
     def load_global_cellpose_outlines(
         self,
@@ -4805,16 +4702,19 @@ class istDatastore:
         cellpose_outlines : dict or None
             Cellpose cell mask outlines.
         """
-        current_cellpose_outlines_path = self.cellpose_outlines_path()
-
-        if not current_cellpose_outlines_path.exists():
+        try:
+            with self.cellpose_outlines_path().open(encoding="utf-8") as file:
+                return {
+                    feature["properties"]["cell_id"]: np.array(
+                        feature["geometry"]["coordinates"][0]
+                    )
+                    for feature in json.load(file)["features"]
+                }
+        except FileNotFoundError:
             print("Cellpose cell mask outlines not found.")
             return None
-        else:
-            cellpose_outlines = self._load_from_microjson(
-                current_cellpose_outlines_path
-            )
-            return cellpose_outlines
+        except (IndexError, KeyError, TypeError, ValueError):
+            return {}
 
     def load_global_cellpose_roi_zip(
         self,
@@ -4831,21 +4731,13 @@ class istDatastore:
             print("Cellpose global ROI zip not found.")
             return None
 
-        try:
-            from roifile import roiread
-        except ImportError:
-            print("roifile is required to load Cellpose ROI zip.")
-            return None
+        from roifile import roiread
 
-        outlines: dict[int, ArrayLike] = {}
         try:
-            for idx, roi in enumerate(roiread(roi_path)):
-                coordinates = getattr(roi, "subpixel_coordinates", None)
-                if coordinates is None:
-                    coordinates = roi.coordinates()
-                if coordinates is not None:
-                    outlines[idx + 1] = np.asarray(coordinates, dtype=float)
-            return outlines
+            return {
+                idx: np.asarray(roi.coordinates(), dtype=float)
+                for idx, roi in enumerate(roiread(roi_path), start=1)
+            }
         except (OSError, ValueError) as exc:
             print(exc)
             print("Error loading Cellpose ROI zip.")
@@ -4927,7 +4819,7 @@ class istDatastore:
             print("Proseg transcript metadata not found.")
             return None
         try:
-            return pd.read_csv(transcript_path, compression="gzip")
+            return pd.read_csv(transcript_path)
         except (OSError, ValueError) as exc:
             print(exc)
             print("Error loading Proseg transcript metadata.")
@@ -4997,17 +4889,12 @@ class istDatastore:
         pandas.DataFrame or None
             Baysor molecule table, if present.
         """
-        molecules_path = (
-            self._datastore_path
-            / Path("baysor")
-            / Path("3D")
-            / Path("molecules.parquet")
-        )
+        molecules_path = self._datastore_path / "baysor/3D/molecules.parquet"
         if not molecules_path.exists():
             print("Baysor molecules not found.")
             return None
         try:
-            return self._load_from_parquet(molecules_path)
+            return pd.read_parquet(molecules_path)
         except (OSError, ValueError) as exc:
             print(exc)
             print("Error loading Baysor molecules.")
@@ -5022,17 +4909,12 @@ class istDatastore:
         pandas.DataFrame or None
             Baysor cell boundary table, if present.
         """
-        boundaries_path = (
-            self._datastore_path
-            / Path("baysor")
-            / Path("3D")
-            / Path("cell_boundaries_3d.parquet")
-        )
+        boundaries_path = self._datastore_path / "baysor/3D/cell_boundaries_3d.parquet"
         if not boundaries_path.exists():
             print("Baysor cell boundaries not found.")
             return None
         try:
-            return self._load_from_parquet(boundaries_path)
+            return pd.read_parquet(boundaries_path)
         except (OSError, ValueError) as exc:
             print(exc)
             print("Error loading Baysor cell boundaries.")

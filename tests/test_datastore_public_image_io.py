@@ -10,6 +10,33 @@ from yaozarrs import open_group
 
 
 @pytest.mark.unit
+def test_filtered_spots_select_genes_before_projecting_columns(image_datastore):
+    """Arrow filters on gene IDs even when the caller requests only coordinates.
+
+    Parameters
+    ----------
+    image_datastore : istDatastore
+        Synthetic acquisition datastore.
+    """
+    import pandas as pd
+
+    spots = pd.DataFrame({"gene_id": ["A", "B", "A"], "global_x": [1.0, 2.0, 3.0]})
+    image_datastore.save_global_filtered_decoded_spots(spots)
+    load = image_datastore.load_global_filtered_decoded_spots
+    pd.testing.assert_frame_equal(load(columns=["global_x"]), spots[["global_x"]])
+    pd.testing.assert_frame_equal(
+        load(gene_ids=["A"], columns=["global_x"]),
+        spots.loc[[0, 2], ["global_x"]].reset_index(drop=True),
+    )
+    pd.testing.assert_frame_equal(load(gene_ids=[]), spots.iloc[:0])
+    path = (
+        image_datastore.datastore_path
+        / "codewords/global_filtered/decoded_features.csv.gz"
+    )
+    pd.testing.assert_frame_equal(pd.read_csv(path), spots)
+
+
+@pytest.mark.unit
 def test_decoded_codewords_and_normalization_remain_isolated_by_run(image_datastore):
     """Decoded codewords and normalization remain isolated by run.
 
