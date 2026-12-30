@@ -8,7 +8,7 @@ from collections.abc import Sequence
 from functools import cached_property
 from pathlib import Path
 from random import sample
-from typing import Literal
+from typing import Literal, cast
 
 import cupy as cp
 import numpy as np
@@ -234,7 +234,6 @@ def _optimize_norm_worker(
     local_decoder._optimize_normalization_weights = True
 
     # Seed the first iteration from global normalization, then refine iteratively.
-    use_norm = iteration > 0
     for tile_idx in tile_indices:
         local_decoder.decode_one_tile(
             tile_idx=tile_idx,
@@ -243,10 +242,12 @@ def _optimize_norm_worker(
             lowpass_sigma=lowpass_sigma,
             magnitude_threshold=magnitude_threshold,
             minimum_pixels=minimum_pixels,
-            normalization_method="iterative" if use_norm else "global",
+            normalization_method="iterative" if iteration else "global",
             gpu_id=gpu_id,
         )
-        local_decoder._df_barcodes.to_parquet(temp_dir / f"tile{tile_idx:04d}.parquet")
+        local_decoder.decoded_barcodes.to_parquet(
+            temp_dir / f"tile{tile_idx:04d}.parquet"
+        )
 
     cp.cuda.Stream.null.synchronize()
     cp.get_default_memory_pool().free_all_blocks()
@@ -1933,12 +1934,10 @@ class _IterativeDecoder(PixelDecoder):
                             for tile, table in self._df_barcodes_loaded.groupby(
                                 "tile_idx", sort=False
                             ):
-                                for (
-                                    wavelength,
-                                    pairs,
-                                ) in self._chromatic_pairs_from_barcodes(
-                                    int(tile), table
-                                ).items():
+                                matches = self._chromatic_pairs_from_barcodes(
+                                    cast("int", tile), table
+                                )
+                                for wavelength, pairs in matches.items():
                                     correspondences.setdefault(wavelength, []).append(
                                         pairs
                                     )
