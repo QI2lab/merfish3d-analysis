@@ -400,6 +400,19 @@ class istDatastore:
             print(error)
             return None
 
+    def _image_product(self, root: Path, name: str) -> dict[str, Any] | None:
+        """Find the published image path and revision in the acquisition Scene.
+
+        Parameters
+        ----------
+        root : Path
+            Logical tile-and-channel entity path.
+        name : str
+            Native image product name.
+        """
+        products = read_scene(self._tile_scene_path).attrs["ist3d"]["products"]
+        return products.get(f"{root.parent.name}/{root.name}/{name}")
+
     def _entity_image_path(self, entity_root: Path, image_name: str) -> Path:
         """Resolve an image product or its unpublished logical path.
 
@@ -410,9 +423,7 @@ class istDatastore:
         image_name : str
             Native image product name.
         """
-        state = read_scene(self._tile_scene_path).attrs["ist3d"]
-        key = f"{entity_root.parent.name}/{entity_root.name}/{image_name}"
-        product = state.get("products", {}).get(key)
+        product = self._image_product(entity_root, image_name)
         if product is not None:
             return self._tile_scene_path / product["path"]
         return self._image_store_path(entity_root / image_name)
@@ -515,6 +526,28 @@ class istDatastore:
             return mvs_array(self._image_array(path), chunks)
         raise FileNotFoundError(f"Missing fusion input for {root}.")
 
+    @property
+    def feature_predictor_image_name(self) -> str:
+        """Native Scene product name for U-FISH prediction images."""
+        return f"{self.feature_predictor_folder_name}_data"
+
+    def _predictor_source_revision(self, root: Path, name: str) -> str:
+        """Return the current Scene revision of a U-FISH input.
+
+        Parameters
+        ----------
+        root : Path
+            Logical readout entity path.
+        name : str
+            Corrected or deconvolved image used for prediction.
+        """
+        if name not in {"corrected_data", "decon_data"}:
+            raise ValueError(f"Invalid feature predictor source: {name}")
+        product = self._image_product(root, name)
+        if product is None:
+            raise ValueError(f"Feature predictor input is missing: {name}")
+        return product["revision"]
+
     def local_readout_image_name(self, tile: int | str, bit: int | str) -> str:
         """Select the readout image used by U-FISH.
 
@@ -536,28 +569,22 @@ class istDatastore:
         ValueError
             A recorded predictor source is invalid or no longer current.
         """
-        predictor = self.local_image_path(tile, "feature_predictor_data", bit=bit)
+        root = self._local_entity_root(tile, None, bit, strict=True)
+        predictor = self._entity_image_path(root, self.feature_predictor_image_name)
         if predictor.exists():
             attributes = self.load_image_metadata(predictor)
             source = attributes.get("source_image")
             if source is not None:
-                if source not in {"corrected_data", "decon_data"}:
-                    raise ValueError(f"Invalid feature predictor source: {source}")
-                tile_id = self._tile_ids[tile] if isinstance(tile, int) else tile
-                bit_id = self._bit_ids[bit] if isinstance(bit, int) else bit
-                products = read_scene(self._tile_scene_path).attrs["ist3d"]["products"]
-                current = products.get(f"{tile_id}/{bit_id}/{source}")
-                if current is None or current["revision"] != attributes.get(
-                    "source_revision"
-                ):
+                tile_id, bit_id = root.parts[-2:]
+                revision = self._predictor_source_revision(root, source)
+                if revision != attributes.get("source_revision"):
                     raise ValueError(
                         f"Feature predictor input for {tile_id}/{bit_id} changed; "
                         "rerun readout preprocessing."
                     )
                 if (
                     source == "decon_data"
-                    and self.local_deconvolution_source_is_current(tile, bit=bit)
-                    is False
+                    and self._deconvolution_source_is_current(root) is False
                 ):
                     raise ValueError(
                         f"Deconvolved input for {tile_id}/{bit_id} changed; "
@@ -565,8 +592,8 @@ class istDatastore:
                     )
                 return source
         if (
-            self.local_image_path(tile, "decon_data", bit=bit).exists()
-            and self.local_deconvolution_source_is_current(tile, bit=bit) is not False
+            self._entity_image_path(root, "decon_data").exists()
+            and self._deconvolution_source_is_current(root) is not False
         ):
             return "decon_data"
         return "corrected_data"
@@ -618,9 +645,7 @@ class istDatastore:
         revision = self.load_image_metadata(path).get("source_revision")
         if revision is None:
             return None
-        products = read_scene(self._tile_scene_path).attrs["ist3d"]["products"]
-        key = f"{entity_root.parent.name}/{entity_root.name}/corrected_data"
-        source = products.get(key)
+        source = self._image_product(entity_root, "corrected_data")
         return source is not None and source["revision"] == revision
 
     def local_deconvolution_is_current(
@@ -712,22 +737,18 @@ class istDatastore:
         revision = metadata.get(self._FEATURE_PREDICTOR_REVISION_KEY)
         if revision is None:
             return None
-        return revision == self._feature_predictor_revision(tile, bit)
+        root = self._local_entity_root(tile, None, bit, strict=True)
+        return revision == self._feature_predictor_revision(root)
 
-    def _feature_predictor_revision(self, tile: str, bit: str) -> bytes | None:
+    def _feature_predictor_revision(self, root: Path) -> bytes | None:
         """Return the predictor image revision encoded for Parquet metadata.
 
         Parameters
         ----------
-        tile : str
-            Stored tile identifier.
-        bit : str
-            Stored readout bit identifier.
+        root : Path
+            Logical readout entity path.
         """
-        products = read_scene(self._tile_scene_path).attrs["ist3d"]["products"]
-        predictor = products.get(
-            f"{tile}/{bit}/{self.feature_predictor_folder_name}_data"
-        )
+        predictor = self._image_product(root, self.feature_predictor_image_name)
         return None if predictor is None else predictor["revision"].encode("utf-8")
 
     def load_local_image_metadata(
@@ -2216,7 +2237,7 @@ class istDatastore:
         merged: dict[str, Any] = {}
 
         default_images = (
-            f"{self.feature_predictor_folder_name}_data",
+            self.feature_predictor_image_name,
             "decon_data",
             "corrected_data",
         )
@@ -2464,7 +2485,7 @@ class istDatastore:
         required_names = {
             "corrected_data",
             "decon_data",
-            f"{self.feature_predictor_folder_name}_data",
+            self.feature_predictor_image_name,
         }
         for candidate_name in required_names:
             if candidate_name == image_name:
@@ -2996,7 +3017,7 @@ class istDatastore:
 
             for tile_id, bit_id in product(self._tile_ids, self._bit_ids):
                 current_local_zarr_path = self.local_image_path(
-                    tile_id, f"{self.feature_predictor_folder_name}_data", bit=bit_id
+                    tile_id, self.feature_predictor_image_name, bit=bit_id
                 )
 
                 feature_shape = self.image_shape(current_local_zarr_path)
@@ -4059,8 +4080,7 @@ class istDatastore:
         root = self._local_entity_root(tile, round, bit, channel=channel)
         if root is None:
             return
-        products = read_scene(self._tile_scene_path).attrs["ist3d"]["products"]
-        source = products.get(f"{root.parent.name}/{root.name}/corrected_data")
+        source = self._image_product(root, "corrected_data")
         auxiliary = root.parent.parent == self._tile_scene_path / "auxiliary"
         if auxiliary and (
             source is None
@@ -4270,7 +4290,7 @@ class istDatastore:
         if entity_root is None:
             return None
         image_path = self._entity_image_path(
-            entity_root, f"{self.feature_predictor_folder_name}_data"
+            entity_root, self.feature_predictor_image_name
         )
         if not image_path.exists():
             print("feature_predictor prediction image not found.")
@@ -4317,27 +4337,17 @@ class istDatastore:
         entity_root = self._local_entity_root(tile, None, bit)
         if entity_root is None:
             return None
-        tile_id, local_id = entity_root.parts[-2:]
-
         try:
             attributes = self._corrected_image_attributes(entity_root)
             if source_image is not None:
-                if source_image not in {"corrected_data", "decon_data"}:
-                    raise ValueError(
-                        f"Invalid feature predictor source: {source_image}"
-                    )
-                products = read_scene(self._tile_scene_path).attrs["ist3d"]["products"]
-                source = products.get(f"{tile_id}/{local_id}/{source_image}")
-                if source is None:
-                    raise ValueError(
-                        f"Feature predictor input is missing: {source_image}"
-                    )
                 attributes["source_image"] = source_image
-                attributes["source_revision"] = source["revision"]
+                attributes["source_revision"] = self._predictor_source_revision(
+                    entity_root, source_image
+                )
             self._save_core_image(
                 feature_predictor_image,
                 entity_root,
-                f"{self.feature_predictor_folder_name}_data",
+                self.feature_predictor_image_name,
                 attributes,
                 chunks=chunks,
                 shards=shards,
@@ -4379,7 +4389,7 @@ class istDatastore:
         if not path.exists():
             print("feature_predictor localizations not found.")
             return None
-        if self._feature_predictor_revision(tile_id, bit_id) is not None:
+        if self._feature_predictor_revision(entity_root) is not None:
             self.local_readout_image_name(tile_id, bit_id)
             if self.local_feature_predictor_spots_are_current(tile_id, bit_id) is False:
                 raise ValueError(
@@ -4423,7 +4433,7 @@ class istDatastore:
         import pyarrow.parquet as pq
 
         table = pa.Table.from_pandas(spot_df, preserve_index=False)
-        revision = self._feature_predictor_revision(tile_id, bit_id)
+        revision = self._feature_predictor_revision(entity_root)
         if revision is not None:
             metadata = dict(table.schema.metadata or {})
             metadata[self._FEATURE_PREDICTOR_REVISION_KEY] = revision

@@ -1469,7 +1469,7 @@ class DataRegistration:
         )
         feature_path = self._datastore.local_image_path(
             tile_id,
-            f"{self._datastore.feature_predictor_folder_name}_data",
+            self._datastore.feature_predictor_image_name,
             bit=bit_id,
         )
         feature_shape = self._datastore.image_shape(feature_path)
