@@ -8,6 +8,7 @@ import numpy as np
 import pandas as pd
 import pytest
 from tensorstore import Future, TensorStore
+from tifffile import TiffFile, xml2dict
 from yaozarrs import open_group, v06
 
 from ist3d import istDatastore
@@ -142,7 +143,20 @@ def test_calibration_images_reopen_in_channel_order(
     assert reopened.na == 1.4
     assert reopened.ri == 1.5
     np.testing.assert_array_equal(reopened.noise_map, noise, strict=True)
-    np.testing.assert_array_equal(reopened.channel_shading_maps, shading, strict=True)
+    maps = reopened.channel_shading_maps
+    assert maps is not None
+    np.testing.assert_array_equal(maps, shading, strict=True)
+
+    # Flatfield export uses the camera pixel size, independent of the Z step.
+    output = reopened.datastore_path.parent / "illuminations.ome.tif"
+    reopened.save_calibrated_tiff(maps, output)
+    with TiffFile(output) as tiff:
+        assert tiff.series[0].axes == "CYX"
+        np.testing.assert_array_equal(tiff.asarray(), shading, strict=True)
+        assert tiff.ome_metadata is not None
+        pixels = xml2dict(tiff.ome_metadata)["OME"]["Image"]["Pixels"]
+        assert pixels["PhysicalSizeX"] == pixels["PhysicalSizeY"] == 0.108
+
     metadata = reopened.load_local_image_metadata(0, bit=0)
     assert metadata["psf_idx"] == 1
     assert metadata["shading_correction"] is True
