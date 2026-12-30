@@ -1,10 +1,15 @@
 """Fusion compression and pyramid behavior through the datastore API."""
 
+from functools import partial
+
 import numpy as np
 import pytest
+from skimage.transform import downscale_local_mean
 from yaozarrs import open_group, v06
+from yaozarrs._zarr import ZarrArray
 
 from ist3d.cli.qi2lab_microscopes.fuseall import fuse_all_channels
+from ist3d.storage.ome import read_array
 
 
 @pytest.mark.integration
@@ -47,34 +52,38 @@ def test_multichannel_fusion_pyramid_preserves_pixels_and_codec(
         for bit in range(4):
             datastore.save_local_corrected_image(pixels + bit, tile=tile, bit=bit)
 
-    fuse_all_channels(
+    fuse = partial(
+        fuse_all_channels,
         datastore.datastore_path,
         output_chunk_zyx=(3, 16, 64),
-        fusion_workers=workers,
         compression=compression,
         compression_level=level,
     )
+    fuse(fusion_workers=workers)
 
     fused_scene = datastore.fused_scene_path("all_channels")
     assert fused_scene == datastore.datastore_path / "fused.ome.zarr"
     assert isinstance(
         open_group(fused_scene).validate(strict=True).ome_metadata(), v06.Scene
     )
-    assert not (datastore.datastore_path / "fiducial_fusion.ome.zarr").exists()
-    assert datastore.fused_image_path("all_channels").is_relative_to(fused_scene)
-    group = open_group(datastore.fused_image_path("all_channels")).validate(strict=True)
+    assert not datastore.fused_scene_path().exists()
+    path = datastore.fused_image_path("all_channels")
+    assert path.is_relative_to(fused_scene)
+    group = open_group(path).validate(strict=True)
     model = group.ome_metadata(strict=True)
     assert isinstance(model, v06.Image)
     datasets = model.multiscales[0].datasets
-    assert len(datasets) == 2
-    full = group[datasets[0].path].to_tensorstore().read().result()
-    reduced = group[datasets[1].path].to_tensorstore().read().result()
+    native, pyramid = (group[dataset.path] for dataset in datasets)
+    assert isinstance(native, ZarrArray) and isinstance(pyramid, ZarrArray)
+    full, _ = datastore.load_global_fused_image("all_channels", return_future=False)
+    reduced = read_array(pyramid, return_future=False)
+    assert isinstance(reduced, np.ndarray)
     np.testing.assert_allclose(full[0, 0, :, 2:-2, 2:-2], pixels[:, 2:-2, 2:-2], atol=1)
     trimmed = full[..., : reduced.shape[-1] * 2]
-    expected = trimmed.reshape(*trimmed.shape[:-1], reduced.shape[-1], 2).mean(axis=-1)
+    expected = downscale_local_mean(trimmed, (1, 1, 1, 1, 2))
     np.testing.assert_array_equal(reduced, expected.astype(full.dtype))
-    for dataset in datasets:
-        metadata = group[dataset.path].metadata.model_dump(mode="json")
+    for array in (native, pyramid):
+        metadata = array.metadata.model_dump()
         assert metadata["chunk_grid"]["configuration"]["chunk_shape"] == [
             1,
             1,
@@ -98,14 +107,14 @@ def test_multichannel_fusion_pyramid_preserves_pixels_and_codec(
             assert compressor["configuration"]["blocksize"] == 0
 
     if workers > 1:
-        fuse_all_channels(
-            datastore.datastore_path,
-            output_chunk_zyx=(3, 16, 64),
-            fusion_workers=1,
-            compression=compression,
-            compression_level=level,
+        fuse(fusion_workers=1)
+        serial, _ = datastore.load_global_fused_image(
+            "all_channels", return_future=False
         )
-        serial = open_group(datastore.fused_image_path("all_channels"))
-        for dataset, parallel_pixels in zip(datasets, (full, reduced), strict=True):
-            serial_pixels = serial[dataset.path].to_tensorstore().read().result()
-            np.testing.assert_array_equal(parallel_pixels, serial_pixels)
+        np.testing.assert_array_equal(full, serial)
+        serial_group = open_group(datastore.fused_image_path("all_channels"))
+        serial_pyramid = serial_group[datasets[1].path]
+        assert isinstance(serial_pyramid, ZarrArray)
+        np.testing.assert_array_equal(
+            reduced, read_array(serial_pyramid, return_future=False)
+        )
