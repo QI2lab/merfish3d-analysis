@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 import numpy as np
-from yaozarrs import ZarrGroup, open_group, v06
+from yaozarrs import ZarrGroup, open_group, v06, validate_zarr_store
 from yaozarrs.write.v06 import write_image, write_scene
 
 from ist3d import __version__
@@ -1101,7 +1101,7 @@ def publish_projection_labels(path: str | Path, labels: Any) -> None:
         staged_labels = staged_image / "labels"
         builder = LabelsBuilder(staged_labels, writer="tensorstore")
         builder.write_label(name, label_model, masks)
-        open_group(staged_image).validate(strict=True)
+        validate_zarr_store(staged_image, strict=True)
 
         with _scene_lock(path.resolve()):
             current = read_scene(path).attrs["ist3d"]["products"]["projection/fiducial"]

@@ -3834,7 +3834,6 @@ class istDatastore:
                     candidate = Path(temp) / path.name
                     initialize_scene(candidate)
                     publish(candidate, None)
-                    open_group(candidate).validate(strict=True)
                     with _scene_lock(path.resolve()):
                         if path.exists():
                             raise FileExistsError(

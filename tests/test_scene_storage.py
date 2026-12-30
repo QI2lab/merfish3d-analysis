@@ -5,7 +5,7 @@ from multiprocessing import get_context
 
 import numpy as np
 import pytest
-from yaozarrs import open_group, v06
+from yaozarrs import StorageValidationError, open_group, v06
 
 from ist3d import __version__
 from ist3d.storage.ome import (
@@ -583,6 +583,37 @@ def test_rejected_experiment_order_preserves_acquisition(
     assert datastore.num_bits == 4
     assert datastore.round_ids == ["round001", "round002"]
     assert datastore.bit_ids == ["bit001", "bit002", "bit003", "bit004"]
+
+
+@pytest.mark.unit
+def test_scene_validation_rejects_a_planar_affine_between_volume_frames(pending_scene):
+    """A dimension mismatch must leave the published Scene unchanged.
+
+    Parameters
+    ----------
+    pending_scene : Path
+        Initialized acquisition Scene with three-dimensional round transforms.
+    """
+    from ist3d.storage._scene_update import read_scene
+
+    original = read_scene(pending_scene).transforms["tile0000/round002/local"]
+    planar = v06.AffineTransformation(
+        name=original.name,
+        input=original.input,
+        output=original.output,
+        affine=[[1, 0, 0], [0, 1, 0]],
+    )
+    metadata = pending_scene / "zarr.json"
+    before = metadata.read_bytes()
+    with pytest.raises(StorageValidationError):
+        publish_transforms(
+            pending_scene,
+            [original],
+            [planar],
+            expected_statuses={original.name: "pending"},
+            expected_revisions={original.name: 0},
+        )
+    assert metadata.read_bytes() == before
 
 
 @pytest.mark.unit

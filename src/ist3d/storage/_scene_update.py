@@ -13,7 +13,7 @@ from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Any
 
 from filelock import FileLock
-from yaozarrs import ZarrGroup, open_group, v06
+from yaozarrs import ZarrGroup, open_group, v06, validate_zarr_store
 from yaozarrs.write._common._groups import _create_zarr3_group
 
 from ist3d import __version__
@@ -287,18 +287,16 @@ def update_scene(
 
     with _scene_lock(path):
         state = _apply_update(_load_scene(path), update)
-        scene, attributes = state.metadata, state.attrs
-        scene = v06.Scene.model_validate(scene.model_dump(mode="python"), strict=True)
         with TemporaryDirectory(
             prefix=f".{path.name}.validate-", dir=path.parent
         ) as temp:
             candidate = Path(temp) / path.name
-            _create_zarr3_group(candidate, scene, extra_attributes=dict(attributes))
+            _create_zarr3_group(candidate, state.metadata, extra_attributes=state.attrs)
             for child in path.iterdir():
                 if child.name != "zarr.json":
                     (candidate / child.name).symlink_to(child.resolve())
             candidate_metadata = candidate / "zarr.json"
             _sync_path(candidate_metadata)
-            open_group(candidate).validate(strict=True)
+            validate_zarr_store(candidate, strict=True)
             os.replace(candidate_metadata, path / "zarr.json")
             _sync_path(path)
