@@ -1,10 +1,4 @@
-"""
-Convert synthetic statphysbio MERFISH data to qi2labdatastore.
-
-This is an example on how to convert a synthetic experiment to the datastore
-object that the qi2lab "ist3d" package uses.
-
-Required user parameters for system dependent variables are at end of script.
+"""Convert StatPhysBio MERFISH simulations to ist3d datastores.
 
 Contributions: Shepherd.
 """
@@ -24,6 +18,7 @@ from ist3d.cli.qi2lab_microscopes.create_datastore import (
     _camera_corrected_counts,
     _match_acquisition_shape,
 )
+from ist3d.storage import DEFAULT_DATASTORE_DIR
 from ist3d.utils.dataio import read_metadatafile
 from ist3d.utils.spacing import round_spacing_um
 
@@ -197,7 +192,7 @@ def convert_data(
     default_tile_overlap: float = 0.2,
     three_dimensional_z_spacing_threshold_um: float = 0.5,
 ) -> None:
-    """Convert qi2lab microscope data to qi2lab datastore.
+    """Convert a simulated acquisition to an ist3d datastore.
 
     Parameters
     ----------
@@ -206,8 +201,7 @@ def convert_data(
     channel_names : list[str], default ["alexa488", "atto565", "alexa647"]
         name of dye molecules used in ascending order of wavelength
     output_path : Path or None, default None
-        path to output directory. Default of `None` and will be created
-        within the root_path
+        Output datastore directory. Defaults to ``root_path / "qi2labdatastore"``.
     codebook_path : Path or None, default None
         path to codebook. Default of `None` assumes the file is in
         the root_path.
@@ -311,10 +305,8 @@ def convert_data(
 
     # initialize datastore
     if output_path is None:
-        datastore_path = root_path / Path(r"qi2labdatastore")
-        datastore = istDatastore(datastore_path)
-    else:
-        datastore = istDatastore(output_path)
+        output_path = root_path / DEFAULT_DATASTORE_DIR
+    datastore = istDatastore(output_path)
 
     # required user parameters
     datastore.channels_in_data = channel_names
@@ -366,9 +358,7 @@ def convert_data(
     datastore.channel_psfs = channel_psfs
 
     # Update datastore state to note that calibrations are done
-    datastore_state = datastore.datastore_state.copy()
-    datastore_state.update({"Calibrations": True})
-    datastore.datastore_state = datastore_state
+    datastore.datastore_state = {"Calibrations": True}
 
     # Loop over data and create datastore.
     for round_idx in tqdm(range(num_rounds), desc="rounds"):
@@ -495,9 +485,7 @@ def convert_data(
     datastore.noise_map = np.zeros(
         (3, correct_shape[1], correct_shape[2]), dtype=np.float32
     )
-    datastore_state = datastore.datastore_state.copy()
-    datastore_state.update({"Corrected": True})
-    datastore.datastore_state = datastore_state
+    datastore.datastore_state = {"Corrected": True}
 
 
 def main() -> None:

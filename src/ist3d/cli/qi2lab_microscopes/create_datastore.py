@@ -1,11 +1,4 @@
-"""
-Convert raw qi2lab WF MERFISH data to qi2labdatastore.
-
-This is an example on how to convert a qi2lab experiment to the datastore
-object that the qi2lab "ist3d" package uses. Most of the
-parameters are automatically extracted from the metadata written by qi2lab
-microscopes. For another microscope, you will need to write new code on how to
-extract the correct parameters.
+"""Convert widefield MERFISH acquisitions from qi2lab microscopes to ist3d.
 
 Contributions: Shepherd.
 """
@@ -23,6 +16,7 @@ from tifffile import imread
 from tqdm import tqdm
 
 from ist3d import istDatastore
+from ist3d.storage import DEFAULT_DATASTORE_DIR
 from ist3d.utils.dataio import read_metadatafile, resolve_datastore_path
 from ist3d.utils.imageprocessing import (
     _apply_illumination,
@@ -315,7 +309,7 @@ def convert_data(
     nucleus_source: tuple[int, int] | None = None,
     cell_source: tuple[int, int] | None = None,
 ) -> None:
-    """Convert qi2lab microscope data to qi2lab datastore.
+    """Convert qi2lab microscope data to an ist3d datastore.
 
     Parameters
     ----------
@@ -534,8 +528,8 @@ def convert_data(
         except FileNotFoundError:
             datastore_path = (
                 root_path
-                if root_path.name == "qi2labdatastore"
-                else root_path / "qi2labdatastore"
+                if root_path.name == DEFAULT_DATASTORE_DIR
+                else root_path / DEFAULT_DATASTORE_DIR
             )
     else:
         datastore_path = output_path
@@ -582,9 +576,7 @@ def convert_data(
         datastore.channel_psfs = channel_psfs
 
         # Update datastore state to note that calibrations are done
-        datastore_state = datastore.datastore_state.copy()
-        datastore_state.update({"Calibrations": True})
-        datastore.datastore_state = datastore_state
+        datastore.datastore_state = {"Calibrations": True}
 
         # Loop over data and create datastore.
         for round_idx in tqdm(range(num_rounds), desc="rounds"):
@@ -710,9 +702,7 @@ def convert_data(
                             channel=channel_idx,
                         )
 
-        datastore_state = datastore.datastore_state.copy()
-        datastore_state.update({"Corrected": True})
-        datastore.datastore_state = datastore_state
+        datastore.datastore_state = {"Corrected": True}
 
     if not use_illuminations:
         datastore = istDatastore(datastore_path)

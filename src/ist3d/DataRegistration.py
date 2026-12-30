@@ -1842,9 +1842,7 @@ class DataRegistration:
 
         del fused_array
 
-        datastore_state = self._datastore.datastore_state.copy()
-        datastore_state.update({"GlobalRegistered": True, "Fused": True})
-        self._datastore.datastore_state = datastore_state
+        self._datastore.datastore_state = {"GlobalRegistered": True, "Fused": True}
 
         if self._verbose >= 1:
             print(
@@ -1984,9 +1982,7 @@ class DataRegistration:
                 spacing_zyx_um=round_spacing_um(self._datastore.voxel_size_zyx_um),
                 tile=self._tile_ids[0],
             )
-            state = self._datastore.datastore_state.copy()
-            state["GlobalRegistered"] = True
-            self._datastore.datastore_state = state
+            self._datastore.datastore_state = {"GlobalRegistered": True}
             if self._verbose >= 1:
                 print(
                     time_stamp(),

@@ -56,9 +56,7 @@ def local_register_data(root_path: Path) -> None:
     registration_factory.register_all_tiles()
 
     # update datastore state
-    datastore_state = datastore.datastore_state.copy()
-    datastore_state.update({"LocalRegistered": True})
-    datastore.datastore_state = datastore_state
+    datastore.datastore_state = {"LocalRegistered": True}
 
 
 def global_register_data(
@@ -131,10 +129,7 @@ def global_register_data(
         )
 
     # update datastore state
-    datastore_state = datastore.datastore_state.copy()
-    datastore_state.update({"GlobalRegistered": True})
-    datastore_state.update({"Fused": True})
-    datastore.datastore_state = datastore_state
+    datastore.datastore_state = {"GlobalRegistered": True, "Fused": True}
 
 
 def main() -> None:

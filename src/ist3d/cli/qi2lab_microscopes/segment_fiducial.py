@@ -141,9 +141,7 @@ def run_cellpose(
             min_cell_area_um2,
             workers=workers,
         )
-        datastore_state = datastore.datastore_state.copy()
-        datastore_state.update({"SegmentedCells": True})
-        datastore.datastore_state = datastore_state
+        datastore.datastore_state = {"SegmentedCells": True}
         return
 
     segmentation_image = _segmentation_image(datastore, projection)
@@ -286,9 +284,7 @@ def run_cellpose(
     )
 
     # update datastore state
-    datastore_state = datastore.datastore_state.copy()
-    datastore_state.update({"SegmentedCells": True})
-    datastore.datastore_state = datastore_state
+    datastore.datastore_state = {"SegmentedCells": True}
 
 
 def _segmentation_image(
