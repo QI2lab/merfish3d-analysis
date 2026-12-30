@@ -54,8 +54,10 @@ def test_viewer_loads_real_scene_owned_fusion(image_datastore):
 
 
 @pytest.mark.unit
-def test_all_channels_setter_replaces_its_own_scene_image(image_datastore):
-    """All channels setter replaces its own scene image.
+def test_all_channels_setter_replaces_its_own_scene_image(
+    image_datastore: istDatastore,
+) -> None:
+    """Replacing the full fusion leaves the fiducial image intact.
 
     Parameters
     ----------
@@ -63,6 +65,8 @@ def test_all_channels_setter_replaces_its_own_scene_image(image_datastore):
         Synthetic acquisition datastore.
     """
     from yaozarrs import open_group, v06
+
+    from ist3d.storage._scene_update import read_scene
 
     datastore = image_datastore
     fiducial = np.arange(24, dtype=np.uint16).reshape(2, 3, 4)
@@ -77,26 +81,20 @@ def test_all_channels_setter_replaces_its_own_scene_image(image_datastore):
             [1.5, 0.2, 0.2],
             fusion_type="all_channels",
         )
-        path = datastore.fused_image_path("all_channels")
-        group = open_group(path).validate(strict=True)
-        model = group.ome_metadata(strict=True)
-        assert isinstance(model, v06.Image)
-        stored = group[model.multiscales[0].datasets[0].path].to_tensorstore()
-        np.testing.assert_array_equal(stored.read().result(), expected)
-        np.testing.assert_array_equal(group.attrs["affine_zyx_um"], affine)
-        scene = (
-            open_group(datastore.datastore_path / "fused.ome.zarr")
-            .validate(strict=True)
-            .ome_metadata()
-        )
-        relative = str(path.relative_to(datastore.datastore_path / "fused.ome.zarr"))
-        assert any(
-            t.input.path == relative and t.output.name == "world"
-            for t in scene.scene.coordinateTransformations
-        )
-    np.testing.assert_array_equal(
-        datastore.load_global_fused_image(return_future=False)[0], fiducial
-    )
+        product = datastore.load_global_fused_image("all_channels", return_future=False)
+        assert product is not None
+        stored, attrs = product
+        np.testing.assert_array_equal(stored, expected)
+        np.testing.assert_array_equal(attrs["affine_zyx_um"], affine)
+
+    scene_path = datastore.fused_scene_path("all_channels")
+    open_group(scene_path).validate(strict=True)
+    open_group(datastore.fused_image_path("all_channels")).validate(strict=True)
+    link = read_scene(scene_path).transforms["fused/all_channels"]
+    assert link.output == v06.CoordinateSystemRef(name="world")
+    saved = datastore.load_global_fused_image(return_future=False)
+    assert saved is not None
+    np.testing.assert_array_equal(saved[0], fiducial)
     stacks = load_fused_channels(datastore.datastore_path)
     channels = next(
         s for s in stacks if s.coords["c"][0] == "fused_all_channels_zyx: 0"

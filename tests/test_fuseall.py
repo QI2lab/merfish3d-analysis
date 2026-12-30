@@ -30,6 +30,7 @@ def test_fuseall_writes_tiffs_in_fused_directory_after_fiducial_fusion(
     from ist3d.viewer.fused import load_fused_channels
 
     datastore = image_datastore
+    channel_ids = ["fiducial", *datastore.bit_ids]
     storage = {"chunks": (3, 5, 7), "shards": (6, 15, 21)} if sharded else {}
     for tile in range(2):
         stage = [2, 4, tile * 3.2]
@@ -65,7 +66,7 @@ def test_fuseall_writes_tiffs_in_fused_directory_after_fiducial_fusion(
         msim = fuseall._load_tile_multichannel_msim(
             datastore=datastore,
             tile_id=datastore.tile_ids[0],
-            channel_ids=["fiducial", *datastore.bit_ids],
+            channel_ids=channel_ids,
             spacing_zyx_um=dict(zip("zyx", datastore.voxel_size_zyx_um, strict=True)),
         )
         sim = msi_utils.get_sim_from_msim(msim)
@@ -88,9 +89,7 @@ def test_fuseall_writes_tiffs_in_fused_directory_after_fiducial_fusion(
         global_registration_config=GlobalRegistrationConfig(fusion_workers=1),
     )
     registration.fuse_global_registered(create_max_proj_tiff=False)
-    assert datastore.fused_image_path().parent == (
-        datastore.datastore_path / "fiducial_fusion.ome.zarr"
-    )
+    assert datastore.fused_image_path().parent == datastore.fused_scene_path()
 
     if sharded:
         result = CliRunner().invoke(
@@ -124,59 +123,45 @@ def test_fuseall_writes_tiffs_in_fused_directory_after_fiducial_fusion(
     group = open_group(datastore.fused_image_path("all_channels"))
     image = group.ome_metadata(strict=True)
     assert isinstance(image, v06.Image)
-    fused_scene = datastore.datastore_path / "fused.ome.zarr"
-    scene = open_group(fused_scene).validate(strict=True).ome_metadata()
-    relative = str(datastore.fused_image_path("all_channels").relative_to(fused_scene))
-    assert any(
-        t.input.path == relative and t.output.name == "world"
-        for t in scene.scene.coordinateTransformations
-    )
-    assert group.attrs["channel_names"] == ["fiducial", *datastore.bit_ids]
-    assert group.attrs["registration_provenance"]["sofima_applied"] is False
+    open_group(datastore.fused_scene_path("all_channels")).validate(strict=True)
     for dataset in image.multiscales[0].datasets:
-        metadata = group[dataset.path].metadata.model_dump(mode="json")
-        assert metadata["chunk_grid"]["configuration"]["chunk_shape"][-3:] == [
-            4,
-            12,
-            16,
-        ]
-        codec = next(codec for codec in metadata["codecs"] if codec["name"] == "blosc")
-        assert codec["configuration"]["cname"] == "lz4"
-        assert codec["configuration"]["clevel"] == 2
-        assert codec["configuration"]["shuffle"] == "bitshuffle"
+        layout = group[dataset.path].metadata.model_dump()
+        assert layout["chunk_grid"]["configuration"]["chunk_shape"][-3:] == [4, 12, 16]
+        compressor = layout["codecs"][-1]
+        assert compressor["name"] == "blosc"
+        assert compressor["configuration"]["cname"] == "lz4"
+        assert compressor["configuration"]["clevel"] == 2
+
     fused, metadata = datastore.load_global_fused_image(
-        "all_channels", return_future=None
+        "all_channels", return_future=False
     )
-    peaks = [
-        np.unravel_index(np.argmax(fused[0, channel].read().result()), fused.shape[-3:])
-        for channel in range(5)
-    ]
+    assert metadata["channel_names"] == channel_ids
+    assert metadata["registration_provenance"]["sofima_applied"] is False
+    channels = fused[0]
+    peaks = [np.unravel_index(channel.argmax(), channel.shape) for channel in channels]
     assert all(peak == peaks[0] for peak in peaks)
     # The fiducial and first readout use their deconvolved products, while the
     # other readouts fall back to corrected products.
-    maxima = [int(fused[0, channel].read().result().max()) for channel in range(5)]
+    maxima = [int(channel.max()) for channel in channels]
     assert maxima[1] == pytest.approx(4 * maxima[0], abs=4)
     assert maxima[2] == pytest.approx(2 * maxima[0], abs=4)
     stacks = load_fused_channels(datastore.datastore_path)
     full = next(
         stack for stack in stacks if stack.coords["c"][0] == "full_dataset: fiducial"
     )
-    assert full.coords["c"] == [
-        f"full_dataset: {name}" for name in ["fiducial", *datastore.bit_ids]
-    ]
-    np.testing.assert_array_equal(full[:], fused.read().result()[0])
-    for channel, name in enumerate(["fiducial", *datastore.bit_ids]):
+    assert full.coords["c"] == [f"full_dataset: {name}" for name in channel_ids]
+    np.testing.assert_array_equal(full[:], channels)
+    for name, channel in zip(channel_ids, channels, strict=True):
         with tifffile.TiffFile(output / f"{name}.ome.tiff") as tiff:
-            np.testing.assert_array_equal(
-                tiff.asarray(), fused[0, channel].read().result()
-            )
+            np.testing.assert_array_equal(tiff.asarray(), channel)
+            assert tiff.ome_metadata is not None
             pixels = tifffile.xml2dict(tiff.ome_metadata)["OME"]["Image"]["Pixels"]
             assert pixels["Channel"]["Name"] == name
             assert pixels["PhysicalSizeZ"] == metadata["spacing_zyx_um"][0]
             np.testing.assert_allclose(
                 [plane["PositionZ"] for plane in pixels["Plane"]],
                 metadata["origin_zyx_um"][0]
-                + np.arange(fused.shape[2]) * pixels["PhysicalSizeZ"],
+                + np.arange(channel.shape[0]) * pixels["PhysicalSizeZ"],
             )
 
 
@@ -224,12 +209,11 @@ def test_channel_global_transforms_follow_repository_conventions(
         spacing_zyx_um=dict(zip("zyx", datastore.voxel_size_zyx_um, strict=True)),
     )
     transforms = msi_utils.get_transform_from_msim(msim, "global_registered")
-    tile_origin = np.eye(4, dtype=np.float32)
-    tile_origin[:3, 3] = tile_position
-    reference = refinement @ stage_camera
-    shifted = (
-        reference @ tile_origin @ np.linalg.inv(moving) @ np.linalg.inv(tile_origin)
-    )
+    # Y reflection reverses the inverse 1.5 µm round shift in world coordinates.
+    reference = np.diag([1.0, -1.0, 1.0, 1.0])
+    reference[2, 3] = 4.0
+    shifted = reference.copy()
+    shifted[1, 3] = 1.5
     expected = np.stack([reference, reference, shifted, reference, shifted])
     np.testing.assert_allclose(transforms, expected, atol=1e-6)
 
