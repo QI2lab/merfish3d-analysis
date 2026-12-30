@@ -95,6 +95,7 @@ class istDatastore:
         datastore_path : str | Path
             Datastore root path.
         """
+        self._calibration: dict[str, Any] = {}
         self.tile_ids: list[str] = []
         self.round_ids: list[str] = []
         self.bit_ids: list[str] = []
@@ -128,7 +129,13 @@ class istDatastore:
         # The tile Scene has its own schema version, checked once per revision.
         read_scene(self._tile_scene_path)
         if self._datastore_state["Calibrations"]:
-            self._load_acquisition()
+            self._calibration = self._load_from_json(self._acquisition_path)
+            self._calibration.update(self._load_from_json(self._camera_path))
+            self._index_tiles(self._calibration["num_tiles"])
+            self._codebook = pd.read_parquet(self._codebook_path)
+            order = pd.read_parquet(self._order_path).astype("int64")
+            order.columns = list(map(str, self._calibration["channels_in_data"]))
+            self._index_order(order)
 
     @property
     def datastore_path(self) -> Path:
@@ -518,7 +525,7 @@ class istDatastore:
         *,
         round: int | str | None = None,
         bit: int | str | None = None,
-        image_names: Sequence[str] | None = None,
+        image_names: Sequence[str] = (PREDICTOR_IMAGE, "decon_data", "corrected_data"),
         channel: int | None = None,
     ) -> dict[str, Any]:
         """Load Scene and image metadata for one acquisition channel.
@@ -531,9 +538,9 @@ class istDatastore:
             Zero-based round index or identifier for channel selection.
         bit : int or str or None
             Zero-based bit index or identifier in place of a round.
-        image_names : Sequence[str] or None
-            Image names to inspect, in metadata precedence order. By default,
-            corrected-image attributes take precedence over derived images.
+        image_names : sequence of str
+            Merge products in order, with corrected pixels taking precedence
+            by default. An empty sequence reads only Scene metadata.
         channel : int or None
             Zero-based optical channel in the round. None selects the fiducial.
 
@@ -543,7 +550,30 @@ class istDatastore:
             Merged image metadata, with Scene entity values taking precedence.
         """
         root = self._local_entity_root(tile, round, bit, channel=channel)
-        return self._load_entity_attributes(root, image_names=image_names)
+        relative = root.relative_to(self._tile_scene_path)
+        kind, tile_id, entity_id = relative.parts
+        merged: dict[str, Any] = {}
+
+        for image_name in image_names:
+            image_path = self._entity_image_path(root, image_name)
+            if image_path is not None:
+                merged.update(self.load_image_metadata(image_path))
+
+        state = read_scene(self._tile_scene_path).attrs["ist3d"]
+        merged.update(
+            deepcopy(state.get("entity_metadata", {}).get(relative.as_posix(), {}))
+        )
+
+        if kind != "fiducial":
+            selection = f"{tile_id}/{entity_id}"
+            wavelengths = state.get("readout_wavelengths_um", {}).get(selection)
+            if wavelengths is not None:
+                merged.update(excitation_um=wavelengths[0], emission_um=wavelengths[1])
+            linked_round = state.get("round_links", {}).get(selection)
+            if linked_round is not None:
+                merged["round_linker"] = self.round_ids.index(linked_round) + 1
+
+        return merged
 
     @property
     def datastore_state(self) -> dict[str, str | bool]:
@@ -607,6 +637,7 @@ class istDatastore:
         attributes = self._load_from_json(path)
         attributes[key] = self._to_json_compatible(value)
         self._save_to_json(attributes, path)
+        self._calibration.update(attributes)
 
     def save_chromatic_affine_transforms_zyx_um(
         self,
@@ -686,7 +717,7 @@ class istDatastore:
     @property
     def microscope_type(self) -> str | None:
         """Acquisition type."""
-        return getattr(self, "_microscope_type", None)
+        return self._calibration.get("microscope_type")
 
     @microscope_type.setter
     def microscope_type(self, value: str) -> None:
@@ -698,12 +729,11 @@ class istDatastore:
             New microscope type.
         """
         self._set_calibration_attribute("microscope_type", value)
-        self._microscope_type = value
 
     @property
     def camera_model(self) -> str | None:
         """Acquisition camera model."""
-        return getattr(self, "_camera_model", None)
+        return self._calibration.get("camera_model")
 
     @camera_model.setter
     def camera_model(self, value: str) -> None:
@@ -715,7 +745,6 @@ class istDatastore:
             New camera model.
         """
         self._set_calibration_attribute("camera_model", value)
-        self._camera_model = value
 
     @property
     def num_rounds(self) -> int:
@@ -747,7 +776,7 @@ class istDatastore:
     @property
     def channels_in_data(self) -> list[str | int] | None:
         """Optical channels in acquisition order."""
-        return getattr(self, "_channels_in_data", None)
+        return self._calibration.get("channels_in_data")
 
     @channels_in_data.setter
     def channels_in_data(self, value: Collection[str | int]) -> None:
@@ -758,14 +787,12 @@ class istDatastore:
         value : Collection[str | int]
             Channel names or indices in acquisition order.
         """
-        channels = self._to_json_compatible(list(value))
-        self._set_calibration_attribute("channels_in_data", channels)
-        self._channels_in_data = channels
+        self._set_calibration_attribute("channels_in_data", list(value))
 
     @property
     def tile_overlap(self) -> float | None:
         """Nominal fractional tile overlap."""
-        return getattr(self, "_tile_overlap", None)
+        return self._calibration.get("tile_overlap")
 
     @tile_overlap.setter
     def tile_overlap(self, value: float) -> None:
@@ -777,12 +804,11 @@ class istDatastore:
             New tile overlap.
         """
         self._set_calibration_attribute("tile_overlap", value)
-        self._tile_overlap = value
 
     @property
     def binning(self) -> int | None:
         """Camera binning factor."""
-        return getattr(self, "_binning", None)
+        return self._calibration.get("binning")
 
     @binning.setter
     def binning(self, value: int) -> None:
@@ -794,12 +820,11 @@ class istDatastore:
             New camera binning.
         """
         self._set_calibration_attribute("binning", value)
-        self._binning = value
 
     @property
     def e_per_ADU(self) -> float | None:
         """Camera conversion gain in electrons per ADU."""
-        return getattr(self, "_e_per_ADU", None)
+        return self._calibration.get("e_per_ADU")
 
     @e_per_ADU.setter
     def e_per_ADU(self, value: float) -> None:
@@ -811,12 +836,11 @@ class istDatastore:
             New camera conversion (e- per ADU).
         """
         self._set_calibration_attribute("e_per_ADU", value)
-        self._e_per_ADU = value
 
     @property
     def na(self) -> float | None:
         """Objective numerical aperture."""
-        return getattr(self, "_na", None)
+        return self._calibration.get("na")
 
     @na.setter
     def na(self, value: float) -> None:
@@ -828,12 +852,11 @@ class istDatastore:
             New detection objective numerical aperture (NA).
         """
         self._set_calibration_attribute("na", value)
-        self._na = value
 
     @property
     def ri(self) -> float | None:
         """Immersion refractive index."""
-        return getattr(self, "_ri", None)
+        return self._calibration.get("ri")
 
     @ri.setter
     def ri(self, value: float) -> None:
@@ -845,7 +868,6 @@ class istDatastore:
             New detection objective refractive index (RI).
         """
         self._set_calibration_attribute("ri", value)
-        self._ri = value
 
     @property
     def noise_map(self) -> np.ndarray | None:
@@ -871,7 +893,6 @@ class istDatastore:
             pixels.astype(np.float32) if pixels.dtype == np.float64 else pixels,
             "camera_noise",
         )
-        self._camera_path.parent.mkdir(exist_ok=True)
         self._noise_map = pixels
 
     @property
@@ -967,7 +988,9 @@ class istDatastore:
             value
             if isinstance(value, pd.DataFrame)
             else pd.DataFrame(
-                value, columns=list(map(str, self._channels_in_data)), dtype="int64"
+                value,
+                columns=list(map(str, self._calibration["channels_in_data"])),
+                dtype="int64",
             )
         )
         self._order_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1002,7 +1025,9 @@ class istDatastore:
         """Segmentation roles mapped to zero-based round and optical channel."""
         return {
             role: (int(r), int(c))
-            for role, (r, c) in getattr(self, "_segmentation_sources", {}).items()
+            for role, (r, c) in self._calibration.get(
+                "segmentation_sources", {}
+            ).items()
         }
 
     @segmentation_sources.setter
@@ -1018,7 +1043,6 @@ class istDatastore:
             slot declares an acquired nonbarcoded image.
         """
         self._set_calibration_attribute("segmentation_sources", value)
-        self._segmentation_sources = dict(value)
 
     @property
     def auxiliary_channels(self) -> list[tuple[int, int]]:
@@ -1069,7 +1093,7 @@ class istDatastore:
     @property
     def voxel_size_zyx_um(self) -> list[float] | None:
         """Native ZYX voxel spacing in micrometers, or None before calibration."""
-        value = getattr(self, "_voxel_size_zyx_um", None)
+        value = self._calibration.get("voxel_size_zyx_um")
         return None if value is None else value.copy()
 
     @voxel_size_zyx_um.setter
@@ -1081,19 +1105,6 @@ class istDatastore:
         value : ArrayLike
             New voxel size, zyx order (microns).
         """
-        spacing = self._normalize_voxel_size_zyx_um(value)
-        self._set_calibration_attribute("voxel_size_zyx_um", spacing)
-        self._voxel_size_zyx_um = spacing
-
-    @staticmethod
-    def _normalize_voxel_size_zyx_um(value: ArrayLike) -> list[float]:
-        """Validate three positive finite ZYX spacings at stored precision.
-
-        Parameters
-        ----------
-        value : ArrayLike
-            Three positive voxel spacings in Z, Y, X order, in micrometers.
-        """
         spacing = round_spacing_um(value)
         if (
             spacing.shape != (3,)
@@ -1103,7 +1114,7 @@ class istDatastore:
             raise ValueError(
                 "voxel_size_zyx_um must contain three positive finite ZYX spacings."
             )
-        return spacing.tolist()
+        self._set_calibration_attribute("voxel_size_zyx_um", spacing.tolist())
 
     @staticmethod
     def _validate_decode_run_key(decode_run_key: str | None) -> str | None:
@@ -1287,8 +1298,6 @@ class istDatastore:
 
         self._datastore_path.mkdir(parents=True, exist_ok=False)
         initialize_scene(self._tile_scene_path)
-        self._acquisition_path.parent.mkdir(parents=True)
-        self._save_to_json({}, self._acquisition_path)
         self._feature_predictor_localizations_root_path.mkdir(parents=True)
         self._decode_path("tiles").mkdir(parents=True)
         (self._datastore_path / "cell_boundaries").mkdir()
@@ -1427,57 +1436,6 @@ class istDatastore:
             return istDatastore._image_array(image_path).shape
         except (FileNotFoundError, KeyError):
             return None
-
-    def _load_entity_attributes(
-        self,
-        entity_root_path: Path,
-        image_names: Sequence[str] | None = None,
-    ) -> dict[str, Any]:
-        """
-        Load entity metadata from the Scene and image extra attributes.
-
-        Parameters
-        ----------
-        entity_root_path : Path
-            Logical tile-and-round or tile-and-bit path.
-        image_names : Sequence[str] | None
-            Optional image names whose extra attributes should be merged.
-
-        Returns
-        -------
-        dict[str, Any]
-            Merged entity metadata.
-        """
-        relative = entity_root_path.relative_to(self._tile_scene_path)
-        kind, tile_id, entity_id = relative.parts
-        merged: dict[str, Any] = {}
-
-        default_images = (
-            PREDICTOR_IMAGE,
-            "decon_data",
-            "corrected_data",
-        )
-        candidate_names = image_names if image_names is not None else default_images
-        for image_name in candidate_names:
-            image_path = self._entity_image_path(entity_root_path, image_name)
-            if image_path is not None:
-                merged.update(self.load_image_metadata(image_path))
-
-        state = read_scene(self._tile_scene_path).attrs["ist3d"]
-        merged.update(
-            deepcopy(state.get("entity_metadata", {}).get(relative.as_posix(), {}))
-        )
-
-        if kind != "fiducial":
-            selection = f"{tile_id}/{entity_id}"
-            wavelengths = state.get("readout_wavelengths_um", {}).get(selection)
-            if wavelengths is not None:
-                merged.update(excitation_um=wavelengths[0], emission_um=wavelengths[1])
-            linked_round = state.get("round_links", {}).get(selection)
-            if linked_round is not None:
-                merged["round_linker"] = self.round_ids.index(linked_round) + 1
-
-        return merged
 
     def _save_entity_attributes(
         self,
@@ -1674,30 +1632,6 @@ class istDatastore:
             extra_attributes=attrs,
         )
 
-    def _load_acquisition(self) -> None:
-        """Restore calibration metadata and index the acquisition order."""
-        attributes = json.loads(self._acquisition_path.read_text(encoding="utf-8"))
-        attributes.update(self._load_from_json(self._camera_path))
-        self._index_tiles(attributes["num_tiles"])
-        self._channels_in_data = attributes["channels_in_data"]
-        self._tile_overlap = attributes["tile_overlap"]
-        self._binning = attributes["binning"]
-        self._e_per_ADU = attributes["e_per_ADU"]
-        self._na = attributes["na"]
-        self._ri = attributes["ri"]
-        self._microscope_type = attributes["microscope_type"]
-        self._camera_model = attributes["camera_model"]
-        self._voxel_size_zyx_um = self._normalize_voxel_size_zyx_um(
-            attributes["voxel_size_zyx_um"]
-        )
-
-        self._codebook = pd.read_parquet(self._codebook_path)
-        order = pd.read_parquet(self._order_path).astype("int64")
-        self._index_order(
-            order.set_axis(list(map(str, self._channels_in_data)), axis="columns")
-        )
-        self._segmentation_sources = attributes.get("segmentation_sources", {})
-
     def initialize_acquisition(self) -> None:
         """Connect all tiles, rounds, and channels in the acquisition Scene.
 
@@ -1740,8 +1674,9 @@ class istDatastore:
         bit_linker : Sequence[int] or None
             One-based bits in channel order. Zero indicates no readout bit.
         """
-        root = self._local_entity_root(tile, round, None)
-        return self._load_entity_attributes(root, image_names=()).get("bit_linker")
+        return self.load_local_image_metadata(tile, round=round, image_names=()).get(
+            "bit_linker"
+        )
 
     def save_local_bit_linker(
         self,
@@ -1782,8 +1717,9 @@ class istDatastore:
         round_linker : int or None
             One-based fiducial round number linked to this readout.
         """
-        root = self._local_entity_root(tile, None, bit)
-        return self._load_entity_attributes(root, image_names=()).get("round_linker")
+        return self.load_local_image_metadata(tile, bit=bit, image_names=()).get(
+            "round_linker"
+        )
 
     def save_local_round_linker(
         self,
@@ -1994,8 +1930,9 @@ class istDatastore:
         wavelengths_um : tuple[float, float] or None
             Excitation and emission wavelengths in micrometers, if recorded.
         """
-        root = self._local_entity_root(tile, round, bit, channel=channel)
-        attributes = self._load_entity_attributes(root, image_names=())
+        attributes = self.load_local_image_metadata(
+            tile, round=round, bit=bit, channel=channel, image_names=()
+        )
         try:
             return attributes["excitation_um"], attributes["emission_um"]
         except KeyError:
@@ -2348,7 +2285,7 @@ class istDatastore:
             self._tile_scene_path,
             f"{tile_id}/{round_id}/deformable",
             sofima_flow_field_xyz_px,
-            spacing_zyx_um=self._voxel_size_zyx_um,
+            spacing_zyx_um=self._calibration["voxel_size_zyx_um"],
             stride_zyx_px=map_stride_zyx_px,
             start_xyz_px=map_box_start_xyz_px,
             extra_attributes=attributes,
