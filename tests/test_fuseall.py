@@ -71,14 +71,11 @@ def test_fuseall_writes_tiffs_in_fused_directory_after_fiducial_fusion(
         sim = msi_utils.get_sim_from_msim(msim)
         assert spatial_image_utils.is_xarray_zarr_backed(sim)
         roi = (slice(1, 4), slice(3, 11), slice(5, 16))
-        expected = [
-            datastore.load_local_deconvolved_image(0, round=0, return_future=None),
-            datastore.load_local_deconvolved_image(0, bit=0, return_future=None),
-            *[
-                datastore.load_local_corrected_image(0, bit=bit, return_future=None)
-                for bit in range(1, 4)
-            ],
-        ]
+        expected = [datastore.load_local_fiducial_image(0, 0, return_future=None)]
+        expected.extend(
+            datastore.load_local_readout_image(0, bit, return_future=None)
+            for bit in datastore.bit_ids
+        )
         for channel, source in enumerate(expected):
             np.testing.assert_array_equal(
                 sim.isel(t=0, c=channel, z=roi[0], y=roi[1], x=roi[2]).values,

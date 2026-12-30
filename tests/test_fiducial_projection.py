@@ -11,8 +11,9 @@ from ist3d.DataRegistration import (
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("shards", [None, (2, 4, 6)])
 def test_fiducial_view_preserves_generated_pixels_and_physical_coordinates(
-    image_datastore,
+    image_datastore, shards
 ):
     """Fiducial view preserves generated pixels and physical coordinates.
 
@@ -20,11 +21,15 @@ def test_fiducial_view_preserves_generated_pixels_and_physical_coordinates(
     ----------
     image_datastore : istDatastore
         Synthetic acquisition datastore.
+    shards : tuple of int or None
+        ZYX shard size or None for a plain Zarr array.
     """
     from multiview_stitcher import spatial_image_utils as si_utils
 
     pixels = np.arange(24, dtype=np.uint16).reshape(2, 3, 4)
-    image_datastore.save_local_corrected_image(pixels, tile=0, round=0)
+    image_datastore.save_local_corrected_image(
+        pixels, tile=0, round=0, chunks=(1, 2, 3), shards=shards
+    )
     array = image_datastore.load_local_fusion_image(0, round=0)
     affine = np.diag([1.0, -1.0, 1.0, 1.0])
     affine[2, 3] = 7

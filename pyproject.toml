@@ -48,7 +48,7 @@ dependencies = [
     "scikit-image",
     "shapely>=2",
     "rtree",
-    "zarr",
+    "zarr>=3.4",
     "pyarrow",
     "filelock",
     "joblib",

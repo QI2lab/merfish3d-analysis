@@ -8,6 +8,7 @@ import tensorstore as ts
 import zarr
 from zarr.abc.store import ByteRequest
 from zarr.core.buffer import Buffer, BufferPrototype, default_buffer_prototype
+from zarr.core.chunk_grids import ChunkGrid
 from zarr.core.chunk_key_encodings import DefaultChunkKeyEncoding
 from zarr.storage import MemoryStore
 from zarr.storage._utils import _normalize_byte_range_index
@@ -46,17 +47,17 @@ class _TensorStoreChunkView(MemoryStore):
             Read chunk shape in source axis order.
         """
         self.source = source
-        self.chunks = chunks
         self.dtype = np.dtype(source.dtype.numpy_dtype).newbyteorder("<")
         # Let Zarr describe a plain, uncompressed array with the inner read grid.
         view = zarr.create_array(
             store=None,
             shape=source.shape,
             dtype=self.dtype,
-            chunks=self.chunks,
+            chunks=chunks,
             dimension_names=source.domain.labels,
             compressors=None,
         )
+        self.grid = ChunkGrid.from_metadata(view.metadata)
         super().__init__(
             view.metadata.to_buffer_dict(default_buffer_prototype()), read_only=True
         )
@@ -91,18 +92,14 @@ class _TensorStoreChunkView(MemoryStore):
         if not key.startswith("c/"):
             return await super().get(key, prototype, byte_range)
 
-        coords = DefaultChunkKeyEncoding().decode_chunk_key(key)
-        slices = tuple(
-            slice(i * chunk, min((i + 1) * chunk, size))
-            for i, chunk, size in zip(
-                coords, self.chunks, self.source.shape, strict=True
-            )
-        )
-        pixels = await self.source[slices].read()
-        if pixels.shape != self.chunks:
+        chunk = self.grid[DefaultChunkKeyEncoding().decode_chunk_key(key)]
+        if chunk is None:
+            return None
+        pixels = await self.source[chunk.slices].read()
+        if chunk.is_boundary:
             # Zarr decodes complete chunks even at the image boundary.
-            padded = np.zeros(self.chunks, dtype=self.dtype)
-            padded[tuple(slice(0, size) for size in pixels.shape)] = pixels
+            padded = np.zeros(chunk.codec_shape, dtype=self.dtype)
+            padded[tuple(slice(size) for size in pixels.shape)] = pixels
             pixels = padded
 
         prototype = prototype or default_buffer_prototype()
