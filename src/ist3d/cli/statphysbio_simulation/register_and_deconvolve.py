@@ -25,7 +25,7 @@ def manage_data_registration_states(root_path: Path) -> None:
     Parameters
     ----------
     root_path : Path
-        Existing datastore or experiment directory containing qi2labdatastore.
+        Existing datastore or experiment directory containing istdatastore.
     """
     local_register_data(root_path)
     global_register_data(root_path, create_max_proj_tiff=False)
@@ -37,7 +37,7 @@ def local_register_data(root_path: Path) -> None:
     Parameters
     ----------
     root_path : Path
-        Existing datastore or experiment directory containing qi2labdatastore.
+        Existing datastore or experiment directory containing istdatastore.
     """
     # initialize datastore
     datastore_path = resolve_datastore_path(root_path)

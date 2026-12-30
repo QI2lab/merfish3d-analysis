@@ -76,7 +76,7 @@ def resolve_datastore_path(path: Path | str) -> Path:
     Parameters
     ----------
     path : Path or str
-        Datastore directory or experiment directory containing ``qi2labdatastore``.
+        Datastore directory or experiment directory containing ``istdatastore``.
 
     Returns
     -------
@@ -86,7 +86,7 @@ def resolve_datastore_path(path: Path | str) -> Path:
     Raises
     ------
     FileNotFoundError
-        Neither the supplied directory nor its ``qi2labdatastore`` child has state
+        Neither the supplied directory nor its ``istdatastore`` child has state
         metadata. This function never creates directories.
     ValueError
         The datastore version differs from the installed ist3d version.

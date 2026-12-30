@@ -28,7 +28,7 @@ def test_new_scene_is_valid_and_has_no_measured_position(tmp_path):
     """
     from ist3d import istDatastore
 
-    datastore = istDatastore(tmp_path / "qi2labdatastore")
+    datastore = istDatastore(tmp_path / "istdatastore")
     assert datastore.tile_scene_path == datastore.datastore_path / "tiles.ome.zarr"
     assert not (datastore.datastore_path / "zarr.json").exists()
     group = open_group(datastore.tile_scene_path).validate(strict=True)
@@ -63,7 +63,7 @@ def test_open_requires_current_scene_schema(tmp_path, schema_version):
 
     from ist3d import istDatastore
 
-    datastore = istDatastore(tmp_path / "qi2labdatastore")
+    datastore = istDatastore(tmp_path / "istdatastore")
     group = open_group(datastore.tile_scene_path)
     attrs = {}
     if schema_version is not None:
@@ -91,7 +91,7 @@ def test_previous_root_scene_requires_regenerating_datastore(tmp_path):
     """
     from ist3d import istDatastore
 
-    path = tmp_path / "qi2labdatastore"
+    path = tmp_path / "istdatastore"
     initialize_scene(path)
     with pytest.raises(ValueError, match="regenerate"):
         istDatastore(path)
@@ -106,7 +106,7 @@ def test_scene_initialization_cannot_replace_existing_data(tmp_path):
     tmp_path : Path
         Temporary directory for test data.
     """
-    path = tmp_path / "qi2labdatastore"
+    path = tmp_path / "istdatastore"
     initialize_scene(path)
     marker = path / "existing-data"
     marker.write_text("keep", encoding="utf-8")
@@ -532,7 +532,7 @@ def test_setting_bit_count_before_scene_updates_bit_ids(tmp_path):
     """
     from ist3d import istDatastore
 
-    datastore = istDatastore(tmp_path / "qi2labdatastore")
+    datastore = istDatastore(tmp_path / "istdatastore")
     datastore.num_bits = 2
     assert datastore.bit_ids == ["bit001", "bit002"]
     datastore.num_bits = 3
@@ -565,7 +565,7 @@ def test_rejected_experiment_order_preserves_acquisition(
 
     from ist3d import istDatastore
 
-    datastore = istDatastore(tmp_path / "qi2labdatastore")
+    datastore = istDatastore(tmp_path / "istdatastore")
     datastore.channels_in_data = ["fiducial", "readout1", "readout2"]
     datastore.experiment_order = np.array([[1, 1, 3], [2, 2, 4]])
     original = datastore.experiment_order.copy()

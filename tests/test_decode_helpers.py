@@ -166,7 +166,7 @@ def test_simulation_f1_uses_voxel_centers_axis_order_and_physical_radius(
     truth.to_csv(tmp_path / "GT_spots.csv", index=False)
     acquisition = tmp_path / "sim_acquisition"
     acquisition.mkdir()
-    (acquisition / "qi2labdatastore").symlink_to(
+    (acquisition / "istdatastore").symlink_to(
         datastore.datastore_path, target_is_directory=True
     )
     result = command.calculate_F1(tmp_path, search_radius=0.01)

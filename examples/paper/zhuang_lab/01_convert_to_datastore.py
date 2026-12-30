@@ -43,7 +43,7 @@ def convert_data(
         name of dye molecules used in ascending order of wavelength
     output_path : Optional[Path], default None
         path to output datastore. Default of `None` writes
-        ``root_path.parents[1] / "qi2labdatastore"``.
+        ``root_path.parents[1] / "istdatastore"``.
     codebook_path : Optional[Path], default None
         path to codebook. Default of `None` uses
         ``root_path / "additional_files" / "codebook.csv"``.

@@ -201,7 +201,7 @@ def convert_data(
     channel_names : list[str], default ["alexa488", "atto565", "alexa647"]
         name of dye molecules used in ascending order of wavelength
     output_path : Path or None, default None
-        Output datastore directory. Defaults to ``root_path / "qi2labdatastore"``.
+        Output datastore directory. Defaults to ``root_path / "istdatastore"``.
     codebook_path : Path or None, default None
         path to codebook. Default of `None` assumes the file is in
         the root_path.

@@ -200,7 +200,7 @@ def test_fiducial_sampling_is_capped_but_corrects_every_tile(
             noise_map_shape_yx=(32, 48),
         )
 
-    datastore = istDatastore(tmp_path / "qi2labdatastore")
+    datastore = istDatastore(tmp_path / "istdatastore")
     assert json.loads(datastore.shading_flatfield_tile_ids_path().read_text()) == [
         datastore.tile_ids[tile] for tile in range(empty_count, 2)
     ]

@@ -10,7 +10,7 @@ app = typer.Typer()
 app.pretty_exceptions_enable = False
 VIEW_PATH_ARGUMENT = typer.Argument(
     None,
-    help="Experiment root or qi2labdatastore path. Opens a picker if omitted.",
+    help="Experiment root or istdatastore path. Opens a picker if omitted.",
 )
 
 

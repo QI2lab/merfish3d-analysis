@@ -325,7 +325,7 @@ def convert_data(
     hot_pixel_image_path : Path | None, default=None
         Hot-pixel map path. When omitted, use a zero-valued camera offset map.
     output_path : Path | None, default=None
-        Datastore output directory. When omitted, write ``qi2labdatastore``
+        Datastore output directory. When omitted, write ``istdatastore``
         under ``root_path``.
     codebook_path : Path | None, default=None
         Codebook CSV path. When omitted, read ``codebook.csv`` under

@@ -105,7 +105,7 @@ def test_zhuang_conversion_estimates_and_applies_real_flatfields(
             raw[channel, 1] = 100 + image / 0.46
         imwrite(raw_dir / f"tile{tile}.tif", raw, photometric="minisblack")
 
-    output = tmp_path / "qi2labdatastore"
+    output = tmp_path / "istdatastore"
     with pytest.warns(UserWarning, match="fiducial tiles contain signal"):
         zhuang_conversion(tmp_path, output_path=output)
 
@@ -187,7 +187,7 @@ def test_zhuang_failed_estimation_does_not_mark_conversion_complete(
             ]
         ),
     )
-    output = tmp_path / "qi2labdatastore"
+    output = tmp_path / "istdatastore"
     with pytest.raises(RuntimeError, match="estimation failed"):
         zhuang_conversion(tmp_path, output_path=output)
     datastore = istDatastore(output, validate=False)
@@ -211,7 +211,7 @@ def test_zhuang_no_signal_stops_before_flatfield_fitting(zhuang_conversion, tmp_
             np.full((39, 2, 3, 4), 200, dtype=np.uint16),
             photometric="minisblack",
         )
-    output = tmp_path / "qi2labdatastore"
+    output = tmp_path / "istdatastore"
     with pytest.raises(ValueError, match="No fiducial tiles"):
         zhuang_conversion(tmp_path, output_path=output, max_flatfield_images=1)
     datastore = istDatastore(output, validate=False)
@@ -270,7 +270,7 @@ def test_aligned_zhuang_readouts(cuda, tmp_path):
             data.astype(np.uint16),
             photometric="minisblack",
         )
-    path = tmp_path / "qi2labdatastore"
+    path = tmp_path / "istdatastore"
     convert(tmp_path, output_path=path)
     ds = istDatastore(path)
     assert (ds.num_bits, ds.num_rounds) == (22, 11)

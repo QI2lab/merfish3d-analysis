@@ -24,7 +24,7 @@ OUTPUT_OPTION = typer.Option(
 DATASTORE_OPTION = typer.Option(
     None,
     "--datastore",
-    help="Optional qi2labdatastore path to write calibration metadata.",
+    help="Optional istdatastore path to write calibration metadata.",
 )
 
 

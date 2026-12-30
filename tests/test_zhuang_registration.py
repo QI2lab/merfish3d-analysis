@@ -76,4 +76,4 @@ def test_registration_rejects_missing_datastore_before_creating_one(tmp_path, fu
     example = runpy.run_path(str(EXAMPLE_PATH))
     with pytest.raises(FileNotFoundError, match="No ist3d datastore"):
         example[function](tmp_path)
-    assert not (tmp_path / "qi2labdatastore").exists()
+    assert not (tmp_path / "istdatastore").exists()

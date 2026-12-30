@@ -5,7 +5,7 @@ from pathlib import Path
 
 from ist3d import __version__
 
-DEFAULT_DATASTORE_DIR = "qi2labdatastore"
+DEFAULT_DATASTORE_DIR = "istdatastore"
 DATASTORE_STATE_PATH = "datastore_state/state.json"
 
 

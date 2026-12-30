@@ -18,7 +18,7 @@ def test_package_datastore_constructor(tmp_path):
     tmp_path : Path
         Temporary experiment directory.
     """
-    datastore = ist3d.istDatastore(tmp_path / "qi2labdatastore")
+    datastore = ist3d.istDatastore(tmp_path / "istdatastore")
     reopened = istDatastore(datastore.datastore_path)
     assert type(datastore) is type(reopened) is istDatastore
     assert reopened.datastore_state == datastore.datastore_state
@@ -36,7 +36,7 @@ def test_existing_datastore_accepts_experiment_or_direct_path(image_datastore):
     datastore_path = image_datastore.datastore_path
     assert resolve_datastore_path(datastore_path.parent) == datastore_path
     assert resolve_datastore_path(datastore_path) == datastore_path
-    assert not (datastore_path / "qi2labdatastore").exists()
+    assert not (datastore_path / "istdatastore").exists()
 
 
 @pytest.mark.integration
@@ -66,7 +66,7 @@ def test_incompatible_store_requires_regeneration(tmp_path, version):
     version : float or str
         Incompatible version recorded in the processing state.
     """
-    path = tmp_path / "qi2labdatastore"
+    path = tmp_path / "istdatastore"
     datastore = istDatastore(path)
     state_path = path / "datastore_state/state.json"
     state_path.write_text(json.dumps({**datastore.datastore_state, "Version": version}))

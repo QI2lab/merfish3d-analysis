@@ -75,7 +75,7 @@ def test_ndtiff_ingestion_preserves_channel_pixels_and_stage(
         noise_map_shape_yx=(16, 20),
     )
 
-    datastore = istDatastore(tmp_path / "qi2labdatastore")
+    datastore = istDatastore(tmp_path / "istdatastore")
     fiducial, readout = (
         ("F-Yellow", "F-Blue") if reversed_channels else ("F-Blue", "F-Yellow")
     )

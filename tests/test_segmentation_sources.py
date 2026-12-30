@@ -368,7 +368,7 @@ def test_native_conversion_keeps_nonbarcoded_segmentation_channels(tmp_path) -> 
         nucleus_source=(1, 1),
         cell_source=(1, 2),
     )
-    datastore = istDatastore(tmp_path / "qi2labdatastore")
+    datastore = istDatastore(tmp_path / "istdatastore")
     assert datastore.num_bits == 1
     assert datastore.num_rounds == 2
     assert datastore.segmentation_sources == {"nucleus": (1, 1), "cell": (1, 2)}

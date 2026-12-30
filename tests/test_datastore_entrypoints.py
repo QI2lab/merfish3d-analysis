@@ -46,7 +46,7 @@ def test_viewer_opens_store_and_populates_options(image_datastore, tmp_path, arg
         ),
         image,
     )
-    assert not (store_path / "qi2labdatastore").exists()
+    assert not (store_path / "istdatastore").exists()
 
 
 @pytest.mark.unit

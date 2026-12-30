@@ -175,7 +175,7 @@ def test_calibration_images_written_before_tiles_reopen_with_channel_order(tmp_p
 
     from ist3d import istDatastore
 
-    datastore = istDatastore(tmp_path / "qi2labdatastore")
+    datastore = istDatastore(tmp_path / "istdatastore")
     datastore.channels_in_data = ["fiducial", "readout"]
     datastore.voxel_size_zyx_um = [0.4, 0.2, 0.4]
     datastore.num_tiles = 1

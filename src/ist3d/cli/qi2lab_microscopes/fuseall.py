@@ -328,7 +328,7 @@ def _bit_number(bit_id: str) -> int:
 @app.command()
 def fuse_all_channels(
     root_path: Annotated[
-        Path, typer.Argument(help="Experiment root containing qi2labdatastore.")
+        Path, typer.Argument(help="Experiment root containing istdatastore.")
     ],
     write_ome_tiffs: Annotated[
         bool,
@@ -385,7 +385,7 @@ def fuse_all_channels(
     Parameters
     ----------
     root_path : pathlib.Path
-        Experiment root containing the ``qi2labdatastore`` directory.
+        Experiment root containing the ``istdatastore`` directory.
     write_ome_tiffs : bool, default=False
         Write one full-resolution tiled OME-TIFF for each fused channel when
         ``True``.

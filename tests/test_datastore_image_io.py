@@ -175,7 +175,7 @@ def test_fused_image_writer_uses_caller_spacing_without_resampling(tmp_path, spa
     spacing : list[float]
         ZYX voxel spacing in micrometers.
     """
-    datastore = istDatastore(tmp_path / "qi2labdatastore")
+    datastore = istDatastore(tmp_path / "istdatastore")
     datastore.voxel_size_zyx_um = [0.4, 0.2, 0.3]
     pixels = np.arange(60, dtype=np.uint16).reshape(3, 4, 5)
     datastore.save_global_fiducial_image(

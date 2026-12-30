@@ -76,7 +76,7 @@ def test_relative_exclusions_file_resolves_inside_datastore(tmp_path: Path) -> N
     tmp_path : Path
         Temporary directory for test data.
     """
-    datastore_path = tmp_path / "qi2labdatastore"
+    datastore_path = tmp_path / "istdatastore"
 
     assert (
         _optimization_exclusions_path(
@@ -99,7 +99,7 @@ def test_absolute_exclusions_file_is_preserved(tmp_path: Path) -> None:
     exclusions_path = tmp_path / "bad_codewords.txt"
 
     assert (
-        _optimization_exclusions_path(tmp_path / "qi2labdatastore", exclusions_path)
+        _optimization_exclusions_path(tmp_path / "istdatastore", exclusions_path)
         == exclusions_path
     )
 

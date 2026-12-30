@@ -159,7 +159,7 @@ def test_global_fusion_receives_rounded_downsampled_spacing(
     """
     import ist3d.DataRegistration as registration_module
 
-    datastore = istDatastore(tmp_path / "qi2labdatastore")
+    datastore = istDatastore(tmp_path / "istdatastore")
     datastore.channels_in_data = ["fiducial", "readout"]
     datastore.voxel_size_zyx_um = [0.31561, 0.107999995, 0.09831]
     datastore.num_tiles = 1

@@ -44,7 +44,7 @@ def test_simulation_figure_projects_each_spacing_on_the_common_physical_grid(
             root / "GT_spots.csv", index=False
         )
         pd.DataFrame({"gene_id": ["A"]}).to_csv(root / "codebook.csv", index=False)
-        datastore = istDatastore(acquisition / "qi2labdatastore")
+        datastore = istDatastore(acquisition / "istdatastore")
         datastore.save_global_filtered_decoded_spots(
             pd.DataFrame(
                 {

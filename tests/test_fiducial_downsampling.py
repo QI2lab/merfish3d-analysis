@@ -208,7 +208,7 @@ def test_single_tile_fusion_reopens_with_reflected_pixels_and_stage_origin(
     """
     from yaozarrs import open_group, v06
 
-    datastore = istDatastore(tmp_path / "qi2labdatastore")
+    datastore = istDatastore(tmp_path / "istdatastore")
     datastore.num_tiles = 1
     datastore.channels_in_data = ["fiducial", "readout"]
     datastore.experiment_order = np.array([[1, 1]])

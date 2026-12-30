@@ -153,7 +153,7 @@ def test_fused_viewer_displays_distinct_channel_pixels_and_physical_coordinates(
 
     from ist3d.viewer.fused import view_fused_channels
 
-    datastore = istDatastore(tmp_path / "qi2labdatastore")
+    datastore = istDatastore(tmp_path / "istdatastore")
     pixels = np.arange(120, dtype=np.uint16).reshape(1, 3, 2, 4, 5)
     datastore.save_global_fiducial_image(
         pixels,
