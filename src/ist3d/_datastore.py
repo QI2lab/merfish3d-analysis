@@ -1598,10 +1598,7 @@ class istDatastore:
     @property
     def global_normalization_vector(self) -> ArrayLike | None:
         """Initial bit-wise normalization divisors."""
-        value = self._load_from_json(self._decode_normalization_path(None)).get(
-            "global_normalization_vector"
-        )
-        return None if value is None else np.asarray(value, dtype=np.float32)
+        return self.load_decode_normalization_vectors(None, "global")[0]
 
     @global_normalization_vector.setter
     def global_normalization_vector(self, value: ArrayLike) -> None:
@@ -1619,10 +1616,7 @@ class istDatastore:
     @property
     def global_background_vector(self) -> ArrayLike | None:
         """Initial bit-wise background intensities."""
-        value = self._load_from_json(self._decode_normalization_path(None)).get(
-            "global_background_vector"
-        )
-        return None if value is None else np.asarray(value, dtype=np.float32)
+        return self.load_decode_normalization_vectors(None, "global")[1]
 
     @global_background_vector.setter
     def global_background_vector(self, value: ArrayLike) -> None:
@@ -1640,10 +1634,7 @@ class istDatastore:
     @property
     def iterative_normalization_vector(self) -> ArrayLike | None:
         """Learned iterative bit-wise normalization divisors."""
-        value = self._load_from_json(self._decode_normalization_path(None)).get(
-            "iterative_normalization_vector"
-        )
-        return None if value is None else np.asarray(value, dtype=np.float32)
+        return self.load_decode_normalization_vectors(None, "iterative")[0]
 
     @iterative_normalization_vector.setter
     def iterative_normalization_vector(self, value: ArrayLike) -> None:
@@ -1662,10 +1653,7 @@ class istDatastore:
     @property
     def iterative_background_vector(self) -> ArrayLike | None:
         """Learned iterative bit-wise background intensities."""
-        value = self._load_from_json(self._decode_normalization_path(None)).get(
-            "iterative_background_vector"
-        )
-        return None if value is None else np.asarray(value, dtype=np.float32)
+        return self.load_decode_normalization_vectors(None, "iterative")[1]
 
     @iterative_background_vector.setter
     def iterative_background_vector(self, value: ArrayLike) -> None:
