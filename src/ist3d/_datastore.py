@@ -71,6 +71,15 @@ class istDatastore:
         Datastore root directory. A missing directory is created.
     validate : bool, default True
         Check image arrays on open. Version checks always apply.
+
+    Attributes
+    ----------
+    tile_ids : list of str
+        Tile names starting at tile0000, empty until the tile count is set.
+    round_ids : list of str
+        Fiducial round names starting at round001 in experiment order.
+    bit_ids : list of str
+        Barcode names starting at bit001, excluding nonbarcoded channels.
     """
 
     fiducial_folder_name: ClassVar[str] = "fiducial"
@@ -95,6 +104,9 @@ class istDatastore:
         validate : bool
             Whether to validate existing image arrays while parsing the store.
         """
+        self.tile_ids: list[str] = []
+        self.round_ids: list[str] = []
+        self.bit_ids: list[str] = []
         self._datastore_path = Path(datastore_path)
         self._tile_scene_path = self._datastore_path / "tiles.ome.zarr"
         self._datastore_state_json_path = self._datastore_path / DATASTORE_STATE_PATH
@@ -342,17 +354,17 @@ class istDatastore:
         channel : int or None, default None
             Optical channel in the selected round. None or 0 selects its fiducial.
         """
-        tile_id = _acquisition_id(self._tile_ids, tile)
+        tile_id = _acquisition_id(self.tile_ids, tile)
         if bit is not None:
             return (
-                self._readouts_root_path / tile_id / _acquisition_id(self._bit_ids, bit)
+                self._readouts_root_path / tile_id / _acquisition_id(self.bit_ids, bit)
             )
-        r = self._round_ids.index(round) if isinstance(round, str) else round
+        r = self.round_ids.index(round) if isinstance(round, str) else round
         if channel is None or channel == 0:
-            return self._fiducial_root_path / tile_id / self._round_ids[r]
-        number = int(self.experiment_order.iloc[r, channel])
+            return self._fiducial_root_path / tile_id / self.round_ids[r]
+        number = int(self._experiment_order.iloc[r, channel])
         if number > 0:
-            return self._readouts_root_path / tile_id / self._bit_ids[number - 1]
+            return self._readouts_root_path / tile_id / self.bit_ids[number - 1]
         # Zero slots may be empty or contain a nonbarcoded segmentation image.
         return (
             self._tile_scene_path
@@ -844,17 +856,17 @@ class istDatastore:
     @property
     def num_rounds(self) -> int:
         """Number of acquired rounds, including nonbarcoded rounds."""
-        return len(self._round_ids)
+        return len(self.round_ids)
 
     @property
     def num_bits(self) -> int:
         """Number of barcode bits in the experiment order."""
-        return len(self._bit_ids)
+        return len(self.bit_ids)
 
     @property
-    def num_tiles(self) -> int | None:
+    def num_tiles(self) -> int:
         """Number of acquired tiles."""
-        return len(self._tile_ids) if self.tile_ids is not None else None
+        return len(self.tile_ids)
 
     @num_tiles.setter
     def num_tiles(self, value: int) -> None:
@@ -869,7 +881,7 @@ class istDatastore:
         self._index_tiles(value)
 
     @property
-    def channels_in_data(self) -> Collection[str | int] | None:
+    def channels_in_data(self) -> list[str | int] | None:
         """Optical channels in acquisition order."""
         return getattr(self, "_channels_in_data", None)
 
@@ -972,18 +984,12 @@ class istDatastore:
         self._ri = value
 
     @property
-    def noise_map(self) -> ArrayLike | None:
-        """Camera noise image.
-
-        Returns
-        -------
-        noise_map : ArrayLike
-            Camera noise image.
-        """
+    def noise_map(self) -> np.ndarray | None:
+        """Camera noise in YX or CYX order, or None before calibration."""
         if not hasattr(self, "_noise_map"):
             path = self._datastore_path / "camera/camera_noise.ome.zarr"
             if path.exists():
-                self._noise_map = read_array(self._image_array(path), False)
+                self._noise_map = np.asarray(self._image_array(path).to_tensorstore())
         return getattr(self, "_noise_map", None)
 
     @noise_map.setter
@@ -993,32 +999,26 @@ class istDatastore:
         Parameters
         ----------
         value : ArrayLike
-            New camera noise image.
+            Camera noise pixels in YX or CYX order. Float64 is stored as float32.
         """
         pixels = np.asarray(value)
-        if pixels.dtype == np.float64:
-            pixels = pixels.astype(np.float32)
         self._write_calibration_image(
             self._datastore_path / "camera/camera_noise.ome.zarr",
-            pixels,
+            pixels.astype(np.float32) if pixels.dtype == np.float64 else pixels,
             "camera_noise",
         )
         self._camera_path.parent.mkdir(exist_ok=True)
-        self._noise_map = value
+        self._noise_map = pixels
 
     @property
-    def channel_shading_maps(self) -> ArrayLike | None:
-        """Channel shading images.
-
-        Returns
-        -------
-        channel_shading_maps : ArrayLike or None
-            Channel shading images in CYX order, or None when unavailable.
-        """
+    def channel_shading_maps(self) -> np.ndarray | None:
+        """Shading maps in CYX order, or None before calibration."""
         if not hasattr(self, "_shading_maps"):
             path = self._datastore_path / "shading/shading_maps.ome.zarr"
             if path.exists():
-                self._shading_maps = read_array(self._image_array(path), False)
+                self._shading_maps = np.asarray(
+                    self._image_array(path).to_tensorstore()
+                )
         return getattr(self, "_shading_maps", None)
 
     @channel_shading_maps.setter
@@ -1028,7 +1028,7 @@ class istDatastore:
         Parameters
         ----------
         value : ArrayLike
-            New channel shading images.
+            Flat fields in CYX order, or one YX map for a single channel.
         """
         shading_maps = np.asarray(value, dtype=np.float32)
         if shading_maps.ndim == 2:
@@ -1050,8 +1050,10 @@ class istDatastore:
                 return None
             root = self._datastore_path / "psfs/images"
             self._psfs = [
-                read_array(
-                    self._image_array(root / f"{manifest[key]['id']}.ome.zarr"), False
+                np.asarray(
+                    self._image_array(
+                        root / f"{manifest[key]['id']}.ome.zarr"
+                    ).to_tensorstore()
                 )
                 for key in sorted(manifest, key=int)
             ]
@@ -1069,7 +1071,7 @@ class istDatastore:
         """
         psf_list = [np.asarray(psf, dtype=np.float32) for psf in value]
         psf_root_path = self._datastore_path / "psfs/images"
-        psf_manifest: dict[str, Any] = {}
+        psf_manifest: dict[str, dict[str, str]] = {}
 
         for psf_idx, psf_array in enumerate(psf_list):
             psf_id = f"psf_{psf_idx:03d}"
@@ -1094,7 +1096,8 @@ class istDatastore:
         Parameters
         ----------
         value : ArrayLike or pandas.DataFrame
-            New round and bit order.
+            One row per round. The first column gives the round number.
+            Other columns give one-based bit numbers or zero for unused slots.
         """
         order = (
             value
@@ -1115,7 +1118,7 @@ class istDatastore:
         count : int
             Number of acquired tiles.
         """
-        self._tile_ids = [f"tile{i:04d}" for i in range(count)]
+        self.tile_ids = [f"tile{i:04d}" for i in range(count)]
 
     def _index_order(self, order: pd.DataFrame) -> None:
         """Index rounds and barcode bits from the one-based acquisition table.
@@ -1127,8 +1130,8 @@ class istDatastore:
         """
         self._experiment_order = order
         num_bits = int(order.to_numpy()[:, 1:].max())
-        self._round_ids = [f"round{i + 1:03d}" for i in range(len(order))]
-        self._bit_ids = [f"bit{i + 1:03d}" for i in range(num_bits)]
+        self.round_ids = [f"round{i + 1:03d}" for i in range(len(order))]
+        self.bit_ids = [f"bit{i + 1:03d}" for i in range(num_bits)]
 
     @property
     def segmentation_sources(self) -> dict[str, tuple[int, int]]:
@@ -1160,7 +1163,7 @@ class istDatastore:
             {
                 (r, c)
                 for r, c in self.segmentation_sources.values()
-                if c > 0 and int(self.experiment_order.iloc[r, c]) == 0
+                if c > 0 and int(self._experiment_order.iloc[r, c]) == 0
             }
         )
 
@@ -1200,10 +1203,10 @@ class istDatastore:
         self._codebook = value
 
     @property
-    def voxel_size_zyx_um(self) -> ArrayLike | None:
-        """Native voxel spacing in Z, Y, X micrometers."""
+    def voxel_size_zyx_um(self) -> list[float] | None:
+        """Native ZYX voxel spacing in micrometers, or None before calibration."""
         value = getattr(self, "_voxel_size_zyx_um", None)
-        return None if value is None else self._normalize_voxel_size_zyx_um(value)
+        return None if value is None else value.copy()
 
     @voxel_size_zyx_um.setter
     def voxel_size_zyx_um(self, value: ArrayLike) -> None:
@@ -1414,21 +1417,6 @@ class istDatastore:
             with _staged_file(path) as candidate:
                 self._save_to_json(self._to_json_compatible(attrs), candidate)
 
-    @property
-    def tile_ids(self) -> Collection[str] | None:
-        """Tile identifiers in acquisition order."""
-        return getattr(self, "_tile_ids", None)
-
-    @property
-    def round_ids(self) -> Collection[str] | None:
-        """Round identifiers in acquisition order."""
-        return getattr(self, "_round_ids", None)
-
-    @property
-    def bit_ids(self) -> Collection[str] | None:
-        """Barcode bit identifiers in acquisition order."""
-        return getattr(self, "_bit_ids", None)
-
     def _init_datastore(self) -> None:
         """Create directory structure and initialize datastore state."""
         from ist3d.storage.ome import initialize_scene
@@ -1477,8 +1465,8 @@ class istDatastore:
     @staticmethod
     def _image_model(
         shape: tuple[int, ...],
-        spacing: Sequence[float] | None = None,
-        origin: Sequence[float] | None = None,
+        spacing: Sequence[float] | np.ndarray | None = None,
+        origin: Sequence[float] | np.ndarray | None = None,
         *,
         axes: str | None = None,
     ) -> v06.Image:
@@ -1488,9 +1476,9 @@ class istDatastore:
         ----------
         shape : tuple of int
             Pixel counts in stored axis order.
-        spacing : sequence of float or None
+        spacing : sequence of float, numpy.ndarray or None
             Spatial spacing in ZYX micrometers, or unit spacing if omitted.
-        origin : sequence of float or None
+        origin : sequence of float, numpy.ndarray or None
             Spatial origin in ZYX micrometers, or zero if omitted.
         axes : str or None
             Camera axes YX or CYX. Other products use the trailing TCZYX axes.
@@ -1624,7 +1612,7 @@ class istDatastore:
                 merged.update(excitation_um=wavelengths[0], emission_um=wavelengths[1])
             linked_round = state.get("round_links", {}).get(selection)
             if linked_round is not None:
-                merged["round_linker"] = self._round_ids.index(linked_round) + 1
+                merged["round_linker"] = self.round_ids.index(linked_round) + 1
 
         return merged
 
@@ -1679,7 +1667,7 @@ class istDatastore:
         if kind == "fiducial":
             return (
                 f"{tile_id}/reference"
-                if entity_id == self._round_ids[0]
+                if entity_id == self.round_ids[0]
                 else f"{tile_id}/{entity_id}/moving"
             )
         if kind == "readouts":
@@ -1691,7 +1679,7 @@ class istDatastore:
                 for r, c in self.auxiliary_channels
                 if self._auxiliary_id(r, c) == entity_id
             )
-            round_id = self._round_ids[r]
+            round_id = self.round_ids[r]
         return f"{tile_id}/{round_id}/{entity_id}/native"
 
     def _corrected_image_attributes(self, root: Path) -> dict[str, Any]:
@@ -1836,7 +1824,7 @@ class istDatastore:
         psf_idx : int or None
             Zero-based PSF index. Camera maps use their channel order instead.
         """
-        attrs = {"calibration_type": kind}
+        attrs: dict[str, Any] = {"calibration_type": kind}
         if psf_idx is None:
             axes = "cyx" if pixels.ndim == 3 else "yx"
             image = self._image_model(pixels.shape, axes=axes)
@@ -1919,7 +1907,7 @@ class istDatastore:
         available = self._validate_core_image_shapes(root, "corrected_data", shape)
         if fiducial:
             if (
-                entity != self._round_ids[0]
+                entity != self.round_ids[0]
                 and self.load_local_round_transform_zyx_um(tile, entity) is None
             ):
                 raise KeyError(f"{tile}/{entity} local round transform missing")
@@ -1956,7 +1944,7 @@ class istDatastore:
 
         if self._datastore_state["Corrected"]:
             if (
-                scene_state["tile_ids"] != self._tile_ids
+                scene_state["tile_ids"] != self.tile_ids
                 or scene_state["channels_in_data"] != self._channels_in_data
                 or scene_state["experiment_order"]
                 != self._experiment_order.to_numpy().tolist()
@@ -1964,7 +1952,7 @@ class istDatastore:
                 raise ValueError("Datastore acquisition does not match the tile Scene.")
 
             for tile_id, (round_idx, channel) in product(
-                self._tile_ids, self.auxiliary_channels
+                self.tile_ids, self.auxiliary_channels
             ):
                 path = self.local_image_path(
                     tile_id, "corrected_data", round=round_idx, channel=channel
@@ -1992,14 +1980,14 @@ class istDatastore:
             or self._datastore_state["LocalRegistered"]
         ):
             for base, ids in (
-                (self._fiducial_root_path, self._round_ids),
-                (self._readouts_root_path, self._bit_ids),
+                (self._fiducial_root_path, self.round_ids),
+                (self._readouts_root_path, self.bit_ids),
             ):
-                for tile_id, entity_id in product(self._tile_ids, ids):
+                for tile_id, entity_id in product(self.tile_ids, ids):
                     self._validate_native_images(base / tile_id / entity_id)
 
         if self._datastore_state["GlobalRegistered"]:
-            for tile_id in self._tile_ids:
+            for tile_id in self.tile_ids:
                 coordinates = self.load_global_coord_xforms_um(tile_id)
                 if coordinates is None or any(value is None for value in coordinates):
                     raise KeyError("Global registration missing")
@@ -2026,7 +2014,7 @@ class istDatastore:
         if self._datastore_state["DecodedSpots"]:
             base = self._decode_path("tiles")
             if not any(
-                all((root / f"{tile}.parquet").is_file() for tile in self._tile_ids)
+                all((root / f"{tile}.parquet").is_file() for tile in self.tile_ids)
                 for root in (base, *(base / "runs").glob("*"))
             ):
                 raise FileNotFoundError("Decoded spots missing for a complete run.")
@@ -2051,20 +2039,18 @@ class istDatastore:
         order = self._experiment_order.to_numpy().tolist()
         linkers = {
             name: list(map(int, row[1:]))
-            for name, row in zip(self._round_ids, order, strict=True)
+            for name, row in zip(self.round_ids, order, strict=True)
         }
         bits_by_round = {
-            name: [self._bit_ids[bit - 1] for bit in bits if bit > 0]
+            name: [self.bit_ids[bit - 1] for bit in bits if bit > 0]
             for name, bits in linkers.items()
         }
         auxiliary = {}
         for r, c in self.auxiliary_channels:
-            auxiliary.setdefault(self._round_ids[r], []).append(
-                self._auxiliary_id(r, c)
-            )
+            auxiliary.setdefault(self.round_ids[r], []).append(self._auxiliary_id(r, c))
         publish_acquisition_scene(
             self._tile_scene_path,
-            self._tile_ids,
+            self.tile_ids,
             bits_by_round,
             linkers,
             order,
@@ -2159,7 +2145,7 @@ class istDatastore:
 
         from ist3d.storage._scene_update import update_scene
 
-        target_round = self._round_ids[int(round_linker) - 1]
+        target_round = self.round_ids[int(round_linker) - 1]
         target_native = f"{tile_id}/{target_round}/{bit_id}/native"
         target_chromatic = f"{tile_id}/{target_round}/{bit_id}/chromatic"
 
@@ -2253,8 +2239,8 @@ class istDatastore:
         round : int or str
             Zero-based round index or identifier.
         """
-        tile_id = _acquisition_id(self._tile_ids, tile)
-        round_id = _acquisition_id(self._round_ids, round)
+        tile_id = _acquisition_id(self.tile_ids, tile)
+        round_id = _acquisition_id(self.round_ids, round)
         return f"{tile_id}/{round_id}"
 
     def load_local_stage_position_zyx_um(
@@ -2680,9 +2666,9 @@ class istDatastore:
             Number of valid local vectors before missing-vector fill.
 
         """
-        tile_id = _acquisition_id(self._tile_ids, tile)
-        round_id = _acquisition_id(self._round_ids, round)
-        reference_round_id = self._round_ids[0]
+        tile_id = _acquisition_id(self.tile_ids, tile)
+        round_id = _acquisition_id(self.round_ids, round)
+        reference_round_id = self.round_ids[0]
         attributes = {
             "registration_backend": "sofima",
             "initial_registration_source": "stored_local_affine_transform",
@@ -2718,7 +2704,7 @@ class istDatastore:
             self._tile_scene_path,
             f"{tile_id}/{round_id}/deformable",
             sofima_flow_field_xyz_px,
-            spacing_zyx_um=self.voxel_size_zyx_um,
+            spacing_zyx_um=self._voxel_size_zyx_um,
             stride_zyx_px=map_stride_zyx_px,
             start_xyz_px=map_box_start_xyz_px,
             extra_attributes=attributes,
@@ -3025,7 +3011,7 @@ class istDatastore:
         spacing_zyx_um : ArrayLike or None
             Global spacing registration transform for one tile.
         """
-        tile_id = _acquisition_id(self._tile_ids, tile)
+        tile_id = _acquisition_id(self.tile_ids, tile)
 
         group = read_scene(self._tile_scene_path)
         names = [
@@ -3066,7 +3052,7 @@ class istDatastore:
         tile : int or str
             Tile index or tile id.
         """
-        tile_id = _acquisition_id(self._tile_ids, tile)
+        tile_id = _acquisition_id(self.tile_ids, tile)
 
         matrix = np.asarray(affine_zyx_um, dtype=np.float32)
         origin = np.asarray(origin_zyx_um, dtype=np.float32)
@@ -3384,7 +3370,7 @@ class istDatastore:
         tile_features : pandas.DataFrame or None
             Decoded spots and features for one tile.
         """
-        tile_id = _acquisition_id(self._tile_ids, tile)
+        tile_id = _acquisition_id(self.tile_ids, tile)
 
         path = self._decode_path("tiles", decode_run_key) / f"{tile_id}.parquet"
         if not path.exists():
@@ -3409,7 +3395,7 @@ class istDatastore:
         decode_run_key : str or None, default None
             Optional decoded-output run key.
         """
-        tile_id = _acquisition_id(self._tile_ids, tile)
+        tile_id = _acquisition_id(self.tile_ids, tile)
 
         root = self._decode_path("tiles", decode_run_key)
         root.mkdir(parents=True, exist_ok=True)
