@@ -121,8 +121,10 @@ def test_pending_scene_covers_every_tile_round_and_readout(image_datastore):
 
 
 @pytest.mark.unit
-def test_public_local_registration_updates_scene_transform(image_datastore):
-    """Public local registration updates scene transform.
+def test_public_local_registration_updates_scene_transform(
+    image_datastore: istDatastore,
+) -> None:
+    """Verify the Scene maps moving coordinates back to the reference round.
 
     Parameters
     ----------
@@ -136,10 +138,8 @@ def test_public_local_registration_updates_scene_transform(image_datastore):
     transforms = read_scene(image_datastore.tile_scene_path).transforms
     saved = transforms["tile0000/round002/local"]
     assert isinstance(saved, v06.AffineTransformation)
-    forward = np.linalg.inv(transform)
-    np.testing.assert_array_equal(saved.affine, forward[:3])
-    moving_landmark = transform @ np.array([1, 2, 3, 1])
-    np.testing.assert_array_equal(forward @ moving_landmark, [1, 2, 3, 1])
+    # The sampling transform runs from reference to moving, opposite the Scene.
+    np.testing.assert_array_equal(np.asarray(saved.affine) @ transform, np.eye(4)[:3])
     np.testing.assert_array_equal(
         image_datastore.load_local_round_transform_zyx_um(tile=0, round=1), transform
     )
@@ -213,8 +213,8 @@ def test_workers_save_tile_images_and_coordinates(
 
 @pytest.mark.unit
 @pytest.mark.parametrize("image_datastore", ["zero_slot"], indirect=True)
-def test_scene_preserves_empty_channel_slots(image_datastore):
-    """Read the original channel order, including the empty optical slot.
+def test_scene_preserves_empty_channel_slots(image_datastore: istDatastore) -> None:
+    """Resolve a barcode by optical channel after an empty first-round slot.
 
     Parameters
     ----------
@@ -223,7 +223,7 @@ def test_scene_preserves_empty_channel_slots(image_datastore):
     """
     datastore = image_datastore
     pixels = np.arange(24, dtype=np.uint16).reshape(2, 3, 4)
-    datastore.save_local_corrected_image(pixels, tile=0, round=0)
+    datastore.save_local_corrected_image(pixels, tile=0, bit="bit003")
 
     reopened = istDatastore(datastore.datastore_path)
     order = reopened.experiment_order
@@ -232,8 +232,9 @@ def test_scene_preserves_empty_channel_slots(image_datastore):
     assert reopened.num_rounds == 2
     assert reopened.num_bits == 3
     assert order.iloc[0].tolist() == [1, 1, 0]
+    assert reopened.load_local_corrected_image(0, round=0, channel=2) is None
     np.testing.assert_array_equal(
-        reopened.load_local_corrected_image(tile=0, round=0, return_future=False),
+        reopened.load_local_corrected_image(0, round=1, channel=2, return_future=False),
         pixels,
     )
 
