@@ -221,7 +221,7 @@ and minimum codeword distance.
 without copying the preprocessed acquisition. The unqualified default output
 can be replaced by either decoder. `ist3d-iterative` profiles use the
 `global` and `iterative` kinds. CoSiD uses `cosid`. A single read returns
-both vectors and their metadata from the same saved revision.
+both vectors and their metadata from the normalization file.
 
 ```python
 histogram, divisors, metadata = datastore.load_decode_normalization_vectors(

@@ -58,53 +58,6 @@ def test_decoded_codewords_and_normalization_remain_isolated_by_run(image_datast
 
 
 @pytest.mark.unit
-def test_cosine_normalization_publishes_consistent_snapshots(image_datastore):
-    """Keep both divisors and provenance in the same atomic snapshot.
-
-    Parameters
-    ----------
-    image_datastore : istDatastore
-        Acquisition opened by concurrent writer and reader instances.
-    """
-    from concurrent.futures import ThreadPoolExecutor
-
-    from ist3d import istDatastore
-
-    first = image_datastore
-    second = istDatastore(first.datastore_path)
-    first.save_decode_normalization_vectors(
-        None, "cosid", np.ones(4), np.ones(4), metadata={"revision": 1}
-    )
-
-    def write(revision):
-        """Save a distinct normalization snapshot.
-
-        Parameters
-        ----------
-        revision : int
-            Identifier used to construct the two divisors and metadata.
-        """
-        second.save_decode_normalization_vectors(
-            None,
-            "cosid",
-            np.full(4, revision),
-            np.full(4, 1 / revision),
-            metadata={"revision": revision},
-        )
-
-    with ThreadPoolExecutor(max_workers=2) as executor:
-        futures = [executor.submit(write, revision) for revision in range(2, 12)]
-        for future in futures:
-            histogram, cosine, metadata = first.load_decode_normalization_vectors(
-                None, "cosid"
-            )
-            revision = metadata["revision"]
-            np.testing.assert_array_equal(histogram, np.full(4, revision))
-            np.testing.assert_allclose(cosine, np.full(4, 1 / revision))
-            future.result()
-
-
-@pytest.mark.unit
 @pytest.mark.parametrize("run", [".", "..", "../outside"])
 def test_decoded_run_name_cannot_escape_its_product_folder(image_datastore, run):
     """Decoded run name cannot escape its product folder.

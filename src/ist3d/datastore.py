@@ -3,8 +3,7 @@
 import gzip
 import json
 import re
-from collections.abc import Collection, Generator, Mapping, Sequence
-from contextlib import contextmanager
+from collections.abc import Collection, Mapping, Sequence
 from copy import deepcopy
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
@@ -37,23 +36,6 @@ if TYPE_CHECKING:
     import zarr
     from roifile import ImagejRoi
     from yaozarrs._zarr import ZarrArray
-
-
-@contextmanager
-def _staged_path(path: Path) -> Generator[Path]:
-    """Publish a completed file or new Scene by renaming it into place.
-
-    Parameters
-    ----------
-    path : Path
-        Final metadata file, Parquet table or Scene directory.
-    """
-    from tempfile import TemporaryDirectory
-
-    with TemporaryDirectory(prefix=f".{path.name}.", dir=path.parent) as temp:
-        candidate = Path(temp) / path.name
-        yield candidate
-        candidate.replace(path)
 
 
 def _acquisition_id(names: list[str], value: int | str) -> str:
@@ -482,8 +464,7 @@ class istDatastore:
             Processing flags to update. The library sets the version on write.
         """
         state = {**self._datastore_state, **value, "Version": __version__}
-        with _staged_path(self._datastore_state_json_path) as candidate:
-            self._save_to_json(state, candidate)
+        self._save_to_json(state, self._datastore_state_json_path)
         self._datastore_state = state
 
     def cellpose_pixel_rois_path(self) -> Path:
@@ -1085,7 +1066,7 @@ class istDatastore:
         decode_run_key: str | None,
         kind: Literal["global", "iterative", "cosid"],
     ) -> tuple[np.ndarray | None, np.ndarray | None, dict[str, Any] | None]:
-        """Read both vectors and their provenance from one normalization snapshot.
+        """Read the normalization vectors and their provenance.
 
         Parameters
         ----------
@@ -1172,8 +1153,7 @@ class istDatastore:
                         )
                     else:
                         attrs[f"{kind}_metadata"] = metadata
-            with _staged_path(path) as candidate:
-                self._save_to_json(self._to_json_compatible(attrs), candidate)
+            self._save_to_json(self._to_json_compatible(attrs), path)
 
     def _init_datastore(self) -> None:
         """Create directory structure and initialize datastore state."""
@@ -2314,8 +2294,7 @@ class istDatastore:
         """
         path = self.local_feature_predictor_spots_path(tile, bit)
         path.parent.mkdir(parents=True, exist_ok=True)
-        with _staged_path(path) as candidate:
-            spot_df.to_parquet(candidate, index=False)
+        spot_df.to_parquet(path, index=False)
 
     def load_global_coord_xforms_um(
         self,
