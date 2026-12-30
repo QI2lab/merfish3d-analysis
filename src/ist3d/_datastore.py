@@ -71,8 +71,13 @@ class istDatastore:
         self._feature_predictor_localizations_root_path = (
             self._datastore_path / "ufish" / "localizations"
         )
-        self._acquisition_metadata_root = (
-            self._datastore_path / "acquisition" / "acquisition_metadata"
+        acquisition = self._datastore_path / "acquisition"
+        self._acquisition_path = acquisition / "acquisition_metadata/acquisition.json"
+        self._order_path = acquisition / "experiment_order/experiment_order.parquet"
+        self._codebook_path = acquisition / "codebook/codebook.parquet"
+        self._camera_path = self._datastore_path / "camera/camera_metadata/camera.json"
+        self._psf_manifest_path = (
+            self._datastore_path / "psfs/psf_metadata/manifest.json"
         )
         self._readouts_root_path = self._tile_scene_path / "readouts"
         self._decoded_root_path = self._datastore_path / "codewords" / "tiles"
@@ -785,36 +790,6 @@ class istDatastore:
         """Return the selected illumination-estimation tiles JSON path."""
         return self._datastore_path / "shading/shading_metadata/flatfield_tile_ids.json"
 
-    def _calibrations_attributes_path(self) -> Path:
-        """Return the acquisition metadata JSON path."""
-        return self._acquisition_metadata_root / "acquisition.json"
-
-    def _load_calibrations_attributes(self) -> dict[str, Any]:
-        """Load acquisition and calibration metadata from their product folders."""
-        attributes_path = self._calibrations_attributes_path()
-        if not attributes_path.is_file():
-            raise FileNotFoundError(
-                f"Calibration attributes not found: {attributes_path}"
-            )
-        attributes = self._load_from_json(attributes_path)
-        camera_path = self._datastore_path / "camera/camera_metadata/camera.json"
-        if camera_path.is_file():
-            attributes.update(self._load_from_json(camera_path))
-        for key, path in (
-            (
-                "exp_order",
-                self._datastore_path
-                / "acquisition/experiment_order/experiment_order.parquet",
-            ),
-            (
-                "codebook",
-                self._datastore_path / "acquisition/codebook/codebook.parquet",
-            ),
-        ):
-            if path.is_file():
-                attributes[key] = pd.read_parquet(path).to_numpy().tolist()
-        return attributes
-
     def _set_calibration_attribute(self, key: str, value: Any) -> None:
         """Save a calibration field in its product's metadata file.
 
@@ -825,28 +800,14 @@ class istDatastore:
         value : Any
             Value to store after JSON conversion.
         """
-        if key in {"exp_order", "codebook"}:
-            product = (
-                "experiment_order/experiment_order.parquet"
-                if key == "exp_order"
-                else "codebook/codebook.parquet"
-            )
-            path = self._datastore_path / "acquisition" / product
-            path.parent.mkdir(parents=True, exist_ok=True)
-            value.to_parquet(path, engine="pyarrow", index=False)
-            return
-        if key == "psf_manifest":
-            path = self._datastore_path / "psfs/psf_metadata/manifest.json"
-            path.parent.mkdir(parents=True, exist_ok=True)
-            self._save_to_json(self._to_json_compatible(value), path)
-            return
-        if key in {"camera_model", "e_per_ADU"}:
-            path = self._datastore_path / "camera/camera_metadata/camera.json"
-        else:
-            path = self._calibrations_attributes_path()
+        path = (
+            self._camera_path
+            if key in {"camera_model", "e_per_ADU"}
+            else self._acquisition_path
+        )
         path.parent.mkdir(parents=True, exist_ok=True)
         attributes = self._load_from_json(path)
-        attributes[str(key)] = self._to_json_compatible(value)
+        attributes[key] = self._to_json_compatible(value)
         self._save_to_json(attributes, path)
 
     def save_chromatic_affine_transforms_zyx_um(
@@ -947,8 +908,8 @@ class istDatastore:
         value : str
             New microscope type.
         """
-        self._microscope_type = value
         self._set_calibration_attribute("microscope_type", value)
+        self._microscope_type = value
 
     @property
     def camera_model(self) -> str | None:
@@ -964,8 +925,8 @@ class istDatastore:
         value : str
             New camera model.
         """
-        self._camera_model = value
         self._set_calibration_attribute("camera_model", value)
+        self._camera_model = value
 
     @property
     def num_rounds(self) -> int | None:
@@ -984,8 +945,9 @@ class istDatastore:
         state = read_scene(self._tile_scene_path).attrs["ist3d"]
         if state.get("tile_ids") and value != len(state["experiment_order"]):
             raise ValueError("Number of rounds does not match the tile Scene.")
-        self._num_rounds = value
         self._set_calibration_attribute("num_rounds", value)
+        self._num_rounds = value
+        self._index_acquisition()
 
     @property
     def num_bits(self) -> int | None:
@@ -1006,9 +968,9 @@ class istDatastore:
             np.max(np.asarray(state["experiment_order"])[:, 1:])
         ):
             raise ValueError("Number of bits does not match the tile Scene.")
-        self._num_bits = value
         self._set_calibration_attribute("num_bits", value)
-        self._bit_ids = ["bit" + str(bit_idx + 1).zfill(3) for bit_idx in range(value)]
+        self._num_bits = value
+        self._index_acquisition()
 
     @property
     def num_tiles(self) -> int | None:
@@ -1027,12 +989,9 @@ class istDatastore:
         state = read_scene(self._tile_scene_path).attrs["ist3d"]
         if state.get("tile_ids") and value != len(state["tile_ids"]):
             raise ValueError("Number of tiles does not match the tile Scene.")
-        self._num_tiles = value
         self._set_calibration_attribute("num_tiles", value)
-
-        self._tile_ids = []
-        for tile_idx in range(value):
-            self._tile_ids.append("tile" + str(tile_idx).zfill(4))
+        self._num_tiles = value
+        self._index_acquisition()
 
     @property
     def channels_in_data(self) -> Collection[str | int] | None:
@@ -1050,8 +1009,8 @@ class istDatastore:
         """
         channels = self._to_json_compatible(list(value))
         self._validate_scene_channels(channels)
-        self._channels_in_data = channels
         self._set_calibration_attribute("channels_in_data", channels)
+        self._channels_in_data = channels
 
     def _validate_scene_channels(self, channels: list[Any] | None) -> None:
         """Keep acquisition channel identities consistent with the Scene.
@@ -1079,8 +1038,8 @@ class istDatastore:
         value : float
             New tile overlap.
         """
-        self._tile_overlap = value
         self._set_calibration_attribute("tile_overlap", value)
+        self._tile_overlap = value
 
     @property
     def binning(self) -> int | None:
@@ -1096,8 +1055,8 @@ class istDatastore:
         value : int
             New camera binning.
         """
-        self._binning = value
         self._set_calibration_attribute("binning", value)
+        self._binning = value
 
     @property
     def e_per_ADU(self) -> float | None:
@@ -1113,8 +1072,8 @@ class istDatastore:
         value : float
             New camera conversion (e- per ADU).
         """
-        self._e_per_ADU = value
         self._set_calibration_attribute("e_per_ADU", value)
+        self._e_per_ADU = value
 
     @property
     def na(self) -> float | None:
@@ -1130,8 +1089,8 @@ class istDatastore:
         value : float
             New detection objective numerical aperture (NA).
         """
-        self._na = value
         self._set_calibration_attribute("na", value)
+        self._na = value
 
     @property
     def ri(self) -> float | None:
@@ -1147,8 +1106,8 @@ class istDatastore:
         value : float
             New detection objective refractive index (RI).
         """
-        self._ri = value
         self._set_calibration_attribute("ri", value)
+        self._ri = value
 
     @property
     def noise_map(self) -> ArrayLike | None:
@@ -1182,7 +1141,7 @@ class istDatastore:
             pixels,
             "camera_noise",
         )
-        (self._datastore_path / "camera/camera_metadata").mkdir(exist_ok=True)
+        self._camera_path.parent.mkdir(exist_ok=True)
         self._noise_map = value
 
     @property
@@ -1237,9 +1196,7 @@ class istDatastore:
         psfs = getattr(self, "_psfs", None)
         if psfs is None:
             try:
-                manifest = self._load_from_json(
-                    self._datastore_path / "psfs/psf_metadata/manifest.json"
-                )
+                manifest = self._load_from_json(self._psf_manifest_path)
                 psf_root = self._datastore_path / "psfs/images"
                 if manifest:
                     psfs = [
@@ -1303,35 +1260,14 @@ class istDatastore:
             )
             psf_manifest[str(psf_idx)] = {"id": psf_id}
 
-        self._set_calibration_attribute("psf_manifest", psf_manifest)
+        self._psf_manifest_path.parent.mkdir(exist_ok=True)
+        self._save_to_json(psf_manifest, self._psf_manifest_path)
         self._psfs = psf_list
 
     @property
     def experiment_order(self) -> pd.DataFrame | None:
         """One-based round and bit order by optical channel."""
         return getattr(self, "_experiment_order", None)
-
-    def _coerce_experiment_order_dataframe(
-        self, value: ArrayLike | pd.DataFrame
-    ) -> pd.DataFrame:
-        """
-        Normalize experiment order into the canonical DataFrame form.
-
-        Parameters
-        ----------
-        value : ArrayLike | pd.DataFrame
-            Experiment order table or array to normalize.
-
-        Returns
-        -------
-        pd.DataFrame
-            Experiment order as a DataFrame with channel columns.
-        """
-        if isinstance(value, pd.DataFrame):
-            return value
-
-        channel_list = [str(channel) for channel in self._channels_in_data]
-        return pd.DataFrame(value, columns=channel_list, dtype="int64")
 
     @experiment_order.setter
     def experiment_order(self, value: ArrayLike | pd.DataFrame) -> None:
@@ -1342,7 +1278,13 @@ class istDatastore:
         value : ArrayLike or pandas.DataFrame
             New round and bit order.
         """
-        order = self._coerce_experiment_order_dataframe(value)
+        order = (
+            value
+            if isinstance(value, pd.DataFrame)
+            else pd.DataFrame(
+                value, columns=list(map(str, self._channels_in_data)), dtype="int64"
+            )
+        )
         self._validate_scene_experiment_order(order)
         value = order.to_numpy()
         num_rounds = int(value[-1, 0])
@@ -1356,20 +1298,22 @@ class istDatastore:
                 "Number of bits does not match experiment order file."
             )
 
+        self._order_path.parent.mkdir(parents=True, exist_ok=True)
+        order.to_parquet(self._order_path, engine="pyarrow", index=False)
         self._experiment_order = order
-        self._set_calibration_attribute("exp_order", self._experiment_order)
         if self.num_rounds is None:
             self.num_rounds = num_rounds
         if self.num_bits is None:
             self.num_bits = num_bits
 
-        self._round_ids = []
-        for round_idx in range(self.num_rounds):
-            self._round_ids.append("round" + str(round_idx + 1).zfill(3))
-
-        self._bit_ids = []
-        for bit_idx in range(self.num_bits):
-            self._bit_ids.append("bit" + str(bit_idx + 1).zfill(3))
+    def _index_acquisition(self) -> None:
+        """Index tiles from zero and rounds and bits from one."""
+        if self.num_tiles is not None:
+            self._tile_ids = [f"tile{i:04d}" for i in range(self.num_tiles)]
+        if self.num_rounds is not None:
+            self._round_ids = [f"round{i + 1:03d}" for i in range(self.num_rounds)]
+        if self.num_bits is not None:
+            self._bit_ids = [f"bit{i + 1:03d}" for i in range(self.num_bits)]
 
     def _validate_scene_experiment_order(self, order: pd.DataFrame) -> None:
         """Keep acquisition channel slots consistent with the initialized Scene.
@@ -1406,8 +1350,8 @@ class istDatastore:
         state = read_scene(self._tile_scene_path).attrs["ist3d"]
         if state.get("tile_ids") and sources != self.segmentation_sources:
             raise ValueError("Set segmentation sources before initializing tiles.")
-        self._segmentation_sources = sources
         self._set_calibration_attribute("segmentation_sources", sources)
+        self._segmentation_sources = sources
 
     def _coerce_segmentation_sources(
         self, value: Mapping[str, Sequence[int]]
@@ -1466,15 +1410,10 @@ class istDatastore:
     def codebook(self) -> pd.DataFrame | None:
         """Gene identifiers and binary MERFISH codewords."""
         data = getattr(self, "_codebook", None)
-
         if data is None:
             return None
-        if isinstance(data, pd.DataFrame):
-            data = data.to_numpy().tolist()
-        num_columns = len(data[0]) if data else 0
-        columns = ["gene_id"] + [f"bit{i:02d}" for i in range(1, num_columns)]
-
-        return pd.DataFrame(data, columns=columns)
+        columns = ["gene_id", *(f"bit{i:02d}" for i in range(1, data.shape[1]))]
+        return data.set_axis(columns, axis="columns")
 
     @codebook.setter
     def codebook(self, value: pd.DataFrame) -> None:
@@ -1485,8 +1424,9 @@ class istDatastore:
         value : pd.DataFrame
             New codebook.
         """
+        self._codebook_path.parent.mkdir(parents=True, exist_ok=True)
+        value.to_parquet(self._codebook_path, engine="pyarrow", index=False)
         self._codebook = value
-        self._set_calibration_attribute("codebook", self._codebook)
 
     @property
     def voxel_size_zyx_um(self) -> ArrayLike | None:
@@ -1800,8 +1740,8 @@ class istDatastore:
 
         self._datastore_path.mkdir(parents=True, exist_ok=False)
         initialize_scene(self._tile_scene_path)
-        self._acquisition_metadata_root.mkdir(parents=True)
-        self._save_to_json({}, self._calibrations_attributes_path())
+        self._acquisition_path.parent.mkdir(parents=True)
+        self._save_to_json({}, self._acquisition_path)
         self._feature_predictor_localizations_root_path.mkdir(parents=True)
         self._decoded_root_path.mkdir(parents=True)
         (self._datastore_path / "cell_boundaries").mkdir()
@@ -2363,6 +2303,51 @@ class istDatastore:
             extra_attributes=attrs,
         )
 
+    def _load_acquisition(self) -> None:
+        """Check acquisition order and channels even before calibrations are complete."""
+        if not self._acquisition_path.is_file():
+            raise FileNotFoundError(
+                f"Calibration attributes not found: {self._acquisition_path}"
+            )
+        attributes = self._load_from_json(self._acquisition_path)
+        if not self._order_path.is_file():
+            raise ValueError("Experiment order is missing for the tile Scene.")
+        order = pd.read_parquet(self._order_path)
+        self._validate_scene_experiment_order(order)
+        self._validate_scene_channels(attributes.get("channels_in_data"))
+        if not self._datastore_state["Calibrations"]:
+            return
+
+        attributes.update(self._load_from_json(self._camera_path))
+        try:
+            self._num_rounds = attributes["num_rounds"]
+            self._num_tiles = attributes["num_tiles"]
+            self._num_bits = attributes["num_bits"]
+            self._channels_in_data = attributes["channels_in_data"]
+            self._tile_overlap = attributes["tile_overlap"]
+            self._binning = attributes["binning"]
+            self._e_per_ADU = attributes["e_per_ADU"]
+            self._na = attributes["na"]
+            self._ri = attributes["ri"]
+            self._microscope_type = attributes["microscope_type"]
+            self._camera_model = attributes["camera_model"]
+            self._voxel_size_zyx_um = self._normalize_voxel_size_zyx_um(
+                attributes["voxel_size_zyx_um"]
+            )
+        except KeyError as error:
+            raise KeyError(
+                f"Calibration attributes incomplete. Missing {error}."
+            ) from error
+
+        self._codebook = pd.read_parquet(self._codebook_path)
+        self._experiment_order = order.astype("int64").set_axis(
+            list(map(str, self._channels_in_data)), axis="columns"
+        )
+        self._segmentation_sources = self._coerce_segmentation_sources(
+            attributes.get("segmentation_sources", {})
+        )
+        self._index_acquisition()
+
     def _parse_datastore(self, validate: bool = True) -> None:
         """
         Parse datastore to discover available components.
@@ -2380,94 +2365,15 @@ class istDatastore:
         self._datastore_state = read_datastore_state(self._datastore_state_json_path)
         scene_state = read_scene(self._tile_scene_path).attrs["ist3d"]
 
-        order_path = (
-            self._datastore_path
-            / "acquisition/experiment_order/experiment_order.parquet"
-        )
-        if scene_state.get("tile_ids"):
-            if not order_path.is_file():
-                raise ValueError("Experiment order is missing for the tile Scene.")
-            self._validate_scene_experiment_order(pd.read_parquet(order_path))
-            attributes_path = self._calibrations_attributes_path()
-            channels = (
-                self._load_from_json(attributes_path).get("channels_in_data")
-                if attributes_path.is_file()
-                else None
-            )
-            self._validate_scene_channels(channels)
-
-        # validate calibrations
+        if self._datastore_state["Calibrations"] or scene_state.get("tile_ids"):
+            self._load_acquisition()
+        if not validate:
+            return
         if self._datastore_state["Calibrations"]:
-            if not (self._acquisition_metadata_root.exists()):
-                raise FileNotFoundError("Calibration data directory is missing.")
-            attributes = self._load_calibrations_attributes()
-
-            keys_to_check = [
-                "num_rounds",
-                "num_tiles",
-                "channels_in_data",
-                "tile_overlap",
-                "binning",
-                "e_per_ADU",
-                "na",
-                "ri",
-                "exp_order",
-                "codebook",
-                "num_bits",
-                "microscope_type",
-                "camera_model",
-                "voxel_size_zyx_um",
-            ]
-            for key in keys_to_check:
-                if key not in attributes.keys():
-                    raise KeyError("Calibration attributes incomplete")
-
-            self._num_rounds = attributes["num_rounds"]
-            self._num_tiles = attributes["num_tiles"]
-            self._channels_in_data = attributes["channels_in_data"]
-            self._tile_overlap = attributes["tile_overlap"]
-            self._binning = attributes["binning"]
-            self._e_per_ADU = attributes["e_per_ADU"]
-            self._na = attributes["na"]
-            self._ri = attributes["ri"]
-            self._codebook = attributes["codebook"]
-            self._num_bits = attributes["num_bits"]
-            self._microscope_type = attributes["microscope_type"]
-            self._camera_model = attributes["camera_model"]
-            self._voxel_size_zyx_um = self._normalize_voxel_size_zyx_um(
-                attributes["voxel_size_zyx_um"]
-            )
-
-            if attributes["exp_order"] is not None:
-                self._experiment_order = self._coerce_experiment_order_dataframe(
-                    attributes["exp_order"]
-                )
-
-            self._segmentation_sources = self._coerce_segmentation_sources(
-                attributes.get("segmentation_sources", {})
-            )
-
-            if getattr(self, "_num_tiles", None) is not None:
-                self._tile_ids = [
-                    "tile" + str(tile_idx).zfill(4)
-                    for tile_idx in range(self._num_tiles)
-                ]
-            if getattr(self, "_num_rounds", None) is not None:
-                self._round_ids = [
-                    "round" + str(round_idx + 1).zfill(3)
-                    for round_idx in range(self._num_rounds)
-                ]
-            if getattr(self, "_num_bits", None) is not None:
-                self._bit_ids = [
-                    "bit" + str(bit_idx + 1).zfill(3)
-                    for bit_idx in range(self._num_bits)
-                ]
-
-            if validate:
-                _ = self.channel_psfs
+            _ = self.channel_psfs
 
         # validate fiducial and readout bits data
-        if self._datastore_state["Corrected"] and validate:
+        if self._datastore_state["Corrected"]:
             bits_by_round = scene_state.get("bits_by_round", {})
             if (
                 scene_state.get("tile_ids") != self._tile_ids
@@ -2557,7 +2463,7 @@ class istDatastore:
                     )
 
         # check and validate local transform and preprocessing data
-        if self._datastore_state["LocalRegistered"] and validate:
+        if self._datastore_state["LocalRegistered"]:
             for tile_id, round_id in product(self._tile_ids, self._round_ids):
                 if round_id != self._round_ids[0]:
                     if (
@@ -2618,14 +2524,14 @@ class istDatastore:
                     )
 
         # check and validate global registered data
-        if self._datastore_state["GlobalRegistered"] and validate:
+        if self._datastore_state["GlobalRegistered"]:
             for tile_id in self._tile_ids:
                 coordinates = self.load_global_coord_xforms_um(tile_id)
                 if coordinates is None or any(value is None for value in coordinates):
                     raise KeyError("Global registration missing")
 
         # check and validate fused
-        if self._datastore_state["Fused"] and validate:
+        if self._datastore_state["Fused"]:
             fused_image_path = self.fused_image_path()
             attributes = self.load_image_metadata(fused_image_path)
 
@@ -2645,7 +2551,7 @@ class istDatastore:
                 raise FileNotFoundError("Fiducial projection missing.")
 
         # check and validate cellpose segmentation
-        if self._datastore_state["SegmentedCells"] and validate:
+        if self._datastore_state["SegmentedCells"]:
             if self.load_global_cellpose_segmentation_image(return_future=None) is None:
                 raise FileNotFoundError("Cellpose labels missing.")
 
@@ -2654,7 +2560,7 @@ class istDatastore:
                 raise FileNotFoundError("Cellpose cell outlines missing.")
 
         # check and validate decoded spots
-        if self._datastore_state["DecodedSpots"] and validate:
+        if self._datastore_state["DecodedSpots"]:
             roots = [self._decoded_run_root()]
             runs = self._decoded_root_path / "runs"
             if runs.is_dir():
@@ -2669,7 +2575,7 @@ class istDatastore:
                 raise FileNotFoundError("Decoded spots missing for a complete run.")
 
         # check and validate filtered decoded spots
-        if self._datastore_state["FilteredSpots"] and validate:
+        if self._datastore_state["FilteredSpots"]:
             root = self._global_filtered_decoded_root()
             runs = root / "runs"
             roots = [root]
@@ -2729,17 +2635,14 @@ class istDatastore:
                 publish_acquisition_scene,
             )
 
-            bits_by_round = {
-                round_id: [self._bit_ids[int(bit) - 1] for bit in row[1:] if bit > 0]
-                for round_id, row in zip(
-                    self._round_ids, self._experiment_order.to_numpy(), strict=True
-                )
-            }
+            order = self._experiment_order.to_numpy().tolist()
             bit_linkers_by_round = {
-                round_id: [int(bit) for bit in row[1:]]
-                for round_id, row in zip(
-                    self._round_ids, self._experiment_order.to_numpy(), strict=True
-                )
+                round_id: list(map(int, row[1:]))
+                for round_id, row in zip(self._round_ids, order, strict=True)
+            }
+            bits_by_round = {
+                round_id: [self._bit_ids[bit - 1] for bit in bits if bit > 0]
+                for round_id, bits in bit_linkers_by_round.items()
             }
             state = read_scene(self._tile_scene_path).attrs["ist3d"]
             if not state.get("tile_ids"):
@@ -2749,8 +2652,8 @@ class istDatastore:
                         self._tile_ids,
                         bits_by_round,
                         bit_linkers_by_round,
-                        self._experiment_order.to_numpy().tolist(),
-                        self._to_json_compatible(list(self._channels_in_data)),
+                        order,
+                        self._channels_in_data,
                         auxiliary_by_round={
                             round_id: [
                                 self._auxiliary_id(r, c)
@@ -2766,10 +2669,8 @@ class istDatastore:
             if (
                 state["tile_ids"] != self._tile_ids
                 or state["bits_by_round"] != bits_by_round
-                or state.get("experiment_order")
-                != self._experiment_order.to_numpy().tolist()
-                or state.get("channels_in_data")
-                != self._to_json_compatible(list(self._channels_in_data))
+                or state.get("experiment_order") != order
+                or state.get("channels_in_data") != self._channels_in_data
             ):
                 raise ValueError("Datastore acquisition does not match the Scene.")
             self._scene_acquisition_initialized = True

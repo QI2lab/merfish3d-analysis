@@ -214,7 +214,10 @@ def test_calibration_images_written_before_tiles_reopen_with_channel_order(tmp_p
     datastore.ri = 1.5
     datastore.microscope_type = "synthetic"
     datastore.camera_model = "synthetic"
-    datastore.codebook = pd.DataFrame({"gene_id": ["gene"], "bit01": [1]})
+    codebook = pd.DataFrame(
+        {"gene_id": ["gene"], "bit01": np.array([1], dtype=np.uint8)}
+    )
+    datastore.codebook = codebook
 
     noise = np.arange(24, dtype=np.uint16).reshape(2, 3, 4)
     shading = np.arange(24, dtype=np.float32).reshape(2, 3, 4) / 10 + 1
@@ -276,6 +279,8 @@ def test_calibration_images_written_before_tiles_reopen_with_channel_order(tmp_p
             assert model.datasets[0].transform.scale == datastore.voxel_size_zyx_um
 
     reopened = istDatastore(datastore.datastore_path)
+    pd.testing.assert_frame_equal(reopened.codebook, codebook)
+    pd.testing.assert_frame_equal(reopened.experiment_order, datastore.experiment_order)
     np.testing.assert_array_equal(reopened.noise_map, noise)
     np.testing.assert_array_equal(reopened.channel_shading_maps, shading)
     assert reopened.load_local_image_metadata(tile=0, bit=0)["psf_idx"] == 1

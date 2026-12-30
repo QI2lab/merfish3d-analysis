@@ -84,8 +84,9 @@ def test_missing_required_calibration_metadata_is_not_optional(tmp_path):
     (
         datastore.datastore_path / "acquisition/acquisition_metadata/acquisition.json"
     ).unlink()
+    datastore.datastore_state = {"Calibrations": True}
     with pytest.raises(FileNotFoundError, match="Calibration"):
-        datastore._load_calibrations_attributes()
+        istDatastore(datastore.datastore_path, validate=False)
 
 
 @pytest.mark.unit
