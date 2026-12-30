@@ -3,7 +3,7 @@
 import gzip
 import json
 from collections.abc import Iterator
-from pathlib import Path
+from functools import partial
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -53,6 +53,7 @@ from ist3d.viewer.warping import (
 if TYPE_CHECKING:
     from qtpy.QtWidgets import QApplication
 
+    from ist3d import istDatastore
     from ist3d.viewer.controller import DatastoreViewerWindow
     from ist3d.viewer.view import DatastoreNdvView
 
@@ -491,124 +492,74 @@ def test_global_viewer_retains_projection_labels_on_fused_grid(
     assert view.array_viewer.display_model.luts[1].name == "global Cellpose mask"
 
 
-def _write_proseg_run(root: Path) -> None:
-    """Write a tiny datastore-like Proseg run.
-
-    Parameters
-    ----------
-    root : Path
-        Directory in which to write Proseg outputs.
-    """
-    root.mkdir(parents=True)
-    transcript_table = "transcript_id,qv,x,y,z,gene\n,inf,2.0,4.0,1.0,GeneA\n"
-    with gzip.open(
-        root / "transcript_metadata_3D.csv.gz", "wt", encoding="utf-8"
-    ) as file:
-        file.write(transcript_table)
-
-    geojson = {
-        "type": "FeatureCollection",
-        "features": [
-            {
-                "type": "Feature",
-                "properties": {"cell": 7},
-                "geometry": {
-                    "type": "MultiPolygon",
-                    "coordinates": [[[[1.0, 1.0], [3.0, 1.0], [3.0, 3.0]]]],
-                },
-            }
-        ],
-    }
-    with gzip.open(
-        root / "cell_polygons_3D.geojson.gz", "wt", encoding="utf-8"
-    ) as file:
-        json.dump(geojson, file)
-
-
-@pytest.mark.unit
-def test_datastore_lists_default_and_nested_proseg_runs(
-    image_datastore,
+@pytest.mark.integration
+def test_viewer_indexes_proseg_runs_in_global_and_tile_coordinates(
+    image_datastore: "istDatastore",
 ) -> None:
-    """Datastore Proseg discovery finds default and nested 3D run folders.
+    """Keep Proseg transcripts and polygons tied to their run and display grid.
 
     Parameters
     ----------
     image_datastore : istDatastore
-        Synthetic acquisition datastore.
+        Acquisition with a translated first tile.
     """
-    datastore = image_datastore
-    proseg_root = datastore.datastore_path / "proseg" / "3D"
-    _write_proseg_run(proseg_root)
-    _write_proseg_run(proseg_root / "fdr.75")
-    runs = datastore.list_proseg_3d_runs()
-    polygons = datastore.load_proseg_cell_polygons_3d(run_name=runs[0])
+    from shapely.geometry import MultiPolygon, Polygon, mapping
 
-    assert runs == ["default", "fdr.75"]
-    assert 7 in polygons
-    assert polygons[7].shape == (3, 2)
-
-
-@pytest.mark.unit
-def test_proseg_transcripts_index_global_and_local_coordinates(tmp_path: Path) -> None:
-    """Proseg transcript coordinates index in global and local coordinate frames.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Temporary directory for test data.
-    """
-    run_root = tmp_path / "proseg" / "3D"
-    _write_proseg_run(run_root)
-    transcripts = pd.read_csv(run_root / "transcript_metadata_3D.csv.gz")
-    shape = (4, 8, 8)
-    origin = np.zeros(3, dtype=np.float32)
-    spacing = np.ones(3, dtype=np.float32)
-
-    global_index = build_transcript_index(
-        transcripts,
-        shape_zyx=shape,
-        origin_zyx_um=origin,
-        spacing_zyx_um=spacing,
-        source="proseg",
+    image_datastore.save_global_coord_xforms_um(
+        np.eye(4), [0, 1, 1], np.ones(3), tile=0
     )
-    local_index = build_transcript_index(
-        transcripts,
-        shape_zyx=shape,
-        affine_zyx_um=np.eye(4, dtype=np.float32),
-        origin_zyx_um=origin,
-        spacing_zyx_um=spacing,
+    root = image_datastore.datastore_path / "proseg/3D"
+    first = Polygon([(1, 3), (3, 3), (3, 5), (1, 5)])
+    second = Polygon([(4, 3), (6, 3), (6, 5), (4, 5)])
+    fragment = Polygon([(0, 0), (1, 0), (0, 1)])
+    # Proseg produces the compressed transcript and polygon files.
+    for path, gene, x, geometry in (
+        (root, "GeneA", 2, first),
+        (root / "fdr.75", "GeneB", 5, MultiPolygon([fragment, second])),
+    ):
+        path.mkdir(parents=True)
+        pd.DataFrame({"gene": [gene], "x": [x], "y": [4], "z": [1]}).to_csv(
+            path / "transcript_metadata_3D.csv.gz", index=False
+        )
+        cell = {
+            "type": "Feature",
+            "properties": {"cell": 7},
+            "geometry": mapping(geometry),
+        }
+        with gzip.open(
+            path / "cell_polygons_3D.geojson.gz", "wt", encoding="utf-8"
+        ) as file:
+            json.dump({"type": "FeatureCollection", "features": [cell]}, file)
+
+    loaded = load_datastore_for_viewer(image_datastore.datastore_path)
+    assert loaded.options.proseg_runs == ("default", "fdr.75")
+    for run, polygon in zip(loaded.options.proseg_runs, (first, second), strict=True):
+        cells = loaded.datastore.load_proseg_cell_polygons_3d(run)
+        assert cells is not None
+        np.testing.assert_array_equal(cells[7], polygon.exterior.coords)
+
+    repository = ViewerDataRepository()
+    repository.set_datastore(loaded.datastore)
+    index = partial(
+        repository.transcript_index,
         source="proseg",
+        shape_zyx=(4, 8, 8),
+        origin_zyx_um=np.zeros(3),
+        spacing_zyx_um=np.ones(3),
+        selected_genes=(),
     )
+    default = index(proseg_run_name=None, tile_transform=None)
+    assert index(proseg_run_name=None, tile_transform=None) is default
+    assert default.genes_sorted.tolist() == ["GeneA"]
+    np.testing.assert_allclose(default.coords_sorted, [[1, 4, 2]])
 
-    np.testing.assert_allclose(global_index.coords_sorted, [[1.0, 4.0, 2.0]])
-    np.testing.assert_allclose(local_index.coords_sorted, [[1.0, 4.0, 2.0]])
-    assert global_index.genes_sorted.tolist() == ["GeneA"]
-    assert local_index.genes_sorted.tolist() == ["GeneA"]
-
-
-@pytest.mark.unit
-def test_indexed_global_transcripts_reuse_transcript_index(tmp_path: Path) -> None:
-    """Transcript coordinate indices are independent of selected genes.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Temporary directory for test data.
-    """
-    run_root = tmp_path / "proseg" / "3D"
-    _write_proseg_run(run_root)
-    transcripts = pd.read_csv(run_root / "transcript_metadata_3D.csv.gz")
-    shape = (4, 8, 8)
-    transcript_index = build_transcript_index(
-        transcripts,
-        shape_zyx=shape,
-        origin_zyx_um=np.zeros(3, dtype=np.float32),
-        spacing_zyx_um=np.ones(3, dtype=np.float32),
-        source="proseg",
+    local = index(
+        proseg_run_name=None, tile_transform=repository.tile_transform("tile0000")
     )
-
-    np.testing.assert_allclose(transcript_index.coords_sorted, [[1.0, 4.0, 2.0]])
-    assert transcript_index.genes_sorted.tolist() == ["GeneA"]
+    np.testing.assert_allclose(local.coords_sorted, [[1, 3, 1]])
+    named = index(proseg_run_name="fdr.75", tile_transform=None)
+    assert named.genes_sorted.tolist() == ["GeneB"]
+    np.testing.assert_allclose(named.coords_sorted, [[1, 4, 5]])
 
 
 @pytest.mark.unit
@@ -845,9 +796,11 @@ def test_transcript_refresh_preserves_sparse_cell_boundaries() -> None:
     assert result.sparse_payload.points == ()
 
 
-@pytest.mark.unit
-def test_local_baysor_boundaries_do_not_require_proseg_run(image_datastore) -> None:
-    """Local Baysor cell boundaries load even when no Proseg run is selected.
+@pytest.mark.integration
+def test_local_viewer_loads_baysor_without_proseg(
+    image_datastore: "istDatastore",
+) -> None:
+    """Show Baysor molecules and boundaries on a native tile without Proseg.
 
     Parameters
     ----------
@@ -856,50 +809,56 @@ def test_local_baysor_boundaries_do_not_require_proseg_run(image_datastore) -> N
     """
     from shapely.geometry import Polygon
 
-    boundaries = pd.DataFrame(
+    image_datastore.voxel_size_zyx_um = [1, 1, 1]
+    image_datastore.save_local_corrected_image(
+        np.ones((3, 8, 8), dtype=np.uint16), 0, round=0
+    )
+    image_datastore.save_global_coord_xforms_um(
+        np.eye(4), np.zeros(3), np.ones(3), tile=0
+    )
+
+    # Baysor writes the molecule assignments and cell boundaries as Parquet.
+    root = image_datastore.datastore_path / "baysor/3D"
+    root.mkdir(parents=True)
+    polygon = Polygon([(1, 1), (3, 1), (3, 3), (1, 1)])
+    pd.DataFrame(
         {
             "cell": ["cell1", "empty", "invalid"],
             "layer": ["[0.0, 1.0]"] * 3,
-            "geometry": [
-                Polygon([(1, 1), (3, 1), (3, 3), (1, 1)]).wkb,
-                None,
-                b"invalid WKB",
-            ],
+            "geometry": [polygon.wkb, None, b"invalid WKB"],
         }
-    )
-    # Baysor owns this parquet output; the datastore provides the read API.
-    path = image_datastore.datastore_path / "baysor/3D/cell_boundaries_3d.parquet"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    boundaries.to_parquet(path)
+    ).to_parquet(root / "cell_boundaries_3d.parquet", index=False)
+    pd.DataFrame(
+        {"gene": ["GeneA", "GeneB"], "x": [2, 4], "y": [1, 2], "z": [1, 0]}
+    ).to_parquet(root / "molecules.parquet", index=False)
+
+    loaded = load_datastore_for_viewer(image_datastore.datastore_path)
+    assert loaded.options.baysor_available
+    assert not loaded.options.proseg_runs
     model = ViewerDisplayModel()
-    model.set_datastore(image_datastore)
+    model.set_datastore(loaded.datastore)
     request = LocalDisplayRequest(
         tile="tile0000",
-        fiducial_sources=(),
-        fiducial_rounds=(),
+        fiducial_sources=("corrected",),
+        fiducial_rounds=("round001",),
         bit_ids=(),
         bit_sources=(),
-        warp_options=WarpChainOptions(),
+        warp_options=WarpChainOptions(False, False),
         gpu_id=0,
         include_cell_boundaries=False,
         include_proseg_boundaries=False,
         include_baysor_boundaries=True,
-        transcript_source=None,
-        selected_genes=(),
+        transcript_source="baysor",
+        selected_genes=("GeneA",),
         marker_radius=10,
         proseg_run_name=None,
     )
 
-    payload = model._local_sparse_payload(
-        request,
-        shape_zyx=(3, 8, 8),
-        tile_transform=(
-            np.eye(4, dtype=np.float32),
-            np.zeros(3, dtype=np.float32),
-            np.ones(3, dtype=np.float32),
-        ),
-    )
-
+    payload = model.build_local(request).sparse_payload
+    assert payload is not None
+    (points,) = payload.points
+    assert points.index.genes_sorted.tolist() == ["GeneA"]
+    np.testing.assert_allclose(points.index.coords_sorted, [[1, 1, 2]])
     assert [layer.label for layer in payload.lines] == ["Baysor cell boundaries"]
     assert len(payload.lines[0].max_polylines_yx) == 1
     np.testing.assert_array_equal(
@@ -943,8 +902,9 @@ def test_sparse_overlay_recreates_visuals_when_dimension_changes(view) -> None:
 
     assert overlay._visual_ndim == 3
     assert overlay._line_visuals[0] is not first_visual
-    assert overlay._array_viewer._canvas._view.camera.fov == 0.0
-    assert overlay._array_viewer._canvas._view.camera.depth_value == 1e6
+    camera = view.array_viewer._canvas._view.camera
+    assert camera.fov == 0.0
+    assert camera.depth_value == 1e6
     overlay.clear()
 
 
