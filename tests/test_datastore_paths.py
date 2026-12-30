@@ -3,9 +3,25 @@
 import json
 
 import pytest
-from ist3d.qi2labDataStore import qi2labDataStore
 
+import ist3d
+from ist3d import istDatastore
 from ist3d.utils.dataio import resolve_datastore_path
+
+
+@pytest.mark.unit
+def test_package_datastore_constructor(tmp_path):
+    """Create and reopen a datastore using both public import forms.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Temporary experiment directory.
+    """
+    datastore = ist3d.istDatastore(tmp_path / "qi2labdatastore")
+    reopened = istDatastore(datastore.datastore_path)
+    assert type(datastore) is type(reopened) is istDatastore
+    assert reopened.datastore_state == datastore.datastore_state
 
 
 @pytest.mark.integration
@@ -14,7 +30,7 @@ def test_existing_datastore_accepts_experiment_or_direct_path(image_datastore):
 
     Parameters
     ----------
-    image_datastore : qi2labDataStore
+    image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
     datastore_path = image_datastore.datastore_path
@@ -32,7 +48,7 @@ def test_custom_datastore_name_is_identified_by_metadata(tmp_path):
     tmp_path : Path
         Temporary directory for test data.
     """
-    datastore = qi2labDataStore(tmp_path / "custom_datastore")
+    datastore = istDatastore(tmp_path / "custom_datastore")
     assert resolve_datastore_path(datastore.datastore_path) == datastore.datastore_path
     with pytest.raises(FileNotFoundError):
         resolve_datastore_path(tmp_path)
@@ -51,7 +67,7 @@ def test_incompatible_store_requires_regeneration(tmp_path, version):
         Incompatible version recorded in the processing state.
     """
     path = tmp_path / "qi2labdatastore"
-    datastore = qi2labDataStore(path)
+    datastore = istDatastore(path)
     state_path = path / "datastore_state/state.json"
     state_path.write_text(json.dumps({**datastore.datastore_state, "Version": version}))
 
@@ -60,7 +76,7 @@ def test_incompatible_store_requires_regeneration(tmp_path, version):
             resolve_datastore_path(root)
     for validate in (True, False):
         with pytest.raises(ValueError, match="regenerate"):
-            qi2labDataStore(path, validate=validate)
+            istDatastore(path, validate=validate)
     assert json.loads(state_path.read_text())["Version"] == version
 
 

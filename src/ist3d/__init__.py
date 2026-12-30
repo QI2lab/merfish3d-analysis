@@ -6,48 +6,65 @@ acceleration.
 """
 
 from importlib import import_module
-from pkgutil import iter_modules
 from types import ModuleType
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from ist3d.qi2labDataStore import qi2labDataStore as istDatastore
 
 __version__ = "0.16.0"
 __author__ = "Douglas Shepherd"
 __email__ = "douglas.shepherd@asu.edu"
 
-__all__ = [module.name for module in iter_modules(__path__)]
+__all__ = [
+    "DataRegistration",
+    "PixelDecoder",
+    "decoding",
+    "istDatastore",
+    "storage",
+    "utils",
+    "viewer",
+]
 
 
-def __getattr__(name: str) -> ModuleType:
-    """Import and cache a submodule on first access.
+def __getattr__(name: str) -> ModuleType | type:
+    """Load the datastore class or a public submodule on first access.
 
     Parameters
     ----------
     name : str
-        Child module name.
+        Public package attribute.
 
     Returns
     -------
-    module : types.ModuleType
-        Imported submodule.
+    types.ModuleType or type
+        Requested submodule or datastore class.
     """
     if name not in __all__:
         raise AttributeError(f"module '{__name__}' has no attribute '{name}'")
-    try:
-        module = import_module(f".{name}", __name__)
-    except Exception as error:
-        raise ImportError(
-            f"Optional submodule '{__name__}.{name}' could not be imported; "
-            "it may require environment-specific dependencies."
-        ) from error
-    globals()[name] = module
-    return module
+    value: ModuleType | type
+    if name == "istDatastore":
+        from ist3d.qi2labDataStore import qi2labDataStore as istDatastore
+
+        value = istDatastore
+    else:
+        try:
+            value = import_module(f".{name}", __name__)
+        except Exception as error:
+            raise ImportError(
+                f"Optional submodule '{__name__}.{name}' could not be imported; "
+                "it may require environment-specific dependencies."
+            ) from error
+    globals()[name] = value
+    return value
 
 
 def __dir__() -> list[str]:
-    """List package attributes and available submodules.
+    """List package attributes, including lazy exports.
 
     Returns
     -------
     names : list[str]
-        Package attributes and available submodule names.
+        Names available on the package.
     """
     return sorted(set(globals()) | set(__all__))
