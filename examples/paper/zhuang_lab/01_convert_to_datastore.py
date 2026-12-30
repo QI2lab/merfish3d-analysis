@@ -1,4 +1,4 @@
-"""Convert Zhuang MERFISH MOP data to qi2labdatastore.
+"""Convert Zhuang MERFISH MOP data to an ist3d datastore.
 
 Data found here: https://download.brainimagelibrary.org/cf/1c/cf1c1a431ef8d021/
 
@@ -20,6 +20,7 @@ from tifffile import TiffFile, imread
 from tqdm import tqdm
 
 from ist3d import istDatastore
+from ist3d.storage import DEFAULT_DATASTORE_DIR
 from ist3d.utils.imageprocessing import estimate_and_apply_illumination
 
 app = typer.Typer(pretty_exceptions_enable=False)
@@ -48,7 +49,7 @@ def convert_data(
         ``root_path / "additional_files" / "codebook.csv"``.
     max_flatfield_images : int, default 100
         Maximum number of distinct tiles randomly sampled per channel from all
-        tiles with round-1 fiducial signal, as in the qi2lab CLI. Eligible IDs
+        tiles with round-1 fiducial signal, as in ``ist-datastore``. Eligible IDs
         are saved in ``flatfield_tile_ids.json`` in the datastore. Estimated CYX
         flatfields are saved beside an explicit output datastore, or in the
         acquisition directory when using the default location.
@@ -146,7 +147,7 @@ def convert_data(
 
     # initialize datastore
     if output_path is None:
-        datastore_path = root_path.parents[1] / Path("qi2labdatastore")
+        datastore_path = root_path.parents[1] / DEFAULT_DATASTORE_DIR
     else:
         datastore_path = output_path
 
@@ -170,9 +171,7 @@ def convert_data(
     datastore.channel_psfs = psfs
 
     # Update datastore state to note that calibrations are done
-    datastore_state = datastore.datastore_state.copy()
-    datastore_state.update({"Calibrations": True, "Corrected": False})
-    datastore.datastore_state = datastore_state
+    datastore.datastore_state = {"Calibrations": True, "Corrected": False}
 
     # generate natural sorted list of raw data files
     raw_images_files_path = root_path / Path("mouse1_sample1_raw")
@@ -245,9 +244,7 @@ def convert_data(
         )
     datastore.channel_shading_maps = shading
 
-    datastore_state = datastore.datastore_state.copy()
-    datastore_state.update({"Corrected": True})
-    datastore.datastore_state = datastore_state
+    datastore.datastore_state = {"Corrected": True}
 
 
 @app.command()

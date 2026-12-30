@@ -25,7 +25,7 @@ def zhuang_conversion(tmp_path):
     example = runpy.run_path(
         str(
             Path(__file__).resolve().parents[1]
-            / "examples/paper/zhuang_lab/01_convert_to_qi2lab.py"
+            / "examples/paper/zhuang_lab/01_convert_to_datastore.py"
         )
     )
     convert = example["convert_data"]
@@ -235,7 +235,7 @@ def test_aligned_zhuang_readouts(cuda, tmp_path):
     convert = runpy.run_path(
         str(
             Path(__file__).resolve().parents[1]
-            / "examples/paper/zhuang_lab/01_convert_to_qi2lab.py"
+            / "examples/paper/zhuang_lab/01_convert_to_datastore.py"
         )
     )["convert_data"]
     metadata = tmp_path / "additional_files"

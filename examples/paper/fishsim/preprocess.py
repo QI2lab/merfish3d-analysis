@@ -9,6 +9,7 @@ from spot_data import readouts
 
 from ist3d import istDatastore
 from ist3d.DataRegistration import DataRegistration, _sum_pixels_in_roi
+from ist3d.storage import DEFAULT_DATASTORE_DIR
 from ist3d.utils.rlgc import chunked_rlgc
 
 
@@ -28,7 +29,7 @@ def convert(folder: Path, output: Path) -> istDatastore:
     order = bits.pivot(index="imaging_round", columns="channel", values="bit_number")
 
     output.mkdir(parents=True)
-    ds = istDatastore(output / "qi2labdatastore")
+    ds = istDatastore(output / DEFAULT_DATASTORE_DIR)
     ds.channels_in_data = ["readout_max", *order.columns.astype(str)]
     ds.num_tiles = 1
     ds.codebook = book[bits.bit_id].rename_axis("gene_id").reset_index()

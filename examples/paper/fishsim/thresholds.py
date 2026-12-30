@@ -11,6 +11,7 @@ from scipy.spatial import cKDTree
 from scoring import SCENARIOS, score_field
 
 from ist3d import istDatastore
+from ist3d.utils.dataio import resolve_datastore_path
 from ist3d.utils.metrics import calculate_F1_with_radius
 
 
@@ -119,7 +120,7 @@ def score(root: Path, paper: bool) -> pd.DataFrame:
     for name in SCENARIOS:
         folder = root / name
         truth = pd.read_csv(root.parent / name / "emitters.tsv.gz", sep="\t")
-        ds = istDatastore(folder / "qi2labdatastore", validate=False)
+        ds = istDatastore(resolve_datastore_path(folder), validate=False)
         for method in ("iterative", "cosid"):
             key = f"{method}-paper" if paper else method
             calls = ds.load_global_filtered_decoded_spots(decode_run_key=key)

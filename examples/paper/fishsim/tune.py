@@ -16,6 +16,7 @@ from ist3d.utils.cosine import (
     DEFAULT_DECODE_MAGNITUDE_THRESHOLD,
     DEFAULT_UFISH_THRESHOLD,
 )
+from ist3d.utils.dataio import resolve_datastore_path
 from ist3d.utils.rlgc import _gpu_memory_budget
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "shared"))
@@ -63,7 +64,7 @@ def tune(
     """
     from penalties import GRID, train
 
-    path = folder.parent / model / folder.name / "qi2labdatastore"
+    path = resolve_datastore_path(folder.parent / model / folder.name)
     ds = istDatastore(path, validate=False)
     if three_pixel:
         config = CosineOptimizationConfig()

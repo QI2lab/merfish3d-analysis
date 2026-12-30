@@ -14,6 +14,7 @@ from ist3d.cli.statphysbio_simulation.pixeldecode import decode_pixels
 from ist3d.cli.statphysbio_simulation.register_and_deconvolve import (
     manage_data_registration_states,
 )
+from ist3d.storage import DEFAULT_DATASTORE_DIR
 
 
 def run(source: Path) -> None:
@@ -28,7 +29,7 @@ def run(source: Path) -> None:
         pd.read_csv(source / "scan_metadata.csv").iloc[0]["axial_step_size [micron]"]
     )
     acquisition = source / "sim_acquisition"
-    if (acquisition / "qi2labdatastore").exists():
+    if (acquisition / DEFAULT_DATASTORE_DIR).exists():
         raise FileExistsError("Use a fresh simulation directory for the comparison.")
     convert_simulation(source)
     convert_data(acquisition)

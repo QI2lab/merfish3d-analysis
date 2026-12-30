@@ -11,6 +11,7 @@ from decode import run_key
 
 from ist3d import istDatastore
 from ist3d.PixelDecoder import PixelDecoder
+from ist3d.utils.dataio import resolve_datastore_path
 
 DISTANCES = (0.25, 0.30, 0.35, 0.40, 0.45, 0.50, 0.5176)
 WORLD = ["global_z", "global_y", "global_x"]
@@ -213,7 +214,7 @@ def sweep(
     merlin : Path or None
         Optional deposited Zhuang calls with no component distances or areas.
     """
-    ds = istDatastore(output / "qi2labdatastore", validate=False)
+    ds = istDatastore(resolve_datastore_path(output), validate=False)
     targets = pd.Index(ds.load_codebook_parsed()[0], name="gene_id")
     expression = reference(bulk, targets)
     rows, sizes = [], {}

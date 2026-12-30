@@ -7,6 +7,7 @@ import numpy as np
 
 from ist3d import istDatastore
 from ist3d.DataRegistration import DataRegistration, GlobalRegistrationConfig
+from ist3d.utils.dataio import resolve_datastore_path
 
 
 def preprocess(output: Path) -> None:
@@ -15,9 +16,9 @@ def preprocess(output: Path) -> None:
     Parameters
     ----------
     output : Path
-        Working directory containing the converted qi2labdatastore.
+        Working directory containing the converted datastore.
     """
-    ds = istDatastore(output / "qi2labdatastore")
+    ds = istDatastore(resolve_datastore_path(output))
     registration = DataRegistration(
         ds,
         decon_fiducial=True,

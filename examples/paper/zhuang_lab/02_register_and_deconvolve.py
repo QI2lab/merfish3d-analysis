@@ -24,7 +24,7 @@ def local_register_data(root_path: Path, decon_readouts: bool = False) -> None:
     Parameters
     ----------
     root_path : Path
-        path to experiment or qi2labdatastore directory
+        Experiment root or datastore directory.
     decon_readouts : bool, default False
         Run independent XY RLGC on each readout plane before U-FISH.
     """
@@ -48,9 +48,7 @@ def local_register_data(root_path: Path, decon_readouts: bool = False) -> None:
     registration_factory.register_all_tiles()
 
     # update datastore state
-    datastore_state = datastore.datastore_state.copy()
-    datastore_state.update({"LocalRegistered": True})
-    datastore.datastore_state = datastore_state
+    datastore.datastore_state = {"LocalRegistered": True}
 
 
 def global_register_data(
@@ -61,7 +59,7 @@ def global_register_data(
     Parameters
     ----------
     root_path : Path
-        path to experiment or qi2labdatastore directory
+        Experiment root or datastore directory.
 
     create_max_proj_tiff : Optional[bool]
         Also write a maximum-projection TIFF in the fiducial_projection_tiff

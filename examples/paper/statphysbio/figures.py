@@ -10,6 +10,7 @@ import pandas as pd
 from ist3d import istDatastore
 from ist3d.cli.statphysbio_simulation.calculate_F1 import calculate_F1
 from ist3d.PixelDecoder import PixelDecoder
+from ist3d.utils.dataio import resolve_datastore_path
 
 
 def score_serval(source: Path, path: Path, key: str) -> dict:
@@ -24,7 +25,9 @@ def score_serval(source: Path, path: Path, key: str) -> dict:
     key : str
         Separate datastore run name for these calls.
     """
-    ds = istDatastore(source / "sim_acquisition/qi2labdatastore", validate=False)
+    ds = istDatastore(
+        resolve_datastore_path(source / "sim_acquisition"), validate=False
+    )
     table = (
         pd.read_csv(path)
         .query("area >= 3")

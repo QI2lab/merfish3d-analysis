@@ -13,6 +13,7 @@ from ist3d.PixelDecoder import (
     PixelDecoder,
 )
 from ist3d.utils.cosine import DEFAULT_UFISH_THRESHOLD
+from ist3d.utils.dataio import resolve_datastore_path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "shared"))
 
@@ -147,7 +148,7 @@ if __name__ == "__main__":
     ):
         parser.error("--paper uses its own fitting and decoding settings.")
     folder = args.folder
-    ds = istDatastore(folder / "qi2labdatastore")
+    ds = istDatastore(resolve_datastore_path(folder))
     if not ds.datastore_state["LocalRegistered"]:
         raise RuntimeError("Run preprocess.py first.")
     if args.paper:

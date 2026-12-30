@@ -31,7 +31,7 @@ def run_cellpose(root_path: Path, cellpose_parameters: dict) -> None:
     Parameters
     ----------
     root_path : Path
-        path to experiment or qi2labdatastore directory
+        Experiment root or datastore directory.
     cellpose_parameters : dict
         dictionary of cellpose parameters
     """
@@ -99,9 +99,7 @@ def run_cellpose(root_path: Path, cellpose_parameters: dict) -> None:
     roiwrite(global_roi_path, global_spacing_rois, mode="w")
 
     # update datastore state
-    datastore_state = datastore.datastore_state.copy()
-    datastore_state.update({"SegmentedCells": True})
-    datastore.datastore_state = datastore_state
+    datastore.datastore_state = {"SegmentedCells": True}
 
 
 @app.command()

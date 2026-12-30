@@ -12,6 +12,7 @@ from cucim.skimage.measure import label
 from ist3d import istDatastore
 from ist3d.decoding._iterative import _IterativeDecoder
 from ist3d.PixelDecoder import CosineOptimizationConfig, PixelDecoder
+from ist3d.utils.dataio import resolve_datastore_path
 
 # Field indices from the comparison, in fitting and independent validation order.
 FIELDS = {
@@ -260,13 +261,13 @@ def run(sample: str, output: Path, method: str, area: int) -> None:
     sample : str
         Acquisition key in FIELDS.
     output : Path
-        Directory containing the preprocessed qi2labdatastore.
+        Directory containing the preprocessed datastore.
     method : str
         Name of the decoder to fit.
     area : int
         Inclusive minimum XY component size.
     """
-    ds = istDatastore(output / "qi2labdatastore", validate=False)
+    ds = istDatastore(resolve_datastore_path(output), validate=False)
     eligible = check_fields(ds, sample)
     training, validation = FIELDS[sample]
     (output / "fields.json").write_text(

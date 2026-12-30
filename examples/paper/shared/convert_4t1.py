@@ -10,6 +10,7 @@ from tifffile import memmap
 from tqdm import tqdm
 
 from ist3d import istDatastore
+from ist3d.storage import DEFAULT_DATASTORE_DIR
 from ist3d.utils.imageprocessing import estimate_and_apply_illumination
 from ist3d.utils.psf import (
     QI2LAB_DEFAULT_IMMERSION_RI,
@@ -67,7 +68,7 @@ def convert(source: Path, output: Path, tissue: bool) -> None:
     source : Path
         Release directory containing metadata and TIFFs.
     output : Path
-        Working directory for a new qi2labdatastore.
+        Working directory for a new ist3d datastore.
     tissue : bool
         Use the tissue layout and stage positions in micrometers.
     """
@@ -91,7 +92,7 @@ def convert(source: Path, output: Path, tissue: bool) -> None:
         scope.update(pose["orientation"])
     if scope["transpose"] or not (scope["flip_horizontal"] and scope["flip_vertical"]):
         raise ValueError("Unexpected 4T1 camera orientation.")
-    path = output / "qi2labdatastore"
+    path = output / DEFAULT_DATASTORE_DIR
     if path.exists():
         raise FileExistsError(path)
     output.mkdir(parents=True, exist_ok=True)

@@ -11,6 +11,7 @@ from sweep import WORLD, components, registered, retained
 
 from ist3d import istDatastore
 from ist3d.PixelDecoder import PixelDecoder
+from ist3d.utils.dataio import resolve_datastore_path
 from ist3d.utils.multiview_registration import round_to_world_affine_zyx_um
 
 SAMPLES = {
@@ -124,7 +125,7 @@ def prepare(sample: str, source: Path, output: Path, upstream: bool) -> None:
     upstream : bool
         Use the unmodified upstream Serval objective.
     """
-    ds = istDatastore(output / "qi2labdatastore", validate=False)
+    ds = istDatastore(resolve_datastore_path(output), validate=False)
     suffix = "-upstream" if upstream else ""
     root = output / ("laminar" + suffix) / SAMPLES[sample]
     brain = sample == "zhuang"
