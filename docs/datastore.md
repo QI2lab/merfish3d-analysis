@@ -139,6 +139,10 @@ Here, we use a hypothetical dataset that only has one round with two bits. We as
 
 Tiles, rounds, and bits are indexed from `0` in the Python API. Datastore IDs are zero-padded strings: tiles start at `tile0000`, rounds at `round001`, and bits at `bit001`.
 
+Set the acquisition and camera properties on one datastore instance, then call
+`initialize_acquisition()` to save them before opening the store in other workers.
+Later property changes are saved immediately.
+
 ```python
 from pathlib import Path
 

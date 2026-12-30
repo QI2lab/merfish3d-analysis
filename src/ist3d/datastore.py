@@ -57,8 +57,8 @@ def _acquisition_id(names: list[str], value: int | str) -> str:
 class istDatastore:
     """Create or open an ist3d datastore.
 
-    Opening a store reads its state and acquisition metadata. Scenes, images,
-    PSFs and processing results are loaded on demand.
+    Opening a store reads its state and acquisition metadata. The codebook,
+    Scenes, images, PSFs and processing results are loaded on demand.
 
     Parameters
     ----------
@@ -92,12 +92,10 @@ class istDatastore:
         self.tile_ids: list[str] = []
         self.round_ids: list[str] = []
         self.bit_ids: list[str] = []
-        self._datastore_path = Path(datastore_path)
+        # Workers opening the same datastore through symlinks share Scene locks.
+        self._datastore_path = Path(datastore_path).resolve()
         self._tile_scene_path = self._datastore_path / "tiles.ome.zarr"
         self._datastore_state_json_path = self._datastore_path / DATASTORE_STATE_PATH
-        self._feature_predictor_localizations_root_path = (
-            self._datastore_path / "ufish" / "localizations"
-        )
         acquisition = self._datastore_path / "acquisition"
         self._acquisition_path = acquisition / "acquisition_metadata/acquisition.json"
         self._order_path = acquisition / "experiment_order/experiment_order.parquet"
@@ -120,16 +118,15 @@ class istDatastore:
                 f"Expected ist3d datastore version {__version__}. "
                 "Please regenerate the datastore from the acquisition data."
             )
-        self._calibration = self._load_from_json(self._acquisition_path)
-        self._camera = self._load_from_json(self._camera_path)
         if self._datastore_state["Calibrations"]:
+            self._calibration = self._load_from_json(self._acquisition_path)
+            self._camera = self._load_from_json(self._camera_path)
             self._index_tiles(self._calibration["num_tiles"])
-            self._codebook = pd.read_parquet(self._codebook_path)
             self._index_order(pd.read_parquet(self._order_path))
 
     @property
     def datastore_path(self) -> Path:
-        """Experiment datastore directory."""
+        """Resolved path to the experiment datastore."""
         return self._datastore_path
 
     @property
@@ -380,13 +377,8 @@ class istDatastore:
         bit : int or str
             Zero-based readout bit index or identifier.
         """
-        tile_id = _acquisition_id(self.tile_ids, tile)
-        bit_id = _acquisition_id(self.bit_ids, bit)
-        return (
-            self._feature_predictor_localizations_root_path
-            / tile_id
-            / f"{bit_id}.parquet"
-        )
+        key = self._local_key(tile, bit=bit)
+        return self._datastore_path / "ufish/localizations" / f"{key}.parquet"
 
     def load_local_image_metadata(
         self,
@@ -534,7 +526,8 @@ class istDatastore:
         else:
             attributes, path = self._calibration, self._acquisition_path
         value = self._to_json_compatible(value)
-        self._save_to_json({**attributes, key: value}, path)
+        if self._datastore_state["Calibrations"]:
+            self._save_to_json({**attributes, key: value}, path)
         attributes[key] = value
 
     def save_chromatic_affine_transforms_zyx_um(
@@ -993,6 +986,8 @@ class istDatastore:
     @property
     def codebook(self) -> pd.DataFrame | None:
         """Gene identifiers and binary MERFISH codewords."""
+        if self._codebook is None and self._datastore_state["Calibrations"]:
+            self._codebook = pd.read_parquet(self._codebook_path)
         return self._codebook
 
     @codebook.setter
@@ -1172,7 +1167,7 @@ class istDatastore:
         norm = np.asarray(normalization_vector, dtype=dtype)
         background = np.asarray(background_vector, dtype=dtype)
 
-        path = self._decode_path("normalization", decode_run_key).resolve()
+        path = self._decode_path("normalization", decode_run_key)
         path.parent.mkdir(parents=True, exist_ok=True)
         # Workers can update different normalization kinds in the same file.
         with FileLock(str(path.with_name(f".{path.name}.lock"))):
@@ -1189,8 +1184,6 @@ class istDatastore:
         """Create directory structure and initialize datastore state."""
         self._datastore_path.mkdir(parents=True, exist_ok=False)
         initialize_scene(self._tile_scene_path)
-        self._feature_predictor_localizations_root_path.mkdir(parents=True)
-        self._decode_path("tiles").mkdir(parents=True)
         (self._datastore_path / "cell_boundaries").mkdir()
 
         self._datastore_state = {
@@ -1454,9 +1447,12 @@ class istDatastore:
         """Connect all tiles, rounds, and channels in the acquisition Scene.
 
         Call once after setting the calibrations, experiment order, tile count,
-        and optional segmentation sources. Publishing the Scene marks the
-        calibrations complete.
+        and optional segmentation sources. This saves the initial acquisition
+        and camera settings together. Later changes are saved immediately.
         """
+        self._save_to_json(self._calibration, self._acquisition_path)
+        if self._camera:
+            self._save_to_json(self._camera, self._camera_path)
         rows = self._experiment_order.to_numpy(dtype=int).tolist()
         order = dict(zip(self.round_ids, rows, strict=True))
         auxiliary: dict[str, list[str]] = {}

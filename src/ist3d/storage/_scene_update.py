@@ -66,7 +66,6 @@ def read_scene(path: Path) -> SceneState:
     path : Path
         Local Scene directory.
     """
-    path = path.resolve()
     info = (path / "zarr.json").stat()
     state = _scenes.get(path)
     if (
@@ -105,7 +104,6 @@ def edit_scene(path: Path) -> Generator[SceneState]:
         Scene directory shared by workers writing different tiles.
     """
     # SceneBuilder creates a new hierarchy. Workers need to update just the root.
-    path = path.resolve()
     lock_path = path.parent / f".{path.name}.metadata.lock"
     # Nested datastore calls share the same lock and write the root once.
     with FileLock(str(lock_path), is_singleton=True) as lock:
