@@ -6,18 +6,16 @@ from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import lru_cache
-from typing import TYPE_CHECKING, Any, cast
+from pathlib import Path
+from typing import Any, cast
 
 from filelock import FileLock
 from yaozarrs import open_group, v06
 from yaozarrs.write._common._groups import _write_group_json
 
 from ist3d import __version__
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 
 def _scene_lock(path: Path) -> FileLock:
@@ -45,12 +43,15 @@ class SceneState:
         Named transforms and image links in the Scene.
     attrs : dict
         Root attributes outside the OME metadata.
+    pending : list of callable, optional
+        Metadata edits to replay when this worker finishes its batch.
     """
 
     path: Path
     systems: dict[str, v06.CoordinateSystem]
     transforms: dict[str, v06.CoordinateTransformation]
     attrs: dict[str, Any]
+    pending: list[SceneUpdate] = field(default_factory=list)
 
     def image_path(self, name: str) -> Path | None:
         """Resolve the image referenced by a named Scene transform.
@@ -73,9 +74,7 @@ class SceneState:
 
 
 type SceneUpdate = Callable[[SceneState], None]
-_BATCHES: ContextVar[dict[Path, tuple[SceneState, list[SceneUpdate]]] | None] = (
-    ContextVar("scene_batches", default=None)
-)
+_BATCHES = ContextVar[dict[Path, SceneState]]("scene_batches")
 
 
 @lru_cache(maxsize=2)
@@ -118,9 +117,9 @@ def read_scene(path: Path) -> SceneState:
         Local Scene directory.
     """
     path = path.resolve()
-    batch = (_BATCHES.get() or {}).get(path)
+    batch = _BATCHES.get({}).get(path)
     if batch is not None:
-        return batch[0]
+        return batch
     info = (path / "zarr.json").stat()
     return _load_scene(path, info.st_ino, info.st_mtime_ns)
 
@@ -135,21 +134,21 @@ def batch_scene_updates(path: Path) -> Generator[None]:
         Local Scene directory. Nested batches share the pending edits.
     """
     path = path.resolve()
-    active = _BATCHES.get() or {}
+    active = _BATCHES.get({})
     if path in active:
         yield
         return
 
-    updates: list[SceneUpdate] = []
-    token = _BATCHES.set({**active, path: (read_scene(path).copy(), updates)})
+    batch = read_scene(path).copy()
+    token = _BATCHES.set({**active, path: batch})
     try:
         yield
     finally:
         _BATCHES.reset(token)
 
     # Replay against the latest root so other workers can write during processing.
-    if updates:
-        update_scene(path, *updates)
+    if batch.pending:
+        update_scene(path, *batch.pending)
 
 
 def update_scene(path: Path, *updates: SceneUpdate) -> None:
@@ -163,12 +162,11 @@ def update_scene(path: Path, *updates: SceneUpdate) -> None:
         Metadata edits applied in order to a private copy of the Scene.
     """
     path = path.resolve()
-    batch = (_BATCHES.get() or {}).get(path)
+    batch = _BATCHES.get({}).get(path)
     if batch is not None:
-        state, pending = batch
         for update in updates:
-            update(state)
-            pending.append(update)
+            update(batch)
+            batch.pending.append(update)
         return
 
     with _scene_lock(path):

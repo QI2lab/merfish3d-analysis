@@ -24,7 +24,16 @@ from ist3d.storage._scene_update import (
     read_scene,
     update_scene,
 )
-from ist3d.storage.ome import ImageRead, publish_transforms, read_array, scene_image
+from ist3d.storage.ome import (
+    ImageRead,
+    initialize_scene,
+    publish_acquisition_scene,
+    publish_sofima_field,
+    publish_transforms,
+    read_array,
+    scene_image,
+    update_chromatic_metadata,
+)
 from ist3d.utils.spacing import round_spacing_um
 
 if TYPE_CHECKING:
@@ -205,8 +214,6 @@ class istDatastore:
         fusion_type : str
             Downsampled fiducial or segmentation role, or "all_channels".
         """
-        from ist3d.storage.ome import initialize_scene
-
         path = self.fused_scene_path(fusion_type)
         with _scene_lock(path.resolve()):
             if not path.exists():
@@ -585,8 +592,6 @@ class istDatastore:
             calibration["voxel_size_zyx_um"] = round_spacing_um(
                 calibration["voxel_size_zyx_um"]
             ).tolist()
-        from ist3d.storage.ome import update_chromatic_metadata
-
         update_chromatic_metadata(
             self._tile_scene_path,
             calibration=self._to_json_compatible(calibration),
@@ -1211,8 +1216,6 @@ class istDatastore:
 
     def _init_datastore(self) -> None:
         """Create directory structure and initialize datastore state."""
-        from ist3d.storage.ome import initialize_scene
-
         self._datastore_path.mkdir(parents=True, exist_ok=False)
         initialize_scene(self._tile_scene_path)
         self._feature_predictor_localizations_root_path.mkdir(parents=True)
@@ -1529,8 +1532,6 @@ class istDatastore:
         and optional segmentation sources. Publishing the Scene marks the
         calibrations complete.
         """
-        from ist3d.storage.ome import publish_acquisition_scene
-
         rows = self._experiment_order.to_numpy(dtype=int).tolist()
         order = dict(zip(self.round_ids, rows, strict=True))
         auxiliary: dict[str, list[str]] = {}
@@ -1824,8 +1825,6 @@ class istDatastore:
                 root, {"excitation_um": excitation, "emission_um": emission}
             )
             return
-
-        from ist3d.storage.ome import update_chromatic_metadata
 
         update_chromatic_metadata(
             self._tile_scene_path,
@@ -2136,8 +2135,6 @@ class istDatastore:
         }
         if valid_flow_vectors is not None:
             attributes["valid_flow_vectors"] = int(valid_flow_vectors)
-
-        from ist3d.storage.ome import publish_sofima_field
 
         publish_sofima_field(
             self._tile_scene_path,
@@ -2485,8 +2482,6 @@ class istDatastore:
             Original fused-grid spacing in ZYX micrometers.
         """
         from tempfile import TemporaryDirectory
-
-        from ist3d.storage.ome import initialize_scene
 
         pixels = np.asarray(projection)
         affine = np.asarray(affine_zyx_um, dtype=np.float32)
