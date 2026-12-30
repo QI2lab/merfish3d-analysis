@@ -464,32 +464,6 @@ def _restrict_worker_to_assigned_gpu(gpu_id: int) -> int:
     return 0
 
 
-def _resolve_psf(psfs: Any, psf_idx: int) -> np.ndarray:
-    """Return a float32 channel PSF from a stacked array or ragged list.
-
-    Parameters
-    ----------
-    psfs : Any
-        PSF container. This may be a list of arrays or a stacked numpy-like
-        array whose first axis indexes channels.
-    psf_idx : int
-        Channel PSF index to return.
-    """
-    if isinstance(psfs, list):
-        if psf_idx < 0 or psf_idx >= len(psfs):
-            raise IndexError(f"PSF index {psf_idx} out of range for {len(psfs)} PSFs.")
-        return np.asarray(psfs[psf_idx], dtype=np.float32)
-
-    psf_array = np.asarray(psfs)
-    if psf_array.ndim < 3:
-        raise ValueError(f"Invalid PSF array shape: {psf_array.shape}")
-    if psf_idx < 0 or psf_idx >= psf_array.shape[0]:
-        raise IndexError(
-            f"PSF index {psf_idx} out of range for shape {psf_array.shape}."
-        )
-    return np.asarray(psf_array[psf_idx], dtype=np.float32)
-
-
 def _release_worker_gpu_memory(cp: Any) -> None:
     """Synchronize the worker and release cached CuPy and Torch allocations.
 
@@ -654,7 +628,7 @@ def _load_deconvolve_fiducial_round(
             dr=dr,
             chunked_rlgc=chunked_rlgc,
             image=raw,
-            psf=_resolve_psf(dr._psfs, metadata["psf_idx"]),
+            psf=dr._psfs[metadata["psf_idx"]],
             gpu_id=gpu_id,
             release_memory=True,
         )
@@ -1130,7 +1104,7 @@ def _apply_bits_on_gpu(
                         dr=dr,
                         chunked_rlgc=chunked_rlgc,
                         image=corrected_image,
-                        psf=_resolve_psf(dr._psfs, metadata["psf_idx"]),
+                        psf=dr._psfs[metadata["psf_idx"]],
                         gpu_id=local_gpu_id,
                         release_memory=True,
                     )

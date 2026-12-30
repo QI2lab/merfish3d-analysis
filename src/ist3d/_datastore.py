@@ -1036,10 +1036,6 @@ class istDatastore:
         shading_maps = np.asarray(value, dtype=np.float32)
         if shading_maps.ndim == 2:
             shading_maps = np.expand_dims(shading_maps, axis=0)
-        if shading_maps.ndim != 3:
-            raise ValueError(
-                f"Shading maps must be 2D or 3D, got shape {shading_maps.shape}"
-            )
         self._write_calibration_image(
             self._datastore_path / "shading/shading_maps.ome.zarr",
             shading_maps,
@@ -1049,72 +1045,32 @@ class istDatastore:
         self._shading_maps = shading_maps
 
     @property
-    def channel_psfs(self) -> ArrayLike | None:
-        """Channel point spread functions (PSF).
-
-        Returns
-        -------
-        channel_psfs : ArrayLike or list of ArrayLike or None
-            Stacked channel PSFs when shapes match, a list when shapes differ,
-            or None when unavailable.
-        """
-        psfs = getattr(self, "_psfs", None)
-        if psfs is None:
-            try:
-                manifest = self._load_from_json(self._psf_manifest_path)
-                psf_root = self._datastore_path / "psfs/images"
-                if manifest:
-                    psfs = [
-                        np.asarray(
-                            read_array(
-                                self._image_array(
-                                    psf_root / f"{manifest[key]['id']}.ome.zarr"
-                                ),
-                                False,
-                            ),
-                            dtype=np.float32,
-                        )
-                        for key in sorted(manifest, key=int)
-                    ]
-                    self._psfs = psfs
-            except (OSError, ValueError, KeyError):
-                print("Calibration psfs missing.")
-        if psfs is None:
-            return None
-        if isinstance(psfs, list):
-            if len(psfs) == 0:
-                return []
-            shapes = {tuple(np.asarray(psf).shape) for psf in psfs}
-            if len(shapes) == 1:
-                return np.stack(psfs, axis=0)
-            return psfs
-        return psfs
+    def channel_psfs(self) -> list[np.ndarray] | None:
+        """Float32 PSFs in channel order, or None before calibration."""
+        if not hasattr(self, "_psfs"):
+            manifest = self._load_from_json(self._psf_manifest_path)
+            if not manifest:
+                return None
+            root = self._datastore_path / "psfs/images"
+            self._psfs = [
+                read_array(
+                    self._image_array(root / f"{manifest[key]['id']}.ome.zarr"), False
+                )
+                for key in sorted(manifest, key=int)
+            ]
+        return self._psfs
 
     @channel_psfs.setter
-    def channel_psfs(self, value: ArrayLike) -> None:
+    def channel_psfs(self, value: Sequence[ArrayLike] | np.ndarray) -> None:
         """Save channel PSFs on the acquisition pixel grid.
 
         Parameters
         ----------
-        value : ArrayLike
-            Channel kernels in YX or ZYX order. Set voxel_size_zyx_um first.
+        value : sequence of array-like or numpy.ndarray
+            One YX or ZYX PSF per channel, in acquisition order. A stacked
+            array has channels on its first axis.
         """
-        if isinstance(value, np.ndarray):
-            if value.dtype == object:
-                psf_list = [np.asarray(psf, dtype=np.float32) for psf in list(value)]
-            elif value.ndim >= 3:
-                psf_list = [
-                    np.asarray(value[idx], dtype=np.float32)
-                    for idx in range(value.shape[0])
-                ]
-            else:
-                psf_list = [np.asarray(value, dtype=np.float32)]
-        else:
-            psf_list = [np.asarray(psf, dtype=np.float32) for psf in list(value)]
-
-        if len(psf_list) == 0:
-            raise ValueError("channel_psfs cannot be empty.")
-
+        psf_list = [np.asarray(psf, dtype=np.float32) for psf in value]
         psf_root_path = self._datastore_path / "psfs/images"
         psf_manifest: dict[str, Any] = {}
 

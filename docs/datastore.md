@@ -153,10 +153,8 @@ datastore.na = 1.35
 datastore.ri = 1.51
 datastore.binning = 1
 datastore.noise_map = np.zeros((2048, 2048), dtype=np.uint16)
-datastore.channel_psfs = (
-    channel_psfs  # one experimental or theoretical 3D PSF per channel
-)
 datastore.voxel_size_zyx_um = [0.31, 0.098, 0.098]
+datastore.channel_psfs = channel_psfs  # One ZYX array per channel.
 
 # Mark calibrations complete
 datastore.datastore_state = {"Calibrations": True}
@@ -326,8 +324,8 @@ coordinates. Per-tile and filtered global codewords are stored under
 - Readout corrected images are expected after conversion. Deconvolved and
   feature-predictor images are produced when their corresponding processing
   stages run. Use `local_image_path` and the datastore readers to access them.
-- Calibration arrays are NGFF v0.6 images. PSFs are stored individually under
-  `psfs/images/`, allowing different shapes per channel.
+- Calibration arrays are NGFF v0.6 images. `channel_psfs` reads the images in
+  `psfs/images/` as a list of float32 arrays in channel order. Their shapes can differ.
 
 ## Datastore API
 
