@@ -45,7 +45,6 @@ def convert(folder: Path, output: Path) -> istDatastore:
     ds.na = None
     ds.ri = None
     ds.channel_psfs = [np.load(folder.parent / "psf_yx.npy")[None]]
-    ds.datastore_state = {"Calibrations": True}
     ds.initialize_acquisition()
     with ds.batch_updates():
         for r, pair in enumerate(order.to_numpy()):

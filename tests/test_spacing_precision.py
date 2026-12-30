@@ -143,15 +143,16 @@ def test_fused_image_ome_scale_matches_rounded_fused_spacing(image_datastore):
         pytest.param(True, marks=pytest.mark.unit),
     ],
 )
+@pytest.mark.parametrize("image_datastore", ["one_tile"], indirect=True)
 def test_global_fusion_receives_rounded_downsampled_spacing(
-    tmp_path, monkeypatch, fail_projection
+    image_datastore, monkeypatch, fail_projection
 ):
     """Global fusion receives rounded downsampled spacing.
 
     Parameters
     ----------
-    tmp_path : Path
-        Temporary directory for test data.
+    image_datastore : istDatastore
+        Calibrated single-tile acquisition.
     monkeypatch : pytest.MonkeyPatch
         Scoped replacement of dependencies or environment settings.
     fail_projection : bool
@@ -159,12 +160,8 @@ def test_global_fusion_receives_rounded_downsampled_spacing(
     """
     import ist3d.DataRegistration as registration_module
 
-    datastore = istDatastore(tmp_path / "istdatastore")
-    datastore.channels_in_data = ["fiducial", "readout"]
+    datastore = image_datastore
     datastore.voxel_size_zyx_um = [0.31561, 0.107999995, 0.09831]
-    datastore.num_tiles = 1
-    datastore.experiment_order = np.array([[1, 1]])
-    datastore.initialize_acquisition()
     datastore.save_local_stage_position_zyx_um([0, 0, 0], np.eye(4), tile=0, round=0)
     datastore.save_local_corrected_image(
         np.arange(4 * 24 * 24, dtype=np.uint16).reshape(4, 24, 24),

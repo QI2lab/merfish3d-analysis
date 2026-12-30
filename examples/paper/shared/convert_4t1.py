@@ -128,7 +128,6 @@ def convert(source: Path, output: Path, tissue: bool) -> None:
         )
         for _, em in wavelengths
     ]
-    ds.datastore_state = {"Calibrations": True}
     ds.initialize_acquisition()
     # The camera affine follows the native stage translation. Keep the TIFF axes.
     camera = np.diag([1.0, -xy / spacing[1], -xy / spacing[2], 1.0])

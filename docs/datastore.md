@@ -156,10 +156,7 @@ datastore.noise_map = np.zeros((2048, 2048), dtype=np.uint16)
 datastore.voxel_size_zyx_um = [0.31, 0.098, 0.098]
 datastore.channel_psfs = channel_psfs  # One ZYX array per channel.
 
-# Mark calibrations complete
-datastore.datastore_state = {"Calibrations": True}
-
-# Connect all tiles, rounds, and channels before writing images.
+# Connect all tiles, rounds, and channels and mark calibrations complete.
 datastore.initialize_acquisition()
 tile_idx = 0
 

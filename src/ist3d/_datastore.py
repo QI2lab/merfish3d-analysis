@@ -2124,8 +2124,9 @@ class istDatastore:
     def initialize_acquisition(self) -> None:
         """Connect all tiles, rounds, and channels in the acquisition Scene.
 
-        Call once after setting the experiment order, tile count, and optional
-        segmentation sources, before writing the first image.
+        Call once after setting the calibrations, experiment order, tile count,
+        and optional segmentation sources. Publishing the Scene marks the
+        calibrations complete.
         """
         from ist3d.storage.ome import publish_acquisition_scene
 
@@ -2152,6 +2153,7 @@ class istDatastore:
             self._channels_in_data,
             auxiliary_by_round=auxiliary,
         )
+        self.datastore_state = {"Calibrations": True}
 
     def load_local_bit_linker(
         self,

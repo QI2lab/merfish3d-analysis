@@ -169,9 +169,8 @@ def convert_data(
     datastore.voxel_size_zyx_um = voxel_zyx_um
     datastore.channel_psfs = psfs
 
-    # Update datastore state to note that calibrations are done
-    datastore.datastore_state = {"Calibrations": True, "Corrected": False}
     datastore.initialize_acquisition()
+    datastore.datastore_state = {"Corrected": False}
 
     # generate natural sorted list of raw data files
     raw_images_files_path = root_path / Path("mouse1_sample1_raw")

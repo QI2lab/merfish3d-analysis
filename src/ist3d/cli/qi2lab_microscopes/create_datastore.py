@@ -574,9 +574,6 @@ def convert_data(
         datastore.voxel_size_zyx_um = voxel_size_zyx_um
         datastore.channel_psfs = channel_psfs
 
-        # Update datastore state to note that calibrations are done
-        datastore.datastore_state = {"Calibrations": True}
-
         datastore.initialize_acquisition()
         for round_idx in tqdm(range(num_rounds), desc="rounds"):
             # Get all stage positions for this round

@@ -194,25 +194,22 @@ def test_fiducial_fusion_tiff_and_rois_share_downsampled_grid(
 
 @pytest.mark.integration
 @pytest.mark.parametrize("pre_registered", [False, True])
+@pytest.mark.parametrize("image_datastore", ["one_tile"], indirect=True)
 def test_single_tile_fusion_reopens_with_reflected_pixels_and_stage_origin(
-    tmp_path, pre_registered
+    image_datastore, pre_registered
 ):
     """Single tile fusion reopens with reflected pixels and stage origin.
 
     Parameters
     ----------
-    tmp_path : Path
-        Temporary directory for test data.
+    image_datastore : istDatastore
+        Calibrated single-tile acquisition.
     pre_registered : bool
         Save an existing global transform before fusion.
     """
     from yaozarrs import open_group, v06
 
-    datastore = istDatastore(tmp_path / "istdatastore")
-    datastore.num_tiles = 1
-    datastore.channels_in_data = ["fiducial", "readout"]
-    datastore.experiment_order = np.array([[1, 1]])
-    datastore.initialize_acquisition()
+    datastore = image_datastore
     datastore.voxel_size_zyx_um = [1, 1, 1]
     camera = np.diag([1, -1, 1, 1])
     stage = np.array([10.004, 20.004, 30.004], dtype=np.float32)
@@ -232,6 +229,7 @@ def test_single_tile_fusion_reopens_with_reflected_pixels_and_stage_origin(
         registration.global_register(create_max_proj_tiff=False)
 
     registration.fuse_global_registered(create_max_proj_tiff=True)
+    datastore = istDatastore(datastore.datastore_path)
 
     fiducial_scene = datastore.fused_scene_path()
     assert fiducial_scene == datastore.datastore_path / "fiducial_fusion.ome.zarr"
