@@ -1,3 +1,5 @@
+from math import sqrt
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -267,16 +269,36 @@ def test_default_duplicate_radius_allows_lateral_drift_between_planes(
     assert sorted(retained.detection) == list(range(1 if collapse else 0, 12))
 
 
+def _synthetic_decode_options(decoder_method):
+    """Select magnitude bounds for the generated unit-scale readouts.
+
+    Parameters
+    ----------
+    decoder_method : {"iterative", "cosid"}
+        Decoder used for the synthetic acquisition.
+    """
+    if decoder_method == "cosid":
+        return {"magnitude_threshold": 1.0}
+    return {
+        "lowpass_sigma": None,
+        "magnitude_threshold": (1, 2),
+        "normalization_method": "none",
+    }
+
+
 @pytest.mark.integration
 @pytest.mark.gpu
 @pytest.mark.parametrize("image_datastore", ["six_bits_one_tile"], indirect=True)
+@pytest.mark.parametrize("decoder_method", ["iterative", "cosid"])
 def test_decode_and_refilter_collapse_shifted_adjacent_plane_copies(
-    cuda, image_datastore
+    decoder_method, cuda, image_datastore
 ):
     """Use the same duplicate defaults in worker decoding and re-filtering.
 
     Parameters
     ----------
+    decoder_method : {"iterative", "cosid"}
+        Decoder used for the synthetic acquisition.
     cuda : module
         CuPy module after verifying CUDA availability.
     image_datastore : istDatastore
@@ -314,13 +336,16 @@ def test_decode_and_refilter_collapse_shifted_adjacent_plane_copies(
         num_gpus=1,
         verbose=0,
         decode_run_key=run,
-        decoder="cosid",
+        decoder=decoder_method,
     )
-    datastore.save_decode_normalization_vectors(run, "cosid", np.ones(6), np.ones(6))
+    if decoder_method == "cosid":
+        datastore.save_decode_normalization_vectors(
+            run, "cosid", np.ones(6), np.ones(6)
+        )
     decoder.decode_all_tiles(
         assign_to_cells=False,
-        magnitude_threshold=1.0,
         minimum_pixels=4,
+        **_synthetic_decode_options(decoder_method),
     )
     local = datastore.load_local_decoded_spots(0, decode_run_key=run)
     filtered = datastore.load_global_filtered_decoded_spots(decode_run_key=run)
@@ -346,13 +371,16 @@ def test_decode_and_refilter_collapse_shifted_adjacent_plane_copies(
 @pytest.mark.parametrize("is_3d", [False, True])
 @pytest.mark.parametrize("empty", [False, True])
 @pytest.mark.parametrize("image_datastore", ["six_bits"], indirect=True)
+@pytest.mark.parametrize("decoder_method", ["iterative", "cosid"])
 def test_decode_and_extract_generated_transcripts_with_physical_coordinates(
-    cuda, image_datastore, is_3d, empty
+    decoder_method, cuda, image_datastore, is_3d, empty
 ):
     """Decode and extract generated transcripts with physical coordinates.
 
     Parameters
     ----------
+    decoder_method : {"iterative", "cosid"}
+        Decoder used for the synthetic acquisition.
     cuda : module
         CuPy with an available CUDA device.
     image_datastore : istDatastore
@@ -373,7 +401,7 @@ def test_decode_and_extract_generated_transcripts_with_physical_coordinates(
         verbose=0,
         decode_mode="3d" if is_3d else "2d",
         z_range=[2, 5],
-        decoder="cosid",
+        decoder=decoder_method,
     )
     decoder._image_data = np.zeros((6, 3, 8, 10), dtype=np.float32)
     if not empty:
@@ -383,10 +411,15 @@ def test_decode_and_extract_generated_transcripts_with_physical_coordinates(
         decoder._image_data[:, 2:, 5:7, 6:8] = (
             decoder._codebook_matrix[1, :, None, None, None] * 0.5
         )
-    image_datastore.save_decode_normalization_vectors(
-        None, "cosid", np.ones(6), np.ones(6)
-    )
-    decoder._load_cosine_normalization_vectors()
+    if decoder_method == "iterative":
+        decoder._filter_type = None
+        decoder._pixel_assignment_threshold = 0.5
+        decoder._transcript_distance_threshold = 0.5
+    else:
+        image_datastore.save_decode_normalization_vectors(
+            None, "cosid", np.ones(6), np.ones(6)
+        )
+        decoder._load_cosine_normalization_vectors()
     decoder._tile_idx = 0
     decoder._spacing = np.array([0.5, 0.2, 0.4])
     decoder._origin = np.array([10, 20, 30])
@@ -394,8 +427,12 @@ def test_decode_and_extract_generated_transcripts_with_physical_coordinates(
     decoder._affine = np.eye(4)
     decoder._affine[:3, 3] = [1, 2, -3]
 
-    decoder._decode_pixels(magnitude_threshold=1.0)
-    decoder._extract_barcodes(minimum_pixels=4)
+    if decoder_method == "iterative":
+        decoder._decode_pixels(magnitude_threshold=(1, 2))
+        decoder._extract_barcodes(minimum_pixels=4, maximum_pixels=8)
+    else:
+        decoder._decode_pixels(magnitude_threshold=1.0)
+        decoder._extract_barcodes(minimum_pixels=4)
 
     observed = decoder.decoded_barcodes.sort_values(["gene_id", "z"])
     if empty:
@@ -423,24 +460,28 @@ def test_decode_and_extract_generated_transcripts_with_physical_coordinates(
     )
     np.testing.assert_array_equal(observed["bkd_mean"], 0)
     np.testing.assert_allclose(observed["distance_min"], 0, atol=1e-7)
-    # Uniform cuboids have variance 1/4 in each two-pixel dimension.
-    inertia = observed[[f"inertia_tensor_eigvals-{i}" for i in range(3)]]
-    expected_inertia = (
-        [[0.5, 0.5, 0.5], [0.5, 0.25, 0.25]] if is_3d else [[0.5, 0.25, 0.25]] * 3
-    )
-    np.testing.assert_allclose(inertia, expected_inertia, atol=1e-12)
+    if decoder_method == "cosid":
+        # Uniform cuboids have variance 1/4 in each two-pixel dimension.
+        inertia = observed[[f"inertia_tensor_eigvals-{i}" for i in range(3)]]
+        expected_inertia = (
+            [[0.5, 0.5, 0.5], [0.5, 0.25, 0.25]] if is_3d else [[0.5, 0.25, 0.25]] * 3
+        )
+        np.testing.assert_allclose(inertia, expected_inertia, atol=1e-12)
 
 
 @pytest.mark.unit
 @pytest.mark.gpu
 @pytest.mark.parametrize("stored_global", [False, True])
-def test_load_bit_data_masks_then_warps_then_crops_generated_readouts(
-    cuda, image_datastore, stored_global
+@pytest.mark.parametrize("decoder_method", ["iterative", "cosid"])
+def test_readout_prediction_precedes_warp_and_crop(
+    decoder_method, cuda, image_datastore, stored_global
 ):
-    """Load bit data masks then warps then crops generated readouts.
+    """Apply weights or masks on the native grid before warping and cropping.
 
     Parameters
     ----------
+    decoder_method : {"iterative", "cosid"}
+        Decoder used for the synthetic acquisition.
     cuda : module
         CuPy with an available CUDA device.
     image_datastore : istDatastore
@@ -456,13 +497,13 @@ def test_load_bit_data_masks_then_warps_then_crops_generated_readouts(
         decode_mode="3d",
         z_range=[1, 4],
         decode_run_key="current",
-        decoder="cosid",
+        decoder=decoder_method,
     )
     decoder._tile_idx = 0
     native = np.arange(6 * 8 * 12, dtype=np.float32).reshape(6, 8, 12)
-    prediction = np.broadcast_to(
-        np.arange(8, dtype=np.float32)[None, :, None] * 0.05, native.shape
-    )
+    rows = np.arange(8, dtype=np.float32)
+    weights = (rows + 1) / 8 if decoder_method == "iterative" else rows * 0.05
+    prediction = np.broadcast_to(weights[None, :, None], native.shape)
     datastore = image_datastore
     datastore.voxel_size_zyx_um = [0.5, 0.25, 0.25]
     for bit, image in enumerate((native, native * 2, native, native * 2)):
@@ -495,7 +536,12 @@ def test_load_bit_data_masks_then_warps_then_crops_generated_readouts(
     # Inverse chromatic after round pull: native Z=z+1, Y=7-y, X=x+3.
     # Crop output Z=1:4 only after warping, hence native Z=2:5.
     expected = np.zeros((3, 8, 12), dtype=np.float32)
-    expected[:, :, :9] = np.where(prediction > 0.05, native, 0)[2:5, ::-1, 3:]
+    selected = (
+        native * prediction
+        if decoder_method == "iterative"
+        else np.where(prediction > 0.05, native, 0)
+    )
+    expected[:, :, :9] = selected[2:5, ::-1, 3:]
     np.testing.assert_allclose(
         cuda.asnumpy(decoder._image_data[0]), expected, rtol=0, atol=1e-5
     )
@@ -519,11 +565,16 @@ def test_load_bit_data_masks_then_warps_then_crops_generated_readouts(
 
 @pytest.mark.unit
 @pytest.mark.parametrize("image_datastore", ["six_bits"], indirect=True)
-def test_unit_codebook_excludes_single_bit_targets(image_datastore):
-    """Normalize HW4 codewords and retain the MERFISH codebook.
+@pytest.mark.parametrize(
+    "decoder_method", [pytest.param("iterative", marks=pytest.mark.gpu), "cosid"]
+)
+def test_unit_codebook_excludes_single_bit_targets(decoder_method, image_datastore):
+    """Exclude single-bit targets and check decoder-specific HW4 geometry.
 
     Parameters
     ----------
+    decoder_method : {"iterative", "cosid"}
+        Decoder used for the synthetic acquisition.
     image_datastore : istDatastore
         Initialized six-bit datastore for two Hamming-distance-four codewords.
     """
@@ -541,14 +592,20 @@ def test_unit_codebook_excludes_single_bit_targets(image_datastore):
         matrix, [[1, 1, 1, 1, 0, 0], [1, 1, 0, 0, 1, 1], [1, 0, 0, 0, 0, 0]]
     )
     decoder = PixelDecoder(
-        image_datastore, merfish_bits=6, num_gpus=0, verbose=0, decoder="cosid"
+        image_datastore, merfish_bits=6, num_gpus=0, verbose=0, decoder=decoder_method
     )
 
     assert decoder._gene_ids == ["A", "Blank1"]
     assert decoder._blank_count == 1
-    np.testing.assert_allclose(
-        decoder._normalize_codebook(), decoder._codebook_matrix / 2
-    )
+    if decoder_method == "iterative":
+        distance = round(sqrt(2 - sqrt(3)), 4)
+        assert distance == 0.5176
+        assert decoder._pixel_assignment_threshold == distance
+        assert decoder._transcript_distance_threshold == distance
+    else:
+        np.testing.assert_allclose(
+            decoder._normalize_codebook(), decoder._codebook_matrix / 2
+        )
     np.testing.assert_array_equal(
         decoder._codebook_matrix, [[1, 1, 1, 1, 0, 0], [1, 1, 0, 0, 1, 1]]
     )
@@ -706,13 +763,16 @@ def test_blank_fraction_handles_constant_features(cuda, image_datastore):
 @pytest.mark.parametrize("use_flow", [False, True])
 @pytest.mark.parametrize("use_chromatic", [False, True])
 @pytest.mark.parametrize("image_datastore", ["six_bits_one_tile"], indirect=True)
+@pytest.mark.parametrize("decoder_method", ["iterative", "cosid"])
 def test_bits_decode_in_round_one_before_world_mapping(
-    cuda, image_datastore, use_flow, use_chromatic
+    decoder_method, cuda, image_datastore, use_flow, use_chromatic
 ):
     """Bits decode in round one before world mapping.
 
     Parameters
     ----------
+    decoder_method : {"iterative", "cosid"}
+        Decoder used for the synthetic acquisition.
     cuda : module
         CuPy with an available CUDA device.
     image_datastore : istDatastore
@@ -802,15 +862,18 @@ def test_bits_decode_in_round_one_before_world_mapping(
         num_gpus=1,
         verbose=0,
         decode_mode="3d",
-        decoder="cosid",
+        decoder=decoder_method,
     )
-    datastore.save_decode_normalization_vectors(None, "cosid", np.ones(6), np.ones(6))
+    if decoder_method == "cosid":
+        datastore.save_decode_normalization_vectors(
+            None, "cosid", np.ones(6), np.ones(6)
+        )
     image_data, _, _, _, decoded_image = decoder.decode_one_tile(
         tile_idx=0,
         gpu_id=0,
         return_results=True,
-        magnitude_threshold=1.0,
         minimum_pixels=8,
+        **_synthetic_decode_options(decoder_method),
     )
     np.testing.assert_array_equal(image_data, reference)
     expected_labels = np.full(shape, -1, dtype=np.int16)
@@ -878,13 +941,18 @@ def test_bits_decode_in_round_one_before_world_mapping(
         datastore.datastore_path, outlines_only=True, roi_multiprocessing=False
     )
 
-    datastore.save_decode_normalization_vectors(
-        "coordinate_check",
-        "cosid",
-        np.ones(6),
-        np.ones(6),
-        metadata={"source": "synthetic intensities"},
-    )
+    if decoder_method == "iterative":
+        kinds = ("global", "iterative")
+        vectors = (np.full(6, 100.0), np.zeros(6))
+        metadata = {"normalization_features": "cells"}
+    else:
+        kinds = ("cosid",)
+        vectors = (np.ones(6), np.ones(6))
+        metadata = {"source": "synthetic intensities"}
+    for kind in kinds:
+        datastore.save_decode_normalization_vectors(
+            "coordinate_check", kind, *vectors, metadata=metadata
+        )
 
     named_decoder = PixelDecoder(
         datastore,
@@ -893,12 +961,13 @@ def test_bits_decode_in_round_one_before_world_mapping(
         verbose=0,
         decode_mode="3d",
         decode_run_key="coordinate_check",
-        decoder="cosid",
+        normalization_features="all" if decoder_method == "iterative" else None,
+        decoder=decoder_method,
     )
     named_decoder.decode_all_tiles(
         assign_to_cells=True,
-        magnitude_threshold=1.0,
         minimum_pixels=8,
+        **_synthetic_decode_options(decoder_method),
     )
     reopened = istDatastore(datastore.datastore_path)
     local = reopened.load_local_decoded_spots(0, decode_run_key="coordinate_check")
@@ -909,11 +978,16 @@ def test_bits_decode_in_round_one_before_world_mapping(
     assert filtered["gene_id"].tolist() == ["A", "B"]
     assert filtered["cell_id"].tolist() == [1, 0]
     assert reopened.load_local_decoded_spots(0) is None
-    histogram, cosine = reopened.load_decode_normalization_vectors(
-        "coordinate_check", "cosid"
-    )
-    np.testing.assert_array_equal(histogram, np.ones(6))
-    np.testing.assert_array_equal(cosine, np.ones(6))
+    for kind in kinds:
+        first, second = reopened.load_decode_normalization_vectors(
+            "coordinate_check", kind
+        )
+        np.testing.assert_array_equal(first, vectors[0])
+        np.testing.assert_array_equal(second, vectors[1])
+        assert (
+            reopened.load_decode_normalization_metadata("coordinate_check", kind)
+            == metadata
+        )
 
 
 @pytest.mark.integration
