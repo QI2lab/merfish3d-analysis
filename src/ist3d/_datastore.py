@@ -2757,19 +2757,13 @@ class istDatastore:
 
         from ist3d.storage.ome import publish_sofima_field
 
-        group = read_scene(self._tile_scene_path)
-        name = f"{tile_id}/{round_id}/deformable"
-        previous = group.transforms[name]
-        state = group.attrs["ist3d"]
         publish_sofima_field(
             self._tile_scene_path,
-            previous,
+            f"{tile_id}/{round_id}/deformable",
             sofima_flow_field_xyz_px,
             spacing_zyx_um=self.voxel_size_zyx_um,
             stride_zyx_px=map_stride_zyx_px,
             start_xyz_px=map_box_start_xyz_px,
-            expected_status=state["transform_status"][name],
-            expected_revision=state["transform_versions"][name],
             extra_attributes=attributes,
         )
 

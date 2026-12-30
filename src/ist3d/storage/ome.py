@@ -105,46 +105,6 @@ def _image_frame(
     return intrinsic
 
 
-def _expected_transform_index(
-    scene: v06.SceneDef,
-    statuses: Mapping[str, str],
-    versions: Mapping[str, int],
-    expected: v06.CoordinateTransformation,
-    expected_status: str,
-    expected_revision: int,
-) -> int:
-    """Detect concurrent or intermediate updates before replacing a transform.
-
-    Parameters
-    ----------
-    scene : yaozarrs.v06.SceneDef
-        Scene containing the transform to replace.
-    statuses : Mapping[str, str]
-        Current calculation status indexed by transform name.
-    versions : Mapping[str, int]
-        Current revision indexed by transform name.
-    expected : yaozarrs.v06.CoordinateTransformation
-        Transform previously read by the worker.
-    expected_status : str
-        Calculation status previously read by the worker.
-    expected_revision : int
-        Transform revision previously read by the worker.
-    """
-    matches = [
-        i
-        for i, transform in enumerate(scene.coordinateTransformations)
-        if transform.name == expected.name
-    ]
-    if (
-        len(matches) != 1
-        or scene.coordinateTransformations[matches[0]] != expected
-        or statuses.get(expected.name) != expected_status
-        or versions.get(expected.name) != expected_revision
-    ):
-        raise ConcurrentSceneUpdateError(f"Transform {expected.name!r} has changed.")
-    return matches[0]
-
-
 def build_acquisition_scene(
     tile_ids: Sequence[str], bits_by_round: Mapping[str, Sequence[str]]
 ) -> tuple[v06.SceneDef, dict[str, str]]:
@@ -557,15 +517,13 @@ def update_chromatic_metadata(
 
 def publish_sofima_field(
     path: str | Path,
-    expected: v06.CoordinateTransformation,
+    transform_name: str,
     field_xyz_px: Any,
     *,
     spacing_zyx_um: Sequence[float],
     stride_zyx_px: Sequence[float],
     start_xyz_px: Sequence[float],
-    expected_status: str = "pending",
-    expected_revision: int = 0,
-    extra_attributes: Mapping[str, Any] | None = None,
+    extra_attributes: dict[str, Any],
 ) -> None:
     """Store the existing XYZ-pixel field using NGFF displacement models.
 
@@ -573,8 +531,8 @@ def publish_sofima_field(
     ----------
     path : str or Path
         Acquisition Scene path.
-    expected : yaozarrs.v06.CoordinateTransformation
-        Previously read deformable transform.
+    transform_name : str
+        Name of the round's deformable transform in the Scene.
     field_xyz_px : Any
         Displacement field with XYZ pixel components and ZYX spatial axes.
     spacing_zyx_um : Sequence[float]
@@ -583,13 +541,8 @@ def publish_sofima_field(
         Field lattice stride in ZYX pixels.
     start_xyz_px : Sequence[float]
         Field lattice origin in XYZ pixels.
-    expected_status : str
-        Previously read transform status.
-    expected_revision : int
-        Previously read transform revision.
-    extra_attributes : Mapping[str, Any] or None
-        Additional metadata stored with the field image.
-
+    extra_attributes : dict[str, Any]
+        Registration and lattice metadata stored with the field image.
     """
     field = np.asarray(field_xyz_px, dtype=np.float32)
     spacing = np.asarray(spacing_zyx_um, dtype=np.float64)
@@ -608,21 +561,14 @@ def publish_sofima_field(
         raise ValueError("Field spacing and stride must be positive.")
 
     group = read_scene(path)
-    current = group.metadata.scene
-    _expected_transform_index(
-        current,
-        group.attrs["ist3d"]["transform_status"],
-        group.attrs["ist3d"]["transform_versions"],
-        expected,
-        expected_status,
-        expected_revision,
-    )
-    to_pixels_name = f"{expected.name}/to_pixels"
-    to_physical_name = f"{expected.name}/to_physical"
-    input_pixels = f"{expected.name}/input_xyz_px"
-    output_pixels = f"{expected.name}/output_xyz_px"
-    if isinstance(expected, v06.IdentityTransformation):
-        physical_input, physical_output = expected.input, expected.output
+    previous = group.transforms[transform_name]
+    revision = group.attrs["ist3d"]["transform_versions"][transform_name]
+    to_pixels_name = f"{transform_name}/to_pixels"
+    to_physical_name = f"{transform_name}/to_physical"
+    input_pixels = f"{transform_name}/input_xyz_px"
+    output_pixels = f"{transform_name}/output_xyz_px"
+    if isinstance(previous, v06.IdentityTransformation):
+        physical_input, physical_output = previous.input, previous.output
     else:
         physical_input = group.transforms[to_pixels_name].input
         physical_output = group.transforms[to_physical_name].output
@@ -677,14 +623,16 @@ def publish_sofima_field(
     )
     from yaozarrs.write._common._groups import _ensure_parent_groups
 
-    round_name = expected.name.removesuffix("/deformable").replace("/", "_")
+    round_name = transform_name.removesuffix("/deformable").replace("/", "_")
     relative_path = f"coordinateTransformations/field_{round_name}_{uuid4().hex}"
     _ensure_parent_groups(Path(path), relative_path)
-    options = {
-        "writer": "tensorstore",
-        "extra_attributes": dict(extra_attributes) if extra_attributes else None,
-    }
-    write_image(Path(path) / relative_path, image, field, **options)
+    write_image(
+        Path(path) / relative_path,
+        image,
+        field,
+        writer="tensorstore",
+        extra_attributes=extra_attributes,
+    )
     spacing_xyz = spacing[::-1]
     to_pixels = v06.SequenceTransformation(
         name=to_pixels_name,
@@ -696,7 +644,7 @@ def publish_sofima_field(
         ],
     )
     deformation = v06.DisplacementsTransformation(
-        name=expected.name,
+        name=transform_name,
         input=v06.CoordinateSystemRef(name=input_pixels),
         output=v06.CoordinateSystemRef(name=output_pixels),
         path=relative_path,
@@ -721,11 +669,7 @@ def publish_sofima_field(
         state : dict[str, Any]
             Private copy of the ist3d attributes.
         """
-        statuses = dict(state["transform_status"])
-        versions = dict(state["transform_versions"])
-        _expected_transform_index(
-            scene, statuses, versions, expected, expected_status, expected_revision
-        )
+        _mark_calculated(state, {transform_name: revision})
         systems = list(scene.coordinateSystems)
         existing_names = {system.name for system in systems}
         for name in (input_pixels, output_pixels):
@@ -738,15 +682,9 @@ def publish_sofima_field(
         transforms = [
             t
             for t in scene.coordinateTransformations
-            if t.name not in {expected.name, to_pixels_name, to_physical_name}
+            if t.name not in {transform_name, to_pixels_name, to_physical_name}
         ]
         transforms.extend((to_pixels, deformation, to_physical))
-        statuses[expected.name] = "calculated"
-        versions[expected.name] = expected_revision + 1
-        state.update(
-            transform_status=statuses,
-            transform_versions=versions,
-        )
         return scene.model_copy(
             update={
                 "coordinateSystems": systems,
