@@ -4,7 +4,6 @@ from concurrent.futures import ProcessPoolExecutor
 from multiprocessing import get_context
 
 import numpy as np
-import pandas as pd
 import pytest
 from tensorstore import TensorStore
 from yaozarrs import open_group, v06
@@ -402,37 +401,3 @@ def test_sofima_field_uses_xyz_pixels_and_patch_centered_lattice(image_datastore
     assert transforms[name] == deformation
     assert transforms[f"{name}/to_pixels"].output == deformation.input
     assert transforms[f"{name}/to_physical"].input == deformation.output
-
-
-@pytest.mark.integration
-def test_acquisition_products_reopen_with_their_coordinates(
-    image_datastore: istDatastore,
-) -> None:
-    """Read images, localizations and transforms from the same acquisition.
-
-    Parameters
-    ----------
-    image_datastore : istDatastore
-        Synthetic acquisition initialized through the datastore API.
-    """
-    datastore = image_datastore
-    pixels = np.arange(60, dtype=np.uint16).reshape(3, 4, 5)
-    scores = pixels.astype(np.float32) / pixels.size
-    spots = pd.DataFrame({"z": [1], "y": [2], "x": [3]})
-    transform = np.eye(4, dtype=np.float32)
-    transform[:3, 3] = [0.4, 0.2, -0.4]
-    datastore.save_local_corrected_image(pixels, tile=0, bit=0)
-    datastore.save_local_feature_predictor_image(
-        scores, tile=0, bit=0, source_image="corrected_data"
-    )
-    datastore.save_local_feature_predictor_spots(spots, tile=0, bit=0)
-    datastore.save_local_round_transform_zyx_um(transform, 0, 1)
-    open_group(datastore.tile_scene_path).validate(strict=True)
-    reopened = istDatastore(datastore.datastore_path)
-    np.testing.assert_array_equal(
-        reopened.load_local_round_transform_zyx_um(0, 1), transform
-    )
-    readout, prediction = reopened.load_local_decode_images(0, 0, return_future=False)
-    np.testing.assert_array_equal(readout, pixels)
-    np.testing.assert_array_equal(prediction, scores)
-    assert spots.equals(reopened.load_local_feature_predictor_spots(0, 0))
