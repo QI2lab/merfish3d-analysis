@@ -256,15 +256,10 @@ def publish_sofima_field(
     field = np.asarray(field_xyz_px, dtype=np.float32)
     spacing = np.asarray(spacing_zyx_um, dtype=np.float64)
 
-    group = read_scene(path)
-    previous = group.transforms[transform_name]
     to_pixels_name = f"{transform_name}/to_pixels"
     to_physical_name = f"{transform_name}/to_physical"
     input_pixels = f"{transform_name}/input_xyz_px"
     output_pixels = f"{transform_name}/output_xyz_px"
-    # On replacement the existing pixel transforms still point to the round frames.
-    physical_input = group.transforms.get(to_pixels_name, previous).input
-    physical_output = group.transforms.get(to_physical_name, previous).output
 
     # The SOFIMA vector components are XYZ, sampled on a ZYX grid.
     stride_z, stride_y, stride_x = stride_zyx_px
@@ -304,37 +299,35 @@ def publish_sofima_field(
         extra_attributes=extra_attributes,
     )
     spacing_xyz = spacing[::-1]
-    to_pixels = v06.SequenceTransformation(
-        name=to_pixels_name,
-        input=physical_input,
-        output=v06.CoordinateSystemRef(name=input_pixels),
-        transformations=[
-            v06.MapAxisTransformation(mapAxis=[2, 1, 0]),
-            v06.ScaleTransformation(scale=(1 / spacing_xyz).tolist()),
-        ],
-    )
-    deformation = v06.DisplacementsTransformation(
-        name=transform_name,
-        input=v06.CoordinateSystemRef(name=input_pixels),
-        output=v06.CoordinateSystemRef(name=output_pixels),
-        path=relative_path,
-    )
-    to_physical = v06.SequenceTransformation(
-        name=to_physical_name,
-        input=v06.CoordinateSystemRef(name=output_pixels),
-        output=physical_output,
-        transformations=[
-            v06.ScaleTransformation(scale=spacing_xyz.tolist()),
-            v06.MapAxisTransformation(mapAxis=[2, 1, 0]),
-        ],
-    )
-
     with edit_scene(path) as scene:
+        # On replacement the pixel transforms still point to the physical frames.
+        previous = scene.transforms[transform_name]
         for name in (input_pixels, output_pixels):
             scene.systems[name] = v06.CoordinateSystem(name=name, axes=[x, y, z])
-        scene.transforms[to_pixels_name] = to_pixels
-        scene.transforms[transform_name] = deformation
-        scene.transforms[to_physical_name] = to_physical
+        scene.transforms[to_pixels_name] = v06.SequenceTransformation(
+            name=to_pixels_name,
+            input=scene.transforms.get(to_pixels_name, previous).input,
+            output=v06.CoordinateSystemRef(name=input_pixels),
+            transformations=[
+                v06.MapAxisTransformation(mapAxis=[2, 1, 0]),
+                v06.ScaleTransformation(scale=(1 / spacing_xyz).tolist()),
+            ],
+        )
+        scene.transforms[transform_name] = v06.DisplacementsTransformation(
+            name=transform_name,
+            input=v06.CoordinateSystemRef(name=input_pixels),
+            output=v06.CoordinateSystemRef(name=output_pixels),
+            path=relative_path,
+        )
+        scene.transforms[to_physical_name] = v06.SequenceTransformation(
+            name=to_physical_name,
+            input=v06.CoordinateSystemRef(name=output_pixels),
+            output=scene.transforms.get(to_physical_name, previous).output,
+            transformations=[
+                v06.ScaleTransformation(scale=spacing_xyz.tolist()),
+                v06.MapAxisTransformation(mapAxis=[2, 1, 0]),
+            ],
+        )
 
 
 def add_scene_image(

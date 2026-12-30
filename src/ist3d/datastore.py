@@ -1955,14 +1955,19 @@ class istDatastore:
             return None
 
         field = open_group(self._tile_scene_path / transform.path)
-        image = cast("v06.Image", field.ome_metadata(strict=True))
-        dataset = image.multiscales[0].datasets[0]
+        lattice = cast("v06.Image", field.ome_metadata(strict=True)).multiscales[0]
+        dataset = lattice.datasets[0]
         array = cast("ZarrArray", field[dataset.path])
 
         # The stored lattice is DZYX. SOFIMA takes ZYX stride and XYZ origin.
         scale = cast("v06.ScaleTransformation", dataset.scale_transform)
         shift = dataset.translation_transform
         metadata = self.load_image_metadata(field)
+        spatial, components = lattice.coordinateSystems
+        metadata["flow_spatial_order"] = "".join(axis.name for axis in spatial.axes[1:])
+        metadata["flow_channel_order"] = "".join(
+            axis.name for axis in components.axes[1:]
+        )
         metadata["map_stride_zyx_px"] = scale.scale[1:]
         # yaozarrs omits the translation for a lattice starting at the origin.
         metadata["map_box_start_xyz_px"] = (
@@ -2023,23 +2028,8 @@ class istDatastore:
             Number of valid local vectors before missing-vector fill.
 
         """
-        tile_id = _acquisition_id(self.tile_ids, tile)
-        round_id = _acquisition_id(self.round_ids, round)
-        reference_round_id = self.round_ids[0]
         attributes = {
             "registration_backend": "sofima",
-            "initial_registration_source": "stored_local_affine_transform",
-            "flow_field_name": "local_sofima_flow_field",
-            "flow_direction": (
-                f"{reference_round_id}_reference_xyz_px_to_affine_initialized_"
-                f"{round_id}_xyz_px"
-            ),
-            "final_render_direction": (
-                f"{reference_round_id}_reference_xyz_px_to_moving_native_xyz_px"
-            ),
-            "flow_representation": "sofima_relative_coordinate_map",
-            "flow_channel_order": "xyz",
-            "flow_spatial_order": "zyx",
             "map_box_size_xyz_px": np.asarray(
                 map_box_size_xyz_px, dtype=np.float32
             ).tolist(),
@@ -2050,14 +2040,13 @@ class istDatastore:
                 moving_shape_zyx_px, dtype=np.int64
             ).tolist(),
             "sofima_status": str(sofima_status),
-            "interpolation_count_final_image": 1,
         }
         if valid_flow_vectors is not None:
             attributes["valid_flow_vectors"] = int(valid_flow_vectors)
 
         publish_sofima_field(
             self._tile_scene_path,
-            f"{tile_id}/{round_id}/deformable",
+            f"{self._local_key(tile, round)}/deformable",
             sofima_flow_field_xyz_px,
             spacing_zyx_um=self._calibration["voxel_size_zyx_um"],
             stride_zyx_px=map_stride_zyx_px,
