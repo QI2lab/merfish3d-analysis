@@ -1057,8 +1057,17 @@ def test_controller_enables_view_mode_after_datastore_load(image_datastore) -> N
 
 
 @pytest.mark.integration
-def test_controller_reenables_controls_after_showing_stack() -> None:
-    """Prepared display results restore controls and open the NDV viewer."""
+@pytest.mark.parametrize(
+    "with_transcripts", [False, True], ids=["stack", "transcripts"]
+)
+def test_controller_reenables_controls_after_showing_stack(with_transcripts) -> None:
+    """Restore the active viewer controls after displaying an NDV stack.
+
+    Parameters
+    ----------
+    with_transcripts : bool
+        Enable transcript selection on the global fused view before display.
+    """
     import os
 
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -1071,6 +1080,12 @@ def test_controller_reenables_controls_after_showing_stack() -> None:
     try:
         window.show()
         qt_app.processEvents()
+        if with_transcripts:
+            window.transcript_gene_to_bits = {"Aif1": []}
+            window.view_mode_combo.setCurrentText("Global fused")
+            window.datastore_transcripts_checkbox.setChecked(True)
+            window._rebuild_transcript_gene_list(("Aif1",))
+            window._update_view_options()
         window._set_controls_busy(True)
         window.progress_bar.setVisible(True)
         stack = ChannelStack(
@@ -1101,61 +1116,12 @@ def test_controller_reenables_controls_after_showing_stack() -> None:
         assert window.view_mode_combo.isEnabled()
         assert not window.progress_bar.isVisible()
         assert window.status_label.text() == "Displayed test stack."
-    finally:
-        window.close()
-        qt_app.processEvents()
-
-
-@pytest.mark.integration
-def test_controller_transcript_controls_remain_enabled_after_showing_stack() -> None:
-    """Transcript controls stay usable after NDV display setup returns."""
-    import os
-
-    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    from qtpy import QtWidgets
-
-    from ist3d.viewer.controller import DatastoreViewerWindow
-
-    qt_app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
-    window = DatastoreViewerWindow()
-    try:
-        window.show()
-        qt_app.processEvents()
-        window.transcript_gene_to_bits = {"Aif1": []}
-        window.view_mode_combo.setCurrentText("Global fused")
-        window.datastore_transcripts_checkbox.setChecked(True)
-        window._rebuild_transcript_gene_list(("Aif1",))
-        window._update_view_options()
-        window._set_controls_busy(True)
-        window.progress_bar.setVisible(True)
-        stack = ChannelStack(
-            np.zeros((1, 1, 2, 2), dtype=np.uint16),
-            ["global empty canvas"],
-        )
-        spacing = np.ones(3, dtype=np.float32)
-        context = DisplayContext(
-            mode="global",
-            base_stack=stack,
-            base_sparse_lines=(),
-            shape_zyx=(1, 2, 2),
-            spacing_zyx_um=spacing,
-        )
-        result = ViewerBuildResult(
-            stack=stack,
-            spacing_zyx_um=spacing,
-            origin_zyx_um=None,
-            context=context,
-            status="Displayed test stack.",
-            sparse_payload=SparseOverlayPayload(),
-        )
-
-        window._finish_display_worker(result)
-
-        assert window.isEnabled()
-        assert window.control_panel.isEnabled()
-        assert window.transcript_gene_list.isEnabled()
-        assert window.marker_radius_spinbox.isEnabled()
-        assert window.apply_transcripts_button.isEnabled()
+        if with_transcripts:
+            assert window.isEnabled()
+            assert window.control_panel.isEnabled()
+            assert window.transcript_gene_list.isEnabled()
+            assert window.marker_radius_spinbox.isEnabled()
+            assert window.apply_transcripts_button.isEnabled()
     finally:
         window.close()
         qt_app.processEvents()
