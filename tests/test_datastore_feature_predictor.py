@@ -107,11 +107,11 @@ def test_resume_requires_both_ufish_outputs(image_datastore) -> None:
     spots = pd.DataFrame({"z": [0], "y": [2], "x": [3]})
     store.save_local_corrected_image(image, tile=0, bit=0)
     store.save_local_feature_predictor_spots(spots, tile=0, bit=0)
-    assert not registration._has_valid_feature_predictor_outputs("tile0000", "bit001")
+    assert not registration._readout_complete("tile0000", "bit001")
     store.save_local_feature_predictor_image(
         image, tile=0, bit=0, source_image="corrected_data"
     )
-    assert registration._has_valid_feature_predictor_outputs("tile0000", "bit001")
+    assert registration._readout_complete("tile0000", "bit001")
 
 
 @pytest.mark.integration

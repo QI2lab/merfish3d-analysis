@@ -594,7 +594,7 @@ def test_tile_completion_requires_requested_sofima_field_without_reading_pixels(
             reference_shape_zyx_px=shape,
             moving_shape_zyx_px=shape,
         )
-    assert registration._is_tile_complete("tile0000", process_readouts=False) == (
+    assert registration._fiducials_complete("tile0000") == (
         not deformable or field_present
     )
 
@@ -635,10 +635,10 @@ def test_single_tile_global_metadata_preserves_origin_without_baking_in_camera(
         (True, True, True),
     ],
 )
-def test_tile_completion_requires_requested_readout_deconvolution(
+def test_readout_completion_requires_requested_deconvolution(
     registration, requested, present, expected
 ):
-    """Tile completion requires requested readout deconvolution.
+    """Readout completion requires the requested deconvolution.
 
     Parameters
     ----------
@@ -651,63 +651,21 @@ def test_tile_completion_requires_requested_readout_deconvolution(
     expected : bool
         Expected completion status.
     """
-    registration._decon_fiducial = False
-    registration._perform_deformable_registration = False
+    import pandas as pd
+
     registration._decon_readout = requested
-    import pandas as pd
-
+    store = registration.datastore
     image = np.ones((2, 3, 4), dtype=np.uint16)
-    for round_index in range(2):
-        registration.datastore.save_local_round_transform_zyx_um(
-            np.eye(4), tile=0, round=round_index
-        )
-    for bit in range(4):
-        registration.datastore.save_local_corrected_image(image, tile=0, bit=bit)
-        if present:
-            registration.datastore.save_local_deconvolved_image(image, tile=0, bit=bit)
-        registration.datastore.save_local_feature_predictor_image(
-            image,
-            tile=0,
-            bit=bit,
-            source_image="decon_data" if present else "corrected_data",
-        )
-        registration.datastore.save_local_feature_predictor_spots(
-            pd.DataFrame({"z": [0], "y": [0], "x": [0]}), tile=0, bit=bit
-        )
-    assert registration._is_tile_complete("tile0000") == expected
-
-
-@pytest.mark.unit
-@pytest.mark.parametrize("source", ["corrected_data", "decon_data"])
-def test_resume_uses_the_requested_predictor_input(registration, source) -> None:
-    """Switch between U-FISH on corrected and deconvolved readouts.
-    Parameters
-    ----------
-    registration : DataRegistration
-        Registration of the synthetic acquisition.
-    source : str or None
-        Recorded predictor input image name.
-    """
-    import pandas as pd
-
-    datastore = registration.datastore
-    image = np.ones((2, 3, 4), dtype=np.uint16)
-    datastore.save_local_corrected_image(image, tile=0, bit=0)
-    if source == "decon_data":
-        datastore.save_local_deconvolved_image(image * 2, tile=0, bit=0)
-    datastore.save_local_feature_predictor_image(
-        image,
-        tile=0,
-        bit=0,
-        source_image=source,
+    store.save_local_corrected_image(image, tile=0, bit=0)
+    if present:
+        store.save_local_deconvolved_image(image, tile=0, bit=0)
+    store.save_local_feature_predictor_image(
+        image, tile=0, bit=0, source_image="decon_data" if present else "corrected_data"
     )
-    datastore.save_local_feature_predictor_spots(
+    store.save_local_feature_predictor_spots(
         pd.DataFrame({"z": [0], "y": [0], "x": [0]}), tile=0, bit=0
     )
-    registration._decon_readout = source == "decon_data"
-    assert registration._has_valid_feature_predictor_outputs("tile0000", "bit001")
-    registration._decon_readout = source != "decon_data"
-    assert not registration._has_valid_feature_predictor_outputs("tile0000", "bit001")
+    assert registration._readout_complete("tile0000", "bit001") == expected
 
 
 @pytest.mark.unit
@@ -728,7 +686,7 @@ def test_predictor_completion_reprocesses_unspecified_input(registration):
     datastore.save_local_feature_predictor_spots(
         pd.DataFrame({"z": [0], "y": [0], "x": [0]}), tile=0, bit=0
     )
-    assert not registration._has_valid_feature_predictor_outputs("tile0000", "bit001")
+    assert not registration._readout_complete("tile0000", "bit001")
 
 
 @pytest.mark.integration

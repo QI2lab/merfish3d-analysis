@@ -32,8 +32,10 @@ import timeit
 import traceback
 from collections.abc import Sequence
 from dataclasses import dataclass
+from itertools import batched
+from math import ceil
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 
@@ -1006,7 +1008,7 @@ def _sum_pixels_in_roi(
 
 def _apply_bits_on_gpu(
     dr: "DataRegistration",
-    bit_list: list,
+    bit_list: Sequence[str],
     gpu_id: int = 0,
     auxiliary_channels: Sequence[tuple[int, int]] = (),
 ) -> bool:
@@ -1019,7 +1021,7 @@ def _apply_bits_on_gpu(
     ----------
     dr : DataRegistration
         DataRegistration instance pickled into this process.
-    bit_list : list
+    bit_list : sequence of str
         Bit identifiers to process on this GPU.
     gpu_id : int
         Physical CUDA device index assigned to this worker.
@@ -1052,20 +1054,13 @@ def _apply_bits_on_gpu(
     with datastore.batch_updates():
         for selection in selections:
             bit_id = selection.get("bit")
-            decon_on_disk = datastore.local_image_path(
-                dr._tile_id, "decon_data", **selection
-            ).exists()
-            feature_predictor_on_disk = (
-                bit_id is None
-                or dr._has_valid_feature_predictor_outputs(dr._tile_id, bit_id)
-            )
-            if (
-                (decon_on_disk or not dr._decon_readout)
-                and feature_predictor_on_disk
+            decon_on_disk = (
+                dr._decon_readout
                 and not dr._overwrite_outputs
-            ):
-                continue
-
+                and datastore.local_image_path(
+                    dr._tile_id, "decon_data", **selection
+                ).exists()
+            )
             corrected_image = datastore.load_local_corrected_image(
                 tile=dr._tile_id, return_future=False, **selection
             )
@@ -1085,7 +1080,7 @@ def _apply_bits_on_gpu(
                     enabled=dr._registration_diagnostics,
                 )
 
-            if dr._decon_readout and decon_on_disk and not dr._overwrite_outputs:
+            if decon_on_disk:
                 predictor_input_image = datastore.load_local_deconvolved_image(
                     tile=dr._tile_id, return_future=False, **selection
                 )
@@ -1404,8 +1399,8 @@ class DataRegistration:
         """
         self._overwrite_outputs = value
 
-    def _has_valid_feature_predictor_outputs(self, tile_id: str, bit_id: str) -> bool:
-        """Check for both U-FISH outputs in the requested deconvolution mode.
+    def _readout_complete(self, tile_id: str, bit_id: str) -> bool:
+        """Check for U-FISH outputs in the requested deconvolution mode.
 
         Parameters
         ----------
@@ -1414,132 +1409,63 @@ class DataRegistration:
         bit_id : str
             Stored readout bit identifier.
         """
-        spots = self._datastore.local_feature_predictor_spots_path(tile_id, bit_id)
-        feature_path = self._datastore.local_image_path(
-            tile_id, PREDICTOR_IMAGE, bit=bit_id
-        )
-        if not (spots.is_file() and feature_path.exists()):
+        store = self._datastore
+        if not store.local_feature_predictor_spots_path(tile_id, bit_id).is_file():
             return False
-        expected = "decon_data" if self._decon_readout else "corrected_data"
-        attributes = self._datastore.load_image_metadata(feature_path)
-        return attributes.get("source_image") == expected
+        if (
+            self._decon_readout
+            and not store.local_image_path(tile_id, "decon_data", bit=bit_id).exists()
+        ):
+            return False
+        metadata = store.load_local_image_metadata(
+            tile_id, bit=bit_id, image_names=(PREDICTOR_IMAGE,)
+        )
+        source = "decon_data" if self._decon_readout else "corrected_data"
+        return metadata.get("source_image") == source
 
-    def _is_tile_complete(
-        self,
-        tile_id: str,
-        *,
-        process_readouts: bool = True,
-    ) -> bool:
-        """Check for the requested preprocessing outputs and transforms.
-
-        If ``process_readouts`` is False, check only fiducials and local transforms.
+    def _fiducials_complete(self, tile_id: str) -> bool:
+        """Check for the requested fiducial images and transforms.
 
         Parameters
         ----------
         tile_id : str
-            Tile identifier.
-        process_readouts : bool, default=True
-            If False, assess only fiducial deconvolution and local transforms.
+            Stored tile identifier.
         """
-        if self._decon_fiducial:
-            for round_id in self._round_ids:
-                if not self._datastore.local_image_path(
-                    tile_id, "decon_data", round=round_id
-                ).exists():
-                    return False
-
-        for round_id in self._round_ids:
+        store = self._datastore
+        for index, round_id in enumerate(self._round_ids):
+            if store.load_local_round_transform_zyx_um(tile_id, round_id) is None:
+                return False
             if (
-                self._datastore.load_local_round_transform_zyx_um(
-                    tile=tile_id,
-                    round=round_id,
-                )
-                is None
+                self._decon_fiducial
+                and not store.local_image_path(
+                    tile_id, "decon_data", round=round_id
+                ).exists()
             ):
                 return False
-
-        if self._perform_deformable_registration:
-            for round_id in self._round_ids[1:]:
-                field = self._datastore.load_local_sofima_flow_field(
+            # The first round is the reference and has no residual field.
+            if index and self._perform_deformable_registration:
+                field = store.load_local_sofima_flow_field(
                     tile=tile_id, round=round_id, return_future=None
                 )
-                if field is None or field[0] is None:
+                if field is None:
                     return False
-
-        if not process_readouts:
-            return True
-
-        for bit_id in self._bit_ids:
-            if (
-                self._decon_readout
-                and not self._datastore.local_image_path(
-                    tile_id, "decon_data", bit=bit_id
-                ).exists()
-            ):
-                return False
-            if not self._has_valid_feature_predictor_outputs(
-                tile_id=tile_id, bit_id=bit_id
-            ):
-                return False
-
-        for round_idx, channel in self._datastore.auxiliary_channels:
-            if not self._datastore.local_image_path(
-                tile_id, "corrected_data", round=round_idx, channel=channel
-            ).exists():
-                return False
-            if (
-                self._decon_readout
-                and not self._datastore.local_image_path(
-                    tile_id, "decon_data", round=round_idx, channel=channel
-                ).exists()
-            ):
-                return False
-
         return True
 
     def register_all_tiles(self, *, process_readouts: bool = True) -> None:
-        """Register all tiles.
+        """Register the tiles and optionally preprocess their readouts.
 
         Parameters
         ----------
-        process_readouts : bool, default=True
-            If True, also regenerate readout deconvolution and U-FISH outputs.
-            Set False to recompute only the complete fiducial registration
-            chain : local affine transforms, optional SOFIMA fields, global
-            transforms, and global fiducial fusion.
+        process_readouts : bool, default True
+            Run readout deconvolution and U-FISH. False limits processing to
+            fiducial registration and any requested global fiducial fusion.
         """
-        processed = False
-        for idx, tile_id in enumerate(self._datastore.tile_ids):
-            if not self._overwrite_outputs and self._is_tile_complete(
-                tile_id, process_readouts=process_readouts
-            ):
-                continue
-            if not processed and idx > 0 and self._verbose >= 1:
-                print(
-                    time_stamp(),
-                    f"Resuming local registration at tile id: {tile_id}.",
-                )
+        for tile_id in self._tile_ids:
             self.tile_id = tile_id
-            if (
-                process_readouts
-                and not self._overwrite_outputs
-                and self._is_tile_complete(tile_id, process_readouts=False)
-            ):
-                if self._verbose >= 1:
-                    print(
-                        time_stamp(), f"Resuming readout preprocessing for {tile_id}."
-                    )
-            else:
+            if self._overwrite_outputs or not self._fiducials_complete(tile_id):
                 self._generate_registrations()
             if process_readouts:
                 self._apply_registration_to_bits()
-            processed = True
-
-        if not processed and self._verbose >= 1:
-            print(
-                time_stamp(),
-                "All tiles already have complete preprocessing outputs.",
-            )
 
         if self._global_registration:
             self.global_register(fuse_segmentation=process_readouts)
@@ -2240,37 +2166,35 @@ class DataRegistration:
 
     def _apply_registration_to_bits(self) -> None:
         """Optionally deconvolve readouts and save native-frame U-FISH outputs."""
-        # 1) How many GPUs do we have?
-        if self._num_gpus == 0:
-            raise RuntimeError(
-                "No GPUs detected. Cannot run _apply_registration_to_bits()."
-            )
-
-        # 2) Grab all bit IDs and split into `num_gpus` chunks
-        tasks = [("bit", bit) for bit in self._bit_ids]
+        tile_id = cast("str", self._tile_id)
+        tasks: list[str | tuple[int, int]] = [
+            bit
+            for bit in self._bit_ids
+            if self._overwrite_outputs or not self._readout_complete(tile_id, bit)
+        ]
         if self._decon_readout:
-            tasks.extend(
-                ("auxiliary", slot) for slot in self._datastore.auxiliary_channels
-            )
-        chunk_size = (len(tasks) + self._num_gpus - 1) // self._num_gpus
+            for r, channel in self._datastore.auxiliary_channels:
+                if (
+                    self._overwrite_outputs
+                    or not self._datastore.local_image_path(
+                        tile_id, "decon_data", round=r, channel=channel
+                    ).exists()
+                ):
+                    tasks.append((r, channel))
+        if not tasks:
+            return
 
-        # 3) Launch one process per GPU (only as many as needed)
         processes = []
-        for gpu_id in range(self._num_gpus):
-            start = gpu_id * chunk_size
-            end = min(start + chunk_size, len(tasks))
-            if start >= end:
-                break
-            subset = tasks[start:end]
-            bits = [value for kind, value in subset if kind == "bit"]
-            auxiliary = [value for kind, value in subset if kind == "auxiliary"]
+        chunk_size = ceil(len(tasks) / self._num_gpus)
+        for gpu_id, subset in enumerate(batched(tasks, chunk_size)):
+            bits = [task for task in subset if isinstance(task, str)]
+            auxiliary = [task for task in subset if isinstance(task, tuple)]
             p = _SPAWN_CONTEXT.Process(
                 target=_apply_bits_on_gpu, args=(self, bits, gpu_id, auxiliary)
             )
             p.start()
             processes.append(p)
 
-        # 4) Wait for all GPU-workers to finish
         errors = []
         for p in processes:
             p.join()
