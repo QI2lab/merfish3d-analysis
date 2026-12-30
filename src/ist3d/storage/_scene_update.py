@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
-from copy import deepcopy
 from dataclasses import dataclass
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any, cast
@@ -56,14 +55,14 @@ class SceneState:
 
 @lru_cache(maxsize=2)
 def _load_scene(path: Path, inode: int, modified: int) -> SceneState:
-    """Read each published Scene once with yaozarrs.
+    """Read and index a Scene with yaozarrs.
 
     Parameters
     ----------
     path : Path
         Resolved Scene directory.
     inode : int
-        File identity of the atomically replaced root metadata.
+        File identity of the root metadata written by yaozarrs.
     modified : int
         Modification time in nanoseconds, in case the inode is reused.
     """
@@ -110,13 +109,7 @@ def edit_scene(path: Path) -> Generator[SceneState]:
     # SceneBuilder creates a new hierarchy. Workers need to update just the root.
     path = path.resolve()
     with FileLock(str(path.parent / f".{path.name}.metadata.lock")):
-        current = read_scene(path)
-        state = SceneState(
-            path,
-            current.systems.copy(),
-            current.transforms.copy(),
-            deepcopy(current.attrs),
-        )
+        state = read_scene(path)
         yield state
         scene = v06.Scene(
             scene=v06.SceneDef(

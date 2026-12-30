@@ -46,7 +46,6 @@ def initialize_scene(path: Path) -> None:
     """Create an empty Scene before acquisition coordinates are known.
 
     The world identity keeps the Scene valid until acquisition is configured.
-    The writer refuses existing destinations so it cannot replace a live Scene.
 
     Parameters
     ----------
@@ -172,11 +171,9 @@ def publish_acquisition_scene(
                 add_identity(f"{prefix}/{bit}/chromatic", native, moving)
 
     with edit_scene(path) as scene:
-        attrs = scene.attrs["ist3d"]
-        if "round_links" not in attrs:
-            scene.systems.update(systems)
-            scene.transforms.update(transforms)
-            attrs.update(entity_metadata=metadata, round_links=round_links)
+        scene.systems.update(systems)
+        scene.transforms.update(transforms)
+        scene.attrs["ist3d"].update(entity_metadata=metadata, round_links=round_links)
 
 
 def publish_transforms(
