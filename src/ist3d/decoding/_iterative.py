@@ -734,7 +734,7 @@ class _IterativeDecoder(PixelDecoder):
         with cp.cuda.Device(gpu_id):
             normalization_vector, background_vector, metadata = (
                 self._datastore.load_decode_normalization_vectors(
-                    self._decode_run_key, "global", include_metadata=True
+                    self._decode_run_key, "global"
                 )
             )
             if (
@@ -955,7 +955,7 @@ class _IterativeDecoder(PixelDecoder):
         with cp.cuda.Device(gpu_id):
             normalization_vector, background_vector, metadata = (
                 self._datastore.load_decode_normalization_vectors(
-                    self._decode_run_key, "iterative", include_metadata=True
+                    self._decode_run_key, "iterative"
                 )
             )
             expected_fingerprint = (

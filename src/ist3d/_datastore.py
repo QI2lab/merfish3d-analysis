@@ -1562,79 +1562,6 @@ class istDatastore:
             )
         return spacing.tolist()
 
-    @property
-    def global_normalization_vector(self) -> ArrayLike | None:
-        """Initial bit-wise normalization divisors."""
-        return self.load_decode_normalization_vectors(None, "global")[0]
-
-    @global_normalization_vector.setter
-    def global_normalization_vector(self, value: ArrayLike) -> None:
-        """Set the global normalization vector.
-
-        Parameters
-        ----------
-        value : ArrayLike
-            New global normalization vector.
-        """
-        self._update_decode_normalization(
-            None, {"global_normalization_vector": np.asarray(value, dtype=np.float32)}
-        )
-
-    @property
-    def global_background_vector(self) -> ArrayLike | None:
-        """Initial bit-wise background intensities."""
-        return self.load_decode_normalization_vectors(None, "global")[1]
-
-    @global_background_vector.setter
-    def global_background_vector(self, value: ArrayLike) -> None:
-        """Set the global background vector.
-
-        Parameters
-        ----------
-        value : ArrayLike
-            New global background vector.
-        """
-        self._update_decode_normalization(
-            None, {"global_background_vector": np.asarray(value, dtype=np.float32)}
-        )
-
-    @property
-    def iterative_normalization_vector(self) -> ArrayLike | None:
-        """Learned iterative bit-wise normalization divisors."""
-        return self.load_decode_normalization_vectors(None, "iterative")[0]
-
-    @iterative_normalization_vector.setter
-    def iterative_normalization_vector(self, value: ArrayLike) -> None:
-        """Set the iterative normalization vector.
-
-        Parameters
-        ----------
-        value : ArrayLike
-            New iterative normalization vector.
-        """
-        self._update_decode_normalization(
-            None,
-            {"iterative_normalization_vector": np.asarray(value, dtype=np.float32)},
-        )
-
-    @property
-    def iterative_background_vector(self) -> ArrayLike | None:
-        """Learned iterative bit-wise background intensities."""
-        return self.load_decode_normalization_vectors(None, "iterative")[1]
-
-    @iterative_background_vector.setter
-    def iterative_background_vector(self, value: ArrayLike) -> None:
-        """Set the iterative background vector.
-
-        Parameters
-        ----------
-        value : ArrayLike
-            New iterative background vector.
-        """
-        self._update_decode_normalization(
-            None, {"iterative_background_vector": np.asarray(value, dtype=np.float32)}
-        )
-
     @staticmethod
     def _validate_decode_run_key(decode_run_key: str | None) -> str | None:
         """Validate an optional decoded-output run key.
@@ -1775,14 +1702,8 @@ class istDatastore:
         self,
         decode_run_key: str | None,
         kind: Literal["global", "iterative", "cosid"],
-        *,
-        include_metadata: bool = False,
-    ) -> (
-        tuple[np.ndarray | None, np.ndarray | None]
-        | tuple[np.ndarray | None, np.ndarray | None, dict[str, Any] | None]
-    ):
-        """
-        Load run-scoped normalization and background vectors.
+    ) -> tuple[np.ndarray | None, np.ndarray | None, dict[str, Any] | None]:
+        """Read both vectors and their provenance from one normalization snapshot.
 
         Parameters
         ----------
@@ -1790,14 +1711,12 @@ class istDatastore:
             Optional decoded-output run key. None reads the default vectors.
         kind : {'global', 'iterative', 'cosid'}
             ist3d-iterative global or iterative normalization, or CoSiD divisors.
-        include_metadata : bool, default False
-            Return provenance from the same persisted snapshot as the vectors.
 
         Returns
         -------
         tuple
             ist3d-iterative foreground and background vectors, or CoSiD histogram and
-            learned divisors, optionally followed by their metadata.
+            learned divisors, followed by their metadata. Missing entries are None.
         """
         if kind in {"global", "iterative"}:
             norm_key = f"{kind}_normalization_vector"
@@ -1810,33 +1729,24 @@ class istDatastore:
         else:
             raise ValueError("kind must be 'global', 'iterative', or 'cosid'.")
 
-        decode_run_key = self._validate_decode_run_key(decode_run_key)
         run_attrs = self._load_from_json(
             self._decode_normalization_path(decode_run_key)
         )
         normalization_vector = run_attrs.get(norm_key)
         background_vector = run_attrs.get(background_key)
-        if (kind == "cosid" or decode_run_key is not None) and (
-            normalization_vector is None or background_vector is None
-        ):
-            normalization_vector = background_vector = None
-        vectors = (
-            None
-            if normalization_vector is None
-            else np.asarray(normalization_vector, dtype=dtype),
-            None
-            if background_vector is None
-            else np.asarray(background_vector, dtype=dtype),
-        )
-        if not include_metadata:
-            return vectors
+        if normalization_vector is None or background_vector is None:
+            return None, None, None
         if kind == "cosid":
             metadata = run_attrs.get("metadata")
         elif decode_run_key is None:
             metadata = run_attrs.get("decode_normalization_metadata", {}).get(kind)
         else:
             metadata = run_attrs.get(f"{kind}_metadata")
-        return (*vectors, dict(metadata) if isinstance(metadata, Mapping) else None)
+        return (
+            np.asarray(normalization_vector, dtype=dtype),
+            np.asarray(background_vector, dtype=dtype),
+            metadata if isinstance(metadata, dict) else None,
+        )
 
     def save_decode_normalization_vectors(
         self,
@@ -1903,30 +1813,6 @@ class istDatastore:
         self._update_decode_normalization(
             decode_run_key, updates, kind=kind, metadata=metadata
         )
-
-    def load_decode_normalization_metadata(
-        self,
-        decode_run_key: str | None,
-        kind: Literal["global", "iterative", "cosid"],
-    ) -> dict[str, Any] | None:
-        """Load provenance for default or run-scoped normalization vectors.
-
-        Parameters
-        ----------
-        decode_run_key : str or None
-            Named decode run, or None for the default run.
-        kind : {'global', 'iterative', 'cosid'}
-            Normalization vector kind.
-
-        Returns
-        -------
-        dict[str, Any] or None
-            Stored provenance, or None when unavailable.
-        """
-        _, _, metadata = self.load_decode_normalization_vectors(
-            decode_run_key, kind, include_metadata=True
-        )
-        return metadata
 
     @property
     def tile_ids(self) -> Collection[str] | None:

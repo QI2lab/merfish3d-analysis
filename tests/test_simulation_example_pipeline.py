@@ -1253,20 +1253,17 @@ def test_qi2lab_commands_decode_simulation_ground_truth(
     )
     if decoder_method == "iterative":
         for kind in ("global", "iterative"):
-            normalization, background = datastore.load_decode_normalization_vectors(
-                decode_run_key, kind
+            normalization, background, metadata = (
+                datastore.load_decode_normalization_vectors(decode_run_key, kind)
             )
             assert normalization is not None
             assert background is not None
-            metadata = datastore.load_decode_normalization_metadata(
-                decode_run_key, kind
-            )
             assert metadata["normalization_features"] == (
                 normalization_features or "cells"
             )
     else:
         histogram, cosine, metadata = datastore.load_decode_normalization_vectors(
-            decode_run_key, "cosid", include_metadata=True
+            decode_run_key, "cosid"
         )
         assert np.all(histogram > 0) and np.all(cosine > 0)
         assert metadata["iterations"][0]["sampled_pixels"] > 0
@@ -1385,11 +1382,11 @@ def test_qi2lab_commands_decode_simulation_ground_truth(
             decoder._df_barcodes_loaded.reset_index(drop=True),
             optimization.loc[inside].reset_index(drop=True),
         )
-        metadata = datastore.load_decode_normalization_metadata(run, "iterative")
+        _, _, metadata = datastore.load_decode_normalization_vectors(run, "iterative")
         assert metadata["excluded_gene_ids"] == [excluded_gene]
         assert metadata["normalization_features"] == "cells"
-        global_cells, _ = datastore.load_decode_normalization_vectors(run, "global")
-        global_all, _ = datastore.load_decode_normalization_vectors(
+        global_cells, _, _ = datastore.load_decode_normalization_vectors(run, "global")
+        global_all, _, _ = datastore.load_decode_normalization_vectors(
             decode_run_key, "global"
         )
         assert not np.allclose(global_cells, global_all)

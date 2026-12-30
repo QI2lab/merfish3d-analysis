@@ -274,7 +274,7 @@ class _CoSiDDecoder(PixelDecoder):
             return
         prescaling, divisors, metadata = (
             self._datastore.load_decode_normalization_vectors(
-                self._decode_run_key, "cosid", include_metadata=True
+                self._decode_run_key, "cosid"
             )
         )
         if prescaling is None or divisors is None:

@@ -50,10 +50,10 @@ def test_decoded_codewords_and_normalization_remain_isolated_by_run(image_datast
         assert (
             reopened.load_global_filtered_decoded_spots(run).iloc[0]["gene_id"] == gene
         )
-        assert reopened.load_decode_normalization_metadata(run, "cosid") == {
-            "run": gene
-        }
-        histogram, cosine = reopened.load_decode_normalization_vectors(run, "cosid")
+        histogram, cosine, metadata = reopened.load_decode_normalization_vectors(
+            run, "cosid"
+        )
+        assert metadata == {"run": gene}
         np.testing.assert_array_equal(histogram, np.ones(4))
         np.testing.assert_array_equal(cosine, np.full(4, 0.5))
 
@@ -97,7 +97,7 @@ def test_cosine_normalization_publishes_consistent_snapshots(image_datastore):
         futures = [executor.submit(write, revision) for revision in range(2, 12)]
         for future in futures:
             histogram, cosine, metadata = first.load_decode_normalization_vectors(
-                None, "cosid", include_metadata=True
+                None, "cosid"
             )
             revision = metadata["revision"]
             np.testing.assert_array_equal(histogram, np.full(4, revision))
@@ -1323,14 +1323,12 @@ def test_global_and_iterative_normalization_are_preserved_per_run(image_datastor
     for run_index, run in enumerate((None, "run1", "run2")):
         for kind_index, kind in enumerate(("global", "iterative")):
             expected = np.full(4, 1 + run_index * 2 + kind_index)
-            foreground, background = reopened.load_decode_normalization_vectors(
-                run, kind
+            foreground, background, metadata = (
+                reopened.load_decode_normalization_vectors(run, kind)
             )
             np.testing.assert_array_equal(foreground, expected)
             np.testing.assert_allclose(background, expected / 10)
-            assert reopened.load_decode_normalization_metadata(run, kind) == {
-                "source": f"{run}-{kind}"
-            }
+            assert metadata == {"source": f"{run}-{kind}"}
 
 
 @pytest.mark.unit
@@ -1358,26 +1356,12 @@ def test_normalization_updates_are_visible_across_datastore_instances(
         None, kind, np.full(4, 2), np.full(4, 0.5), metadata={"revision": 2}
     )
 
-    foreground, background = first.load_decode_normalization_vectors(None, kind)
-    np.testing.assert_array_equal(foreground, np.full(4, 2))
-    np.testing.assert_array_equal(background, np.full(4, 0.5))
     foreground, background, metadata = first.load_decode_normalization_vectors(
-        None, kind, include_metadata=True
+        None, kind
     )
     np.testing.assert_array_equal(foreground, np.full(4, 2))
     np.testing.assert_array_equal(background, np.full(4, 0.5))
     assert metadata == {"revision": 2}
-    np.testing.assert_array_equal(
-        getattr(first, f"{kind}_normalization_vector"), foreground
-    )
-    np.testing.assert_array_equal(
-        getattr(first, f"{kind}_background_vector"), background
-    )
-
-    setattr(second, f"{kind}_background_vector", np.full(4, 0.25))
-    np.testing.assert_array_equal(
-        getattr(first, f"{kind}_background_vector"), np.full(4, 0.25)
-    )
 
 
 @pytest.mark.integration
@@ -1410,7 +1394,11 @@ def test_concurrent_normalization_writers_preserve_both_updates(image_datastore)
                     metadata={"revision": value},
                 ),
                 executor.submit(
-                    setattr, second, "iterative_background_vector", np.full(4, value)
+                    second.save_decode_normalization_vectors,
+                    None,
+                    "iterative",
+                    np.ones(4),
+                    np.full(4, value),
                 ),
             )
             for write in writes:
@@ -1418,13 +1406,13 @@ def test_concurrent_normalization_writers_preserve_both_updates(image_datastore)
 
     reopened = istDatastore(first.datastore_path)
     foreground, background, metadata = reopened.load_decode_normalization_vectors(
-        None, "global", include_metadata=True
+        None, "global"
     )
     np.testing.assert_array_equal(foreground, np.full(4, 10))
     np.testing.assert_array_equal(background, np.ones(4))
     assert metadata == {"revision": 10}
     foreground, background, metadata = reopened.load_decode_normalization_vectors(
-        None, "iterative", include_metadata=True
+        None, "iterative"
     )
     np.testing.assert_array_equal(foreground, np.ones(4))
     np.testing.assert_array_equal(background, np.full(4, 10))
@@ -1475,24 +1463,18 @@ def test_decode_normalization_preserves_decode_mode_and_other_vectors(
     )
 
     reopened = istDatastore(image_datastore.datastore_path)
-    normalization, background = reopened.load_decode_normalization_vectors(run, kind)
+    normalization, background, loaded_metadata = (
+        reopened.load_decode_normalization_vectors(run, kind)
+    )
     np.testing.assert_array_equal(normalization, np.full(4, 2))
     np.testing.assert_allclose(background, np.full(4, 0.2))
-    other_normalization, other_background = reopened.load_decode_normalization_vectors(
-        run, other_kind
+    other_normalization, other_background, other_metadata = (
+        reopened.load_decode_normalization_vectors(run, other_kind)
     )
     np.testing.assert_array_equal(other_normalization, np.full(4, 3))
     np.testing.assert_allclose(other_background, np.full(4, 0.3))
-    assert reopened.load_decode_normalization_metadata(run, kind) == metadata
-    snapshot_normalization, snapshot_background, snapshot_metadata = (
-        reopened.load_decode_normalization_vectors(run, kind, include_metadata=True)
-    )
-    np.testing.assert_array_equal(snapshot_normalization, normalization)
-    np.testing.assert_array_equal(snapshot_background, background)
-    assert snapshot_metadata == metadata
-    assert reopened.load_decode_normalization_metadata(run, other_kind) == {
-        "source": "previous"
-    }
+    assert loaded_metadata == metadata
+    assert other_metadata == {"source": "previous"}
 
     root = reopened.datastore_path / "codewords" / "normalization"
     path = root / "default.json" if run is None else root / "runs" / f"{run}.json"
@@ -1524,7 +1506,7 @@ def test_both_decoder_normalizations_can_share_a_datastore(image_datastore):
     for run in (None, "comparison"):
         for kind, vectors in profiles.items():
             first, second, metadata = reopened.load_decode_normalization_vectors(
-                run, kind, include_metadata=True
+                run, kind
             )
             np.testing.assert_array_equal(first, vectors[0])
             np.testing.assert_array_equal(second, vectors[1])

@@ -979,15 +979,12 @@ def test_bits_decode_in_round_one_before_world_mapping(
     assert filtered["cell_id"].tolist() == [1, 0]
     assert reopened.load_local_decoded_spots(0) is None
     for kind in kinds:
-        first, second = reopened.load_decode_normalization_vectors(
+        first, second, stored = reopened.load_decode_normalization_vectors(
             "coordinate_check", kind
         )
         np.testing.assert_array_equal(first, vectors[0])
         np.testing.assert_array_equal(second, vectors[1])
-        assert (
-            reopened.load_decode_normalization_metadata("coordinate_check", kind)
-            == metadata
-        )
+        assert stored == metadata
 
 
 @pytest.mark.integration

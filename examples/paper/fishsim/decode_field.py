@@ -64,7 +64,7 @@ def decode_cosid(
         decoder.optimize_normalization_by_decoding(n_random_tiles=1)
     else:
         prescaling, divisors, metadata = ds.load_decode_normalization_vectors(
-            normalization_run, "cosid", include_metadata=True
+            normalization_run, "cosid"
         )
         if metadata is None or CosineOptimizationConfig(**metadata["config"]) != config:
             raise ValueError("The saved CoSiD fit differs from the selected settings.")

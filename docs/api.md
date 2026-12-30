@@ -220,11 +220,12 @@ and minimum codeword distance.
 `--decode-run-key` isolates local and filtered outputs and learned vectors
 without copying the preprocessed acquisition. The unqualified default output
 can be replaced by either decoder. `ist3d-iterative` profiles use the
-`global` and `iterative` kinds; CoSiD uses `cosid`.
+`global` and `iterative` kinds. CoSiD uses `cosid`. A single read returns
+both vectors and their metadata from the same saved revision.
 
 ```python
 histogram, divisors, metadata = datastore.load_decode_normalization_vectors(
-    "cosid", "cosid", include_metadata=True
+    "cosid", "cosid"
 )
 ```
 

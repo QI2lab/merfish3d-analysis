@@ -80,9 +80,7 @@ def test_named_run_workers_share_one_normalization_cache(
             magnitude_threshold=(0.1, 20),
         )
     expected_norm, expected_background, expected_metadata = (
-        datastore.load_decode_normalization_vectors(
-            run, "iterative", include_metadata=True
-        )
+        datastore.load_decode_normalization_vectors(run, "iterative")
     )
     assert np.all(np.isfinite(expected_norm) & (expected_norm > 0))
     assert np.all(np.isfinite(expected_background))
@@ -101,20 +99,21 @@ def test_named_run_workers_share_one_normalization_cache(
         label = f"tile {tile % chunk_size + 1} of {chunk_size} (tile index: {tile})."
         assert f"GPU {gpu}: starting {label}" in output
         assert f"GPU {gpu}: decoded and saved {label}" in output
-    iterative_norm, iterative_background = datastore.load_decode_normalization_vectors(
-        run, "iterative"
+    iterative_norm, iterative_background, stored = (
+        datastore.load_decode_normalization_vectors(run, "iterative")
     )
     np.testing.assert_array_equal(iterative_norm, expected_norm)
     np.testing.assert_array_equal(iterative_background, expected_background)
-    assert (
-        datastore.load_decode_normalization_metadata(run, "iterative")
-        == expected_metadata
-    )
-    normalization, background = datastore.load_decode_normalization_vectors(
+    assert stored == expected_metadata
+    normalization, background, _ = datastore.load_decode_normalization_vectors(
         run, "global"
     )
     assert normalization is not None and background is not None
-    assert datastore.load_decode_normalization_vectors(None, "global") == (None, None)
+    assert datastore.load_decode_normalization_vectors(None, "global") == (
+        None,
+        None,
+        None,
+    )
     cache = (
         datastore.datastore_path
         / "codewords"
@@ -461,7 +460,7 @@ def test_normalization_cache_respects_feature_selection(
                 np.ones(image.shape, dtype=np.float32), tile=0, bit=bit
             )
     decoder._load_global_normalization_vectors(tile_indices=[0], lowpass_sigma=None)
-    global_norm, global_background = (
+    global_norm, global_background, stored = (
         decoder._datastore.load_decode_normalization_vectors(None, "global")
     )
     if matches:
@@ -470,9 +469,7 @@ def test_normalization_cache_respects_feature_selection(
     else:
         np.testing.assert_allclose(global_norm, [129] * 4)
         np.testing.assert_allclose(global_background, [17, 27, 37, 47])
-        assert decoder._datastore.load_decode_normalization_metadata(
-            None, "global"
-        ) == {"normalization_features": features}
+        assert stored == {"normalization_features": features}
     if matches:
         decoder._load_iterative_normalization_vectors()
         np.testing.assert_array_equal(

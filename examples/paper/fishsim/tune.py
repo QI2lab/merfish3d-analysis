@@ -70,7 +70,7 @@ def tune(
         config = CosineOptimizationConfig()
         magnitude = DEFAULT_DECODE_MAGNITUDE_THRESHOLD
     else:
-        metadata = ds.load_decode_normalization_metadata("cosid-paper", "cosid")
+        _, _, metadata = ds.load_decode_normalization_vectors("cosid-paper", "cosid")
         if metadata is None:
             raise FileNotFoundError(
                 f"Run decode_field.py --paper on {path.parent} first."

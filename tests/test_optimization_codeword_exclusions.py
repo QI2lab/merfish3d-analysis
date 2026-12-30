@@ -215,7 +215,9 @@ def test_run_scoped_normalization_metadata_round_trips(image_datastore) -> None:
     )
 
     reopened = istDatastore(datastore.datastore_path, validate=False)
-    assert reopened.load_decode_normalization_metadata("run1", "iterative") == metadata
-    norm, background = reopened.load_decode_normalization_vectors("run1", "iterative")
+    norm, background, stored = reopened.load_decode_normalization_vectors(
+        "run1", "iterative"
+    )
+    assert stored == metadata
     np.testing.assert_array_equal(norm, np.ones(4))
     np.testing.assert_array_equal(background, np.zeros(4))

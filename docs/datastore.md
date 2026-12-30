@@ -328,6 +328,20 @@ coordinates. Per-tile and filtered global codewords are stored under
 The [istDatastore reference](reference/classes/istDatastore.md) lists the
 acquisition properties and methods for reading and writing data.
 
+Use `round=` for a fiducial and `bit=` for a readout when calling
+`load_local_deconvolved_image` or `save_local_deconvolved_image`. For the
+image selected by preprocessing, use `load_local_fiducial_image` or
+`load_local_readout_image`.
+
+Read or write normalization vectors as a pair. The third return value
+contains their provenance when available.
+
+```python
+foreground, background, metadata = datastore.load_decode_normalization_vectors(
+    None, "global"
+)
+```
+
 Reading `datastore.datastore_state` returns a copy. Assign a dictionary such
 as `datastore.datastore_state = {"Corrected": True}` to update the specified
 flags. The datastore version is fixed at creation.

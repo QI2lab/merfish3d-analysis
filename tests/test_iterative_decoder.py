@@ -189,7 +189,7 @@ def test_iterative_normalization_saves_and_keeps_memory_consistent(
 
     decoder._iterative_normalization_vectors()
 
-    normalization, background = image_datastore.load_decode_normalization_vectors(
+    normalization, background, _ = image_datastore.load_decode_normalization_vectors(
         None, "iterative"
     )
     # Per-bit on/off medians, with no off-bit samples for bits 3 and 4.
