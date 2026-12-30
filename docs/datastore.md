@@ -250,6 +250,12 @@ datastore.save_local_wavelengths_um(
 datastore.datastore_state = {"Corrected": True}
 ```
 
+## Flatfield estimation
+
+Every new flatfield fit must call `BaSiC.autotune()` before `BaSiC.fit()`
+on the same model and maximum-Z projections. BaSiCPy selects the smoothness
+separately for each optical channel. The converter prints the selected value.
+
 ## SOFIMA deformable registration convention
 
 When deformable local registration is enabled, preprocessing estimates a SOFIMA

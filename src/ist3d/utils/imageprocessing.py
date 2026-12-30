@@ -6,10 +6,8 @@ This module provides hot-pixel correction, signal screening, and shading estimat
 """
 
 import gc
-import io
 import json
 import warnings
-from contextlib import redirect_stdout
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -141,8 +139,8 @@ def image_has_signal(
     return bool(xp.any(xp.bincount(labels.ravel())[1:] >= minimum_pixels))
 
 
-def estimate_shading(images: "Iterable[Future]") -> ArrayLike:
-    """Estimate shading using stack of images and BaSiCPy.
+def estimate_shading(images: "Iterable[Future]") -> np.ndarray:
+    """Autotune BaSiCPy and fit a flatfield for one optical channel.
 
     Parameters
     ----------
@@ -152,13 +150,11 @@ def estimate_shading(images: "Iterable[Future]") -> ArrayLike:
 
     Returns
     -------
-    shading_image : ArrayLike
-        estimated shading image
+    shading_image : numpy.ndarray
+        Float32 YX flatfield normalized to a maximum of one.
     """
-    # GPU
-
-    import cupy as cp  # type: ignore
-    from basicpy import BaSiC  # type: ignore
+    import cupy as cp
+    from basicpy import BaSiC
 
     maxz_images = []
     for image in images:
@@ -173,16 +169,16 @@ def estimate_shading(images: "Iterable[Future]") -> ArrayLike:
 
     working_size = [max(1, size // 2) for size in maxz_images.shape[-2:]]
     basic = BaSiC(
+        fitting_mode="approximate",
         get_darkfield=False,
         sort_intensity=True,
         working_size=working_size,
     )
-    with redirect_stdout(io.StringIO()):
-        basic.autotune(maxz_images[:])
-        basic.fit(maxz_images[:])
-    shading_correction = basic.flatfield.astype(np.float32) / np.max(
-        basic.flatfield.astype(np.float32), axis=(0, 1)
-    )
+    # Always autotune before fitting. Each channel needs its own smoothness.
+    basic.autotune(maxz_images)
+    basic.fit(maxz_images)
+    flatfield = basic.flatfield.astype(np.float32)
+    shading_correction = flatfield / flatfield.max()
 
     del basic
     gc.collect()
