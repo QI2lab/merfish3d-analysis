@@ -1116,7 +1116,7 @@ def test_qi2lab_fiducial_only_then_no_decon_preprocessing(
         )
         assert (
             datastore.load_local_image_metadata(
-                0, bit=bit, image_names=("feature_predictor_data",)
+                0, bit=bit, image_name="feature_predictor_data"
             )["source_image"]
             == "corrected_data"
         )

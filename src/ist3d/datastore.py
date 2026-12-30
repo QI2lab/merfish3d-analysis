@@ -351,10 +351,10 @@ class istDatastore:
         *,
         round: int | str | None = None,
         bit: int | str | None = None,
-        image_names: Sequence[str] = NATIVE_IMAGES,
+        image_name: str | None = "corrected_data",
         channel: int | None = None,
     ) -> dict[str, Any]:
-        """Merge image metadata for one channel, giving Scene fields precedence.
+        """Read channel metadata and the calibration of one native image.
 
         Parameters
         ----------
@@ -364,23 +364,17 @@ class istDatastore:
             Zero-based round index or identifier for channel selection.
         bit : int or str or None
             Zero-based bit index or identifier in place of a round.
-        image_names : sequence of str
-            Merge products in order, with corrected pixels taking precedence
-            by default. An empty sequence reads only Scene metadata.
+        image_name : str or None, default "corrected_data"
+            Native image product. None reads only the Scene channel fields.
         channel : int or None
             Zero-based optical channel in the round. None selects the fiducial.
         """
         key = self._local_key(tile, round, bit, channel=channel)
         scene = read_scene(self._tile_scene_path)
-        merged: dict[str, Any] = {}
-        for name in image_names:
-            path = scene.image_path(f"{key}/{name}")
-            if path is not None:
-                merged.update(self.load_image_metadata(path))
-        # An empty optical slot has no acquisition metadata.
-        metadata = scene.attrs["ist3d"]["entity_metadata"].get(key, {})
-        merged.update(deepcopy(metadata))
-        return merged
+        path = scene.image_path(f"{key}/{image_name}") if image_name else None
+        attrs = self.load_image_metadata(path) if path else {}
+        channel_attrs = scene.attrs["ist3d"]["entity_metadata"].get(key, {})
+        return {**attrs, **deepcopy(channel_attrs)}
 
     @property
     def datastore_state(self) -> dict[str, str | bool]:

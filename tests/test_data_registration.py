@@ -231,7 +231,7 @@ def test_readout_processing_switches_from_deconvolved_to_corrected_images(
     registration.register_all_tiles()
     assert (
         datastore.load_local_image_metadata(
-            0, bit=0, image_names=("feature_predictor_data",)
+            0, bit=0, image_name="feature_predictor_data"
         )["source_image"]
         == "decon_data"
     )
@@ -274,7 +274,7 @@ def test_readout_processing_switches_from_deconvolved_to_corrected_images(
         )
         assert (
             datastore.load_local_image_metadata(
-                0, bit=bit, image_names=("feature_predictor_data",)
+                0, bit=bit, image_name="feature_predictor_data"
             )["source_image"]
             == "corrected_data"
         )

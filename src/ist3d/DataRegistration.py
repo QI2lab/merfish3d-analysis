@@ -998,7 +998,7 @@ class DataRegistration:
         from ist3d.utils.rlgc import chunked_rlgc, chunked_rlgc_2d
 
         metadata = store.load_local_image_metadata(
-            tile, round=round, bit=bit, channel=channel, image_names=("corrected_data",)
+            tile, round=round, bit=bit, channel=channel
         )
         psfs = cast("list[np.ndarray]", store.channel_psfs)
         psf = psfs[metadata["psf_idx"]]
@@ -1595,7 +1595,7 @@ class DataRegistration:
         for bit in self._bit_ids:
             if not self._overwrite_outputs:
                 metadata = self._datastore.load_local_image_metadata(
-                    tile_id, bit=bit, image_names=(PREDICTOR_IMAGE,)
+                    tile_id, bit=bit, image_name=PREDICTOR_IMAGE
                 )
                 if metadata.get("source_image") == source:
                     continue

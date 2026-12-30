@@ -391,8 +391,9 @@ def test_image_metadata_preserves_corrected_and_derived_provenance(
     for name in derived:
         path = reopened.local_image_path(0, name, **selection)
         attributes = reopened.load_image_metadata(path)
-        assert attributes["psf_idx"] == 0
-        assert attributes["shading_correction"] is False
+        product = reopened.load_local_image_metadata(0, image_name=name, **selection)
+        assert product["psf_idx"] == attributes["psf_idx"] == 0
+        assert product["shading_correction"] is False
         assert {
             "bit_linker",
             "round_linker",
@@ -734,7 +735,7 @@ def test_predictor_source_selects_readout_for_decoding_and_fusion(
     )
     assert (
         datastore.load_local_image_metadata(
-            0, bit=0, image_names=("feature_predictor_data",)
+            0, bit=0, image_name="feature_predictor_data"
         ).get("source_image")
         == source
     )

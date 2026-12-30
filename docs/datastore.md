@@ -402,9 +402,11 @@ A fitted identity is stored as an affine.
 
 The acquisition Scene groups wavelengths and round or bit assignments by
 channel under `ist3d.entity_metadata`. The key matches the image transform
-prefix, such as `tile0000/bit001`. Use `load_local_image_metadata` to read
-the channel and image attributes together. Pass `image_names=()` to read only
-the channel attributes.
+prefix, such as `tile0000/bit001`. By default, `load_local_image_metadata`
+reads the channel fields and the corrected image's calibration. Pass
+`image_name="decon_data"` or `image_name="feature_predictor_data"` for the
+calibration used to generate that product. The prediction also records its
+`source_image` when available. Use `image_name=None` for channel fields alone.
 
 Serial imports write native pixels directly through TensorStore and update
 the tile Scene once per round or field. Global registration saves all tile
