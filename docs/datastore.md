@@ -328,6 +328,15 @@ coordinates. Per-tile and filtered global codewords are stored under
 The [istDatastore reference](reference/classes/istDatastore.md) lists the
 acquisition properties and methods for reading and writing data.
 
+Read the codebook as a pandas DataFrame. The first column contains gene
+identifiers and the remaining columns contain the bits in numeric order.
+
+```python
+codebook = datastore.codebook
+genes = codebook["gene_id"].to_numpy()
+bits = codebook.iloc[:, 1:].to_numpy(dtype=int)
+```
+
 Use `round=` for a fiducial and `bit=` for a readout when calling
 `load_local_deconvolved_image` or `save_local_deconvolved_image`. For the
 image selected by preprocessing, use `load_local_fiducial_image` or
@@ -354,6 +363,20 @@ Scene. The datastore preserves concurrent changes to different products and
 rejects conflicting updates to the same revision.
 
 ## Image access and coordinates
+
+Use `load_global_fused_image` and `save_global_fused_image` for fused volumes.
+The default `fusion_type="fiducial"` selects the downsampled fiducial.
+`"nucleus"` and `"cell"` select the configured segmentation volumes.
+`"all_channels"` selects the optional full-resolution fusion.
+
+```python
+product = datastore.load_global_fused_image(return_future=None)
+if product is not None:
+    volume, metadata = product
+    first_plane = volume[0].read().result()
+    origin = metadata["origin_zyx_um"]
+    spacing = metadata["spacing_zyx_um"]
+```
 
 The fused fiducial image and its maximum projection share the downsampled
 segmentation grid. Cellpose labels use YX axes and the projection grid; ImageJ
