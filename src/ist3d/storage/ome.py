@@ -695,15 +695,15 @@ def publish_image(
     expected_revision : str or None
         Previously published product revision, used to detect concurrent writes.
     chunks : Sequence[int] or None
-        Inner chunk shape; None selects the writer default.
+        Inner chunk shape, or None to use the writer default.
     shards : Sequence[int] or None
         Shard shape, or None for unsharded storage.
     extra_attributes : Mapping[str, Any] or None
         Additional image metadata.
     affine_zyx_um : ArrayLike or None
         Optional 3D affine from the image coordinates to its Scene frame.
-    missing_z_origin_um : float
-        Z coordinate used when linking a 2D image into a 3D frame.
+    missing_z_origin_um : float, default 0
+        Z coordinate in micrometers for a 2D image in a 3D frame.
 
     Returns
     -------
@@ -748,7 +748,10 @@ def publish_completed_image(
     affine_zyx_um: ArrayLike | None = None,
     missing_z_origin_um: float = 0,
 ) -> None:
-    """Publish completed pixels; yaozarrs cannot update an existing Scene.
+    """Publish completed pixels in an existing Scene.
+
+    A local metadata update links the image because yaozarrs creates new Scenes
+    and cannot append to a published one.
 
     Parameters
     ----------
@@ -766,8 +769,8 @@ def publish_completed_image(
         Previously published product revision, used to detect concurrent writes.
     affine_zyx_um : ArrayLike or None
         Optional 3D affine from the image coordinates to its Scene frame.
-    missing_z_origin_um : float
-        Z coordinate used when linking a 2D image into a 3D frame.
+    missing_z_origin_um : float, default 0
+        Z coordinate in micrometers for a 2D image in a 3D frame.
     """
     relative_path = _image_revision_path(selection, revision)
     edge_name = f"image/{revision}"

@@ -102,7 +102,7 @@ class istDatastore:
         ----------
         datastore_path : str | Path
             Datastore root path.
-        validate : bool
+        validate : bool, default True
             Whether to validate existing image arrays while parsing the store.
         """
         self.tile_ids: list[str] = []
@@ -147,8 +147,8 @@ class istDatastore:
     def batch_updates(self) -> AbstractContextManager[None]:
         """Batch native tile metadata writes into one validated Scene publication.
 
-        Array writes remain synchronous; related metadata is visible through
-        the datastore inside the batch and published atomically on exit.
+        Array writes are synchronous. Pending metadata is visible inside the
+        batch and published atomically on exit.
         """
         return batch_scene_updates(self._tile_scene_path)
 
@@ -157,14 +157,14 @@ class istDatastore:
 
         Parameters
         ----------
-        fusion_type : str
-            ``"fiducial"``, ``"nucleus"``, or ``"cell"`` for downsampled volumes;
-            ``"all_channels"`` for the full-data fusion.
+        fusion_type : str, default "fiducial"
+            Use "all_channels" for the full-data fusion. "fiducial", "nucleus"
+            and "cell" share the downsampled Scene.
 
         Returns
         -------
         Path
-            Scene path; the Scene is not created by this method.
+            Scene path, even before the first fusion.
         """
         name = (
             "fused.ome.zarr"
@@ -271,7 +271,7 @@ class istDatastore:
         *,
         scene_affine: ArrayLike | None = None,
     ) -> None:
-        """Publish completed MVS blocks atomically; yaozarrs cannot resume a Scene writer.
+        """Link completed MVS blocks to the world frame in one Scene revision.
 
         Parameters
         ----------
@@ -349,9 +349,9 @@ class istDatastore:
         tile : int or str
             Zero-based tile index or identifier.
         round : int or str or None
-            Round index or identifier; excludes bit.
+            Zero-based round index or identifier for channel selection.
         bit : int or str or None
-            Bit index or identifier; excludes round.
+            Zero-based bit index or identifier in place of a round.
         channel : int or None, default None
             Optical channel in the selected round. None or 0 selects its fiducial.
         """
@@ -428,12 +428,11 @@ class istDatastore:
         image_name : str
             Logical image name such as corrected_data or decon_data.
         round : int or str or None
-            Zero-based fiducial round index or identifier; excludes bit.
+            Zero-based round index or identifier for channel selection.
         bit : int or str or None
-            Zero-based readout bit index or identifier; excludes round.
-
+            Zero-based bit index or identifier in place of a round.
         channel : int or None
-            Zero-based optical channel in the selected round; None selects fiducial.
+            Zero-based optical channel in the round. None selects the fiducial.
 
         Returns
         -------
@@ -463,11 +462,11 @@ class istDatastore:
         tile : int or str
             Zero-based tile index or identifier.
         round : int or str or None
-            Round index or identifier; excludes bit.
+            Zero-based round index or identifier for channel selection.
         bit : int or str or None
-            Bit index or identifier; excludes round.
+            Zero-based bit index or identifier in place of a round.
         channel : int or None
-            Zero-based optical channel in the selected round; None selects fiducial.
+            Zero-based optical channel in the round. None selects the fiducial.
         chunks : sequence of int or None
             Chunk shape for MVS's lazy TensorStore-backed view.
         decon_fiducial : bool, default True
@@ -509,9 +508,9 @@ class istDatastore:
         Parameters
         ----------
         tile : int or str
-            Tile index or identifier.
+            Zero-based tile index or identifier.
         bit : int or str
-            Readout bit index or identifier.
+            Zero-based readout bit index or identifier.
 
         Returns
         -------
@@ -556,13 +555,13 @@ class istDatastore:
         Parameters
         ----------
         tile : int or str
-            Tile index or identifier.
+            Zero-based tile index or identifier.
         round : int or str or None
-            Round index or identifier; excludes bit.
+            Zero-based round index or identifier for channel selection.
         bit : int or str or None
-            Bit index or identifier; excludes round.
+            Zero-based bit index or identifier in place of a round.
         channel : int or None
-            Zero-based optical channel in the selected round.
+            Zero-based optical channel in the round. None selects the fiducial.
         """
         root = self._local_entity_root(tile, round, bit, channel=channel)
         return self._deconvolution_is_current(root, for_resume=True)
@@ -607,7 +606,7 @@ class istDatastore:
         Returns
         -------
         Path
-            Localization Parquet path; the file may not yet exist.
+            Path to the localization table, even before prediction.
         """
         return self._feature_predictor_localizations_root_path / tile / f"{bit}.parquet"
 
@@ -626,8 +625,8 @@ class istDatastore:
         Returns
         -------
         bool or None
-            Whether the table records the current predictor image revision;
-            None means the table does not record a revision.
+            Whether the recorded revision matches the current predictor image.
+            None means the table has no recorded revision.
         """
         import pyarrow as pa
         import pyarrow.parquet as pq
@@ -668,17 +667,16 @@ class istDatastore:
         Parameters
         ----------
         tile : int or str
-            Tile index or identifier.
+            Zero-based tile index or identifier.
         round : int or str or None
-            Fiducial round index or identifier; excludes bit.
+            Zero-based round index or identifier for channel selection.
         bit : int or str or None
-            Readout bit index or identifier; excludes round.
+            Zero-based bit index or identifier in place of a round.
         image_names : Sequence[str] or None
             Image names to inspect, in metadata precedence order. By default,
             corrected-image attributes take precedence over derived images.
-
         channel : int or None
-            Zero-based optical channel in the selected round.
+            Zero-based optical channel in the round. None selects the fiducial.
 
         Returns
         -------
@@ -1155,7 +1153,7 @@ class istDatastore:
         Parameters
         ----------
         value : Mapping of str to sequence of int
-            Keys are "nucleus" or "cell"; each value contains the zero-based
+            Each "nucleus" or "cell" entry contains the zero-based
             acquisition round and optical channel. Channel zero reuses the
             fiducial, a positive bit slot reuses its readout, and a zero bit
             slot declares an acquired nonbarcoded image.
@@ -1627,15 +1625,14 @@ class istDatastore:
         entity_root_path: Path,
         updates: Mapping[str, float | list[int]],
     ) -> None:
-        """
-        Update entity metadata in the Scene; yaozarrs cannot resume a Scene writer.
+        """Merge wavelengths or bit assignments into the current Scene.
 
         Parameters
         ----------
         entity_root_path : Path
             Logical tile-and-round or tile-and-bit path.
         updates : Mapping[str, float or list of int]
-            Excitation and emission wavelengths in micrometers or one-based bit links.
+            Wavelengths in micrometers or one-based bit assignments.
         """
         key = entity_root_path.relative_to(self._tile_scene_path).as_posix()
         from ist3d.storage._scene_update import update_scene
@@ -1707,7 +1704,7 @@ class istDatastore:
         attributes : mapping
             Image-specific metadata.
         chunks, shards : sequence of int or None
-            Inner chunk and outer shard shapes; None uses default chunks or no sharding.
+            Inner chunk and outer shard shapes. By default images are unsharded.
         """
         pixels = np.asarray(image)
         self._validate_core_image_shapes(root, name, pixels.shape)
@@ -1925,7 +1922,7 @@ class istDatastore:
 
         Parameters
         ----------
-        validate : bool
+        validate : bool, default True
             Check stored image grids, transforms, and associated products.
         """
         self._datastore_state = self._load_from_json(self._datastore_state_json_path)
@@ -2057,19 +2054,19 @@ class istDatastore:
         tile: int | str,
         round: int | str,
     ) -> Sequence[int] | None:
-        """Load readout bits linked to fiducial round for one tile.
+        """Load the bit assignment for each optical channel in a round.
 
         Parameters
         ----------
         tile : int or str
-            Tile index or tile id.
+            Zero-based tile index or identifier.
         round : int or str
-            Round index or round id.
+            Zero-based round index or identifier.
 
         Returns
         -------
         bit_linker : Sequence[int] or None
-            Readout bits linked to fiducial round for one tile.
+            One-based bits in channel order. Zero indicates no readout bit.
         """
         root = self._local_entity_root(tile, round, None)
         return self._load_entity_attributes(root, image_names=()).get("bit_linker")
@@ -2080,16 +2077,16 @@ class istDatastore:
         tile: int | str,
         round: int | str,
     ) -> None:
-        """Save readout bits linked to fiducial round for one tile.
+        """Save the bit assignment for each optical channel in a round.
 
         Parameters
         ----------
         bit_linker : Sequence[int]
-            Readout bits linked to fiducial round for one tile.
+            One-based bits in channel order. Zero indicates no readout bit.
         tile : int or str
-            Tile index or tile id.
+            Zero-based tile index or identifier.
         round : int or str
-            Round index or round id.
+            Zero-based round index or identifier.
         """
         root = self._local_entity_root(tile, round, None)
         self._save_entity_attributes(root, {"bit_linker": list(map(int, bit_linker))})
@@ -2099,14 +2096,14 @@ class istDatastore:
         tile: int | str,
         bit: int | str,
     ) -> int | None:
-        """Load fiducial round linked to readout bit for one tile.
+        """Load the fiducial round linked to a readout bit.
 
         Parameters
         ----------
         tile : int or str
-            Tile index or tile id.
+            Zero-based tile index or identifier.
         bit : int or str
-            Bit index or bit id.
+            Zero-based bit index or identifier.
 
         Returns
         -------
@@ -2129,9 +2126,9 @@ class istDatastore:
         round_linker : int
             One-based fiducial round number linked to this readout.
         tile : int or str
-            Tile index or tile id.
+            Zero-based tile index or identifier.
         bit : int or str
-            Bit index or bit id.
+            Zero-based bit index or identifier.
         """
         entity_root = self._local_entity_root(tile, None, bit)
         tile_id, bit_id = entity_root.parts[-2:]
@@ -2265,7 +2262,7 @@ class istDatastore:
         tile: int | str,
         round: int | str,
     ) -> None:
-        """Save tile stage position for one tile.
+        """Store the stage translation and camera orientation for one round.
 
         Parameters
         ----------
@@ -2276,9 +2273,9 @@ class istDatastore:
             4x4 homogeneous camera affine in Z, Y, X order, applied after
             the stage translation.
         tile : int or str
-            Tile index or tile id.
+            Zero-based tile index or identifier.
         round : int or str
-            Round index or round id.
+            Zero-based round index or identifier.
         """
         stage = np.asarray(stage_zyx_um, dtype=np.float32).tolist()
         if len(stage) == 2:
@@ -2312,18 +2309,18 @@ class istDatastore:
         Parameters
         ----------
         tile : int or str
-            Tile index or tile id.
+            Zero-based tile index or identifier.
         round : int or str or None
-            Round index or round id.
+            Zero-based round index or identifier.
         bit : int or str or None
-            Bit index or bit id.
+            Zero-based bit index or identifier.
         channel : int or None
-            Zero-based optical channel in the selected round.
+            Zero-based optical channel in the round. None selects the fiducial.
 
         Returns
         -------
         wavelengths_um : tuple[float, float] or None
-            Wavelengths for one acquisition channel.
+            Excitation and emission wavelengths in micrometers, if recorded.
         """
         root = self._local_entity_root(tile, round, bit, channel=channel)
         attributes = self._load_entity_attributes(root, image_names=())
@@ -2348,13 +2345,13 @@ class istDatastore:
         wavelengths_um : tuple of float
             Excitation and emission wavelengths in micrometers.
         tile : int or str
-            Tile index or tile id.
+            Zero-based tile index or identifier.
         round : int or str or None
-            Round index or round id.
+            Zero-based round index or identifier.
         bit : int or str or None
-            Bit index or bit id.
+            Zero-based bit index or identifier.
         channel : int or None
-            Zero-based optical channel in the selected round.
+            Zero-based optical channel in the round. None selects the fiducial.
         """
         root = self._local_entity_root(tile, round, bit, channel=channel)
         excitation, emission = map(float, wavelengths_um)
@@ -2399,22 +2396,20 @@ class istDatastore:
         *,
         channel: int | None = None,
     ) -> ImageRead | None:
-        """Load corrected native acquisition image.
+        """Load a corrected acquisition image in its native grid.
 
         Parameters
         ----------
         tile : int or str
-            Tile index or tile id.
+            Zero-based tile index or identifier.
         round : int or str or None
-            Round index or round id.
+            Zero-based round index or identifier.
         bit : int or str or None
-            Bit index or bit id.
-        return_future : bool or None
-            True returns a read future, False returns a NumPy array, and None
-            returns a sliceable TensorStore handle opened through yaozarrs.
-
+            Zero-based bit index or identifier.
+        return_future : bool or None, default True
+            True returns a future, False a NumPy array and None a lazy TensorStore.
         channel : int or None
-            Zero-based optical channel in the selected round.
+            Zero-based optical channel in the round. None selects the fiducial.
 
         Returns
         -------
@@ -2439,31 +2434,31 @@ class istDatastore:
         chunks: Sequence[int] | None = None,
         shards: Sequence[int] | None = None,
     ) -> None:
-        """Save gain and offset corrected image.
+        """Store corrected pixels and the applied acquisition corrections.
 
         Parameters
         ----------
         image : ArrayLike
-            Local corrected image.
+            Corrected native pixels in ZYX order.
         tile : int or str
-            Tile index or tile id.
-        gain_correction : bool
-            Gain correction applied (True) or not (False).
-        hotpixel_correction : bool
-            Hotpixel correction applied (True) or not (False).
-        shading_correction : bool
-            Shading correction applied (True) or not (False).
-        psf_idx : int
-            PSF index.
+            Zero-based tile index or identifier.
+        gain_correction : bool, default True
+            Whether camera gain correction was applied.
+        hotpixel_correction : bool, default True
+            Whether hot pixels were corrected.
+        shading_correction : bool, default False
+            Whether illumination shading was corrected.
+        psf_idx : int, default 0
+            Zero-based index into the channel PSFs.
         round : int or str or None
-            Round index or round id.
+            Zero-based round index or identifier.
         bit : int or str or None
-            Bit index or bit id.
+            Zero-based bit index or identifier.
         channel : int or None
-            Zero-based optical channel in the selected round.
+            Zero-based optical channel in the round. None selects the fiducial.
         chunks, shards : Sequence[int] or None
-            Inner chunk and shard shapes passed to yaozarrs. None selects the
-            default chunks and disables sharding, respectively.
+            Inner chunk and outer shard shapes in pixel order. Defaults to
+            library chunks without sharding.
 
         """
         entity_root = self._local_entity_root(tile, round, bit, channel=channel)
@@ -2501,9 +2496,9 @@ class istDatastore:
         Parameters
         ----------
         tile : int | str
-            Tile index or tile identifier.
+            Zero-based tile index or identifier.
         round : int | str
-            Fiducial round index or round identifier.
+            Zero-based fiducial round index or identifier.
 
         Returns
         -------
@@ -2539,9 +2534,9 @@ class istDatastore:
             transform maps first-round reference coordinates to coordinates in
             the requested moving round.
         tile : int | str
-            Tile index or tile identifier.
+            Zero-based tile index or identifier.
         round : int | str
-            Fiducial round index or round identifier.
+            Zero-based fiducial round index or identifier.
         """
         matrix = np.asarray(transform_zyx_um, dtype=np.float32)
         publish_transforms(
@@ -2566,12 +2561,11 @@ class istDatastore:
         Parameters
         ----------
         tile : int or str
-            Tile index or tile identifier.
+            Zero-based tile index or identifier.
         round : int or str
-            Moving fiducial round index or identifier.
-        return_future : bool or None, default=True
-            True returns a read future, False returns a NumPy array, and None
-            returns a sliceable TensorStore handle opened through yaozarrs.
+            Zero-based moving round index or identifier.
+        return_future : bool or None, default True
+            True returns a future, False a NumPy array and None a lazy TensorStore.
 
         Returns
         -------
@@ -2580,8 +2574,7 @@ class istDatastore:
             Y, Z and spatial axes are Z, Y, X. ``map_stride_zyx_px`` is stored
             in Z, Y, X order. ``map_box_start_xyz_px`` is stored in X, Y, Z
             order and gives the reference-grid coordinate of the first flow
-            sample. For fields produced by SOFIMA this is the patch center
-            coordinate, not the image corner.
+            sample. SOFIMA places this sample at the first patch center.
         """
         name = f"{self._round_key(tile, round)}/deformable"
         transform = read_scene(self._tile_scene_path).transforms[name]
@@ -2633,9 +2626,9 @@ class istDatastore:
             Relative SOFIMA flow field with channels X, Y, Z and spatial axes
             Z, Y, X.
         tile : int or str
-            Tile index or tile identifier.
+            Zero-based tile index or identifier.
         round : int or str
-            Moving fiducial round index or identifier.
+            Zero-based moving round index or identifier.
         map_stride_zyx_px : Sequence[float]
             Flow-field stride in reference pixels in Z, Y, X order.
         map_box_start_xyz_px : Sequence[float]
@@ -2712,15 +2705,20 @@ class istDatastore:
         Parameters
         ----------
         tile : int or str
-            Tile index or identifier.
+            Zero-based tile index or identifier.
         round : int or str or None
-            Round index or identifier; excludes bit.
+            Zero-based round index or identifier for channel selection.
         bit : int or str or None
-            Bit index or identifier; excludes round.
+            Zero-based bit index or identifier in place of a round.
         channel : int or None
-            Zero-based optical channel in the selected round.
-        return_future : bool or None
-            True returns a read future, False pixels, None a lazy TensorStore.
+            Zero-based optical channel in the round. None selects the fiducial.
+        return_future : bool or None, default True
+            True returns a future, False a NumPy array and None a lazy TensorStore.
+
+        Returns
+        -------
+        numpy.ndarray or tensorstore.Future or tensorstore.TensorStore or None
+            Deconvolved ZYX pixels, or None if unavailable.
         """
         root = self._local_entity_root(tile, round, bit, channel=channel)
         if (
@@ -2748,15 +2746,15 @@ class istDatastore:
         image : ArrayLike
             Deconvolved ZYX image.
         tile : int or str
-            Tile index or identifier.
+            Zero-based tile index or identifier.
         round : int or str or None
-            Round index or identifier; excludes bit.
+            Zero-based round index or identifier for channel selection.
         bit : int or str or None
-            Bit index or identifier; excludes round.
+            Zero-based bit index or identifier in place of a round.
         channel : int or None
-            Zero-based optical channel in the selected round.
+            Zero-based optical channel in the round. None selects the fiducial.
         chunks, shards : sequence of int or None
-            Inner chunk and outer shard shapes; None uses default chunks or no sharding.
+            Inner chunk and outer shard shapes. By default images are unsharded.
         """
         root = self._local_entity_root(tile, round, bit, channel=channel)
         source = self._image_product(root, "corrected_data")
@@ -2773,23 +2771,21 @@ class istDatastore:
     ) -> ImageRead | None:
         """Load the best available native-frame fiducial image.
 
-        Deconvolved fiducial data are returned when available and current;
-        otherwise corrected fiducial data are returned.
+        Use the deconvolution when it matches the current corrected image.
 
         Parameters
         ----------
         tile : int or str
-            Tile index or tile id.
+            Zero-based tile index or identifier.
         round : int or str
-            Round index or round id.
-        return_future : bool or None
-            True returns a read future, False returns a NumPy array, and None
-            returns a sliceable TensorStore handle opened through yaozarrs.
+            Zero-based round index or identifier.
+        return_future : bool or None, default True
+            True returns a future, False a NumPy array and None a lazy TensorStore.
 
         Returns
         -------
         numpy.ndarray or tensorstore.Future or tensorstore.TensorStore or None
-            Deconvolved fiducial image if available, otherwise corrected image.
+            Native ZYX pixels, or None if neither product exists.
         """
         root = self._local_entity_root(tile, round, None)
         name = (
@@ -2811,12 +2807,11 @@ class istDatastore:
         Parameters
         ----------
         tile : int or str
-            Tile index or tile id.
+            Zero-based tile index or identifier.
         bit : int or str
-            Bit index or bit id.
-        return_future : bool or None
-            True returns a read future, False returns a NumPy array, and None
-            returns a sliceable TensorStore handle opened through yaozarrs.
+            Zero-based bit index or identifier.
+        return_future : bool or None, default True
+            True returns a future, False a NumPy array and None a lazy TensorStore.
 
         Returns
         -------
@@ -2833,22 +2828,21 @@ class istDatastore:
         bit: int | str,
         return_future: bool | None = True,
     ) -> ImageRead | None:
-        """Load readout bit feature_predictor prediction image for one tile.
+        """Load the feature prediction image for one readout.
 
         Parameters
         ----------
         tile : int or str
-            Tile index or tile id.
+            Zero-based tile index or identifier.
         bit : int or str
-            Bit index or bit id.
-        return_future : bool or None
-            True returns a read future, False returns a NumPy array, and None
-            returns a sliceable TensorStore handle opened through yaozarrs.
+            Zero-based bit index or identifier.
+        return_future : bool or None, default True
+            True returns a future, False a NumPy array and None a lazy TensorStore.
 
         Returns
         -------
         feature_predictor_image : numpy.ndarray or tensorstore.Future or tensorstore.TensorStore or None
-            feature_predictor prediction image for one tile.
+            Prediction image on the native readout grid.
         """
         root = self._local_entity_root(tile, None, bit)
         return self._read_native_image(
@@ -2865,21 +2859,21 @@ class istDatastore:
         shards: Sequence[int] | None = None,
         source_image: Literal["corrected_data", "decon_data"] | None = None,
     ) -> None:
-        """Save feature_predictor prediction image.
+        """Save the feature prediction image and its input revision.
 
         Parameters
         ----------
         feature_predictor_image : ArrayLike
-            feature_predictor prediction image.
+            Prediction image on the native readout grid.
         tile : int or str
-            Tile index or tile id.
+            Zero-based tile index or identifier.
         bit : int or str
-            Bit index or bit id.
+            Zero-based bit index or identifier.
         chunks, shards : Sequence[int] or None
-            Inner chunk and shard shapes passed to yaozarrs. None selects the
-            default chunks and disables sharding, respectively.
+            Inner chunk and outer shard shapes in pixel order. Defaults to
+            library chunks without sharding.
         source_image : str or None
-            Actual predictor input: ``corrected_data`` or ``decon_data``.
+            Predictor input, either ``corrected_data`` or ``decon_data``.
             None leaves the input unspecified for manually supplied predictions.
 
         """
@@ -2904,19 +2898,19 @@ class istDatastore:
         tile: int | str,
         bit: int | str,
     ) -> pd.DataFrame | None:
-        """Load feature_predictor spot localizations and features for one tile.
+        """Load the predicted spots and features for one readout.
 
         Parameters
         ----------
         tile : int or str
-            Tile index or tile id.
+            Zero-based tile index or identifier.
         bit : int or str
-            Bit index or bit id.
+            Zero-based bit index or identifier.
 
         Returns
         -------
         feature_predictor_localizations : pandas.DataFrame or None
-            feature_predictor localizations and features for one tile.
+            Per-spot measurements for this tile and bit, or None if absent.
 
         Raises
         ------
@@ -2944,7 +2938,7 @@ class istDatastore:
         tile: int | str,
         bit: int | str,
     ) -> None:
-        """Save feature_predictor localizations and features.
+        """Save the predicted spots and features for one readout.
 
         When a predictor image exists, record its Scene revision in the Parquet
         metadata so stale localizations can be detected. Publish atomically to
@@ -2953,11 +2947,11 @@ class istDatastore:
         Parameters
         ----------
         spot_df : pd.DataFrame
-            feature_predictor localizations and features.
+            Per-spot measurements for this tile and bit.
         tile : int or str
-            Tile index or tile id.
+            Zero-based tile index or identifier.
         bit : int or str
-            Bit index or bit id.
+            Zero-based bit index or identifier.
         """
         entity_root = self._local_entity_root(tile, None, bit)
         tile_id, bit_id = entity_root.parts[-2:]
@@ -3035,7 +3029,7 @@ class istDatastore:
         spacing_zyx_um : ArrayLike
             Native Z, Y, X voxel spacing in micrometers.
         tile : int or str
-            Tile index or tile id.
+            Zero-based tile index or identifier.
         """
         tile_id = _acquisition_id(self.tile_ids, tile)
 
@@ -3200,14 +3194,15 @@ class istDatastore:
 
         Parameters
         ----------
-        return_future : bool or None
+        return_future : bool or None, default True
             True returns a TensorStore read future, False a NumPy array, and
             None a sliceable TensorStore handle.
 
         Returns
         -------
         tuple or None
-            Projection, affine, ZYX origin, and ZYX spacing; None if missing.
+            YX pixels, affine, and ZYX origin and spacing in micrometers.
+            None if the projection is absent.
         """
         path = self.fiducial_projection_path()
         if not path.exists():
@@ -3252,9 +3247,9 @@ class istDatastore:
 
         Parameters
         ----------
-        fusion_type : str
+        fusion_type : str, default "fiducial"
             "fiducial", "nucleus", "cell", or "all_channels".
-        return_future : bool or None
+        return_future : bool or None, default True
             True returns a TensorStore read future, False a NumPy array, and
             None a sliceable TensorStore handle.
 
@@ -3286,12 +3281,12 @@ class istDatastore:
         fused_image : ArrayLike
             Fused pixels in YX, ZYX, CZYX, or TCZYX order, stored as uint16.
         affine_zyx_um : ArrayLike
-            Global affine registration transform for fused image.
+            Homogeneous 4x4 fused-to-world transform in ZYX micrometers.
         origin_zyx_um : ArrayLike
-            Global origin registration transform for fused image.
+            Fused grid origin in ZYX micrometers.
         spacing_zyx_um : ArrayLike
             Caller-selected fused voxel spacing in Z, Y, X microns.
-        fusion_type : str
+        fusion_type : str, default "fiducial"
             "fiducial", "nucleus", "cell", or "all_channels".
 
         """
@@ -3330,7 +3325,7 @@ class istDatastore:
         Parameters
         ----------
         tile : int or str
-            Tile index or tile id.
+            Zero-based tile index or identifier.
         decode_run_key : str or None, default None
             Optional decoded-output run key.
 
@@ -3360,7 +3355,7 @@ class istDatastore:
         features_df : pd.DataFrame
             Decoded spots and features for one tile.
         tile : int or str
-            Tile index or tile id.
+            Zero-based tile index or identifier.
         decode_run_key : str or None, default None
             Optional decoded-output run key.
         """
@@ -3605,9 +3600,8 @@ class istDatastore:
 
         Parameters
         ----------
-        return_future : bool or None
-            True returns a read future, False returns a NumPy array, and None
-            returns a sliceable TensorStore handle opened through yaozarrs.
+        return_future : bool or None, default True
+            True returns a future, False a NumPy array and None a lazy TensorStore.
 
         Returns
         -------

@@ -258,7 +258,7 @@ def shared_mvs_chunks(arrays: Sequence[zarr.Array]) -> tuple[int, ...] | None:
     Returns
     -------
     tuple[int, ...] or None
-        Minimum chunk size along each axis when a view is needed; otherwise None.
+        Minimum chunk size along each axis, or None for native Zarr inputs.
     """
     if not any(isinstance(array.store, _TensorStoreChunkView) for array in arrays):
         return None
