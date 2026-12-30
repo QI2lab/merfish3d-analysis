@@ -58,8 +58,41 @@ def test_feature_predictor_spots_preserve_tile_and_bit_on_reopen(image_datastore
 
 
 @pytest.mark.integration
-def test_spot_table_must_match_current_predictor_image(image_datastore):
-    """Spot table must match current predictor image.
+def test_ufish_image_and_spots_can_be_updated_independently(image_datastore) -> None:
+    """Read each saved U-FISH product before and after replacing it.
+
+    Parameters
+    ----------
+    image_datastore : istDatastore
+        Synthetic acquisition datastore.
+    """
+    store = image_datastore
+    image = np.ones((2, 8, 8), dtype=np.float32)
+    spots = pd.DataFrame({"z": [0], "y": [2], "x": [3]})
+    store.save_local_corrected_image(image, tile=0, bit=0)
+    store.save_local_feature_predictor_image(
+        image, tile=0, bit=0, source_image="corrected_data"
+    )
+    assert store.load_local_feature_predictor_spots(0, 0) is None
+    store.save_local_feature_predictor_spots(spots, tile=0, bit=0)
+
+    store.save_local_feature_predictor_image(
+        image / 2, tile=0, bit=0, source_image="corrected_data"
+    )
+    pd.testing.assert_frame_equal(store.load_local_feature_predictor_spots(0, 0), spots)
+    updated = spots.assign(y=4, x=5)
+    store.save_local_feature_predictor_spots(updated, tile=0, bit=0)
+    pd.testing.assert_frame_equal(
+        store.load_local_feature_predictor_spots(0, 0), updated
+    )
+    np.testing.assert_array_equal(
+        store.load_local_feature_predictor_image(0, 0, return_future=False), image / 2
+    )
+
+
+@pytest.mark.integration
+def test_resume_requires_both_ufish_outputs(image_datastore) -> None:
+    """A complete readout has a prediction image and a spot table.
 
     Parameters
     ----------
@@ -68,37 +101,22 @@ def test_spot_table_must_match_current_predictor_image(image_datastore):
     """
     from ist3d.DataRegistration import DataRegistration
 
-    datastore = image_datastore
-    image = np.ones((2, 8, 8), dtype=np.uint16)
+    store = image_datastore
+    registration = DataRegistration(store, decon_readout=False, verbose=0)
+    image = np.ones((2, 8, 8), dtype=np.float32)
     spots = pd.DataFrame({"z": [0], "y": [2], "x": [3]})
-    datastore.save_local_corrected_image(image, tile=0, bit=0)
-    datastore.save_local_feature_predictor_image(
+    store.save_local_corrected_image(image, tile=0, bit=0)
+    store.save_local_feature_predictor_spots(spots, tile=0, bit=0)
+    assert not registration._has_valid_feature_predictor_outputs("tile0000", "bit001")
+    store.save_local_feature_predictor_image(
         image, tile=0, bit=0, source_image="corrected_data"
     )
-    datastore.save_local_feature_predictor_spots(spots, tile=0, bit=0)
-    registration = DataRegistration(datastore, decon_readout=False, verbose=0)
     assert registration._has_valid_feature_predictor_outputs("tile0000", "bit001")
-
-    datastore.save_local_feature_predictor_image(
-        image * 2, tile=0, bit=0, source_image="corrected_data"
-    )
-    assert not registration._has_valid_feature_predictor_outputs("tile0000", "bit001")
-    with pytest.raises(ValueError, match=r"predictor.*changed"):
-        datastore.load_local_feature_predictor_spots(0, 0)
-
-    new_spots = pd.DataFrame({"z": [0], "y": [4], "x": [5]})
-    datastore.save_local_feature_predictor_spots(new_spots, tile=0, bit=0)
-    assert registration._has_valid_feature_predictor_outputs("tile0000", "bit001")
-    pd.testing.assert_frame_equal(
-        datastore.load_local_feature_predictor_spots(0, 0), new_spots
-    )
 
 
 @pytest.mark.integration
-def test_failed_spot_write_preserves_previous_table_and_requires_resume(
-    image_datastore,
-):
-    """Failed spot write preserves previous table and requires resume.
+def test_failed_spot_write_preserves_previous_table(image_datastore) -> None:
+    """A failed Parquet write leaves the previous spot table readable.
 
     Parameters
     ----------
@@ -109,24 +127,11 @@ def test_failed_spot_write_preserves_previous_table_and_requires_resume(
     import subprocess
     import sys
 
-    from ist3d.DataRegistration import DataRegistration
-
     if os.name != "posix":
         pytest.skip("File size limits require POSIX")
     datastore = image_datastore
-    image = np.ones((2, 8, 8), dtype=np.uint16)
     spots = pd.DataFrame({"z": [0], "y": [2], "x": [3]})
-    datastore.save_local_corrected_image(image, tile=0, bit=0)
-    datastore.save_local_feature_predictor_image(
-        image, tile=0, bit=0, source_image="corrected_data"
-    )
     datastore.save_local_feature_predictor_spots(spots, tile=0, bit=0)
-    path = datastore.local_feature_predictor_spots_path("tile0000", "bit001")
-    original = path.read_bytes()
-
-    datastore.save_local_feature_predictor_image(
-        image * 2, tile=0, bit=0, source_image="corrected_data"
-    )
     script = """
 import errno
 import resource
@@ -153,41 +158,6 @@ else:
         check=False,
     )
     assert result.returncode == 0, result.stderr
-    assert path.read_bytes() == original
-    registration = DataRegistration(datastore, decon_readout=False, verbose=0)
-    assert not registration._has_valid_feature_predictor_outputs("tile0000", "bit001")
-    with pytest.raises(ValueError, match=r"predictor.*changed"):
-        datastore.load_local_feature_predictor_spots(0, 0)
-
-    new_spots = pd.DataFrame({"z": [0], "y": [4], "x": [5]})
-    datastore.save_local_feature_predictor_spots(new_spots, tile=0, bit=0)
-    assert registration._has_valid_feature_predictor_outputs("tile0000", "bit001")
-    pd.testing.assert_frame_equal(
-        datastore.load_local_feature_predictor_spots(0, 0), new_spots
-    )
-
-
-@pytest.mark.integration
-def test_untracked_spot_table_remains_readable_but_is_not_complete(image_datastore):
-    """Untracked spot table remains readable but is not complete.
-
-    Parameters
-    ----------
-    image_datastore : istDatastore
-        Synthetic acquisition datastore.
-    """
-    from ist3d.DataRegistration import DataRegistration
-
-    datastore = image_datastore
-    image = np.ones((2, 8, 8), dtype=np.uint16)
-    spots = pd.DataFrame({"z": [0], "y": [2], "x": [3]})
-    datastore.save_local_corrected_image(image, tile=0, bit=0)
-    datastore.save_local_feature_predictor_spots(spots, tile=0, bit=0)
-    datastore.save_local_feature_predictor_image(
-        image, tile=0, bit=0, source_image="corrected_data"
-    )
     pd.testing.assert_frame_equal(
         datastore.load_local_feature_predictor_spots(0, 0), spots
     )
-    registration = DataRegistration(datastore, decon_readout=False, verbose=0)
-    assert not registration._has_valid_feature_predictor_outputs("tile0000", "bit001")

@@ -704,7 +704,6 @@ def test_batched_acquisition_products_remain_readable_and_aligned(image_datastor
         reopened.load_local_feature_predictor_image(0, 0, return_future=False),
         pixels,
     )
-    assert reopened.local_feature_predictor_spots_are_current("tile0000", "bit001")
     pd.testing.assert_frame_equal(
         reopened.load_local_feature_predictor_spots(0, 0), spots
     )

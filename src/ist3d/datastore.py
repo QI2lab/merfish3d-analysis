@@ -20,7 +20,6 @@ from ist3d.storage import (
     DATASTORE_STATE_PATH,
     FUSED_PRODUCT_KEYS,
     PREDICTOR_IMAGE,
-    PREDICTOR_REVISION_KEY,
 )
 from ist3d.storage._scene_update import batch_scene_updates, read_scene
 from ist3d.storage.ome import ImageRead, publish_image, publish_transforms, read_array
@@ -588,65 +587,25 @@ class istDatastore:
             return not for_resume
         return revision == self._image_product(root, "corrected_data").get("revision")
 
-    def local_feature_predictor_spots_path(self, tile: str, bit: str) -> Path:
-        """Return the localization table path for a tile and readout identifier.
+    def local_feature_predictor_spots_path(
+        self, tile: int | str, bit: int | str
+    ) -> Path:
+        """Return the U-FISH localization table path.
 
         Parameters
         ----------
-        tile : str
-            Stored tile identifier.
-        bit : str
-            Stored readout bit identifier.
-
-        Returns
-        -------
-        Path
-            Path to the localization table, even before prediction.
+        tile : int or str
+            Zero-based tile index or identifier.
+        bit : int or str
+            Zero-based readout bit index or identifier.
         """
-        return self._feature_predictor_localizations_root_path / tile / f"{bit}.parquet"
-
-    def local_feature_predictor_spots_are_current(
-        self, tile: str, bit: str
-    ) -> bool | None:
-        """Check whether a spot table belongs to the current predictor image.
-
-        Parameters
-        ----------
-        tile : str
-            Stored tile identifier.
-        bit : str
-            Stored readout bit identifier.
-
-        Returns
-        -------
-        bool or None
-            Whether the recorded revision matches the current predictor image.
-            None means the table has no recorded revision.
-        """
-        import pyarrow as pa
-        import pyarrow.parquet as pq
-
-        path = self.local_feature_predictor_spots_path(tile, bit)
-        try:
-            metadata = pq.read_metadata(path).metadata or {}
-        except (OSError, pa.ArrowException):
-            return False
-        revision = metadata.get(PREDICTOR_REVISION_KEY)
-        if revision is None:
-            return None
-        root = self._local_entity_root(tile, None, bit)
-        return revision == self._feature_predictor_revision(root)
-
-    def _feature_predictor_revision(self, root: Path) -> bytes | None:
-        """Return the predictor image revision encoded for Parquet metadata.
-
-        Parameters
-        ----------
-        root : Path
-            Logical readout entity path.
-        """
-        predictor = self._image_product(root, PREDICTOR_IMAGE)
-        return predictor["revision"].encode() if predictor else None
+        tile_id = _acquisition_id(self.tile_ids, tile)
+        bit_id = _acquisition_id(self.bit_ids, bit)
+        return (
+            self._feature_predictor_localizations_root_path
+            / tile_id
+            / f"{bit_id}.parquet"
+        )
 
     def load_local_image_metadata(
         self,
@@ -2707,26 +2666,9 @@ class istDatastore:
         -------
         feature_predictor_localizations : pandas.DataFrame or None
             Per-spot measurements for this tile and bit, or None if absent.
-
-        Raises
-        ------
-        ValueError
-            The predictor image or its input changed after the table was written.
         """
-        entity_root = self._local_entity_root(tile, None, bit)
-        tile_id, bit_id = entity_root.parts[-2:]
-        path = self.local_feature_predictor_spots_path(tile_id, bit_id)
-        if not path.exists():
-            print("feature_predictor localizations not found.")
-            return None
-        if self._feature_predictor_revision(entity_root) is not None:
-            self.local_readout_image_name(tile_id, bit_id)
-            if self.local_feature_predictor_spots_are_current(tile_id, bit_id) is False:
-                raise ValueError(
-                    f"Feature predictor image for {tile_id}/{bit_id} changed; "
-                    "rerun readout preprocessing."
-                )
-        return pd.read_parquet(path)
+        path = self.local_feature_predictor_spots_path(tile, bit)
+        return pd.read_parquet(path) if path.exists() else None
 
     def save_local_feature_predictor_spots(
         self,
@@ -2735,10 +2677,6 @@ class istDatastore:
         bit: int | str,
     ) -> None:
         """Save the predicted spots and features for one readout.
-
-        When a predictor image exists, record its Scene revision in the Parquet
-        metadata so stale localizations can be detected. Publish atomically to
-        retain an existing table if writing fails.
 
         Parameters
         ----------
@@ -2749,22 +2687,10 @@ class istDatastore:
         bit : int or str
             Zero-based bit index or identifier.
         """
-        entity_root = self._local_entity_root(tile, None, bit)
-        tile_id, bit_id = entity_root.parts[-2:]
-        path = self.local_feature_predictor_spots_path(tile_id, bit_id)
+        path = self.local_feature_predictor_spots_path(tile, bit)
         path.parent.mkdir(parents=True, exist_ok=True)
-
-        import pyarrow as pa
-        import pyarrow.parquet as pq
-
-        table = pa.Table.from_pandas(spot_df, preserve_index=False)
-        revision = self._feature_predictor_revision(entity_root)
-        if revision is not None:
-            metadata = dict(table.schema.metadata or {})
-            metadata[PREDICTOR_REVISION_KEY] = revision
-            table = table.replace_schema_metadata(metadata)
         with _staged_file(path) as candidate:
-            pq.write_table(table, candidate)
+            spot_df.to_parquet(candidate, index=False)
 
     def load_global_coord_xforms_um(
         self,

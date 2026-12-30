@@ -361,9 +361,8 @@ flags. The datastore version is fixed at creation.
 
 Each Scene's `zarr.json` records the path and current revision of each image
 under `attributes.ist3d.products`. For example, `fusion_type="all_channels"`
-selects `fused/full_dataset` in `fused.ome.zarr`. Each U-FISH spot table records
-the prediction image revision in its Parquet metadata so preprocessing can
-detect stale localizations.
+selects `fused/full_dataset` in `fused.ome.zarr`. U-FISH saves one Parquet spot
+table per tile and bit in `ufish/localizations/`.
 
 Group related tile writes in `with datastore.batch_updates():`. Each image
 has an immutable revision. On successful exit the datastore validates and

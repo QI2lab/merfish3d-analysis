@@ -501,8 +501,9 @@ def test_stale_deconvolution_is_not_selected_after_corrected_image_changes(
             reopened.load_local_readout_image(0, 0, False)
         with pytest.raises(ValueError, match="rerun readout preprocessing"):
             reopened.load_local_fusion_image(0, bit=0)
-        with pytest.raises(ValueError, match="rerun readout preprocessing"):
-            reopened.load_local_feature_predictor_spots(0, 0)
+        pd.testing.assert_frame_equal(
+            reopened.load_local_feature_predictor_spots(0, 0), spots
+        )
         reopened.save_local_feature_predictor_image(
             replacement, tile=0, bit=0, source_image="corrected_data"
         )
