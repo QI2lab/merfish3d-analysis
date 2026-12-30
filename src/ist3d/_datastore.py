@@ -2179,9 +2179,7 @@ class istDatastore:
             return {
                 str(k): istDatastore._to_json_compatible(v) for k, v in value.items()
             }
-        if isinstance(value, tuple):
-            return [istDatastore._to_json_compatible(v) for v in value]
-        if isinstance(value, list):
+        if isinstance(value, (list, tuple)):
             return [istDatastore._to_json_compatible(v) for v in value]
         return value
 
@@ -2226,13 +2224,9 @@ class istDatastore:
             Merged entity metadata.
         """
         entity_root = Path(entity_root_path)
-        if entity_root.parent.parent == self._fiducial_root_path:
-            kind = "fiducial"
-        elif entity_root.parent.parent == self._readouts_root_path:
-            kind = "readouts"
-        elif entity_root.parent.parent == self._tile_scene_path / "auxiliary":
-            kind = "auxiliary"
-        else:
+        relative = entity_root.relative_to(self._tile_scene_path)
+        kind, tile_id, entity_id = relative.parts
+        if kind not in {"fiducial", "readouts", "auxiliary"}:
             raise ValueError("Expected a native acquisition image entity.")
         merged: dict[str, Any] = {}
 
@@ -2249,18 +2243,16 @@ class istDatastore:
             merged.update(self.load_image_metadata(image_path))
 
         state = read_scene(self._tile_scene_path).attrs["ist3d"]
-        key = f"{kind}/{entity_root.parent.name}/{entity_root.name}"
-        merged.update(deepcopy(state.get("entity_metadata", {}).get(key, {})))
+        merged.update(
+            deepcopy(state.get("entity_metadata", {}).get(relative.as_posix(), {}))
+        )
 
         if kind != "fiducial":
-            wavelengths = state.get("readout_wavelengths_um", {}).get(
-                f"{entity_root.parent.name}/{entity_root.name}"
-            )
+            selection = f"{tile_id}/{entity_id}"
+            wavelengths = state.get("readout_wavelengths_um", {}).get(selection)
             if wavelengths is not None:
                 merged.update(excitation_um=wavelengths[0], emission_um=wavelengths[1])
-            linked_round = state.get("round_links", {}).get(
-                f"{entity_root.parent.name}/{entity_root.name}"
-            )
+            linked_round = state.get("round_links", {}).get(selection)
             if linked_round is not None:
                 merged["round_linker"] = self._round_ids.index(linked_round) + 1
 
@@ -2285,17 +2277,13 @@ class istDatastore:
             return
 
         entity_root = Path(entity_root_path)
-        payload = {
-            str(k): self._to_json_compatible(v) for k, v in dict(updates).items()
-        }
-
-        if entity_root.parent.parent == self._fiducial_root_path:
-            kind = "fiducial"
-        elif entity_root.parent.parent == self._readouts_root_path:
-            kind = "readouts"
-        else:
+        if entity_root.parent.parent not in (
+            self._fiducial_root_path,
+            self._readouts_root_path,
+        ):
             raise ValueError("Expected a tile fiducial or readout entity.")
-        key = f"{kind}/{entity_root.parent.name}/{entity_root.name}"
+        key = entity_root.relative_to(self._tile_scene_path).as_posix()
+        payload = self._to_json_compatible(updates)
 
         from ist3d.storage._scene_update import update_scene
 
