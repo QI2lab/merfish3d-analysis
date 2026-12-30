@@ -131,9 +131,11 @@ def test_sofima_estimator_recovers_object_model_warp_field(
         Parameters of the current fixture or test.
     """
     pytest.importorskip("jax")
-    from scipy.ndimage import gaussian_filter, map_coordinates
+    from scipy.ndimage import gaussian_filter
+    from skimage.transform import downscale_local_mean
 
     from ist3d.utils.local_registration import (
+        sample_sofima_displacement_zyx_px,
         warp_array_to_reference_with_affine_and_sofima_flow_gpu,
     )
     from ist3d.utils.sofima_registration import (
@@ -143,13 +145,6 @@ def test_sofima_estimator_recovers_object_model_warp_field(
     upsample = 3
     camera_shape_zyx = (32, 128, 128)
     highres_shape_zyx = tuple(axis_size * upsample for axis_size in camera_shape_zyx)
-    patch_size_zyx = (10, 32, 32)
-    stride_zyx = (5.0, 16.0, 16.0)
-    box_start_xyz = (
-        float(patch_size_zyx[2]) / 2.0,
-        float(patch_size_zyx[1]) / 2.0,
-        float(patch_size_zyx[0]) / 2.0,
-    )
 
     def _make_objects() -> tuple[
         np.ndarray,
@@ -276,195 +271,51 @@ def test_sofima_estimator_recovers_object_model_warp_field(
         highres_image = _render_highres_objects(points_zyx, point_weights, blobs) + 1.0
         highres_image = gaussian_filter(highres_image, sigma=(3.6, 3.3, 3.3))
         z_subsampled = highres_image[upsample // 2 :: upsample]
-        z_size, y_size, x_size = z_subsampled.shape
-        camera = z_subsampled.reshape(
-            z_size,
-            y_size // upsample,
-            upsample,
-            x_size // upsample,
-            upsample,
-        ).mean(axis=(2, 4))
-        return camera.astype(np.float32)
-
-    def _make_camera_flow(amplitude: float) -> np.ndarray:
-        """Construct a known spatially varying displacement field.
-
-        Parameters
-        ----------
-        amplitude : float
-            Displacement amplitude in camera pixels.
-        """
-        flow_shape_zyx = tuple(
-            int(np.floor((axis_size - patch_size) / stride)) + 1
-            for axis_size, patch_size, stride in zip(
-                camera_shape_zyx,
-                patch_size_zyx,
-                stride_zyx,
-                strict=False,
-            )
-        )
-        z_grid, y_grid, x_grid = np.indices(flow_shape_zyx, dtype=np.float32)
-        z_center = (flow_shape_zyx[0] - 1) / 2
-        y_center = (flow_shape_zyx[1] - 1) / 2
-        x_center = (flow_shape_zyx[2] - 1) / 2
-        x_norm = (x_grid - x_center) / max(x_center, 1)
-        y_norm = (y_grid - y_center) / max(y_center, 1)
-        z_norm = (z_grid - z_center) / max(z_center, 1)
-        flow_xyz = np.zeros((3, *flow_shape_zyx), dtype=np.float32)
-        flow_xyz[0] = amplitude * (0.8 * x_norm + 0.2 * y_norm)
-        flow_xyz[1] = amplitude * (-0.7 * y_norm + 0.15 * x_norm)
-        flow_xyz[2] = amplitude * (0.4 * z_norm + 0.05 * x_norm)
-        return flow_xyz
-
-    def _interpolate_flow_at_camera_points(
-        flow_xyz: np.ndarray,
-        points_camera_zyx: np.ndarray,
-    ) -> np.ndarray:
-        """Interpolate XYZ displacement at ZYX camera positions.
-
-        Parameters
-        ----------
-        flow_xyz : ndarray
-            XYZ displacement components in camera pixels on a ZYX lattice.
-        points_camera_zyx : ndarray
-            Point positions in ZYX camera pixels.
-        """
-        coords = np.stack(
-            [
-                (points_camera_zyx[:, 0] - box_start_xyz[2]) / stride_zyx[0],
-                (points_camera_zyx[:, 1] - box_start_xyz[1]) / stride_zyx[1],
-                (points_camera_zyx[:, 2] - box_start_xyz[0]) / stride_zyx[2],
-            ],
-            axis=0,
-        )
-        displacement_xyz = np.stack(
-            [
-                map_coordinates(
-                    flow_xyz[channel_index], coords, order=1, mode="nearest"
-                )
-                for channel_index in range(3)
-            ],
-            axis=1,
-        )
-        return displacement_xyz[:, [2, 1, 0]].astype(np.float32)
-
-    def _deform_objects(
-        points_zyx: np.ndarray,
-        blobs: list[tuple[np.ndarray, np.float32, np.ndarray]],
-        flow_xyz: np.ndarray,
-    ) -> tuple[np.ndarray, list[tuple[np.ndarray, np.float32, np.ndarray]]]:
-        """Displace the object positions using the known camera field.
-
-        Parameters
-        ----------
-        points_zyx : ndarray
-            Point positions in high-resolution ZYX pixels.
-        blobs : list[tuple[ndarray, float, ndarray]]
-            Gaussian object centers, amplitudes, and ZYX widths in high-resolution pixels.
-        flow_xyz : ndarray
-            XYZ displacement components in camera pixels on a ZYX lattice.
-        """
-        displacement_zyx = _interpolate_flow_at_camera_points(
-            flow_xyz,
-            points_zyx / upsample,
-        )
-        moved_points_zyx = points_zyx + displacement_zyx * upsample
-        moved_blobs = []
-        for center_zyx, amplitude, sigma_zyx in blobs:
-            center_camera_zyx = (center_zyx / upsample)[np.newaxis, :]
-            center_displacement_zyx = _interpolate_flow_at_camera_points(
-                flow_xyz,
-                center_camera_zyx,
-            )[0]
-            moved_blobs.append(
-                (center_zyx + center_displacement_zyx * upsample, amplitude, sigma_zyx)
-            )
-        return moved_points_zyx.astype(np.float32), moved_blobs
-
-    def _expected_flow_on_estimated_grid(
-        estimated_flow_xyz: np.ndarray,
-        metadata: dict[str, object],
-        known_flow_xyz: np.ndarray,
-    ) -> np.ndarray:
-        """Sample the known field on the estimated-flow lattice.
-
-        Parameters
-        ----------
-        estimated_flow_xyz : ndarray
-            Estimated XYZ displacement field on its ZYX lattice.
-        metadata : dict[str, object]
-            Origin and stride of the estimated SOFIMA field.
-        known_flow_xyz : ndarray
-            Simulated XYZ displacement field in camera pixels.
-        """
-        estimated_stride_zyx = tuple(float(v) for v in metadata["map_stride_zyx_px"])
-        estimated_box_start_xyz = tuple(
-            float(v) for v in metadata["map_box_start_xyz_px"]
-        )
-        z_grid, y_grid, x_grid = np.indices(
-            estimated_flow_xyz.shape[1:],
-            dtype=np.float32,
-        )
-        coords = np.stack(
-            [
-                (
-                    estimated_box_start_xyz[2]
-                    + z_grid * estimated_stride_zyx[0]
-                    - box_start_xyz[2]
-                )
-                / stride_zyx[0],
-                (
-                    estimated_box_start_xyz[1]
-                    + y_grid * estimated_stride_zyx[1]
-                    - box_start_xyz[1]
-                )
-                / stride_zyx[1],
-                (
-                    estimated_box_start_xyz[0]
-                    + x_grid * estimated_stride_zyx[2]
-                    - box_start_xyz[0]
-                )
-                / stride_zyx[2],
-            ],
-            axis=0,
-        )
-        return np.stack(
-            [
-                map_coordinates(
-                    known_flow_xyz[channel_index],
-                    coords,
-                    order=1,
-                    mode="nearest",
-                )
-                for channel_index in range(3)
-            ],
-            axis=0,
-        )
+        return downscale_local_mean(z_subsampled, (1, upsample, upsample))
 
     points_zyx, point_weights, blobs = _make_objects()
     fixed = _image_camera_from_objects(points_zyx, point_weights, blobs)
-    known_flow_xyz = _make_camera_flow(10.0)
-    moved_points_zyx, moved_blobs = _deform_objects(points_zyx, blobs, known_flow_xyz)
-    moving = _image_camera_from_objects(moved_points_zyx, point_weights, moved_blobs)
 
-    estimated_flow_xyz, metadata = estimate_sofima_flow_field_xyz_px(
-        fixed,
-        moving,
+    # The default 10 x 32 x 32 patches sample this volume on a 5 x 7 x 7 grid.
+    stride_zyx = [5, 16, 16]
+    box_start_xyz = [16, 16, 5]
+    z, y, x = np.meshgrid(
+        np.linspace(-1, 1, 5, dtype=np.float32),
+        np.linspace(-1, 1, 7, dtype=np.float32),
+        np.linspace(-1, 1, 7, dtype=np.float32),
+        indexing="ij",
+    )
+    known_flow_xyz = 10 * np.stack(
+        [0.8 * x + 0.2 * y, -0.7 * y + 0.15 * x, 0.4 * z + 0.05 * x]
     )
 
-    expected_flow_xyz = _expected_flow_on_estimated_grid(
-        estimated_flow_xyz,
-        metadata,
-        known_flow_xyz,
+    # Displace point sources and Gaussian centers in camera pixels before imaging.
+    centers = np.vstack((points_zyx, [center for center, _, _ in blobs]))
+    displacement = sample_sofima_displacement_zyx_px(
+        cuda.asarray(centers.T / upsample),
+        cuda.asarray(known_flow_xyz),
+        cuda.asarray(stride_zyx),
+        cuda.asarray(box_start_xyz),
+        mode="nearest",
     )
-    flow_error_xyz = estimated_flow_xyz - expected_flow_xyz
-    flow_rmse_xyz = np.sqrt(np.mean(flow_error_xyz**2, axis=(1, 2, 3)))
-    interior_flow_error_xyz = flow_error_xyz[
-        :,
-        1:-1,
-        1:-1,
-        1:-1,
+    moved = centers + cuda.asnumpy(displacement.T) * upsample
+    moved_blobs = [
+        (center, amplitude, sigma)
+        for center, (_, amplitude, sigma) in zip(
+            moved[len(points_zyx) :], blobs, strict=True
+        )
     ]
+    moving = _image_camera_from_objects(
+        moved[: len(points_zyx)], point_weights, moved_blobs
+    )
+
+    estimated_flow_xyz, metadata = estimate_sofima_flow_field_xyz_px(fixed, moving)
+    assert metadata["map_stride_zyx_px"] == stride_zyx
+    assert metadata["map_box_start_xyz_px"] == box_start_xyz
+    assert estimated_flow_xyz.shape == known_flow_xyz.shape
+    flow_error_xyz = estimated_flow_xyz - known_flow_xyz
+    flow_rmse_xyz = np.sqrt(np.mean(flow_error_xyz**2, axis=(1, 2, 3)))
+    interior_flow_error_xyz = flow_error_xyz[:, 1:-1, 1:-1, 1:-1]
     output_png = request.config.getoption("--sofima-output-png")
     if output_png is not None:
         corrected = warp_array_to_reference_with_affine_and_sofima_flow_gpu(
@@ -483,14 +334,13 @@ def test_sofima_estimator_recovers_object_model_warp_field(
             fixed=fixed,
             moving=moving,
             corrected=corrected,
-            expected_flow_xyz=expected_flow_xyz,
+            expected_flow_xyz=known_flow_xyz,
             estimated_flow_xyz=estimated_flow_xyz,
         )
 
     assert metadata["status"] == "ok"
     assert metadata["valid_flow_vectors"] > 400
     assert metadata["residual_iterations"] == 2
-    assert estimated_flow_xyz.shape[0] == 3
     assert np.sqrt(np.mean(flow_error_xyz**2)) < 0.75
     assert np.sqrt(np.mean(interior_flow_error_xyz**2)) < 0.75
     assert np.all(flow_rmse_xyz < np.asarray([0.7, 0.7, 0.75]))
