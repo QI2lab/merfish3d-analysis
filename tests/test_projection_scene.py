@@ -416,9 +416,9 @@ def test_projection_scene_reopens_with_cellpose_labels(image_datastore):
         label_grid.model_dump(exclude={"input", "output", "name"})
     )
     source = label_model.image_label.source
-    source_path = "../../" if source is None or source.image is None else source.image
+    assert source.image == "../../"
     assert (
-        scene_path / image_path / "labels" / label_name / source_path
+        scene_path / image_path / "labels" / label_name / source.image
     ).resolve() == (scene_path / image_path).resolve()
     dataset = label_model.multiscales[0].datasets[0]
     np.testing.assert_array_equal(
@@ -451,6 +451,7 @@ def test_real_cellpose_segments_fused_projection_scene(image_datastore):
         Synthetic acquisition datastore.
     """
     import torch
+    from ist3d.qi2labDataStore import qi2labDataStore
     from roifile import roiread
     from scipy.ndimage import gaussian_filter
     from skimage import data
@@ -460,7 +461,6 @@ def test_real_cellpose_segments_fused_projection_scene(image_datastore):
         DataRegistration,
         GlobalRegistrationConfig,
     )
-    from ist3d.qi2labDataStore import qi2labDataStore
 
     if not torch.cuda.is_available():
         pytest.skip("Cellpose integration requires CUDA")

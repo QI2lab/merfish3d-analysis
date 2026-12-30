@@ -987,9 +987,7 @@ def test_public_image_write_and_read_modes(
     assert metadata.version == "0.6"
     if writer == "save_global_cellpose_segmentation_image":
         assert isinstance(metadata, v06.LabelImage)
-    assert group[metadata.multiscales[0].datasets[0].path].metadata.shape == tuple(
-        shape
-    )
+    assert group[metadata.multiscales[0].datasets[0].path].shape == tuple(shape)
     for mode in [False, True, None]:
         loaded = getattr(datastore, reader)(**selection, return_future=mode)
         if reader == "load_local_sofima_flow_field":

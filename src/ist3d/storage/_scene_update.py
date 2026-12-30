@@ -13,7 +13,7 @@ from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Any
 
 from filelock import FileLock
-from yaozarrs import open_group, v06
+from yaozarrs import ZarrGroup, open_group, v06
 from yaozarrs.write._common._groups import _create_zarr3_group
 
 if TYPE_CHECKING:
@@ -72,13 +72,13 @@ class SceneState:
 SceneUpdate = Callable[[v06.Scene, dict[str, Any]], tuple[v06.Scene, dict[str, Any]]]
 
 
-def _load_scene(path: Path) -> SceneState:
+def _load_scene(path: Path | ZarrGroup) -> SceneState:
     """Read a native Scene and its non-OME attributes through yaozarrs.
 
     Parameters
     ----------
-    path : pathlib.Path
-        Canonical Scene path.
+    path : pathlib.Path or yaozarrs.ZarrGroup
+        Canonical Scene path or an open Scene group.
     """
     group = open_group(path)
     metadata = group.ome_metadata(strict=True)
@@ -152,19 +152,21 @@ _BATCHES: ContextVar[dict[Path, _SceneBatch] | None] = ContextVar(
 )
 
 
-def read_scene(dest: str | PathLike) -> SceneState:
+def read_scene(dest: str | PathLike | ZarrGroup) -> SceneState:
     """Return the current revision or this worker's pending metadata view.
 
     Parameters
     ----------
-    dest : str or os.PathLike
-        Existing local Scene directory.
+    dest : str, os.PathLike or yaozarrs.ZarrGroup
+        Existing local Scene directory or an already opened snapshot.
 
     Notes
     -----
     The snapshot is read-only. Atomic root replacement invalidates cached
     metadata, including updates made in other processes.
     """
+    if isinstance(dest, ZarrGroup):
+        return _load_scene(dest)
     path = _local_scene_path(dest)
     batches = _BATCHES.get()
     if batches is not None and path in batches:

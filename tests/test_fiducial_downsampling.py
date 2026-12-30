@@ -570,9 +570,9 @@ def test_two_tile_registration_fuses_directly_to_zarr(
     datasets = model.multiscales[0].datasets
     assert len(datasets) == 2
     for dataset in datasets:
-        metadata = group[dataset.path].metadata
-        assert list(metadata.dimension_names) == ["z", "y", "x"]
-        codecs = metadata.model_dump(mode="json")["codecs"]
+        array = group[dataset.path]
+        assert list(array.dimension_names) == ["z", "y", "x"]
+        codecs = array.metadata.model_dump(mode="json")["codecs"]
         blosc = next(codec for codec in codecs if codec["name"] == "blosc")
         assert blosc["configuration"]["cname"] == "zstd"
         assert blosc["configuration"]["clevel"] == 1

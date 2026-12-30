@@ -5,9 +5,8 @@ import os
 
 import numpy as np
 import pytest
-from yaozarrs import open_group
-
 from ist3d.qi2labDataStore import qi2labDataStore
+from yaozarrs import open_group
 
 
 @pytest.mark.unit
@@ -263,9 +262,13 @@ def test_invalid_tile_or_round_index_returns_none(image_datastore, tile, round_i
 
 @pytest.mark.unit
 @pytest.mark.parametrize(
-    "masks", [np.ones((1, 3, 4), dtype=np.uint16), np.ones((3, 4), dtype=float)]
+    ("masks", "error"),
+    [
+        (np.ones((1, 3, 4), dtype=np.uint16), "projection grid"),
+        (np.ones((3, 4), dtype=float), "integer"),
+    ],
 )
-def test_invalid_mask_does_not_publish_labels(image_datastore, masks):
+def test_invalid_mask_does_not_publish_labels(image_datastore, masks, error):
     """Invalid mask does not publish labels.
 
     Parameters
@@ -274,6 +277,8 @@ def test_invalid_mask_does_not_publish_labels(image_datastore, masks):
         Synthetic acquisition datastore.
     masks : ndarray
         Invalid segmentation shape or dtype.
+    error : str
+        Expected grid or dtype validation message.
     """
     datastore = image_datastore
     datastore.save_global_fiducial_projection(
@@ -282,7 +287,7 @@ def test_invalid_mask_does_not_publish_labels(image_datastore, masks):
         [0, 0, 0],
         datastore.voxel_size_zyx_um,
     )
-    with pytest.raises(ValueError, match="integer YX"):
+    with pytest.raises(ValueError, match=error):
         datastore.save_global_cellpose_segmentation_image(masks, [1, 1, 1])
     assert datastore.load_global_cellpose_segmentation_image(False) is None
 

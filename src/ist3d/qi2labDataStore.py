@@ -32,6 +32,7 @@ from ist3d.utils.spacing import (
 
 if TYPE_CHECKING:
     from tensorstore import Future, TensorStore
+    from yaozarrs._zarr import ZarrArray
 
 
 class qi2labDataStore:
@@ -505,9 +506,7 @@ class qi2labDataStore:
                 and self._deconvolution_source_is_current(root) is False
             ):
                 continue
-            group = open_group(path)
-            image = group.ome_metadata(strict=True)
-            return mvs_array(group[image.multiscales[0].datasets[0].path], chunks)
+            return mvs_array(self._image_array(path), chunks)
         raise FileNotFoundError(f"Missing fusion input for {root}.")
 
     def local_readout_image_name(self, tile: int | str, bit: int | str) -> str:
@@ -2183,16 +2182,8 @@ class qi2labDataStore:
         tuple[int, ...] | None
             Image array shape, or ``None`` when the image is unavailable.
         """
-        path = qi2labDataStore._image_store_path(image_path)
-        if not path.exists():
-            return None
-
         try:
-            group = open_group(str(path))
-            dataset = group.ome_metadata(strict=True).multiscales[0].datasets[0]
-            array_0 = group[dataset.path]
-            shape = array_0.metadata.shape
-            return tuple(int(dim) for dim in shape)
+            return qi2labDataStore._image_array(image_path).shape
         except (FileNotFoundError, KeyError):
             return None
 
@@ -2564,21 +2555,22 @@ class qi2labDataStore:
         return outlines
 
     @staticmethod
-    def _check_for_zarr_array(image_path: Path | str) -> None:
-        """Check if image exists and is readable via yaozarrs.
+    def _image_array(image_path: Path | str) -> "ZarrArray":
+        """Open the full-resolution array named by the NGFF image metadata.
 
         Parameters
         ----------
         image_path : Path or str
             Image store path.
-        """
-        image_path = qi2labDataStore._image_store_path(image_path)
-        if not image_path.exists():
-            raise FileNotFoundError(image_path)
 
-        group = open_group(str(image_path))
+        Returns
+        -------
+        yaozarrs._zarr.ZarrArray
+            Array metadata and lazy access to the stored pixels.
+        """
+        group = open_group(qi2labDataStore._image_store_path(image_path))
         dataset = group.ome_metadata(strict=True).multiscales[0].datasets[0]
-        _ = group[dataset.path]
+        return group[dataset.path]
 
     @staticmethod
     def _load_from_zarr_array(
@@ -2600,15 +2592,9 @@ class qi2labDataStore:
             Read future, immediate array, or lazy TensorStore handle obtained
             through yaozarrs.
         """
-        image_path = qi2labDataStore._image_store_path(image_path)
-        group = open_group(str(image_path))
-        dataset = group.ome_metadata(strict=True).multiscales[0].datasets[0]
-        current_array = group[dataset.path].to_tensorstore()
+        from ist3d.storage.ome import read_array
 
-        if return_future is None:
-            return current_array
-        read_future = current_array.read()
-        return read_future if return_future else read_future.result()
+        return read_array(qi2labDataStore._image_array(image_path), return_future)
 
     @staticmethod
     def _save_to_zarr_array(
@@ -2955,7 +2941,7 @@ class qi2labDataStore:
                 )
 
                 try:
-                    self._check_for_zarr_array(current_local_zarr_path)
+                    self._image_array(current_local_zarr_path)
                 except (OSError, ValueError):
                     print(tile_id, round_id)
                     print("Corrected fiducial data missing.")
@@ -2980,7 +2966,7 @@ class qi2labDataStore:
                 )
 
                 try:
-                    self._check_for_zarr_array(current_local_zarr_path)
+                    self._image_array(current_local_zarr_path)
                 except (OSError, ValueError):
                     print(tile_id, bit_id)
                     print("Corrected readout data missing.")
@@ -2991,11 +2977,11 @@ class qi2labDataStore:
                 path = self.local_image_path(
                     tile_id, "corrected_data", round=round_idx, channel=channel
                 )
-                self._check_for_zarr_array(path)
+                shape = self._image_array(path).shape
                 reference = self.local_image_path(
                     tile_id, "corrected_data", round=round_idx
                 )
-                if self.image_shape(path) != self.image_shape(reference):
+                if shape != self.image_shape(reference):
                     raise ValueError(
                         f"Auxiliary and fiducial image shapes differ for {tile_id}."
                     )
@@ -3042,9 +3028,8 @@ class qi2labDataStore:
                     tile_id, f"{self.feature_predictor_folder_name}_data", bit=bit_id
                 )
 
-                try:
-                    self._check_for_zarr_array(current_local_zarr_path)
-                except (OSError, ValueError):
+                feature_shape = self.image_shape(current_local_zarr_path)
+                if feature_shape is None:
                     print(tile_id, bit_id)
                     print("feature_predictor prediction missing.")
                 corrected_shape = self.image_shape(
@@ -3053,7 +3038,6 @@ class qi2labDataStore:
                 decon_shape = self.image_shape(
                     self.local_image_path(tile_id, "decon_data", bit=bit_id)
                 )
-                feature_shape = self.image_shape(current_local_zarr_path)
                 shapes = [
                     shape
                     for shape in (corrected_shape, decon_shape, feature_shape)
@@ -3100,7 +3084,7 @@ class qi2labDataStore:
             current_local_zarr_path = str(fused_image_path)
 
             try:
-                self._check_for_zarr_array(current_local_zarr_path)
+                self._image_array(current_local_zarr_path)
             except (OSError, ValueError) as exc:
                 raise FileNotFoundError("Fused data missing.") from exc
             if self.load_global_fiducial_projection(return_future=None) is None:

@@ -16,9 +16,32 @@ from ist3d.storage._scene_update import read_scene, update_scene
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
+    from tensorstore import Future, TensorStore
+    from yaozarrs._zarr import ZarrArray
+
 
 class ConcurrentSceneUpdateError(RuntimeError):
     """A Scene product or transform changed after a worker read it."""
+
+
+def read_array(
+    array: ZarrArray, return_future: bool | None
+) -> np.ndarray | Future | TensorStore:
+    """Read an image or displacement array through yaozarrs and TensorStore.
+
+    Parameters
+    ----------
+    array : yaozarrs._zarr.ZarrArray
+        NGFF dataset in stored axis order.
+    return_future : bool or None
+        True starts an asynchronous read, False waits for the NumPy array,
+        and None returns the lazy TensorStore handle.
+    """
+    store = array.to_tensorstore()
+    if return_future is None:
+        return store
+    future = store.read()
+    return future if return_future else future.result()
 
 
 def _image_revision_path(selection: str, revision: str) -> str:
@@ -723,14 +746,14 @@ def publish_sofima_field(
     system = v06.CoordinateSystem(
         name="intrinsic",
         axes=[
-            v06.CustomAxis(name="d", type="displacement", discrete=True),
+            v06.Axis(name="d", type="displacement", discrete=True),
             *[v06.SpaceAxis(name=axis) for axis in "zyx"],
         ],
     )
     xyz_system = v06.CoordinateSystem(
         name="xyz_lattice",
         axes=[
-            v06.CustomAxis(name="d", type="displacement", discrete=True),
+            v06.Axis(name="d", type="displacement", discrete=True),
             *[v06.SpaceAxis(name=axis) for axis in "xyz"],
         ],
     )
@@ -1076,7 +1099,7 @@ def publish_projection_labels(path: str | Path, labels: Any) -> None:
     from ist3d.storage._scene_update import _scene_lock
 
     path = Path(path)
-    root = open_group(path)
+    root = read_scene(path)
     product = root.attrs["qi2lab"]["products"]["projection/fiducial"]
     image_path = path / product["path"]
     target = image_path / "labels"
@@ -1087,15 +1110,11 @@ def publish_projection_labels(path: str | Path, labels: Any) -> None:
     model = source.ome_metadata(strict=True)
     dataset = model.multiscales[0].datasets[0]
     masks = np.asarray(labels)
-    if not np.issubdtype(masks.dtype, np.integer) or tuple(masks.shape) != tuple(
-        source[dataset.path].metadata.shape
-    ):
-        raise ValueError(
-            "Cellpose labels must be an integer YX image on the projection grid."
-        )
+    if masks.shape != source[dataset.path].shape:
+        raise ValueError("Cellpose labels must match the YX projection grid.")
     label_model = v06.LabelImage(
         multiscales=model.multiscales,
-        image_label=v06.ImageLabel(source=v06.LabelSource(image="../../")),
+        image_label=v06.ImageLabel(source=v06.LabelSource()),
     )
     name = f"cellpose_{uuid4().hex}.ome.zarr"
     with TemporaryDirectory(prefix=f".{path.name}.labels-", dir=path.parent) as temp:
@@ -1111,7 +1130,7 @@ def publish_projection_labels(path: str | Path, labels: Any) -> None:
         open_group(staged_image).validate(strict=True)
 
         with _scene_lock(path.resolve()):
-            current = open_group(path).attrs["qi2lab"]["products"][
+            current = read_scene(path).attrs["qi2lab"]["products"][
                 "projection/fiducial"
             ]
             if current["revision"] != product["revision"]:
@@ -1126,12 +1145,8 @@ def publish_projection_labels(path: str | Path, labels: Any) -> None:
             if not target.exists():
                 os.rename(staged_labels, target)
             else:
-                existing = open_group(target)
-                old_model = existing.ome_metadata(strict=True)
                 names = [
-                    item
-                    for item in old_model.labels
-                    if not item.startswith("cellpose_")
+                    item for item in current_labels if not item.startswith("cellpose_")
                 ]
                 names.append(name)
                 os.rename(staged_labels / name, target / name)
@@ -1201,17 +1216,12 @@ def load_sofima_field(
     tuple or None
         Field and metadata, or None if the transform is still identity.
     """
-    group = open_group(path)
-    scene = group.ome_metadata(strict=True)
-    if not isinstance(scene, v06.Scene):
-        raise ValueError("Expected an NGFF 0.6 Scene.")
-    transforms = {t.name: t for t in scene.scene.coordinateTransformations}
-    transform = transforms[transform_name]
+    transform = read_scene(path).transforms[transform_name]
     if isinstance(transform, v06.IdentityTransformation):
         return None
     if not isinstance(transform, v06.DisplacementsTransformation):
         raise ValueError(f"Transform {transform_name!r} is not a displacement field.")
-    field = group[transform.path]
+    field = open_group(path)[transform.path]
     field_model = field.ome_metadata(strict=True)
     if not isinstance(field_model, v06.Image):
         raise ValueError("The displacement field must be an NGFF image.")
@@ -1226,15 +1236,14 @@ def load_sofima_field(
     if not np.isclose(field_spacing[0], 1) or not np.isclose(field_origin[0], 0):
         raise ValueError("The displacement axis must have unit scale and zero origin.")
     field_array = field[field_dataset.path]
-    dimension_names = getattr(field_array.metadata, "dimension_names", None)
+    dimension_names = field_array.dimension_names
     if dimension_names is not None and list(dimension_names) != [
         axis.name for axis in axes
     ]:
         raise ValueError(
             "Displacement array dimension names do not match the NGFF axes."
         )
-    lazy = field_array.to_tensorstore()
-    if lazy.ndim != 4 or lazy.shape[0] != 3:
+    if field_array.ndim != 4 or field_array.shape[0] != 3:
         raise ValueError("Expected three XYZ displacement components.")
     metadata = dict(field.attrs)
     metadata.pop("ome", None)
@@ -1242,7 +1251,4 @@ def load_sofima_field(
         map_stride_zyx_px=field_spacing[1:].tolist(),
         map_box_start_xyz_px=field_origin[1:][::-1].tolist(),
     )
-    if return_future is None:
-        return lazy, metadata
-    future = lazy.read()
-    return (future if return_future else future.result()), metadata
+    return read_array(field_array, return_future), metadata
