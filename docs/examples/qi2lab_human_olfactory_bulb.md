@@ -13,7 +13,7 @@ You need to make sure you have a working `uv` environment with
 `ist3d` properly installed, `proseg` installed if you plan to run
 downstream RNA-based segmentation refinement, and our human olfactory bulb 3D
 MERFISH dataset downloaded. The dataset is approximately 0.7 TB, and you will
-need roughly another 0.5 TB for the `qi2labDataStore` used for registration,
+need roughly another 0.5 TB for the `istDatastore` used for registration,
 segmentation, pixel decoding, filtering, and cell assignment.
 
 - [ist3d](https://github.com/qi2lab/ist3d)
@@ -58,11 +58,12 @@ uv run qi2lab-decode --help
 ### Create the datastore and estimate flatfields
 
 ```bash
-uv run qi2lab-datastore /path/to/data
+uv run ist-datastore /path/to/data
 ```
 
-This default invocation performs camera conversion and hot-pixel correction,
-then estimates and applies illumination flatfields. Each channel uses up to
+This creates `/path/to/data/istdatastore/`, performs camera conversion and
+hot-pixel correction, then estimates and applies illumination flatfields.
+Each channel uses up to
 100 distinct tiles with first-round fiducial signal. Set the limit with
 `--max-flatfield-images`. The estimated maps are saved as
 `/path/to/data/illuminations.ome.tif` by default.
@@ -71,7 +72,7 @@ To reuse an existing `illuminations.ome.tif` instead of estimating new maps,
 place it in the experiment root and pass `--use-illuminations`:
 
 ```bash
-uv run qi2lab-datastore /path/to/data --use-illuminations
+uv run ist-datastore /path/to/data --use-illuminations
 ```
 
 ### Preprocess with fiducial-only deconvolution

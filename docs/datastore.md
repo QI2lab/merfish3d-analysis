@@ -1,12 +1,25 @@
-# qi2lab DataStore overview
+# istDatastore overview
 
-## Philosophy
+`istDatastore` stores MERFISH images and their spatial relationships in
+[OME-NGFF v0.6](https://ngff.openmicroscopy.org/latest/) Scenes. The datastore
+uses [yaozarrs](https://imaging-formats.github.io/yaozarrs/) for metadata,
+TensorStore for array I/O and [Parquet](https://parquet.apache.org/) for tables.
 
-To efficiently handle 3D MERFISH experiments, `qi2labDataStore` stores images and their spatial relationships in an [OME-NGFF v0.6](https://ngff.openmicroscopy.org/latest/) Scene. Images are accessed through [yaozarrs](https://imaging-formats.github.io/yaozarrs/) and TensorStore. Tabular outputs are stored as [Parquet](https://parquet.apache.org/docs/).
+## Datastore version
+
+Regenerate earlier datastores from the original acquisition data. For qi2lab
+microscopes, run `uv run ist-datastore /path/to/experiment`. The command
+creates `/path/to/experiment/istdatastore/` by default.
+
+ist3d 0.16.0 writes `"0.16.0"` to `Version` in `datastore_state/state.json`
+and to `ist3d.schema_version` in each Scene's root attributes. Both values
+must match the installed package version. Opening with `validate=False`
+skips image checks and still enforces these versions. The OME-NGFF version
+remains `0.6`.
 
 ## Important considerations
 
-To create a `qi2labDataStore`, we need to know the following metadata:
+To create an `istDatastore`, collect the following metadata.
 
 - the effective xy pixel size and z step
 - the objective numerical aperture
@@ -114,12 +127,12 @@ import numpy as np
 import pandas as pd
 from tifffile import imread
 
-from ist3d.qi2labDataStore import qi2labDataStore
+from ist3d import istDatastore
 
 # define the datastore directory and create the datastore
 root_path = Path(r"/path/to/dataset/")
 raw_path = root_path / "raw_data"
-datastore = qi2labDataStore(root_path / "qi2labdatastore")
+datastore = istDatastore(root_path / "istdatastore")
 
 # required metadata
 datastore.channels_in_data = ["alexa488", "alexa561", "alexa647"]
@@ -242,7 +255,7 @@ extent (`map_box_size_xyz_px`), and the output grid shape
 (`reference_shape_zyx_px`). SOFIMA vectors are patch-centered, so the first
 sample is normally at half the patch size.
 
-## DataStore structure
+## Datastore structure
 
 The datastore root is a directory containing separate NGFF v0.6 Scenes and
 associated product folders. The writer names native image directories with the
@@ -252,7 +265,7 @@ revision, which the datastore API resolves.
 ```text
 /experiment
 ├── raw_data/
-└── qi2labdatastore/
+└── istdatastore/
     ├── tiles.ome.zarr/                  # acquisition Scene, images and transforms
     │   ├── image_tile0000_round001_corrected_data_<revision>.ome.zarr/
     │   ├── image_tile0000_bit001_decon_data_<revision>.ome.zarr/
@@ -310,16 +323,21 @@ coordinates. Per-tile and filtered global codewords are stored under
 - Calibration arrays are NGFF v0.6 images. PSFs are stored individually under
   `psfs/images/`, allowing different shapes per channel.
 
-## DataStore API
+## Datastore API
 
-Nearly all parameters are accessible as class properties and all data has helper functions for reading and writing. The full API reference is available at [qi2labDataStore](reference/classes/qi2labDataStore.md).
+The [istDatastore reference](reference/classes/istDatastore.md) lists the
+acquisition properties and methods for reading and writing data.
 
-Group related tile writes in `with datastore.batch_updates():`. Pixel writes
-retain their immutable image revisions; the datastore publishes and validates
-the combined Scene metadata once on successful exit. The writing worker can
-read pending products within the context, while other workers see the
-committed Scene. Concurrent disjoint updates are preserved and overlapping
-revision conflicts are rejected.
+Reading `datastore.datastore_state` returns a copy. Assign a dictionary such
+as `datastore.datastore_state = {"Corrected": True}` to update the specified
+flags. The datastore version is fixed at creation.
+
+Group related tile writes in `with datastore.batch_updates():`. Each image
+has an immutable revision. On successful exit the datastore validates and
+publishes the combined Scene metadata once. The writing worker can read
+pending products within the context, while other workers see the committed
+Scene. The datastore preserves concurrent changes to different products and
+rejects conflicting updates to the same revision.
 
 ## Image access and coordinates
 
@@ -330,8 +348,15 @@ mapping, the projection is assigned pixel Z=10. An optional TIFF can be exported
 for the Cellpose GUI.
 
 Processing commands accept either an experiment directory containing
-`qi2labdatastore` or the datastore directory itself.
+`istdatastore` or the datastore directory itself.
 
-Image readers accept `return_future=True` for a read future, `False` for a NumPy
-array, or `None` for a lazy handle. Image writers run synchronously through
-yaozarrs and complete pixel writes before publishing metadata.
+Image readers accept `return_future=True` for a TensorStore read future,
+`False` for a NumPy array, or `None` for a lazy TensorStore handle.
+Native image, calibration, label and displacement field writes use the
+yaozarrs TensorStore writer. Multiview-stitcher writes the unsharded fused
+images and pyramid levels directly to Zarr. The datastore publishes the
+Scene metadata after the pixels are written.
+
+For sharded inputs, the datastore exposes a lazy TensorStore view to
+multiview-stitcher. This lets it add singleton axes and combine channels
+without rewriting the native arrays or loading entire images into memory.

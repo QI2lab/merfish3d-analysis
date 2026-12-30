@@ -49,8 +49,8 @@ simulation-data/ist3d-simulation/
 
 ## Processing steps
 
-First convert a simulation to the qi2lab acquisition format, then create a
-qi2lab datastore, preprocess, decode, and compare with ground truth. For example:
+First convert a simulation to the qi2lab acquisition format. Then create the
+ist3d datastore, preprocess, decode, and compare with ground truth.
 
 ```bash
 uv run sim-convert simulation-data/ist3d-simulation/example_16bit_cells/0.315

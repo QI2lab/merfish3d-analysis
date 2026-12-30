@@ -7,7 +7,7 @@ decoders. Choose a decoder when fitting the normalization and calling transcript
 
 ```mermaid
 flowchart LR
-    optics["Microscope and camera calibrations"] --> store[("qi2labDataStore")]
+    optics["Microscope and camera calibrations"] --> store[("istDatastore")]
     order["Codebook and experiment order"] --> store
     tiles["Tiles, rounds and optical channels"] --> store
     stains["Optional segmentation sources"] -.-> store
@@ -30,7 +30,7 @@ flowchart TD
     maps --> scene
 ```
 
-`qi2lab-datastore` stores each stack on its native grid. Stage positions,
+`ist-datastore` stores each stack on its native grid. Stage positions,
 axis orientation and voxel spacing determine its initial placement in the world.
 
 ## Local registration and feature prediction
@@ -88,7 +88,7 @@ uv run qi2lab-preprocess /path/to/experiment --global-registration-only --overwr
 ## Fuse all channels
 
 Once local and global registrations are complete, create one multichannel
-OME-NGFF v0.6 image in `qi2labdatastore/fused.ome.zarr`:
+OME-NGFF v0.6 image in `istdatastore/fused.ome.zarr`:
 
 ```bash
 uv run qi2lab-fuseall /path/to/experiment \
@@ -101,7 +101,7 @@ uv run qi2lab-fuseall /path/to/experiment \
 Channel 0 is the first-round fiducial; remaining channels are the codebook bits
 in numeric order. Fusion applies local and global affine registration; chromatic
 correction is applied during decoding, and SOFIMA fields are not used in fusion.
-Add `--write-ome-tiffs` to export each channel under `qi2labdatastore/fused_tiff/`.
+Add `--write-ome-tiffs` to export each channel under `istdatastore/fused_tiff/`.
 
 Fusion uses lossless Blosc-Zstd compression by default. The command also accepts
 `blosc-lz4` and `zstd`, with compression levels from 1 to 9. Choose
