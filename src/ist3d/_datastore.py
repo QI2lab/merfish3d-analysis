@@ -47,6 +47,21 @@ def _staged_file(path: Path) -> Iterator[Path]:
         candidate.replace(path)
 
 
+def _acquisition_id(names: list[str], value: int | str) -> str:
+    """Select a stored name for a Scene key or file path.
+
+    Parameters
+    ----------
+    names : list of str
+        Tile, round, or bit names in acquisition order.
+    value : int or str
+        Zero-based index or stored name.
+    """
+    if isinstance(value, str):
+        value = names.index(value)
+    return names[value]
+
+
 class istDatastore:
     """Create or open an ist3d datastore.
 
@@ -330,13 +345,14 @@ class istDatastore:
         channel : int or None, default None
             Optical channel in the selected round. None or 0 selects its fiducial.
         """
-        tile_id = self._tiles[tile]
+        tile_id = _acquisition_id(self._tile_ids, tile)
         if bit is not None:
-            return self._readouts_root_path / tile_id / self._bits[bit]
-        round_id = self._rounds[round]
+            return (
+                self._readouts_root_path / tile_id / _acquisition_id(self._bit_ids, bit)
+            )
+        r = self._round_ids.index(round) if isinstance(round, str) else round
         if channel is None or channel == 0:
-            return self._fiducial_root_path / tile_id / round_id
-        r = self._round_ids.index(round_id)
+            return self._fiducial_root_path / tile_id / self._round_ids[r]
         number = int(self.experiment_order.iloc[r, channel])
         if number > 0:
             return self._readouts_root_path / tile_id / self._bit_ids[number - 1]
@@ -580,11 +596,7 @@ class istDatastore:
         Path
             Localization Parquet path; the file may not yet exist.
         """
-        return (
-            self._feature_predictor_localizations_root_path
-            / self._tiles[tile]
-            / f"{self._bits[bit]}.parquet"
-        )
+        return self._feature_predictor_localizations_root_path / tile / f"{bit}.parquet"
 
     def local_feature_predictor_spots_are_current(
         self, tile: str, bit: str
@@ -857,7 +869,7 @@ class istDatastore:
     @property
     def num_tiles(self) -> int | None:
         """Number of acquired tiles."""
-        return getattr(self, "_num_tiles", None)
+        return len(self._tile_ids) if self.tile_ids is not None else None
 
     @num_tiles.setter
     def num_tiles(self, value: int) -> None:
@@ -1110,17 +1122,6 @@ class istDatastore:
         order.to_parquet(self._order_path, engine="pyarrow", index=False)
         self._index_order(order)
 
-    @staticmethod
-    def _index_ids(names: list[str]) -> dict[int | str, str]:
-        """Index stored names by both zero-based position and identifier.
-
-        Parameters
-        ----------
-        names : list of str
-            Tile, round, or bit identifiers in acquisition order.
-        """
-        return {key: name for i, name in enumerate(names) for key in (i, name)}
-
     def _index_tiles(self, count: int) -> None:
         """Index tiles from zero.
 
@@ -1129,9 +1130,7 @@ class istDatastore:
         count : int
             Number of acquired tiles.
         """
-        self._num_tiles = count
         self._tile_ids = [f"tile{i:04d}" for i in range(count)]
-        self._tiles = self._index_ids(self._tile_ids)
 
     def _index_order(self, order: pd.DataFrame) -> None:
         """Index rounds and barcode bits from the one-based acquisition table.
@@ -1145,8 +1144,6 @@ class istDatastore:
         num_bits = int(order.to_numpy()[:, 1:].max())
         self._round_ids = [f"round{i + 1:03d}" for i in range(len(order))]
         self._bit_ids = [f"bit{i + 1:03d}" for i in range(num_bits)]
-        self._rounds = self._index_ids(self._round_ids)
-        self._bits = self._index_ids(self._bit_ids)
 
     @property
     def segmentation_sources(self) -> dict[str, tuple[int, int]]:
@@ -1764,9 +1761,8 @@ class istDatastore:
                 else f"{tile_id}/{entity_id}/moving"
             )
         if kind == "readouts":
-            round_id = self._round_ids[
-                self.load_local_round_linker(tile_id, entity_id) - 1
-            ]
+            links = read_scene(self._tile_scene_path).attrs["ist3d"]["round_links"]
+            round_id = links[f"{tile_id}/{entity_id}"]
         else:
             r = next(
                 r
@@ -2333,6 +2329,20 @@ class istDatastore:
 
         update_scene(self._tile_scene_path, update)
 
+    def _round_key(self, tile: int | str, round: int | str) -> str:
+        """Return the shared Scene prefix for one tile's round transforms.
+
+        Parameters
+        ----------
+        tile : int or str
+            Zero-based tile index or identifier.
+        round : int or str
+            Zero-based round index or identifier.
+        """
+        tile_id = _acquisition_id(self._tile_ids, tile)
+        round_id = _acquisition_id(self._round_ids, round)
+        return f"{tile_id}/{round_id}"
+
     def load_local_stage_position_zyx_um(
         self,
         tile: int | str,
@@ -2354,11 +2364,9 @@ class istDatastore:
         affine_zyx_um: ArrayLike or None
             Affine transformation between stage and camera
         """
-        entity_root = self._local_entity_root(tile, round, None)
-        tile_id, round_id = entity_root.parts[-2:]
-
         group = read_scene(self._tile_scene_path)
-        names = [f"{tile_id}/{round_id}/stage", f"{tile_id}/{round_id}/camera"]
+        prefix = self._round_key(tile, round)
+        names = [f"{prefix}/stage", f"{prefix}/camera"]
         statuses = group.attrs["ist3d"]["transform_status"]
         if any(statuses.get(name) != "calculated" for name in names):
             return None
@@ -2389,9 +2397,6 @@ class istDatastore:
         round : int or str
             Round index or round id.
         """
-        entity_root = self._local_entity_root(tile, round, None)
-        tile_id, round_id = entity_root.parts[-2:]
-
         stage_zyx_um = self._normalize_stage_position_zyx_um(stage_zyx_um)
         camera = np.asarray(affine_zyx_px, dtype=np.float32)
         if (
@@ -2403,7 +2408,7 @@ class istDatastore:
             raise ValueError(
                 "Stage coordinates and the 4x4 camera affine must be valid."
             )
-        prefix = f"{tile_id}/{round_id}"
+        prefix = self._round_key(tile, round)
         self._publish_transform_values(
             {
                 f"{prefix}/stage": (
@@ -2640,10 +2645,8 @@ class istDatastore:
             the requested moving round. Returns None when the transform is not
             present.
         """
-        entity_root = self._local_entity_root(tile, round, None)
-        tile_id, round_id = entity_root.parts[-2:]
         group = read_scene(self._tile_scene_path)
-        name = f"{tile_id}/{round_id}/local"
+        name = f"{self._round_key(tile, round)}/local"
         if group.attrs["ist3d"]["transform_status"][name] != "calculated":
             return None
         transform = group.transforms[name]
@@ -2673,8 +2676,6 @@ class istDatastore:
         round : int | str
             Fiducial round index or round identifier.
         """
-        entity_root = self._local_entity_root(tile, round, None)
-        tile_id, round_id = entity_root.parts[-2:]
         matrix = np.asarray(transform_zyx_um, dtype=np.float32)
         if (
             matrix.shape != (4, 4)
@@ -2685,7 +2686,7 @@ class istDatastore:
             raise ValueError("Local registration must be an invertible 4x4 affine.")
         self._publish_transform_values(
             {
-                f"{tile_id}/{round_id}/local": (
+                f"{self._round_key(tile, round)}/local": (
                     v06.AffineTransformation,
                     {"affine": np.linalg.inv(matrix)[:3].tolist()},
                 ),
@@ -2722,7 +2723,7 @@ class istDatastore:
             sample. For fields produced by SOFIMA this is the patch center
             coordinate, not the image corner.
         """
-        name = f"{self._tiles[tile]}/{self._rounds[round]}/deformable"
+        name = f"{self._round_key(tile, round)}/deformable"
         transform = read_scene(self._tile_scene_path).transforms[name]
         if isinstance(transform, v06.IdentityTransformation):
             return None
@@ -2789,9 +2790,8 @@ class istDatastore:
             Number of valid local vectors before missing-vector fill.
 
         """
-        entity_root = self._local_entity_root(tile, round, None)
-        tile_id, round_id = entity_root.parts[-2:]
-
+        tile_id = _acquisition_id(self._tile_ids, tile)
+        round_id = _acquisition_id(self._round_ids, round)
         reference_round_id = self._round_ids[0]
         attributes = {
             "registration_backend": "sofima",
@@ -3141,7 +3141,7 @@ class istDatastore:
         spacing_zyx_um : ArrayLike or None
             Global spacing registration transform for one tile.
         """
-        tile_id = self._tiles[tile]
+        tile_id = _acquisition_id(self._tile_ids, tile)
 
         group = read_scene(self._tile_scene_path)
         names = [
@@ -3182,7 +3182,7 @@ class istDatastore:
         tile : int or str
             Tile index or tile id.
         """
-        tile_id = self._tiles[tile]
+        tile_id = _acquisition_id(self._tile_ids, tile)
 
         matrix = np.asarray(affine_zyx_um, dtype=np.float32)
         origin = np.asarray(origin_zyx_um, dtype=np.float32)
@@ -3531,7 +3531,7 @@ class istDatastore:
         tile_features : pandas.DataFrame or None
             Decoded spots and features for one tile.
         """
-        tile_id = self._tiles[tile]
+        tile_id = _acquisition_id(self._tile_ids, tile)
 
         path = self._decode_path("tiles", decode_run_key) / f"{tile_id}.parquet"
         if not path.exists():
@@ -3556,7 +3556,7 @@ class istDatastore:
         decode_run_key : str or None, default None
             Optional decoded-output run key.
         """
-        tile_id = self._tiles[tile]
+        tile_id = _acquisition_id(self._tile_ids, tile)
 
         root = self._decode_path("tiles", decode_run_key)
         root.mkdir(parents=True, exist_ok=True)
