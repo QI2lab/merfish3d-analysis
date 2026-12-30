@@ -122,8 +122,8 @@ def run_cellpose(
         raise FileNotFoundError("Fused fiducial projection Scene not found.")
     array, affine_zyx_um, origin_zyx_um, spacing_zyx_um = projection
 
-    cellpose_roi_path = datastore.cellpose_pixel_rois_path()
-    global_roi_path = datastore.cellpose_global_rois_path()
+    cellpose_roi_path = datastore.cellpose_pixel_rois_path
+    global_roi_path = datastore.cellpose_global_rois_path
     if outlines_only:
         if not cellpose_roi_path.exists():
             raise FileNotFoundError(

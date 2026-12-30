@@ -123,7 +123,7 @@ def test_fuseall_writes_tiffs_in_fused_directory_after_fiducial_fusion(
             compression="blosc-lz4",
             compression_level=2,
         )
-    output = datastore.fused_tiff_path()
+    output = datastore.fused_tiff_path
     group = open_group(datastore.fused_image_path("all_channels"))
     image = group.ome_metadata(strict=True)
     assert isinstance(image, v06.Image)

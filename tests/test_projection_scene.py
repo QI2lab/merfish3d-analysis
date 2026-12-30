@@ -47,7 +47,7 @@ def test_projection_scene_reopens_with_cellpose_labels(image_datastore):
     assert isinstance(lazy_masks, TensorStore)
     np.testing.assert_array_equal(lazy_masks.read().result(), masks)
 
-    scene_path = reopened.fiducial_projection_path()
+    scene_path = reopened.fiducial_projection_path
     assert scene_path == datastore.datastore_path / "fiducial_projection.ome.zarr"
     group = open_group(scene_path).validate(strict=True)
     scene = group.ome_metadata(strict=True)
@@ -166,13 +166,13 @@ def test_real_cellpose_segments_fused_projection_scene(image_datastore):
     assert masks.shape == projection.shape
     assert np.count_nonzero(masks) > 0
     assert isinstance(
-        open_group(reopened.fiducial_projection_path())
+        open_group(reopened.fiducial_projection_path)
         .validate(strict=True)
         .ome_metadata(),
         v06.Scene,
     )
-    pixel_rois = roiread(reopened.cellpose_pixel_rois_path())
-    world_rois = roiread(reopened.cellpose_global_rois_path())
+    pixel_rois = roiread(reopened.cellpose_pixel_rois_path)
+    world_rois = roiread(reopened.cellpose_global_rois_path)
     assert len(pixel_rois) == len(world_rois) > 0
     np.testing.assert_allclose(affine, np.eye(4))
     assert np.all(np.abs(origin[1:]) > 1)
@@ -182,8 +182,8 @@ def test_real_cellpose_segments_fused_projection_scene(image_datastore):
             world_roi.coordinates(), expected_xy, rtol=0, atol=0.011
         )
 
-    pixel_path = reopened.cellpose_pixel_rois_path()
-    global_path = reopened.cellpose_global_rois_path()
+    pixel_path = reopened.cellpose_pixel_rois_path
+    global_path = reopened.cellpose_global_rois_path
     registration.fuse_global_registered(create_max_proj_tiff=False)
 
     reopened = istDatastore(datastore.datastore_path)
@@ -197,5 +197,5 @@ def test_real_cellpose_segments_fused_projection_scene(image_datastore):
     regenerated_masks = reopened.load_global_cellpose_segmentation_image(False)
     assert regenerated_masks.shape == projection.shape
     assert np.any(regenerated_masks)
-    assert len(roiread(reopened.cellpose_pixel_rois_path())) > 0
-    assert len(roiread(reopened.cellpose_global_rois_path())) > 0
+    assert len(roiread(reopened.cellpose_pixel_rois_path)) > 0
+    assert len(roiread(reopened.cellpose_global_rois_path)) > 0

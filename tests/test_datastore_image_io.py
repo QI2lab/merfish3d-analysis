@@ -105,7 +105,7 @@ def test_cellpose_labels_inherit_projection_spacing(
         np.zeros_like(masks), np.eye(4), [0, 0, 0], projection_spacing
     )
     datastore.save_global_cellpose_segmentation_image(masks)
-    scene = open_group(datastore.fiducial_projection_path()).validate(strict=True)
+    scene = open_group(datastore.fiducial_projection_path).validate(strict=True)
     image_path = next(
         t.input.path
         for t in scene.ome_metadata().scene.coordinateTransformations

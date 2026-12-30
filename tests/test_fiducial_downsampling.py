@@ -56,7 +56,7 @@ def test_fiducial_fusion_tiff_and_rois_share_downsampled_grid(
     np.testing.assert_allclose(
         fused.shape[-2:], np.asarray(data.shape[-2:]) * 0.081 / 0.316, atol=2
     )
-    with TiffFile(datastore.fiducial_projection_tiff_path()) as tif:
+    with TiffFile(datastore.fiducial_projection_tiff_path) as tif:
         projection = tif.asarray()
         np.testing.assert_array_equal(
             projection, fused.read().result().squeeze().max(axis=0)
@@ -68,7 +68,7 @@ def test_fiducial_fusion_tiff_and_rois_share_downsampled_grid(
     masks = np.zeros(projection.shape, dtype=np.uint16)
     masks[1:5, 2:6] = 1
     datastore.save_global_cellpose_segmentation_image(masks)
-    pixel_roi_path = datastore.cellpose_pixel_rois_path()
+    pixel_roi_path = datastore.cellpose_pixel_rois_path
     pixel_roi_path.parent.mkdir(parents=True, exist_ok=True)
     roiwrite(
         pixel_roi_path,
@@ -80,7 +80,7 @@ def test_fiducial_fusion_tiff_and_rois_share_downsampled_grid(
     np.testing.assert_array_equal(
         datastore.load_global_cellpose_segmentation_image(False), masks
     )
-    scene = open_group(datastore.fiducial_projection_path()).validate(strict=True)
+    scene = open_group(datastore.fiducial_projection_path).validate(strict=True)
     projection_path = datastore.fiducial_projection_image_path()
     projection_group = scene[projection_path.name]
     labels = projection_group["labels"]
@@ -89,7 +89,7 @@ def test_fiducial_fusion_tiff_and_rois_share_downsampled_grid(
     projection_grid = projection_group.ome_metadata(strict=True).multiscales[0]
     assert mask_grid.datasets[0].transform == projection_grid.datasets[0].transform
     pixel_roi = roiread(pixel_roi_path)[0]
-    global_roi = roiread(datastore.cellpose_global_rois_path())[0]
+    global_roi = roiread(datastore.cellpose_global_rois_path)[0]
     xy = pixel_roi.coordinates()
     np.testing.assert_array_equal(xy.min(axis=0), [2, 1])
     np.testing.assert_array_equal(xy.max(axis=0), [5, 4])
@@ -101,16 +101,16 @@ def test_fiducial_fusion_tiff_and_rois_share_downsampled_grid(
     segment_fiducial.run_cellpose(
         tmp_path, outlines_only=True, roi_multiprocessing=False
     )
-    regenerated = roiread(datastore.cellpose_global_rois_path())[0]
+    regenerated = roiread(datastore.cellpose_global_rois_path)[0]
     np.testing.assert_array_equal(regenerated.coordinates(), global_roi.coordinates())
 
     # A newly fused projection must not expose segmentation from the old image.
-    outline_path = datastore.cellpose_outlines_path()
+    outline_path = datastore.cellpose_outlines_path
     outline_path.parent.mkdir(parents=True, exist_ok=True)
     outline_path.write_text('{"type":"FeatureCollection","features":[]}')
     active_paths = [
-        datastore.cellpose_pixel_rois_path(),
-        datastore.cellpose_global_rois_path(),
+        datastore.cellpose_pixel_rois_path,
+        datastore.cellpose_global_rois_path,
         outline_path,
     ]
     registration.fuse_global_registered(create_max_proj_tiff=False)
@@ -140,7 +140,7 @@ def test_fiducial_fusion_tiff_and_rois_share_downsampled_grid(
         regenerated.load_global_cellpose_segmentation_image(False), masks
     )
     np.testing.assert_array_equal(
-        roiread(regenerated.cellpose_global_rois_path())[0].coordinates(),
+        roiread(regenerated.cellpose_global_rois_path)[0].coordinates(),
         global_roi.coordinates(),
     )
 
@@ -191,7 +191,7 @@ def test_single_tile_fusion_reopens_with_reflected_pixels_and_stage_origin(
     )
     assert datastore.fused_image_path().is_relative_to(fiducial_scene)
     assert (
-        datastore.fiducial_projection_path()
+        datastore.fiducial_projection_path
         == datastore.datastore_path / "fiducial_projection.ome.zarr"
     )
     assert not (datastore.datastore_path / "fused.ome.zarr").exists()

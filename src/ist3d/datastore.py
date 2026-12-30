@@ -69,6 +69,22 @@ class istDatastore:
 
     Attributes
     ----------
+    datastore_path : Path
+        Resolved experiment root.
+    tile_scene_path : Path
+        Acquisition Scene containing native images and registration transforms.
+    fiducial_projection_path : Path
+        Scene containing the fiducial projection and Cellpose labels.
+    fiducial_projection_tiff_path : Path
+        Maximum projection OME-TIFF for the Cellpose GUI.
+    fused_tiff_path : Path
+        Directory for the optional full-resolution TIFF exports.
+    cellpose_pixel_rois_path : Path
+        ImageJ ROI archive in projection pixels.
+    cellpose_global_rois_path : Path
+        ImageJ ROI archive in world micrometers.
+    cellpose_outlines_path : Path
+        Cellpose outlines in global XY coordinates.
     tile_ids : list of str
         Tile names starting at tile0000, empty until the tile count is set.
     round_ids : list of str
@@ -95,25 +111,34 @@ class istDatastore:
         self.round_ids: list[str] = []
         self.bit_ids: list[str] = []
         # Workers opening the same datastore through symlinks share Scene locks.
-        self._datastore_path = Path(datastore_path).resolve()
-        self._tile_scene_path = self._datastore_path / "tiles.ome.zarr"
-        self._datastore_state_json_path = self._datastore_path / DATASTORE_STATE_PATH
-        acquisition = self._datastore_path / "acquisition"
+        root = Path(datastore_path).resolve()
+        self.datastore_path = root
+        self.tile_scene_path = root / "tiles.ome.zarr"
+        self.fiducial_projection_path = root / "fiducial_projection.ome.zarr"
+        self.fiducial_projection_tiff_path = (
+            root / "fiducial_projection_tiff/fiducial_max_projection.ome.tiff"
+        )
+        self.fused_tiff_path = root / "fused_tiff"
+        boundaries = root / "cell_boundaries"
+        self.cellpose_pixel_rois_path = boundaries / "pixel_rois.zip"
+        self.cellpose_global_rois_path = boundaries / "cell_rois.zip"
+        self.cellpose_outlines_path = boundaries / "outlines/cell_outlines.json"
+
+        acquisition = root / "acquisition"
+        self._datastore_state_json_path = root / DATASTORE_STATE_PATH
         self._acquisition_path = acquisition / "acquisition_metadata/acquisition.json"
         self._order_path = acquisition / "experiment_order/experiment_order.parquet"
         self._codebook_path = acquisition / "codebook/codebook.parquet"
-        self._camera_path = self._datastore_path / "camera/camera_metadata/camera.json"
-        self._noise_map_path = self._datastore_path / "camera/camera_noise.ome.zarr"
-        self._shading_maps_path = self._datastore_path / "shading/shading_maps.ome.zarr"
+        self._camera_path = root / "camera/camera_metadata/camera.json"
+        self._noise_map_path = root / "camera/camera_noise.ome.zarr"
+        self._shading_maps_path = root / "shading/shading_maps.ome.zarr"
         self._flatfield_tile_ids_path = (
-            self._datastore_path / "shading/shading_metadata/flatfield_tile_ids.json"
+            root / "shading/shading_metadata/flatfield_tile_ids.json"
         )
-        self._psf_images_path = self._datastore_path / "psfs/images"
-        self._psf_manifest_path = (
-            self._datastore_path / "psfs/psf_metadata/manifest.json"
-        )
+        self._psf_images_path = root / "psfs/images"
+        self._psf_manifest_path = root / "psfs/psf_metadata/manifest.json"
 
-        if not self._datastore_path.exists():
+        if not root.exists():
             self._init_datastore()
             return
 
@@ -129,23 +154,9 @@ class istDatastore:
             self._index_tiles(self._calibration["num_tiles"])
             self._index_order(pd.read_parquet(self._order_path))
 
-    @property
-    def datastore_path(self) -> Path:
-        """Resolved path to the experiment datastore."""
-        return self._datastore_path
-
-    @property
-    def tile_scene_path(self) -> Path:
-        """OME-NGFF Scene containing the native tile images and transforms."""
-        return self._tile_scene_path
-
-    def fiducial_projection_path(self) -> Path:
-        """Return the Scene containing the fiducial projection and labels."""
-        return self._datastore_path / "fiducial_projection.ome.zarr"
-
     def fiducial_projection_image_path(self) -> Path:
         """Return the current projection image directory within its Scene."""
-        scene = read_scene(self.fiducial_projection_path())
+        scene = read_scene(self.fiducial_projection_path)
         return cast("Path", scene.image_path("projection/fiducial"))
 
     def fused_scene_path(self, fusion_type: str = "fiducial") -> Path:
@@ -162,7 +173,7 @@ class istDatastore:
             if fusion_type == "all_channels"
             else "fiducial_fusion.ome.zarr"
         )
-        return self._datastore_path / name
+        return self.datastore_path / name
 
     def fused_image_path(self, fusion_type: str = "fiducial") -> Path | None:
         """Return the fused OME-Zarr image path, or None before publication.
@@ -278,7 +289,7 @@ class istDatastore:
             Zero-based optical channel in the round. None selects the fiducial.
         """
         key = self._local_key(tile, round, bit, channel=channel)
-        return read_scene(self._tile_scene_path).image_path(f"{key}/{image_name}")
+        return read_scene(self.tile_scene_path).image_path(f"{key}/{image_name}")
 
     def load_local_fusion_image(
         self,
@@ -325,7 +336,7 @@ class istDatastore:
         else:
             keys = [self._local_key(tile, round, bit, channel=channel)]
 
-        scene = read_scene(self._tile_scene_path)
+        scene = read_scene(self.tile_scene_path)
         arrays = []
         for key in keys:
             fiducial = "/round" in key
@@ -356,7 +367,7 @@ class istDatastore:
             Zero-based readout bit index or identifier.
         """
         key = self._local_key(tile, bit=bit)
-        return self._datastore_path / "ufish/localizations" / f"{key}.parquet"
+        return self.datastore_path / "ufish/localizations" / f"{key}.parquet"
 
     def load_local_image_metadata(
         self,
@@ -383,7 +394,7 @@ class istDatastore:
             Zero-based optical channel in the round. None selects the fiducial.
         """
         key = self._local_key(tile, round, bit, channel=channel)
-        scene = read_scene(self._tile_scene_path)
+        scene = read_scene(self.tile_scene_path)
         path = scene.image_path(f"{key}/{image_name}") if image_name else None
         attrs = self.load_image_metadata(path) if path else {}
         channel_attrs = scene.attrs["ist3d"]["entity_metadata"].get(key, {})
@@ -406,29 +417,6 @@ class istDatastore:
         state = {**self._datastore_state, **value}
         self._save_to_json(state, self._datastore_state_json_path)
         self._datastore_state = state
-
-    def cellpose_pixel_rois_path(self) -> Path:
-        """Return the projection-pixel ImageJ ROI archive path."""
-        return self._datastore_path / "cell_boundaries/pixel_rois.zip"
-
-    def cellpose_global_rois_path(self) -> Path:
-        """Return the global-coordinate ImageJ ROI archive path."""
-        return self._datastore_path / "cell_boundaries/cell_rois.zip"
-
-    def cellpose_outlines_path(self) -> Path:
-        """Return the Cellpose outlines JSON path."""
-        return self._datastore_path / "cell_boundaries/outlines/cell_outlines.json"
-
-    def fused_tiff_path(self) -> Path:
-        """Return the optional full-fusion TIFF export directory."""
-        return self._datastore_path / "fused_tiff"
-
-    def fiducial_projection_tiff_path(self) -> Path:
-        """Return the optional fiducial maximum projection OME-TIFF path."""
-        return (
-            self._datastore_path
-            / "fiducial_projection_tiff/fiducial_max_projection.ome.tiff"
-        )
 
     def save_calibrated_tiff(
         self,
@@ -542,7 +530,7 @@ class istDatastore:
             calibration["voxel_size_zyx_um"] = round_spacing_um(
                 calibration["voxel_size_zyx_um"]
             ).tolist()
-        with edit_scene(self._tile_scene_path) as scene:
+        with edit_scene(self.tile_scene_path) as scene:
             scene.attrs["ist3d"]["chromatic_calibration"] = self._to_json_compatible(
                 calibration
             )
@@ -550,7 +538,7 @@ class istDatastore:
 
     def load_chromatic_affine_transforms_zyx_um(self) -> dict[str, Any]:
         """Load the chromatic calibration, or an empty dict if absent."""
-        state = read_scene(self._tile_scene_path).attrs["ist3d"]
+        state = read_scene(self.tile_scene_path).attrs["ist3d"]
         # Return an editable calibration without exposing the cached Scene.
         return deepcopy(state.get("chromatic_calibration", {}))
 
@@ -1006,7 +994,7 @@ class istDatastore:
         decode_run_key : str or None
             Name below runs, or None for the default output.
         """
-        root = self._datastore_path / "codewords" / product
+        root = self.datastore_path / "codewords" / product
         if decode_run_key is None:
             if product in {"tiles", "global_filtered"}:
                 return root
@@ -1127,9 +1115,9 @@ class istDatastore:
 
     def _init_datastore(self) -> None:
         """Create directory structure and initialize datastore state."""
-        self._datastore_path.mkdir(parents=True, exist_ok=False)
-        initialize_scene(self._tile_scene_path)
-        (self._datastore_path / "cell_boundaries").mkdir()
+        self.datastore_path.mkdir(parents=True, exist_ok=False)
+        initialize_scene(self.tile_scene_path)
+        self.cellpose_pixel_rois_path.parent.mkdir()
 
         self._datastore_state = {
             "Version": __version__,
@@ -1247,7 +1235,7 @@ class istDatastore:
         pixels = np.asarray(image)
         if pixels.dtype == np.float64:
             pixels = pixels.astype(np.float32)
-        scene = read_scene(self._tile_scene_path)
+        scene = read_scene(self.tile_scene_path)
         # Derived images inherit camera corrections and the PSF association.
         if name != "corrected_data":
             corrected = scene.image_path(f"{key}/corrected_data")
@@ -1273,7 +1261,7 @@ class istDatastore:
             else:
                 frame = f"{key}/stage"
             path = add_scene_image(
-                self._tile_scene_path,
+                self.tile_scene_path,
                 selection,
                 model,
                 target=scene.transforms[frame].input,
@@ -1384,7 +1372,7 @@ class istDatastore:
         auxiliary: dict[str, list[str]] = {}
         for r, c in self.auxiliary_channels:
             auxiliary.setdefault(self.round_ids[r], []).append(self._auxiliary_id(r, c))
-        with edit_scene(self._tile_scene_path) as scene:
+        with edit_scene(self.tile_scene_path) as scene:
             publish_acquisition_scene(
                 scene, self.tile_ids, self.bit_ids, order, auxiliary
             )
@@ -1405,7 +1393,7 @@ class istDatastore:
             Zero-based round index or identifier.
         """
         key = self._local_key(tile, round)
-        scene = read_scene(self._tile_scene_path)
+        scene = read_scene(self.tile_scene_path)
         return scene.attrs["ist3d"]["entity_metadata"][key]["bit_linker"].copy()
 
     def save_local_bit_linker(
@@ -1426,7 +1414,7 @@ class istDatastore:
             Zero-based round index or identifier.
         """
         key = self._local_key(tile, round)
-        with edit_scene(self._tile_scene_path) as scene:
+        with edit_scene(self.tile_scene_path) as scene:
             metadata = scene.attrs["ist3d"]["entity_metadata"][key]
             metadata["bit_linker"] = list(map(int, bit_linker))
 
@@ -1445,7 +1433,7 @@ class istDatastore:
             Zero-based bit index or identifier.
         """
         key = self._local_key(tile, bit=bit)
-        scene = read_scene(self._tile_scene_path)
+        scene = read_scene(self.tile_scene_path)
         return scene.attrs["ist3d"]["entity_metadata"][key]["round_linker"]
 
     def save_local_round_linker(
@@ -1473,7 +1461,7 @@ class istDatastore:
         tile_id, bit_id = key.split("/")
         source = f"{tile_id}/{self.round_ids[previous - 1]}/{bit_id}"
         target = f"{tile_id}/{self.round_ids[round_linker - 1]}"
-        with edit_scene(self._tile_scene_path) as scene:
+        with edit_scene(self.tile_scene_path) as scene:
             native = scene.systems.pop(f"{source}/native")
             native.name = f"{target}/{bit_id}/native"
             scene.systems[native.name] = native
@@ -1511,7 +1499,7 @@ class istDatastore:
             ZYX translation in micrometers and the 4x4 camera affine applied
             after translation. Both are absent until the position is recorded.
         """
-        transforms = read_scene(self._tile_scene_path).transforms
+        transforms = read_scene(self.tile_scene_path).transforms
         prefix = self._local_key(tile, round)
         stage = transforms[f"{prefix}/stage"]
         camera = transforms[f"{prefix}/camera"]
@@ -1550,7 +1538,7 @@ class istDatastore:
             stage.insert(0, 0.0)
         camera = np.asarray(affine_zyx_px, dtype=np.float32)
         prefix = self._local_key(tile, round)
-        with edit_scene(self._tile_scene_path) as scene:
+        with edit_scene(self.tile_scene_path) as scene:
             scene.set_transform(
                 f"{prefix}/stage", v06.TranslationTransformation(translation=stage)
             )
@@ -1580,7 +1568,7 @@ class istDatastore:
             Zero-based optical channel in the round. None selects the fiducial.
         """
         key = self._local_key(tile, round, bit, channel=channel)
-        scene = read_scene(self._tile_scene_path)
+        scene = read_scene(self.tile_scene_path)
         metadata = scene.attrs["ist3d"]["entity_metadata"].get(key, {})
         if "emission_um" not in metadata:
             return None
@@ -1612,7 +1600,7 @@ class istDatastore:
         """
         key = self._local_key(tile, round, bit, channel=channel)
         excitation, emission = map(float, wavelengths_um)
-        with edit_scene(self._tile_scene_path) as scene:
+        with edit_scene(self.tile_scene_path) as scene:
             state = scene.attrs["ist3d"]
             metadata = state["entity_metadata"][key]
             metadata.update(excitation_um=excitation, emission_um=emission)
@@ -1779,7 +1767,7 @@ class istDatastore:
             present.
         """
         name = f"{self._local_key(tile, round)}/local"
-        transform = read_scene(self._tile_scene_path).transforms[name]
+        transform = read_scene(self.tile_scene_path).transforms[name]
         # A pending edge is an NGFF identity. A fitted identity is an affine.
         if not isinstance(transform, v06.AffineTransformation):
             return None
@@ -1810,7 +1798,7 @@ class istDatastore:
         """
         matrix = np.asarray(transform_zyx_um, dtype=np.float32)
         name = f"{self._local_key(tile, round)}/local"
-        with edit_scene(self._tile_scene_path) as scene:
+        with edit_scene(self.tile_scene_path) as scene:
             scene.set_transform(
                 name,
                 v06.AffineTransformation(affine=np.linalg.inv(matrix)[:3].tolist()),
@@ -1845,11 +1833,11 @@ class istDatastore:
             sample. SOFIMA places this sample at the first patch center.
         """
         name = f"{self._local_key(tile, round)}/deformable"
-        transform = read_scene(self._tile_scene_path).transforms[name]
+        transform = read_scene(self.tile_scene_path).transforms[name]
         if not isinstance(transform, v06.DisplacementsTransformation):
             return None
 
-        field = open_group(self._tile_scene_path / transform.path)
+        field = open_group(self.tile_scene_path / transform.path)
         lattice = cast("v06.Image", field.ome_metadata(strict=True)).multiscales[0]
         dataset = lattice.datasets[0]
         array = cast("ZarrArray", field[dataset.path])
@@ -1940,7 +1928,7 @@ class istDatastore:
             attributes["valid_flow_vectors"] = int(valid_flow_vectors)
 
         publish_sofima_field(
-            self._tile_scene_path,
+            self.tile_scene_path,
             f"{self._local_key(tile, round)}/deformable",
             sofima_flow_field_xyz_px,
             spacing_zyx_um=self._calibration["voxel_size_zyx_um"],
@@ -2030,7 +2018,7 @@ class istDatastore:
         return_future : bool or None, default True
             True returns a future, False a NumPy array and None a lazy TensorStore.
         """
-        scene = read_scene(self._tile_scene_path)
+        scene = read_scene(self.tile_scene_path)
         path, _ = scene.native_sources(self._local_key(tile, round))
         return self._read_native_image(path, return_future)
 
@@ -2054,7 +2042,7 @@ class istDatastore:
         return_future : bool or None, default True
             True returns a future, False a NumPy array and None a lazy TensorStore.
         """
-        scene = read_scene(self._tile_scene_path)
+        scene = read_scene(self.tile_scene_path)
         path, _ = scene.native_sources(self._local_key(tile, bit=bit))
         return self._read_native_image(path, return_future)
 
@@ -2072,7 +2060,7 @@ class istDatastore:
         return_future : bool or None, default True
             True returns futures, False NumPy arrays and None lazy TensorStores.
         """
-        scene = read_scene(self._tile_scene_path)
+        scene = read_scene(self.tile_scene_path)
         source, prediction = scene.native_sources(self._local_key(tile, bit=bit))
         return (
             self._read_native_image(source, return_future),
@@ -2197,7 +2185,7 @@ class istDatastore:
             None until global registration is complete for this tile.
         """
         tile_id = _acquisition_id(self.tile_ids, tile)
-        transforms = read_scene(self._tile_scene_path).transforms
+        transforms = read_scene(self.tile_scene_path).transforms
         affine = transforms[f"{tile_id}/global"]
         origin = transforms[f"{tile_id}/decoder_origin"]
         spacing = transforms[f"{tile_id}/decoder_spacing"]
@@ -2241,7 +2229,7 @@ class istDatastore:
         matrix = np.asarray(affine_zyx_um, dtype=np.float32)
         origin = np.asarray(origin_zyx_um, dtype=np.float32)
         spacing = round_spacing_um(spacing_zyx_um)
-        with edit_scene(self._tile_scene_path) as scene:
+        with edit_scene(self.tile_scene_path) as scene:
             scene.set_transform(
                 f"{tile_id}/global",
                 v06.AffineTransformation(affine=matrix[:3].tolist()),
@@ -2291,7 +2279,7 @@ class istDatastore:
             "spacing_zyx_um": spacing.tolist(),
         }
         path = add_scene_image(
-            self.fiducial_projection_path(),
+            self.fiducial_projection_path,
             "projection/fiducial",
             image,
             affine_zyx_um=affine,
@@ -2306,9 +2294,9 @@ class istDatastore:
             extra_attributes=attrs,
         )
         # Labels live under the projection. The associated ROIs live outside it.
-        self.cellpose_pixel_rois_path().unlink(missing_ok=True)
-        self.cellpose_global_rois_path().unlink(missing_ok=True)
-        self.cellpose_outlines_path().unlink(missing_ok=True)
+        self.cellpose_pixel_rois_path.unlink(missing_ok=True)
+        self.cellpose_global_rois_path.unlink(missing_ok=True)
+        self.cellpose_outlines_path.unlink(missing_ok=True)
         self.datastore_state = {"SegmentedCells": False}
 
     def load_global_fiducial_projection(
@@ -2328,8 +2316,7 @@ class istDatastore:
             YX pixels, affine, and ZYX origin and spacing in micrometers.
             None if the projection is absent.
         """
-        path = self.fiducial_projection_path()
-        if not path.exists():
+        if not self.fiducial_projection_path.exists():
             return None
         group = open_group(self.fiducial_projection_image_path())
         attrs = self.load_image_metadata(group)
@@ -2547,7 +2534,7 @@ class istDatastore:
         dict of int to numpy.ndarray or None
             Global XY vertices by cell ID, or None if the file is absent.
         """
-        path = self.cellpose_outlines_path()
+        path = self.cellpose_outlines_path
         if not path.is_file():
             return None
         with path.open(encoding="utf-8") as file:
@@ -2569,7 +2556,7 @@ class istDatastore:
         """
         from roifile import roiread
 
-        path = self.cellpose_global_rois_path()
+        path = self.cellpose_global_rois_path
         if not path.is_file():
             return None
         rois = cast("list[ImagejRoi]", roiread(path))
@@ -2591,7 +2578,7 @@ class istDatastore:
         run_name : str or None
             Run subdirectory. None or "default" selects the top-level output.
         """
-        root = self._datastore_path / "proseg/3D"
+        root = self.datastore_path / "proseg/3D"
         return root if run_name in (None, "default") else root / run_name
 
     def list_proseg_3d_runs(self) -> list[str]:
@@ -2659,19 +2646,19 @@ class istDatastore:
 
     def baysor_3d_available(self) -> bool:
         """Return whether Baysor 3D molecules and cell boundaries are present."""
-        baysor_root = self._datastore_path / "baysor/3D"
+        baysor_root = self.datastore_path / "baysor/3D"
         return (baysor_root / "molecules.parquet").is_file() and (
             baysor_root / "cell_boundaries_3d.parquet"
         ).is_file()
 
     def load_baysor_molecules_3d(self) -> pd.DataFrame | None:
         """Read Baysor 3D molecule assignments, or None if absent."""
-        path = self._datastore_path / "baysor/3D/molecules.parquet"
+        path = self.datastore_path / "baysor/3D/molecules.parquet"
         return pd.read_parquet(path) if path.is_file() else None
 
     def load_baysor_cell_boundaries_3d(self) -> pd.DataFrame | None:
         """Read Baysor 3D cell boundary polygons, or None if absent."""
-        path = self._datastore_path / "baysor/3D/cell_boundaries_3d.parquet"
+        path = self.datastore_path / "baysor/3D/cell_boundaries_3d.parquet"
         return pd.read_parquet(path) if path.is_file() else None
 
     def load_global_cellpose_segmentation_image(
@@ -2685,7 +2672,7 @@ class istDatastore:
         return_future : bool or None, default True
             True returns a future, False a NumPy array and None a lazy TensorStore.
         """
-        if not self.fiducial_projection_path().exists():
+        if not self.fiducial_projection_path.exists():
             return None
         labels = self.fiducial_projection_image_path() / "labels"
         if not labels.exists():

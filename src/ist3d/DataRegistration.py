@@ -1197,7 +1197,7 @@ class DataRegistration:
             projection_start_time = timeit.default_timer()
             self._datastore.save_calibrated_tiff(
                 projection,
-                self._datastore.fiducial_projection_tiff_path(),
+                self._datastore.fiducial_projection_tiff_path,
                 fused_pixel,
                 tile_shape_yx=(1024, 1024),
             )

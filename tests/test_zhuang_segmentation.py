@@ -61,8 +61,8 @@ def test_zhuang_example_segments_real_projection(image_datastore):
     masks = reopened.load_global_cellpose_segmentation_image(return_future=False)
     assert masks.shape == projection.shape
     assert np.any(masks)
-    pixel_rois = roiread(reopened.cellpose_pixel_rois_path())
-    world_rois = roiread(reopened.cellpose_global_rois_path())
+    pixel_rois = roiread(reopened.cellpose_pixel_rois_path)
+    world_rois = roiread(reopened.cellpose_global_rois_path)
     _projection, _affine, origin, spacing = reopened.load_global_fiducial_projection(
         return_future=False
     )
@@ -85,7 +85,7 @@ def test_zhuang_example_segments_real_projection(image_datastore):
     segment_fiducial.run_cellpose(
         datastore.datastore_path, outlines_only=True, roi_multiprocessing=False
     )
-    regenerated = roiread(reopened.cellpose_global_rois_path())
+    regenerated = roiread(reopened.cellpose_global_rois_path)
     assert len(regenerated) == len(world_rois)
     for actual, expected in zip(regenerated, world_rois, strict=True):
         np.testing.assert_array_equal(actual.coordinates(), expected.coordinates())

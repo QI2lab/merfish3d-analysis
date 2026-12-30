@@ -258,10 +258,10 @@ def test_empty_cellpose_roi_zip_does_not_restore_legacy_outlines(image_datastore
 
     datastore = image_datastore
     datastore.save_global_coord_xforms_um(np.eye(4), np.zeros(3), np.ones(3), tile=0)
-    roi_path = datastore.cellpose_global_rois_path()
+    roi_path = datastore.cellpose_global_rois_path
     roi_path.parent.mkdir(parents=True, exist_ok=True)
     roiwrite(roi_path, [], mode="w")
-    outline_path = datastore.cellpose_outlines_path()
+    outline_path = datastore.cellpose_outlines_path
     outline_path.parent.mkdir(parents=True, exist_ok=True)
     outline_path.write_text(
         json.dumps(

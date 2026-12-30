@@ -1340,7 +1340,7 @@ def test_qi2lab_commands_decode_simulation_ground_truth(
         roi = ImagejRoi.frompoints(
             np.array([[x_min, y_min], [x_max, y_min], [x_max, y_max], [x_min, y_max]])
         )
-        roiwrite(datastore.cellpose_global_rois_path(), [roi], mode="w")
+        roiwrite(datastore.cellpose_global_rois_path, [roi], mode="w")
         polygon = Polygon(next(iter(datastore.load_global_cellpose_roi_zip().values())))
 
         run = "excluded_cells"

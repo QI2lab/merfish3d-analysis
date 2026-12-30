@@ -59,7 +59,7 @@ def export_ome_tiffs(datastore: istDatastore) -> None:
         chain.append(registration["global_transform_key"])
         datastore.save_calibrated_tiff(
             array[0, channel],
-            datastore.fused_tiff_path() / f"{name}.ome.tiff",
+            datastore.fused_tiff_path / f"{name}.ome.tiff",
             pixel_size_um=pixel_size,
             metadata={
                 "PhysicalSizeZ": z_step,

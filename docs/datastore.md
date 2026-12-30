@@ -438,7 +438,7 @@ segmentation grid. Pass the YX label array to
 `datastore.save_global_cellpose_segmentation_image(masks)`. Labels inherit
 the projection's coordinates. ImageJ ROIs map to world coordinates using
 the fused image metadata and pixel Z=10. An optional TIFF can be exported
-for the Cellpose GUI at `datastore.fiducial_projection_tiff_path()`.
+for the Cellpose GUI at `datastore.fiducial_projection_tiff_path`.
 
 Processing commands accept either an experiment directory containing
 `istdatastore` or the datastore directory itself.

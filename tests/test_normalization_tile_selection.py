@@ -138,9 +138,9 @@ def test_normalization_screens_fiducial_signal_inside_cell_mask(decoder, has_cel
         pytest.skip("cell-restricted training is ist3d-iterative-only")
     from roifile import ImagejRoi, roiwrite
 
-    roi_path = decoder._datastore.cellpose_global_rois_path()
+    roi_path = decoder._datastore.cellpose_global_rois_path
     roi_path.parent.mkdir(parents=True, exist_ok=True)
-    # At 0.4 µm per pixel the fiducial spans X 7.2–10.0 µm and Y 4.8–7.6 µm.
+    # At 0.4 µm per pixel the fiducial spans X 7.2 to 10.0 µm and Y 4.8 to 7.6 µm.
     rois = (
         [ImagejRoi.frompoints([[6, 3], [12, 3], [12, 9], [6, 9]])] if has_cell else []
     )

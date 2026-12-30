@@ -931,7 +931,7 @@ def test_bits_decode_in_round_one_before_world_mapping(
     labels[max(0, y - 2) : y + 3, max(0, x - 2) : x + 3] = 1
     assert projection[y, x] > 0
     datastore.save_global_cellpose_segmentation_image(labels)
-    pixel_roi_path = datastore.cellpose_pixel_rois_path()
+    pixel_roi_path = datastore.cellpose_pixel_rois_path
     pixel_roi_path.parent.mkdir(parents=True, exist_ok=True)
     roiwrite(pixel_roi_path, extract_pixel_rois(labels, np.array([1]), workers=1))
     run_cellpose(

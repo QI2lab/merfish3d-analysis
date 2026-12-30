@@ -66,7 +66,7 @@ def run_cellpose(root_path: Path, cellpose_parameters: dict) -> None:
     datastore.save_global_cellpose_segmentation_image(masks)
 
     # save pixel spaced ROIs
-    cellpose_roi_path = datastore.cellpose_pixel_rois_path()
+    cellpose_roi_path = datastore.cellpose_pixel_rois_path
     cellpose_roi_path.parent.mkdir(parents=True, exist_ok=True)
     imagej_roi_path = cellpose_roi_path.with_name("pixel")
     if np.any(masks):
@@ -89,7 +89,7 @@ def run_cellpose(root_path: Path, cellpose_parameters: dict) -> None:
     )
 
     # write global coordinate ROIs
-    global_roi_path = datastore.cellpose_global_rois_path()
+    global_roi_path = datastore.cellpose_global_rois_path
     roiwrite(global_roi_path, global_spacing_rois, mode="w")
 
     # update datastore state

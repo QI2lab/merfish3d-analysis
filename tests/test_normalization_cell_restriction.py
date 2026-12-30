@@ -187,7 +187,7 @@ def test_cell_mask_rasterizes_global_segmentation_into_tile_pixels(
     camera = np.diag([1, -1 if reflected else 1, 1, 1])
     datastore.save_local_stage_position_zyx_um(np.zeros(3), camera, tile=0, round=0)
     datastore.save_global_coord_xforms_um(np.eye(4), np.zeros(3), np.ones(3), tile=0)
-    roi_path = datastore.cellpose_global_rois_path()
+    roi_path = datastore.cellpose_global_rois_path
     roi_path.parent.mkdir(parents=True, exist_ok=True)
     sign = -1 if reflected else 1
     roi = ImagejRoi.frompoints([[1, sign], [3, sign], [3, 3 * sign], [1, 3 * sign]])
@@ -233,10 +233,10 @@ def test_present_empty_segmentation_does_not_fall_back_to_all_pixels(
     image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
-    roi_path = image_datastore.cellpose_global_rois_path()
+    roi_path = image_datastore.cellpose_global_rois_path
     roi_path.parent.mkdir(parents=True, exist_ok=True)
     roiwrite(roi_path, [], mode="w")
-    outline_path = image_datastore.cellpose_outlines_path()
+    outline_path = image_datastore.cellpose_outlines_path
     outline_path.parent.mkdir(parents=True, exist_ok=True)
     outline_path.write_text(
         json.dumps(
@@ -309,7 +309,7 @@ def test_iterative_normalization_selects_requested_features(
     first_tile.to_parquet(tmp_path / "tile000_temp_decoded.parquet")
     second_tile.to_parquet(tmp_path / "tile001_temp_decoded.parquet")
 
-    roi_path = image_datastore.cellpose_global_rois_path()
+    roi_path = image_datastore.cellpose_global_rois_path
     roi_path.parent.mkdir(parents=True, exist_ok=True)
     roiwrite(
         roi_path, [ImagejRoi.frompoints([[0, 0], [4, 0], [4, 4], [0, 4]])], mode="w"
@@ -339,7 +339,7 @@ def test_all_features_bypasses_mask_loading_and_selects_all_voxels(image_datasto
     image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
-    roi_path = image_datastore.cellpose_global_rois_path()
+    roi_path = image_datastore.cellpose_global_rois_path
     roi_path.parent.mkdir(parents=True, exist_ok=True)
     roiwrite(
         roi_path, [ImagejRoi.frompoints([[0, 0], [1, 0], [1, 1], [0, 1]])], mode="w"

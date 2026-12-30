@@ -103,6 +103,6 @@ def test_global_fusion_receives_rounded_downsampled_spacing(
     )
     registration.fuse_global_registered(create_max_proj_tiff=create_tiff)
     assert datastore.datastore_state["Fused"] is True
-    assert datastore.fiducial_projection_tiff_path().is_file() == create_tiff
+    assert datastore.fiducial_projection_tiff_path.is_file() == create_tiff
     _, attrs = datastore.load_global_fused_image(return_future=False)
     np.testing.assert_array_equal(attrs["spacing_zyx_um"], [0.316, 0.313, 0.313])

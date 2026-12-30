@@ -113,7 +113,7 @@ def global_register_data(
     if create_max_proj_tiff:
         datastore.save_calibrated_tiff(
             fiducial_max_projection,
-            datastore.fiducial_projection_tiff_path(),
+            datastore.fiducial_projection_tiff_path,
             spacing[1],
         )
 

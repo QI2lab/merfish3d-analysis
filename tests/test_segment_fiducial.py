@@ -87,7 +87,7 @@ def saved_segmentation(image_datastore):
     labels[:3, :3] = 1
     datastore.save_global_cellpose_segmentation_image(labels)
     datastore_path = datastore.datastore_path
-    pixel_path = datastore.cellpose_pixel_rois_path()
+    pixel_path = datastore.cellpose_pixel_rois_path
     pixel_path.parent.mkdir(parents=True, exist_ok=True)
     roiwrite(pixel_path, [ImagejRoi.frompoints([[0, 0], [2, 0], [2, 2], [0, 2]])])
     return datastore_path.parent, pixel_path, datastore
@@ -121,7 +121,7 @@ def test_outlines_only_cli_can_remove_all_then_restore_from_raw_rois(
             ],
         )
         assert result.exit_code == 0, result.output
-        assert len(roiread(datastore.cellpose_global_rois_path())) == expected_count
+        assert len(roiread(datastore.cellpose_global_rois_path)) == expected_count
         assert pixel_path.read_bytes() == original_pixel_rois
 
     reopened = segment_fiducial.istDatastore(datastore.datastore_path)
@@ -138,7 +138,7 @@ def test_outlines_only_cli_can_remove_all_then_restore_from_raw_rois(
     result = runner.invoke(segment_fiducial.app, [str(root), "--outlines-only"])
     assert result.exit_code == 0, result.output
     assert roiread(pixel_path) == []
-    assert roiread(reopened.cellpose_global_rois_path()) == []
+    assert roiread(reopened.cellpose_global_rois_path) == []
     reopened = segment_fiducial.istDatastore(datastore.datastore_path)
     np.testing.assert_array_equal(
         reopened.load_global_cellpose_segmentation_image(False), empty_labels
