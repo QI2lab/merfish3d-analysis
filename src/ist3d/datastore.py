@@ -17,7 +17,12 @@ from yaozarrs.write._common._groups import _write_group_json
 from yaozarrs.write.v06 import LabelsBuilder, write_image
 
 from ist3d import __version__
-from ist3d.storage import DATASTORE_STATE_PATH, NATIVE_IMAGES, PREDICTOR_IMAGE
+from ist3d.storage import (
+    DATASTORE_STATE_PATH,
+    IMAGE_CHUNKS_TCZYX,
+    NATIVE_IMAGES,
+    PREDICTOR_IMAGE,
+)
 from ist3d.storage._scene_update import edit_scene, read_scene
 from ist3d.storage.ome import (
     ImageRead,
@@ -1137,22 +1142,6 @@ class istDatastore:
         self._save_to_json(self._datastore_state, self._datastore_state_json_path)
 
     @staticmethod
-    def _default_chunks(
-        shape: tuple[int, ...], *, fused: bool = False
-    ) -> tuple[int, ...]:
-        """Limit spatial chunks to the image extent and separate leading axes.
-
-        Parameters
-        ----------
-        shape : tuple of int
-            Image shape in stored axis order, ending in YX.
-        fused : bool, default False
-            Use 2048-pixel XY chunks for fused planes.
-        """
-        limits = (2048, 2048) if fused and len(shape) == 2 else (1, 1, 16, 512, 512)
-        return tuple(map(min, shape, limits[-len(shape) :]))
-
-    @staticmethod
     def _image_model(
         shape: tuple[int, ...],
         spacing: Sequence[float] | np.ndarray | None = None,
@@ -1290,9 +1279,9 @@ class istDatastore:
             pixels,
             writer="tensorstore",
             overwrite=True,
-            chunks=self._default_chunks(pixels.shape)
-            if chunks is None
-            else tuple(chunks),
+            chunks=tuple(chunks)
+            if chunks is not None
+            else IMAGE_CHUNKS_TCZYX[-pixels.ndim :],
             shards=tuple(shards) if shards is not None else None,
             extra_attributes=attributes,
         )
@@ -1371,7 +1360,7 @@ class istDatastore:
             pixels,
             writer="tensorstore",
             overwrite=True,
-            chunks=self._default_chunks(pixels.shape),
+            chunks=IMAGE_CHUNKS_TCZYX[-pixels.ndim :],
             extra_attributes=attrs,
         )
 
@@ -2432,7 +2421,9 @@ class istDatastore:
             pixels,
             writer="tensorstore",
             overwrite=True,
-            chunks=self._default_chunks(pixels.shape, fused=True),
+            chunks=(2048, 2048)
+            if pixels.ndim == 2
+            else IMAGE_CHUNKS_TCZYX[-pixels.ndim :],
             extra_attributes={
                 "affine_zyx_um": np.asarray(affine_zyx_um, dtype=np.float32).tolist(),
                 "origin_zyx_um": origin.tolist(),
