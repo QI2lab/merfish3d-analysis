@@ -25,8 +25,9 @@ preprocessing with `overwrite_outputs=True` or `qi2lab-preprocess --overwrite`.
 Pass a zero-based index or a stored identifier for each tile, round, or bit.
 For example, `tile=0, round=0` and `tile="tile0000", round="round001"`
 select the same acquisition. Native image readers return `None` for empty
-optical channels and products that have yet to be written. `local_image_path`
-also returns `None` until the Scene records the image.
+optical channels and products that have yet to be written. Both
+`local_image_path` and `fused_image_path` return `None` until the Scene
+records the image.
 
 ## Important considerations
 

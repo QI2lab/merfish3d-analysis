@@ -137,6 +137,7 @@ def test_fused_image_writer_uses_caller_spacing_without_resampling(
         Acquisition with an initialized tile.
     """
     datastore = image_datastore
+    assert datastore.fused_image_path() is None
     spacing = [0.316, 0.313, 0.313]
     pixels = np.arange(60, dtype=np.uint16).reshape(3, 4, 5)
     datastore.save_global_fused_image(

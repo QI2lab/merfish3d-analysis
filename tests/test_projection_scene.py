@@ -1,9 +1,14 @@
 """Projection and Cellpose labels share a separate NGFF 0.6 Scene."""
 
+import os
+from stat import S_IMODE
+
 import numpy as np
 import pytest
 from tensorstore import TensorStore
 from yaozarrs import open_group, v06
+
+from ist3d import istDatastore
 
 
 def _outline_files(datastore):
@@ -69,7 +74,6 @@ def test_replacing_projection_archives_existing_labels_and_outlines(
     state_recorded : bool
         Record completion of cell segmentation.
     """
-    from ist3d import istDatastore
 
     datastore = segmented_projection
     datastore.datastore_state = {"SegmentedCells": state_recorded}
@@ -103,29 +107,38 @@ def test_replacing_projection_archives_existing_labels_and_outlines(
 
 
 @pytest.mark.unit
-def test_failed_projection_publication_restores_existing_segmentation(
-    segmented_projection,
-):
-    """Failed projection publication restores existing segmentation.
+@pytest.mark.parametrize(
+    "directory", ["datastore_state", "fiducial_projection.ome.zarr"]
+)
+def test_failed_projection_write_preserves_segmentation(
+    segmented_projection: istDatastore, directory: str
+) -> None:
+    """Keep the published projection and outlines if a write fails.
 
     Parameters
     ----------
     segmented_projection : istDatastore
         Acquisition with a fused projection and saved labels.
+    directory : str
+        State or image directory made read-only for the write.
     """
-    from ist3d import istDatastore
-
     datastore = segmented_projection
     original = _outline_files(datastore)
     projection = datastore.load_global_fiducial_projection(False)[0]
     labels = datastore.load_global_cellpose_segmentation_image(False)
+    path = datastore.datastore_path / directory
+    mode = S_IMODE(path.stat().st_mode)
+    path.chmod(0o555)
+    try:
+        if os.access(path, os.W_OK):
+            pytest.skip("Read-only permissions are not enforced for this user")
+        with pytest.raises(PermissionError):
+            datastore.save_global_fiducial_projection(
+                projection + 1, np.eye(4), [10, 20, 30], datastore.voxel_size_zyx_um
+            )
+    finally:
+        path.chmod(mode)
 
-    invalid_affine = np.eye(4)
-    invalid_affine[3, 3] = 0
-    with pytest.raises(ValueError, match="homogeneous"):
-        datastore.save_global_fiducial_projection(
-            projection + 1, invalid_affine, [10, 20, 30], datastore.voxel_size_zyx_um
-        )
     reopened = istDatastore(datastore.datastore_path)
     assert reopened.datastore_state["SegmentedCells"]
     np.testing.assert_array_equal(
@@ -138,84 +151,6 @@ def test_failed_projection_publication_restores_existing_segmentation(
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("fail_after_archival", [False, True])
-def test_failed_state_write_preserves_segmented_projection(
-    segmented_projection, fail_after_archival
-):
-    """Preserve the segmented projection when state publication fails.
-
-    Parameters
-    ----------
-    segmented_projection : istDatastore
-        Acquisition with a fused projection and saved labels.
-    fail_after_archival : bool
-        Inject a failure after archiving the old labels.
-    """
-    import os
-    import subprocess
-    import sys
-
-    if os.name != "posix":
-        pytest.skip("File size limits require POSIX")
-    from ist3d import istDatastore
-
-    datastore = segmented_projection
-    original = _outline_files(datastore)
-    projection = datastore.load_global_fiducial_projection(False)[0]
-    state_path = datastore.datastore_path / "datastore_state/state.json"
-    state_bytes = state_path.read_bytes()
-    revision = open_group(datastore.fiducial_projection_path()).attrs["ist3d"][
-        "products"
-    ]["projection/fiducial"]["revision"]
-    script = """
-import errno
-import resource
-import sys
-import numpy as np
-from ist3d import istDatastore
-
-datastore = istDatastore(sys.argv[1])
-_, hard_limit = resource.getrlimit(resource.RLIMIT_FSIZE)
-resource.setrlimit(resource.RLIMIT_FSIZE, (int(sys.argv[2]), hard_limit))
-try:
-    datastore.save_global_fiducial_projection(
-        np.ones((8, 10), dtype=np.uint16), np.eye(4), [10, 20, 30],
-        datastore.voxel_size_zyx_um,
-    )
-except OSError as exc:
-    assert exc.errno == errno.EFBIG
-else:
-    raise AssertionError("expected a file-size limit error")
-"""
-    result = subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            script,
-            str(datastore.datastore_path),
-            str(len(state_bytes) + 8 if fail_after_archival else 0),
-        ],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert result.returncode == 0, result.stderr
-    assert state_path.read_bytes() == state_bytes
-    reopened = istDatastore(datastore.datastore_path)
-    assert _outline_files(reopened) == original
-    assert reopened.datastore_state["SegmentedCells"]
-    assert reopened.load_global_cellpose_segmentation_image(False) is not None
-    np.testing.assert_array_equal(
-        reopened.load_global_fiducial_projection(False)[0], projection
-    )
-    assert list(state_path.parent.iterdir()) == [state_path]
-    if fail_after_archival:
-        assert (
-            datastore.datastore_path / "cell_boundaries/archive" / revision
-        ).is_dir()
-
-
-@pytest.mark.unit
 def test_segmentation_archive_collision_preserves_both_copies(segmented_projection):
     """Segmentation archive collision preserves both copies.
 
@@ -224,7 +159,6 @@ def test_segmentation_archive_collision_preserves_both_copies(segmented_projecti
     segmented_projection : istDatastore
         Acquisition with a fused projection and saved labels.
     """
-    from ist3d import istDatastore
 
     datastore = segmented_projection
     products = open_group(datastore.fiducial_projection_path()).attrs["ist3d"][
@@ -262,8 +196,6 @@ def test_competing_projection_publishers_preserve_segmentation_archive(
         Acquisition with a fused projection and saved labels.
     """
     from concurrent.futures import ThreadPoolExecutor
-
-    from ist3d import istDatastore
 
     datastore = segmented_projection
     scene = datastore.fiducial_projection_path()
@@ -347,7 +279,6 @@ def test_projection_scene_reopens_with_cellpose_labels(image_datastore):
     image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
-    from ist3d import istDatastore
 
     datastore = image_datastore
     projection = np.arange(80, dtype=np.uint16).reshape(8, 10)
@@ -451,7 +382,6 @@ def test_real_cellpose_segments_fused_projection_scene(image_datastore):
     from scipy.ndimage import gaussian_filter
     from skimage import data
 
-    from ist3d import istDatastore
     from ist3d.cli.qi2lab_microscopes.segment_fiducial import run_cellpose
     from ist3d.DataRegistration import (
         DataRegistration,

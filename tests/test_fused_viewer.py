@@ -74,7 +74,7 @@ def test_all_channels_setter_replaces_its_own_scene_image(image_datastore):
             expected,
             affine,
             [7, 8, 9],
-            [1, 2, 3],
+            [1.5, 0.2, 0.2],
             fusion_type="all_channels",
         )
         path = datastore.fused_image_path("all_channels")

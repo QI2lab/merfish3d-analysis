@@ -208,7 +208,7 @@ class istDatastore:
                     initialize_scene(candidate)
         return path
 
-    def fused_image_path(self, fusion_type: str = "fiducial") -> Path:
+    def fused_image_path(self, fusion_type: str = "fiducial") -> Path | None:
         """Return the OME-Zarr path for a fused image.
 
         Parameters
@@ -219,23 +219,17 @@ class istDatastore:
 
         Returns
         -------
-        Path
-            Fused image directory, without opening or creating it.
+        Path or None
+            Fused image directory, or None before the image is published.
         """
         if fusion_type in self.segmentation_sources:
             fusion_type = self.segmentation_fusion_type(fusion_type)
         scene_path = self.fused_scene_path(fusion_type)
-        if scene_path.exists():
-            products = read_scene(scene_path).attrs["ist3d"]["products"]
-            product = products.get(FUSED_PRODUCT_KEYS[fusion_type])
-            if product is not None:
-                return scene_path / product["path"]
-        name = (
-            f"{fusion_type}.ome.zarr"
-            if fusion_type in ("nucleus", "cell")
-            else "image.ome.zarr"
-        )
-        return scene_path / name
+        if not scene_path.exists():
+            return None
+        products = read_scene(scene_path).attrs["ist3d"]["products"]
+        product = products.get(FUSED_PRODUCT_KEYS[fusion_type])
+        return scene_path / product["path"] if product else None
 
     def prepare_global_fused_image(
         self, fusion_type: str
@@ -2714,7 +2708,7 @@ class istDatastore:
             Fused image and image metadata, or None when unavailable.
         """
         image_path = self.fused_image_path(fusion_type)
-        if not image_path.exists():
+        if image_path is None:
             return None
         group = open_group(image_path)
         return read_array(
@@ -2765,9 +2759,7 @@ class istDatastore:
                 "spacing_zyx_um": spacing.tolist(),
             },
             affine_zyx_um=affine_zyx_um,
-            missing_z_origin_um=float(origin[-3])
-            if pixels.ndim == 2 and len(origin) >= 3
-            else 0,
+            missing_z_origin_um=float(origin[0]),
         )
 
     def load_local_decoded_spots(
