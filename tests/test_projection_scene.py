@@ -2,15 +2,17 @@
 
 import numpy as np
 import pytest
-from tensorstore import TensorStore
+from tensorstore import Future, TensorStore
 from yaozarrs import open_group, v06
 
 from ist3d import istDatastore
 
 
 @pytest.mark.unit
-def test_projection_scene_reopens_with_cellpose_labels(image_datastore):
-    """Projection scene reopens with Cellpose labels.
+def test_projection_scene_reopens_with_cellpose_labels(
+    image_datastore: istDatastore,
+) -> None:
+    """Keep Cellpose labels on the projection grid when replacing masks.
 
     Parameters
     ----------
@@ -36,9 +38,9 @@ def test_projection_scene_reopens_with_cellpose_labels(image_datastore):
     datastore.save_global_cellpose_segmentation_image(masks)
 
     reopened = istDatastore(datastore.datastore_path)
-    loaded_projection, loaded_affine, loaded_origin, loaded_spacing = (
-        reopened.load_global_fiducial_projection(return_future=False)
-    )
+    product = reopened.load_global_fiducial_projection(return_future=False)
+    assert product is not None
+    loaded_projection, loaded_affine, loaded_origin, loaded_spacing = product
     np.testing.assert_array_equal(loaded_projection, projection)
     np.testing.assert_allclose(loaded_affine, affine)
     np.testing.assert_allclose(loaded_origin, origin)
@@ -47,43 +49,59 @@ def test_projection_scene_reopens_with_cellpose_labels(image_datastore):
     assert isinstance(lazy_masks, TensorStore)
     np.testing.assert_array_equal(lazy_masks.read().result(), masks)
 
-    scene_path = reopened.fiducial_projection_path
-    assert scene_path == datastore.datastore_path / "fiducial_projection.ome.zarr"
-    scene = open_group(scene_path).validate(strict=True).ome_metadata()
-    assert isinstance(scene, v06.Scene)
-    assert len(scene.scene.coordinateTransformations) == 1
-    image_path = reopened.fiducial_projection_image_path()
-    image = open_group(image_path)
-    projection_model = image.ome_metadata(strict=True)
-    labels = image["labels"]
-    assert labels.ome_metadata(strict=True).labels == ["cellpose"]
-    label_model = labels["cellpose"].ome_metadata(strict=True)
-    assert isinstance(label_model, v06.LabelImage)
-    assert label_model.multiscales == projection_model.multiscales
-    grid = label_model.multiscales[0]
-    assert [axis.name for axis in grid.axes] == ["y", "x"]
-    assert all(axis.unit == "micrometer" for axis in grid.axes)
-    np.testing.assert_array_equal(grid.datasets[0].scale_transform.scale, spacing[1:])
-    assert label_model.image_label.source.image == "../../"
-    np.testing.assert_array_equal(
-        reopened.load_global_cellpose_segmentation_image().result(), masks, strict=True
-    )
-
+    future = reopened.load_global_cellpose_segmentation_image()
+    assert isinstance(future, Future)
+    np.testing.assert_array_equal(future.result(), masks, strict=True)
     replacement = masks.copy()
     replacement[0, 0] = 3
     reopened.save_global_cellpose_segmentation_image(replacement)
     np.testing.assert_array_equal(
         reopened.load_global_cellpose_segmentation_image(return_future=False),
         replacement,
+        strict=True,
     )
-    open_group(scene_path).validate(strict=True)
-    assert open_group(image_path / "labels").ome_metadata().labels == ["cellpose"]
+
+    scene = (
+        open_group(reopened.fiducial_projection_path)
+        .validate(strict=True)
+        .ome_metadata()
+    )
+    assert isinstance(scene, v06.Scene)
+    (link,) = scene.scene.coordinateTransformations
+    assert isinstance(link, v06.SequenceTransformation)
+    assert link.output == v06.CoordinateSystemRef(name="world")
+    # ROI export places the YX projection at pixel Z=10 on the fused grid.
+    axes, z_offset, world = link.transformations
+    assert axes == v06.ProjectAxisTransformation(createdOutputs=[0])
+    assert isinstance(z_offset, v06.TranslationTransformation)
+    np.testing.assert_allclose(z_offset.translation, [15.15, 0, 0])
+    assert world == v06.AffineTransformation(affine=affine[:3].tolist())
+
+    path = reopened.fiducial_projection_image_path()
+    image = open_group(path).ome_metadata(strict=True)
+    labels = open_group(path / "labels").ome_metadata(strict=True)
+    mask = open_group(path / "labels" / "cellpose").ome_metadata(strict=True)
+    assert isinstance(image, v06.Image)
+    assert labels == v06.LabelsGroup(labels=["cellpose"])
+    assert isinstance(mask, v06.LabelImage)
+    assert mask.image_label.source == v06.LabelSource(image="../../")
+    assert mask.multiscales == image.multiscales
+    grid = image.multiscales[0]
+    assert [axis.name for axis in grid.axes] == ["y", "x"]
+    assert all(axis.unit == "micrometer" for axis in grid.axes)
+    dataset = grid.datasets[0]
+    assert dataset.scale_transform == v06.ScaleTransformation(scale=[0.316, 0.316])
+    assert dataset.translation_transform == v06.TranslationTransformation(
+        translation=[21, 34]
+    )
 
 
 @pytest.mark.integration
 @pytest.mark.gpu
-def test_real_cellpose_segments_fused_projection_scene(image_datastore):
-    """Real Cellpose segments fused projection scene.
+def test_real_cellpose_segments_fused_projection_scene(
+    image_datastore: istDatastore,
+) -> None:
+    """Segment a registered projection and reopen masks and world ROIs.
 
     Parameters
     ----------
@@ -130,30 +148,30 @@ def test_real_cellpose_segments_fused_projection_scene(image_datastore):
         ),
     )
     registration.global_register(create_max_proj_tiff=True)
-    affine, _origin, _spacing = datastore.load_global_coord_xforms_um(tile=1)
+    affine, _, _ = datastore.load_global_coord_xforms_um(tile=1)
+    assert affine is not None
     np.testing.assert_allclose(affine[:3, 3], np.array([3, 0, 12]) * 0.107, atol=0.22)
     run_cellpose(datastore.datastore_path, use_gpu=True, roi_multiprocessing=False)
 
     reopened = istDatastore(datastore.datastore_path)
-    projection, affine, origin, spacing = reopened.load_global_fiducial_projection(
-        return_future=False
-    )
+    product = reopened.load_global_fiducial_projection(return_future=False)
+    assert product is not None
+    projection, affine, origin, spacing = product
     masks = reopened.load_global_cellpose_segmentation_image(return_future=False)
+    assert isinstance(masks, np.ndarray) and isinstance(projection, np.ndarray)
     assert masks.shape == projection.shape
     assert np.count_nonzero(masks) > 0
-    assert isinstance(
-        open_group(reopened.fiducial_projection_path)
-        .validate(strict=True)
-        .ome_metadata(),
-        v06.Scene,
-    )
+    open_group(reopened.fiducial_projection_path).validate(strict=True)
     pixel_rois = roiread(reopened.cellpose_pixel_rois_path)
     world_rois = reopened.load_global_cellpose_roi_zip()
-    assert len(pixel_rois) == len(world_rois) > 0
+    assert isinstance(pixel_rois, list) and world_rois
+    assert len(pixel_rois) == len(world_rois)
     np.testing.assert_allclose(affine, np.eye(4))
     assert np.all(np.abs(origin[1:]) > 1)
     for pixel_roi, world_xy in zip(pixel_rois, world_rois.values(), strict=True):
-        expected_xy = pixel_roi.coordinates() * spacing[[2, 1]] + origin[[2, 1]]
+        expected_xy = (
+            np.asarray(pixel_roi.coordinates()) * spacing[[2, 1]] + origin[[2, 1]]
+        )
         np.testing.assert_allclose(world_xy, expected_xy, rtol=0, atol=0.011)
 
     # Run the full segmentation again on a freshly fused projection.
@@ -162,6 +180,7 @@ def test_real_cellpose_segments_fused_projection_scene(image_datastore):
     reopened = istDatastore(datastore.datastore_path)
     assert reopened.datastore_state["SegmentedCells"]
     regenerated_masks = reopened.load_global_cellpose_segmentation_image(False)
+    assert isinstance(regenerated_masks, np.ndarray)
     assert regenerated_masks.shape == projection.shape
     assert np.any(regenerated_masks)
     assert reopened.load_global_cellpose_roi_zip()
