@@ -64,21 +64,20 @@ def _image_revision_path(selection: str, revision: str) -> str:
 
 
 def _check_revision(
-    products: Mapping[str, Any], selection: str, expected: str | None
+    products: Mapping[str, Mapping[str, str]], selection: str, expected: str | None
 ) -> None:
     """Prevent a worker from replacing an image published by another worker.
 
     Parameters
     ----------
-    products : Mapping[str, Any]
+    products : Mapping[str, Mapping[str, str]]
         Published Scene products indexed by logical selection.
     selection : str
         Logical product identifier whose revision is checked.
     expected : str or None
         Revision read by the worker, or None when no product was published.
     """
-    previous = products.get(selection)
-    if (None if previous is None else previous["revision"]) != expected:
+    if products.get(selection, {}).get("revision") != expected:
         raise ConcurrentSceneUpdateError(f"Image {selection!r} has changed.")
 
 
@@ -91,7 +90,7 @@ def build_acquisition_scene(
     transforms. Other rounds retain their measured stage/camera relationships as
     separate acquisition frames, avoiding a second registration path to world.
     Chromatic edges point from a readout channel toward its round reference.
-    The returned statuses are application state, not transform values.
+    Each status records whether the corresponding transform has been fitted.
 
     Parameters
     ----------
@@ -150,6 +149,7 @@ def build_acquisition_scene(
         add_identity(f"{tile}/{reference_round}/stage", reference, stage)
         add_identity(f"{tile}/{reference_round}/camera", stage, camera)
         add_identity(f"{tile}/global", camera, "world")
+        # The decoder starts at its own grid origin before camera rotation.
         pixel_grid = f"{tile}/decoder_pixels"
         systems.append(
             v06.CoordinateSystem(
@@ -182,21 +182,16 @@ def build_acquisition_scene(
     return scene, statuses
 
 
-def initialize_scene(path: str | Path) -> Path:
+def initialize_scene(path: str | Path) -> None:
     """Create an empty Scene before acquisition coordinates are known.
 
-    The initial self-edge is a neutral identity, not a measured stage position.
+    The world identity keeps the Scene valid until acquisition is configured.
     The writer refuses existing destinations so it cannot replace a live Scene.
 
     Parameters
     ----------
     path : str or Path
         Destination for the new Scene.
-
-    Returns
-    -------
-    Path
-        Path to the created Scene.
     """
     system = v06.CoordinateSystem(
         name="world",
@@ -211,7 +206,7 @@ def initialize_scene(path: str | Path) -> Path:
             ],
         )
     )
-    return write_scene(
+    write_scene(
         path,
         scene,
         {},
@@ -378,7 +373,7 @@ def publish_transforms(
         transforms = list(scene.coordinateTransformations)
         for index, previous in enumerate(transforms):
             name = previous.name
-            if name in replacements:
+            if name is not None and name in replacements:
                 transforms[index] = replacements[name].model_copy(
                     update={
                         "name": name,
@@ -397,7 +392,7 @@ def update_chromatic_metadata(
     calibration: Mapping[str, Any] | None = None,
     wavelength: tuple[str, str, tuple[float, float]] | None = None,
 ) -> None:
-    """Update wavelength links atomically; yaozarrs cannot amend an existing Scene.
+    """Update wavelength links and optimizer transforms in one Scene revision.
 
     Parameters
     ----------
@@ -425,7 +420,9 @@ def update_chromatic_metadata(
         state : dict[str, Any]
             Private copy of the ist3d attributes.
         """
-        wavelengths = dict(state.get("readout_wavelengths_um", {}))
+        wavelengths: dict[str, list[float]] = dict(
+            state.get("readout_wavelengths_um", {})
+        )
         if wavelength is not None:
             tile, bit, values = wavelength
             wavelengths[f"{tile}/{bit}"] = list(values)
@@ -436,22 +433,21 @@ def update_chromatic_metadata(
         statuses = dict(state.get("transform_status", {}))
         versions = dict(state.get("transform_versions", {}))
         provenance = dict(state.get("transform_provenance", {}))
-        transforms = []
-        for transform in scene.coordinateTransformations:
-            if not transform.name or not transform.name.endswith("/chromatic"):
-                transforms.append(transform)
+        transforms = list(scene.coordinateTransformations)
+        for index, transform in enumerate(transforms):
+            name = transform.name
+            if not name or not name.endswith("/chromatic"):
                 continue
-            tile, _, bit, _ = transform.name.split("/")
+            tile, _, bit, _ = name.split("/")
             if (
                 wavelength is not None
                 and calibration is None
                 and (tile, bit) != wavelength[:2]
             ):
-                transforms.append(transform)
                 continue
-            pair = wavelengths.get(f"{tile}/{bit}")
+            pair = wavelengths.get(f"{tile}/{bit}", [])
             matrix = None
-            if pair is not None and applicable:
+            if pair and applicable:
                 try:
                     matrix = validate_chromatic_affine(
                         select_chromatic_affine(
@@ -459,28 +455,29 @@ def update_chromatic_metadata(
                         )
                     )
                 except (TypeError, ValueError, np.linalg.LinAlgError):
+                    # A channel without a usable fit keeps its pending identity.
                     pass
             if matrix is None:
                 replacement = v06.IdentityTransformation(
-                    name=transform.name, input=transform.input, output=transform.output
+                    name=name, input=transform.input, output=transform.output
                 )
-                statuses[transform.name] = "pending"
-                provenance.pop(transform.name, None)
+                statuses[name] = "pending"
+                provenance.pop(name, None)
             else:
                 replacement = v06.AffineTransformation(
-                    name=transform.name,
+                    name=name,
                     input=transform.input,
                     output=transform.output,
                     affine=matrix[:3].tolist(),
                 )
-                statuses[transform.name] = "calculated"
-                provenance[transform.name] = {
+                statuses[name] = "calculated"
+                provenance[name] = {
                     "estimator": current_calibration["estimator"],
                     "wavelength_um": pair[1],
                 }
             if replacement != transform:
-                versions[transform.name] = int(versions.get(transform.name, 0)) + 1
-            transforms.append(replacement)
+                versions[name] = int(versions.get(name, 0)) + 1
+            transforms[index] = replacement
         state.update(
             readout_wavelengths_um=wavelengths,
             transform_status=statuses,
@@ -539,6 +536,8 @@ def publish_sofima_field(
         physical_input = group.transforms[to_pixels_name].input
         physical_output = group.transforms[to_physical_name].output
 
+    # Axis 0 holds XYZ displacement components. Reverse only the ZYX grid
+    # axes when mapping the stored lattice to SOFIMA pixel coordinates.
     system = v06.CoordinateSystem(
         name="intrinsic",
         axes=[
@@ -636,7 +635,7 @@ def publish_sofima_field(
             Private copy of the ist3d attributes.
         """
         _mark_calculated(state, {transform_name: revision})
-        systems = list(scene.coordinateSystems)
+        systems = list(scene.coordinateSystems or ())
         existing_names = {system.name for system in systems}
         for name in (input_pixels, output_pixels):
             if name not in existing_names:

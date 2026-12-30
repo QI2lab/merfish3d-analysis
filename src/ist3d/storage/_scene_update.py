@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from functools import cached_property, lru_cache
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from filelock import FileLock
 from yaozarrs import open_group, v06, validate_zarr_store
@@ -57,7 +57,7 @@ class SceneState:
     metadata : yaozarrs.v06.Scene
         Scene coordinate systems and transformations.
     attrs : dict
-        Root attributes other than the reserved OME metadata; read-only.
+        Read-only root attributes outside the reserved OME metadata.
     """
 
     metadata: v06.Scene
@@ -88,7 +88,7 @@ def _load_scene(path: Path, revision: tuple[int, int, int, int]) -> SceneState:
         Root file identity, size and timestamps used as the cache key.
     """
     group = open_group(path)
-    metadata = group.ome_metadata(strict=True)
+    metadata = cast("v06.Scene", group.ome_metadata(strict=True))
     attributes = dict(group.attrs)
     attributes.pop("ome", None)
     if attributes.get("ist3d", {}).get("schema_version") != __version__:
@@ -119,8 +119,9 @@ def _apply_update(state: SceneState, update: SceneUpdate) -> SceneState:
     state : SceneState
         Current root metadata and extra attributes.
     update : callable
-        Pure metadata update; does not write pixels or other files.
+        Metadata operation to apply without writing pixels or files.
     """
+    # Keep cached snapshots immutable. Updates replace nested values as needed.
     attrs = dict(state.attrs)
     attrs["ist3d"] = dict(attrs["ist3d"])
     definition = update(state.metadata.scene, attrs["ist3d"])
@@ -165,6 +166,7 @@ def read_scene(dest: str | PathLike) -> SceneState:
     batches = _BATCHES.get()
     if batches is not None and path in batches:
         return batches[path].state
+    # Another worker can replace zarr.json while yaozarrs reads the Scene.
     while True:
         revision = _revision(path)
         state = _load_scene(path, revision)
@@ -185,8 +187,8 @@ def batch_scene_updates(dest: str | PathLike) -> Iterator[None]:
     -----
     Completed image writes retain their native immutable revision paths. Only
     metadata publication is deferred. Other workers continue to see the last
-    committed Scene; the final replay preserves concurrent disjoint changes
-    and checks the native expected product and transform revisions. The lock
+    committed Scene. Replaying updates preserves concurrent changes to
+    other products and checks the expected image and transform revisions. The lock
     is not held during GPU processing or array writes.
     """
     path = Path(dest).resolve(strict=True)
@@ -242,8 +244,7 @@ def update_scene(
     Validation runs against a staged root linked to existing child groups. Child
     groups referenced by a committed Scene must be immutable while readers use
     them. This operation does not create arrays or write image data. It supports
-    local POSIX filesystems only; the caller must ensure that file locking,
-    symlinks and atomic rename have the expected semantics on that filesystem.
+    local POSIX filesystems with file locking, symlinks and atomic rename.
     """
     path = Path(dest).resolve(strict=True)
     batches = _BATCHES.get()
@@ -260,6 +261,7 @@ def update_scene(
         ) as temp:
             candidate = Path(temp) / path.name
             _create_zarr3_group(candidate, state.metadata, extra_attributes=state.attrs)
+            # Validate the new root against the same immutable images readers see.
             for child in path.iterdir():
                 if child.name != "zarr.json":
                     (candidate / child.name).symlink_to(child.resolve())
