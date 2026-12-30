@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 from tensorstore import Future, TensorStore
 from yaozarrs import open_group, v06
+from zarr.core.sync import sync
 
 from ist3d import istDatastore
 
@@ -79,6 +80,9 @@ def test_fusion_reads_mixed_layouts_lazily_in_bit_order(
     image_datastore.save_local_corrected_image(
         pixels[0], tile=0, round=0, chunks=(2, 4, 4), shards=(4, 8, 8)
     )
+    # A fiducial alone cannot supply the full barcode stack.
+    with pytest.raises(FileNotFoundError, match="tile0000/bit001"):
+        image_datastore.load_local_fusion_image(0)
     for round_index, bits in enumerate(((1, 3), (2, 4))):
         for channel, bit in enumerate(bits, start=1):
             image_datastore.save_local_corrected_image(
@@ -99,6 +103,41 @@ def test_fusion_reads_mixed_layouts_lazily_in_bit_order(
     np.testing.assert_array_equal(
         stack[:, 1:, 2:, 2:], pixels[:, 1:, 2:, 2:], strict=True
     )
+
+
+@pytest.mark.unit
+def test_fusion_views_distinguish_tiles_and_exclude_shard_padding(
+    image_datastore: istDatastore,
+) -> None:
+    """Expose distinct Zarr stores and only the chunks inside each tile.
+
+    Parameters
+    ----------
+    image_datastore : istDatastore
+        Two tiles acquired on the same sampling grid.
+    """
+    for tile in range(2):
+        image_datastore.save_local_corrected_image(
+            np.full((3, 5, 9), tile + 1, dtype=np.uint16),
+            tile=tile,
+            round=0,
+            chunks=(2, 4, 4),
+            shards=(4, 8, 8),
+        )
+    first = image_datastore.load_local_fusion_image(0, round=0)
+    second = image_datastore.load_local_fusion_image(1, round=0)
+    assert first.store_path != second.store_path
+    assert first[-1, -1, -1] == 1
+    assert second[-1, -1, -1] == 2
+
+    # The second X shard holds one pixel in its first chunk and no second chunk.
+    key = first.metadata.encode_chunk_key
+    edge = first.store_path / key((1, 1, 2))
+    padding = first.store_path / key((1, 1, 3))
+    assert sync((first.store_path / "zarr.json").exists())
+    assert sync(edge.exists())
+    assert sync(padding.get()) is None
+    assert not sync(padding.exists())
 
 
 @pytest.mark.unit

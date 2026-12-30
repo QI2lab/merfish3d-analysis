@@ -8,7 +8,7 @@ import tensorstore as ts
 import zarr
 from zarr.abc.store import ByteRequest
 from zarr.core.buffer import Buffer, BufferPrototype, default_buffer_prototype
-from zarr.core.chunk_grids import ChunkGrid
+from zarr.core.chunk_grids import ChunkGrid, ChunkSpec
 from zarr.core.chunk_key_encodings import DefaultChunkKeyEncoding
 from zarr.storage import MemoryStore
 from zarr.storage._utils import _normalize_byte_range_index
@@ -72,6 +72,18 @@ class _TensorStoreChunkView(MemoryStore):
         """
         return self is other
 
+    def _chunk(self, key: str) -> ChunkSpec | None:
+        """Resolve a virtual chunk without reading pixels.
+
+        Parameters
+        ----------
+        key : str
+            Zarr metadata or chunk key.
+        """
+        if not key.startswith("c/"):
+            return None
+        return self.grid[DefaultChunkKeyEncoding().decode_chunk_key(key)]
+
     async def get(
         self,
         key: str,
@@ -89,12 +101,9 @@ class _TensorStoreChunkView(MemoryStore):
         byte_range : zarr.abc.store.ByteRequest or None, default None
             Requested byte range within the value, or None for the entire value.
         """
-        if not key.startswith("c/"):
-            return await super().get(key, prototype, byte_range)
-
-        chunk = self.grid[DefaultChunkKeyEncoding().decode_chunk_key(key)]
+        chunk = self._chunk(key)
         if chunk is None:
-            return None
+            return await super().get(key, prototype, byte_range)
         pixels = await self.source[chunk.slices].read()
         if chunk.is_boundary:
             # Zarr decodes complete chunks even at the image boundary.
@@ -117,7 +126,7 @@ class _TensorStoreChunkView(MemoryStore):
         key : str
             Zarr metadata or chunk key whose presence is checked.
         """
-        return key.startswith("c/") or await super().exists(key)
+        return self._chunk(key) is not None or await super().exists(key)
 
 
 def mvs_array(arrays: Sequence["ZarrArray"]) -> zarr.Array:
