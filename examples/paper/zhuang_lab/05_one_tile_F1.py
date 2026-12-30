@@ -10,8 +10,8 @@ from typing import Literal
 import pandas as pd
 import typer
 
+from ist3d import istDatastore
 from ist3d.PixelDecoder import PixelDecoder
-from ist3d.qi2labDataStore import qi2labDataStore
 from ist3d.utils.dataio import resolve_datastore_path
 from ist3d.utils.metrics import calculate_F1_with_radius
 
@@ -40,7 +40,7 @@ def decode_pixels(
     """
     # initialize datastore
     datastore_path = resolve_datastore_path(root_path)
-    datastore = qi2labDataStore(datastore_path, validate=False)
+    datastore = istDatastore(datastore_path, validate=False)
     merfish_bits = 22
 
     # initialize decodor class

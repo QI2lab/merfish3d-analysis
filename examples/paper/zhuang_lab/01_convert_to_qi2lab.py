@@ -19,7 +19,7 @@ from psfmodels import make_psf
 from tifffile import TiffFile, imread
 from tqdm import tqdm
 
-from ist3d.qi2labDataStore import qi2labDataStore
+from ist3d import istDatastore
 from ist3d.utils.imageprocessing import estimate_and_apply_illumination
 
 app = typer.Typer(pretty_exceptions_enable=False)
@@ -151,7 +151,7 @@ def convert_data(
         datastore_path = output_path
 
     # setup global datastore properties
-    datastore = qi2labDataStore(datastore_path)
+    datastore = istDatastore(datastore_path)
     datastore.num_rounds = len(rounds)
     datastore.codebook = codebook
     datastore.channels_in_data = channel_names

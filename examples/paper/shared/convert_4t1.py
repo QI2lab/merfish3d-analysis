@@ -9,7 +9,7 @@ import pandas as pd
 from tifffile import memmap
 from tqdm import tqdm
 
-from ist3d.qi2labDataStore import qi2labDataStore
+from ist3d import istDatastore
 from ist3d.utils.imageprocessing import estimate_and_apply_illumination
 from ist3d.utils.psf import (
     QI2LAB_DEFAULT_IMMERSION_RI,
@@ -95,7 +95,7 @@ def convert(source: Path, output: Path, tissue: bool) -> None:
     if path.exists():
         raise FileExistsError(path)
     output.mkdir(parents=True, exist_ok=True)
-    ds = qi2labDataStore(path)
+    ds = istDatastore(path)
     ds.channels_in_data = ["fiducial_473", "readout_561", "readout_650"]
     ds.num_tiles = len(positions)
     ds.codebook = book

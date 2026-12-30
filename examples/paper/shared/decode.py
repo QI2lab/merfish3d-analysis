@@ -9,9 +9,9 @@ import cupy as cp
 import numpy as np
 from cucim.skimage.measure import label
 
+from ist3d import istDatastore
 from ist3d.decoding._iterative import _IterativeDecoder
 from ist3d.PixelDecoder import CosineOptimizationConfig, PixelDecoder
-from ist3d.qi2labDataStore import qi2labDataStore
 
 # Field indices from the comparison, in fitting and independent validation order.
 FIELDS = {
@@ -137,7 +137,7 @@ class IterativeDistances(_IterativeDecoder):
 
 
 def make_decoder(
-    ds: qi2labDataStore,
+    ds: istDatastore,
     sample: str,
     method: str,
     key: str,
@@ -147,7 +147,7 @@ def make_decoder(
 
     Parameters
     ----------
-    ds : qi2labDataStore
+    ds : istDatastore
         Preprocessed acquisition.
     sample : str
         Culture, tissue or Zhuang profile.
@@ -228,12 +228,12 @@ def run_key(sample: str, method: str, area: int) -> str:
     return f"ist3d-4t1-{sample}-{method}-area-{area}"
 
 
-def check_fields(ds: qi2labDataStore, sample: str) -> list[int]:
+def check_fields(ds: istDatastore, sample: str) -> list[int]:
     """Check the fitting and validation fields against the fiducial signal screen.
 
     Parameters
     ----------
-    ds : qi2labDataStore
+    ds : istDatastore
         Preprocessed datastore with the illumination estimate.
     sample : str
         Acquisition key in FIELDS.
@@ -266,7 +266,7 @@ def run(sample: str, output: Path, method: str, area: int) -> None:
     area : int
         Inclusive minimum XY component size.
     """
-    ds = qi2labDataStore(output / "qi2labdatastore", validate=False)
+    ds = istDatastore(output / "qi2labdatastore", validate=False)
     eligible = check_fields(ds, sample)
     training, validation = FIELDS[sample]
     (output / "fields.json").write_text(

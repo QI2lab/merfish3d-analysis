@@ -17,7 +17,7 @@ import typer
 from cellpose import io, models
 from roifile import roiread, roiwrite
 
-from ist3d.qi2labDataStore import qi2labDataStore
+from ist3d import istDatastore
 from ist3d.utils.cellpose_rois import global_rois
 from ist3d.utils.dataio import resolve_datastore_path
 from ist3d.utils.spacing import round_spacing_um
@@ -37,7 +37,7 @@ def run_cellpose(root_path: Path, cellpose_parameters: dict) -> None:
     """
     # initialize datastore
     datastore_path = resolve_datastore_path(root_path)
-    datastore = qi2labDataStore(datastore_path)
+    datastore = istDatastore(datastore_path)
 
     # Load the saved downsampled projection and its fused coordinates.
     projection = datastore.load_global_fiducial_projection(return_future=False)

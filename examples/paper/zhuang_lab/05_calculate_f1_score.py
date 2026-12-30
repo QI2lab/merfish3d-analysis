@@ -13,7 +13,7 @@ from pprint import pp
 import pandas as pd
 import typer
 
-from ist3d.qi2labDataStore import qi2labDataStore
+from ist3d import istDatastore
 from ist3d.utils.dataio import resolve_datastore_path
 from ist3d.utils.metrics import calculate_F1_with_radius
 
@@ -34,9 +34,7 @@ def load_qi2lab_transcripts_within_cells(specified_dir: Path) -> pd.DataFrame:
         else:
             transcripts_df = pd.read_parquet(specified_dir)
     else:
-        datastore = qi2labDataStore(
-            resolve_datastore_path(specified_dir), validate=False
-        )
+        datastore = istDatastore(resolve_datastore_path(specified_dir), validate=False)
         transcripts_df = datastore.load_global_filtered_decoded_spots()
         if transcripts_df is None:
             raise FileNotFoundError("Filtered decoded features not found in datastore.")

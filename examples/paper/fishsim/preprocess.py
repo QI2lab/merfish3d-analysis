@@ -7,12 +7,12 @@ import numpy as np
 import pandas as pd
 from spot_data import readouts
 
+from ist3d import istDatastore
 from ist3d.DataRegistration import DataRegistration, _sum_pixels_in_roi
-from ist3d.qi2labDataStore import qi2labDataStore
 from ist3d.utils.rlgc import chunked_rlgc
 
 
-def convert(folder: Path, output: Path) -> qi2labDataStore:
+def convert(folder: Path, output: Path) -> istDatastore:
     """Save camera-corrected readouts on the simulator's aligned pixel grid.
 
     Parameters
@@ -28,7 +28,7 @@ def convert(folder: Path, output: Path) -> qi2labDataStore:
     order = bits.pivot(index="imaging_round", columns="channel", values="bit_number")
 
     output.mkdir(parents=True)
-    ds = qi2labDataStore(output / "qi2labdatastore")
+    ds = istDatastore(output / "qi2labdatastore")
     ds.channels_in_data = ["readout_max", *order.columns.astype(str)]
     ds.num_tiles = 1
     ds.codebook = book[bits.bit_id].rename_axis("gene_id").reset_index()
@@ -64,12 +64,12 @@ def convert(folder: Path, output: Path) -> qi2labDataStore:
     return ds
 
 
-def predict_fine_tuned(ds: qi2labDataStore, weights: Path) -> None:
+def predict_fine_tuned(ds: istDatastore, weights: Path) -> None:
     """Apply the selected U-FISH checkpoint to the deconvolved readouts.
 
     Parameters
     ----------
-    ds : qi2labDataStore
+    ds : istDatastore
         Single FISHsim field with a shared XY PSF for all readouts.
     weights : Path
         U-FISH checkpoint for this PSF window.
@@ -106,12 +106,12 @@ def predict_fine_tuned(ds: qi2labDataStore, weights: Path) -> None:
             ds.save_local_feature_predictor_spots(spots, tile=0, bit=bit)
 
 
-def save_references(ds: qi2labDataStore) -> None:
+def save_references(ds: istDatastore) -> None:
     """Use the maximum U-FISH response per round for the fiducial signal check.
 
     Parameters
     ----------
-    ds : qi2labDataStore
+    ds : istDatastore
         Single field with aligned readouts and no acquired fiducials.
     """
     with ds.batch_updates():

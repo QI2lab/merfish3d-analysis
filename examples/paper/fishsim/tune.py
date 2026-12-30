@@ -10,8 +10,8 @@ import pandas as pd
 from scoring import SCENARIOS, score_field
 from thresholds import operating_points, sweep
 
+from ist3d import istDatastore
 from ist3d.PixelDecoder import CosineOptimizationConfig, PixelDecoder
-from ist3d.qi2labDataStore import qi2labDataStore
 from ist3d.utils.cosine import (
     DEFAULT_DECODE_MAGNITUDE_THRESHOLD,
     DEFAULT_UFISH_THRESHOLD,
@@ -64,7 +64,7 @@ def tune(
     from penalties import GRID, train
 
     path = folder.parent / model / folder.name / "qi2labdatastore"
-    ds = qi2labDataStore(path, validate=False)
+    ds = istDatastore(path, validate=False)
     if three_pixel:
         config = CosineOptimizationConfig()
         magnitude = DEFAULT_DECODE_MAGNITUDE_THRESHOLD

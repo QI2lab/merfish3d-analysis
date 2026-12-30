@@ -5,8 +5,8 @@ from pathlib import Path
 
 import numpy as np
 
+from ist3d import istDatastore
 from ist3d.DataRegistration import DataRegistration, GlobalRegistrationConfig
-from ist3d.qi2labDataStore import qi2labDataStore
 
 
 def preprocess(output: Path) -> None:
@@ -17,7 +17,7 @@ def preprocess(output: Path) -> None:
     output : Path
         Working directory containing the converted qi2labdatastore.
     """
-    ds = qi2labDataStore(output / "qi2labdatastore")
+    ds = istDatastore(output / "qi2labdatastore")
     registration = DataRegistration(
         ds,
         decon_fiducial=True,

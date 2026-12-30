@@ -12,7 +12,7 @@ from pathlib import Path
 
 import typer
 
-from ist3d.qi2labDataStore import qi2labDataStore
+from ist3d import istDatastore
 from ist3d.utils.dataio import resolve_datastore_path
 
 app = typer.Typer(pretty_exceptions_enable=False)
@@ -32,7 +32,7 @@ def local_register_data(root_path: Path, decon_readouts: bool = False) -> None:
 
     # initialize datastore
     datastore_path = resolve_datastore_path(root_path)
-    datastore = qi2labDataStore(datastore_path)
+    datastore = istDatastore(datastore_path)
 
     # initialize registration class
     registration_factory = DataRegistration(
@@ -74,7 +74,7 @@ def global_register_data(
     )
 
     datastore_path = resolve_datastore_path(root_path)
-    datastore = qi2labDataStore(datastore_path, validate=False)
+    datastore = istDatastore(datastore_path, validate=False)
     registration_factory = DataRegistration(
         datastore=datastore,
         perform_deformable_registration=False,
