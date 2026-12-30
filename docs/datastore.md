@@ -252,9 +252,8 @@ datastore.datastore_state = {"Corrected": True}
 
 ## Flatfield estimation
 
-Every new flatfield fit must call `BaSiC.autotune()` before `BaSiC.fit()`
-on the same model and maximum-Z projections. BaSiCPy selects the smoothness
-separately for each optical channel. The converter prints the selected value.
+BaSiCPy tunes flatfield smoothness separately for each optical channel
+using maximum-Z projections.
 
 Use `datastore.flatfield_tile_ids` to read all tiles that passed the first-round
 fiducial signal screen, including eligible tiles omitted by subsampling.

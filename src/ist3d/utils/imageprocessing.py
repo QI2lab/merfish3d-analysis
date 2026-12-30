@@ -6,7 +6,9 @@ This module provides hot-pixel correction, signal screening, and shading estimat
 """
 
 import gc
+import io
 import warnings
+from contextlib import redirect_stdout
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
@@ -139,7 +141,7 @@ def image_has_signal(
 
 
 def estimate_shading(images: "Iterable[Future]") -> np.ndarray:
-    """Autotune BaSiCPy and fit a flatfield for one optical channel.
+    """Estimate a flatfield for one optical channel with BaSiCPy.
 
     Parameters
     ----------
@@ -173,9 +175,9 @@ def estimate_shading(images: "Iterable[Future]") -> np.ndarray:
         sort_intensity=True,
         working_size=working_size,
     )
-    # Always autotune before fitting. Each channel needs its own smoothness.
-    basic.autotune(maxz_images)
-    basic.fit(maxz_images)
+    with redirect_stdout(io.StringIO()):
+        basic.autotune(maxz_images)
+        basic.fit(maxz_images)
     flatfield = basic.flatfield.astype(np.float32)
     shading_correction = flatfield / flatfield.max()
 
