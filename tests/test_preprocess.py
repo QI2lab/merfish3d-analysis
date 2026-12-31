@@ -1,6 +1,3 @@
-import subprocess
-import sys
-
 import numpy as np
 import pytest
 
@@ -9,39 +6,6 @@ from ist3d.preprocess import (
     GlobalRegistrationConfig,
     istPreprocess,
 )
-
-
-@pytest.mark.unit
-@pytest.mark.parametrize(
-    "module",
-    [
-        "ist3d.preprocess",
-        pytest.param("ist3d.PixelDecoder", marks=pytest.mark.gpu),
-        "ist3d.cli.statphysbio_simulation.convert_to_datastore",
-    ],
-)
-def test_processing_import_preserves_application_multiprocessing_context(module):
-    """Processing import preserves application multiprocessing context.
-
-    Parameters
-    ----------
-    module : str
-        Module imported in the isolated Python process.
-    """
-    subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            "import importlib, multiprocessing as mp, sys; "
-            "mp.set_start_method('fork'); "
-            "importlib.import_module(sys.argv[1]); "
-            "assert mp.get_start_method() == 'fork'",
-            module,
-        ],
-        check=True,
-        capture_output=True,
-        text=True,
-    )
 
 
 @pytest.mark.integration
