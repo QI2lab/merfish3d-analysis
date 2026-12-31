@@ -1,19 +1,14 @@
-"""
-Preprocess qi2lab images and register tiles in local and global coordinates.
-
-Contributions: Shepherd.
-"""
+"""Preprocess qi2lab images in local and global coordinates."""
 
 from pathlib import Path
 from typing import Annotated
 
 import typer
 
-from ist3d import istDatastore
+from ist3d import istDatastore, istPreprocess
 from ist3d.utils.dataio import resolve_datastore_path
 
-app = typer.Typer()
-app.pretty_exceptions_enable = False
+app = typer.Typer(pretty_exceptions_enable=False)
 
 
 @app.command()
@@ -62,8 +57,6 @@ def local_register_data(
     fiducial_decon_only : bool, default=False
         Deconvolve fiducials and use corrected readouts for feature prediction.
     """
-    from ist3d.preprocess import istPreprocess
-
     selected_modes = sum(
         (
             global_registration_only,
@@ -78,37 +71,22 @@ def local_register_data(
         )
     if fiducial_decon_only and not decon:
         raise typer.BadParameter("--fiducial-decon-only conflicts with --no-decon.")
-    # initialize datastore
-    datastore_path = resolve_datastore_path(root_path)
-    datastore = istDatastore(datastore_path)
-    print(f"Using datastore at {datastore_path}")
-
-    # initialize registration class
-    registration_factory = istPreprocess(
-        datastore=datastore,
+    datastore = istDatastore(resolve_datastore_path(root_path))
+    processor = istPreprocess(
+        datastore,
         decon_fiducial=decon,
         decon_readout=decon and not fiducial_decon_only,
-        perform_deformable_registration=True,
         overwrite_outputs=overwrite,
         num_gpus=num_gpus,
         global_registration=True,
         verbose=verbose,
     )
-
     if global_registration_only:
-        registration_factory.global_register(create_max_proj_tiff=True)
-        return
-    if global_fusion_only:
-        registration_factory.fuse_global_registered(create_max_proj_tiff=True)
-        return
-
-    # run local registration across rounds
-    registration_factory.register_all_tiles(
-        process_readouts=not fiducial_registration_only
-    )
-
-    if not fiducial_registration_only:
-        datastore.datastore_state = {"LocalRegistered": True}
+        processor.global_register()
+    elif global_fusion_only:
+        processor.fuse_global_registered()
+    else:
+        processor.register_all_tiles(process_readouts=not fiducial_registration_only)
 
 
 def main() -> None:
