@@ -162,8 +162,16 @@ def test_rlgc_returns_last_accepted_estimate(cuda, measured_volume, use_kl):
 
 @pytest.mark.unit
 @pytest.mark.gpu
-@pytest.mark.parametrize("cap", [10, 100], ids=["capped", "rollback"])
-def test_lateral_chunks_resume_to_shared_kl_budget(cuda, measured_volume, caplog, cap):
+@pytest.mark.parametrize(
+    "cap, crop, chunks",
+    [
+        pytest.param(9, 21, 9, id="capped-reused-fft"),
+        pytest.param(100, 24, 6, id="rollback-partial-edges"),
+    ],
+)
+def test_lateral_chunks_resume_to_shared_kl_budget(
+    cuda, measured_volume, caplog, cap, crop, chunks
+):
     """Match an uninterrupted solve at the shared split-KL iteration.
 
     Parameters
@@ -176,6 +184,10 @@ def test_lateral_chunks_resume_to_shared_kl_budget(cuda, measured_volume, caplog
         Captured messages from RLGC.
     cap : int
         Update limit reached by some chunks or by none.
+    crop : int
+        Retained lateral size in pixels. A width of 21 gives matching edge FFTs.
+    chunks : int
+        Expected number of retained windows over the detector.
     """
     from ist3d.utils.rlgc import chunked_rlgc
 
@@ -185,7 +197,7 @@ def test_lateral_chunks_resume_to_shared_kl_budget(cuda, measured_volume, caplog
         tiled = chunked_rlgc(
             measured,
             psf,
-            crop_yx=24,
+            crop_yx=crop,
             limit=1,
             max_delta=1,
             max_iterations=cap,
@@ -202,8 +214,8 @@ def test_lateral_chunks_resume_to_shared_kl_budget(cuda, measured_volume, caplog
         for record in caplog.records
         if record.msg == "%sstop=%s iterations=%d"
     ]
-    assert len(local_stops) == 6
-    if cap == 10:
+    assert len(local_stops) == chunks
+    if cap == 9:
         assert None in local_stops
         assert reason == "max_iterations" and shared_stop == cap
     else:
@@ -214,7 +226,7 @@ def test_lateral_chunks_resume_to_shared_kl_budget(cuda, measured_volume, caplog
     uninterrupted = chunked_rlgc(
         measured,
         psf,
-        crop_yx=24,
+        crop_yx=crop,
         use_kl=False,
         limit=0,
         max_delta=0,
