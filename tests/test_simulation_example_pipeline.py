@@ -21,7 +21,14 @@ import numpy as np
 import pytest
 from typer.testing import CliRunner
 
+from ist3d import istDatastore, istPreprocess
+from ist3d.cli.statphysbio_simulation.calculate_F1 import calculate_F1
+from ist3d.cli.statphysbio_simulation.convert_simulation_to_experiment import (
+    convert_simulation,
+)
+from ist3d.cli.statphysbio_simulation.convert_to_datastore import convert_data
 from ist3d.cli.statphysbio_simulation.pixeldecode import (
+    decode_pixels,
     default_cosid_magnitude_threshold,
 )
 from ist3d.PixelDecoder import (
@@ -228,34 +235,6 @@ def simulation_dataset_dirs(simulation_dataset_root: Path) -> dict[str, Path]:
 
 
 @pytest.fixture(scope="session")
-def simulation_api() -> dict[str, Any]:
-    """Import callable APIs used by the former notebook workflow."""
-    from ist3d import istDatastore
-    from ist3d.cli.statphysbio_simulation.calculate_F1 import (
-        calculate_F1,
-    )
-    from ist3d.cli.statphysbio_simulation.convert_simulation_to_experiment import (
-        convert_simulation,
-    )
-    from ist3d.cli.statphysbio_simulation.convert_to_datastore import (
-        convert_data,
-    )
-    from ist3d.cli.statphysbio_simulation.pixeldecode import (
-        decode_pixels,
-    )
-    from ist3d.preprocess import istPreprocess
-
-    return {
-        "istPreprocess": istPreprocess,
-        "calculate_F1": calculate_F1,
-        "convert_simulation": convert_simulation,
-        "convert_data": convert_data,
-        "decode_pixels": decode_pixels,
-        "istDatastore": istDatastore,
-    }
-
-
-@pytest.fixture(scope="session")
 def performance_records() -> list[dict[str, Any]]:
     """Collect and persist runtime/performance records across all approaches."""
     records: list[dict[str, Any]] = []
@@ -360,7 +339,6 @@ def _prepare_case_workspace(source_case_dir: Path, work_root: Path) -> Path:
 
 def _run_simulation_preprocess(
     acquisition_root: Path,
-    simulation_api: dict[str, Any],
     perform_deformable_registration: bool,
 ) -> None:
     """Register and preprocess a simulated acquisition.
@@ -369,40 +347,37 @@ def _run_simulation_preprocess(
     ----------
     acquisition_root : Path
         Simulated acquisition containing the corrected datastore.
-    simulation_api : dict[str, Any]
-        Datastore and registration APIs used by the simulation workflow.
     perform_deformable_registration : bool
         Estimate residual SOFIMA transforms when True.
     """
-    datastore = simulation_api["istDatastore"](acquisition_root / "istdatastore")
-    registration_factory = simulation_api["istPreprocess"](
+    datastore = istDatastore(acquisition_root / "istdatastore")
+    processor = istPreprocess(
         datastore=datastore,
         perform_deformable_registration=perform_deformable_registration,
         overwrite_outputs=True,
-        decon_fiducial=True,
         decon_readout=True,
-        num_gpus=1,
-        verbose=1,
     )
-    registration_factory.register_all_tiles()
+    processor.register_all_tiles()
+    processor.global_register(create_max_proj_tiff=False)
     for tile in datastore.tile_ids:
-        for round_id in datastore.round_ids:
-            path = datastore.local_image_path(tile, "decon_data", round=round_id)
-            assert path.exists(), path
-        for bit_id in datastore.bit_ids:
-            path = datastore.local_image_path(tile, "decon_data", bit=bit_id)
-            assert path.exists(), path
-    registration_factory.global_register(create_max_proj_tiff=False)
-
-    # Mark local registration complete only after global registration succeeds so
-    # follow-on datastore opens do not validate a half-updated local state.
-    datastore = simulation_api["istDatastore"](acquisition_root / "istdatastore")
-    datastore.datastore_state = {"LocalRegistered": True}
+        for r in datastore.round_ids:
+            assert (
+                datastore.load_local_deconvolved_image(
+                    tile, round=r, return_future=None
+                )
+                is not None
+            )
+        for bit in datastore.bit_ids:
+            assert (
+                datastore.load_local_deconvolved_image(
+                    tile, bit=bit, return_future=None
+                )
+                is not None
+            )
 
 
 def _run_simulation_case_setup(
     case_root: Path,
-    simulation_api: dict[str, Any],
     perform_deformable_registration: bool,
     case_label: str,
     synthetic_chromatic_aberration: bool = False,
@@ -413,8 +388,6 @@ def _run_simulation_case_setup(
     ----------
     case_root : Path
         Working directory containing the simulation source files.
-    simulation_api : dict[str, Any]
-        Conversion, datastore, and registration APIs for the simulation.
     perform_deformable_registration : bool
         Estimate residual SOFIMA transforms when True.
     case_label : str
@@ -427,7 +400,7 @@ def _run_simulation_case_setup(
 
     start = time.perf_counter()
     print(f"[{case_label}] convert_simulation: start", flush=True)
-    simulation_api["convert_simulation"](case_root)
+    convert_simulation(case_root)
     timings_seconds["convert_simulation"] = time.perf_counter() - start
     print(
         f"[{case_label}] convert_simulation: done ({timings_seconds['convert_simulation']:.2f}s)",
@@ -436,7 +409,7 @@ def _run_simulation_case_setup(
 
     start = time.perf_counter()
     print(f"[{case_label}] convert_data: start", flush=True)
-    simulation_api["convert_data"](
+    convert_data(
         acquisition_root,
         synthetic_chromatic_aberration=synthetic_chromatic_aberration,
     )
@@ -453,7 +426,6 @@ def _run_simulation_case_setup(
     )
     _run_simulation_preprocess(
         acquisition_root,
-        simulation_api,
         perform_deformable_registration=perform_deformable_registration,
     )
     timings_seconds["preprocess_registration"] = time.perf_counter() - start
@@ -496,7 +468,6 @@ def _simulation_defaults(
 
 def _prepare_preprocessed_magnitude_case(
     simulation_dataset_dirs: dict[str, Path],
-    simulation_api: dict[str, Any],
     case_spec: dict[str, Any],
     tmp_path: Path,
     *,
@@ -508,8 +479,6 @@ def _prepare_preprocessed_magnitude_case(
     ----------
     simulation_dataset_dirs : dict[str, Path]
         Root directories keyed by simulation variant.
-    simulation_api : dict[str, Callable]
-        Simulation conversion, preprocessing, decoding, and scoring functions.
     case_spec : dict[str, Any]
         Simulation, preprocessing, and decoder configuration.
     tmp_path : Path
@@ -541,7 +510,6 @@ def _prepare_preprocessed_magnitude_case(
     )
     setup_timings = _run_simulation_case_setup(
         case_root,
-        simulation_api,
         perform_deformable_registration=perform_deformable_registration,
         case_label=case_label,
         synthetic_chromatic_aberration=synthetic_chromatic_aberration,
@@ -550,7 +518,7 @@ def _prepare_preprocessed_magnitude_case(
         calibration_label = f"{case_label}-calibration"
         calibration_start = time.perf_counter()
         print(f"[{calibration_label}] decode_pixels: start", flush=True)
-        simulation_api["decode_pixels"](
+        decode_pixels(
             case_root / "sim_acquisition",
             minimum_pixels_per_RNA=default_minimum_pixels,
             decoder=decoder_method,
@@ -589,7 +557,6 @@ def _prepare_preprocessed_magnitude_case(
 
 def _run_simulation_decode_and_f1(
     case_root: Path,
-    simulation_api: dict[str, Any],
     search_radius: float,
     lowpass_sigma: tuple[float, float, float],
     magnitude_threshold: tuple[float, float] | float,
@@ -608,8 +575,6 @@ def _run_simulation_decode_and_f1(
     ----------
     case_root : Path
         Prepared simulation case directory.
-    simulation_api : dict[str, Callable]
-        Simulation conversion, preprocessing, decoding, and scoring functions.
     search_radius : float
         F1 matching radius in micrometers.
     lowpass_sigma : tuple[float, float, float]
@@ -638,7 +603,7 @@ def _run_simulation_decode_and_f1(
 
     start = time.perf_counter()
     print(f"[{case_label}] decode_pixels: start", flush=True)
-    simulation_api["decode_pixels"](
+    decode_pixels(
         acquisition_root,
         minimum_pixels_per_RNA=minimum_pixels_per_rna,
         lowpass_sigma=lowpass_sigma,
@@ -664,7 +629,7 @@ def _run_simulation_decode_and_f1(
 
     start = time.perf_counter()
     print(f"[{case_label}] calculate_f1: start", flush=True)
-    f1_results = simulation_api["calculate_F1"](case_root, search_radius=search_radius)
+    f1_results = calculate_F1(case_root, search_radius=search_radius)
     timings_seconds["calculate_f1"] = time.perf_counter() - start
     print(
         f"[{case_label}] calculate_f1: done ({timings_seconds['calculate_f1']:.2f}s) -> {f1_results}",
@@ -693,7 +658,6 @@ def _run_simulation_decode_and_f1(
 
 def _run_simulation_pipeline(
     case_root: Path,
-    simulation_api: dict[str, Any],
     search_radius: float,
     perform_deformable_registration: bool = False,
     synthetic_chromatic_aberration: bool = False,
@@ -710,8 +674,6 @@ def _run_simulation_pipeline(
     ----------
     case_root : Path
         Working directory containing the simulation source and ground truth.
-    simulation_api : dict[str, Any]
-        Conversion, registration, decoding, and scoring APIs.
     search_radius : float
         Same-gene spherical matching radius in micrometers.
     perform_deformable_registration : bool, default False
@@ -735,14 +697,12 @@ def _run_simulation_pipeline(
         case_label = case_root.name
     timings_seconds = _run_simulation_case_setup(
         case_root,
-        simulation_api,
         perform_deformable_registration=perform_deformable_registration,
         case_label=case_label,
         synthetic_chromatic_aberration=synthetic_chromatic_aberration,
     )
     decode_results, decode_timings, performance_metrics = _run_simulation_decode_and_f1(
         case_root,
-        simulation_api,
         search_radius,
         lowpass_sigma=lowpass_sigma,
         magnitude_threshold=magnitude_threshold,
@@ -851,7 +811,6 @@ def _assert_standard_result_valid(result: dict[str, Any]) -> None:
 
 def _run_standard_simulation_case(
     simulation_dataset_dirs: dict[str, Path],
-    simulation_api: dict[str, Any],
     performance_records: list[dict[str, Any]],
     dataset_case: tuple[str, str],
     axial_spacing_um: str,
@@ -866,8 +825,6 @@ def _run_standard_simulation_case(
     ----------
     simulation_dataset_dirs : dict[str, Path]
         Root directories keyed by simulation variant.
-    simulation_api : dict[str, Callable]
-        Simulation conversion, preprocessing, decoding, and scoring functions.
     performance_records : list[dict[str, Any]]
         Accumulated simulation scores and stage timings.
     dataset_case : tuple[str, str]
@@ -903,7 +860,6 @@ def _run_standard_simulation_case(
     )
     f1_results, timings_seconds, performance_metrics = _run_simulation_pipeline(
         case_root,
-        simulation_api,
         search_radius,
         perform_deformable_registration=perform_deformable_registration,
         synthetic_chromatic_aberration=synthetic_chromatic_aberration,
@@ -961,9 +917,7 @@ def _run_standard_simulation_case(
     }
 
 
-def _convert_cli_acquisition(
-    source: Path, tmp_path: Path, simulation_api: dict[str, Any]
-) -> Path:
+def _convert_cli_acquisition(source: Path, tmp_path: Path) -> Path:
     """Convert one published simulation for a CLI integration test.
 
     Parameters
@@ -972,13 +926,11 @@ def _convert_cli_acquisition(
         Simulation directory for one distribution and axial spacing.
     tmp_path : Path
         Isolated workspace for the acquisition and its datastore.
-    simulation_api : dict[str, Any]
-        Conversion functions for the simulated acquisition.
     """
     case_root = _prepare_case_workspace(source, tmp_path)
-    simulation_api["convert_simulation"](case_root)
+    convert_simulation(case_root)
     acquisition_root = case_root / "sim_acquisition"
-    simulation_api["convert_data"](acquisition_root)
+    convert_data(acquisition_root)
     return acquisition_root
 
 
@@ -986,7 +938,7 @@ def _convert_cli_acquisition(
 @pytest.mark.gpu
 @pytest.mark.parametrize("workflow", ["zhuang", "statphysbio"])
 def test_published_simulation_cli_preprocessing_at_1_5_um(
-    simulation_dataset_dirs, simulation_api, tmp_path, workflow
+    simulation_dataset_dirs, tmp_path, workflow
 ):
     """Check both CLI workflows on the published 1.5 µm simulation.
 
@@ -994,15 +946,13 @@ def test_published_simulation_cli_preprocessing_at_1_5_um(
     ----------
     simulation_dataset_dirs : dict
         Verified published simulation directories by distribution.
-    simulation_api : dict
-        Conversion and datastore functions for the simulations.
     tmp_path : Path
         Workspace for the converted acquisition.
     workflow : str
         CLI to run, either the Zhuang example or the simulation command.
     """
     acquisition_root = _convert_cli_acquisition(
-        simulation_dataset_dirs["uniform"] / "1.5", tmp_path, simulation_api
+        simulation_dataset_dirs["uniform"] / "1.5", tmp_path
     )
     runner = CliRunner()
     if workflow == "zhuang":
@@ -1018,7 +968,7 @@ def test_published_simulation_cli_preprocessing_at_1_5_um(
 
         result = runner.invoke(register_and_deconvolve.app, [str(acquisition_root)])
     assert result.exit_code == 0, (result.output, result.exception)
-    datastore = simulation_api["istDatastore"](acquisition_root / "istdatastore")
+    datastore = istDatastore(acquisition_root / "istdatastore")
     assert datastore.datastore_state["LocalRegistered"]
     for round_id in datastore.round_ids:
         transform = datastore.load_local_round_transform_zyx_um(0, round_id)
@@ -1048,7 +998,7 @@ def test_published_simulation_cli_preprocessing_at_1_5_um(
 @pytest.mark.integration
 @pytest.mark.gpu
 def test_qi2lab_fiducial_only_then_no_decon_preprocessing(
-    simulation_dataset_dirs, simulation_api, tmp_path
+    simulation_dataset_dirs, tmp_path
 ):
     """Complete fiducial-only preprocessing at 1.5 µm with deconvolution off.
 
@@ -1056,15 +1006,13 @@ def test_qi2lab_fiducial_only_then_no_decon_preprocessing(
     ----------
     simulation_dataset_dirs : dict
         Verified published simulation directories by distribution.
-    simulation_api : dict
-        Conversion and datastore functions for the simulations.
     tmp_path : Path
         Workspace for the converted acquisition.
     """
     from ist3d.cli.qi2lab_microscopes import preprocess
 
     acquisition_root = _convert_cli_acquisition(
-        simulation_dataset_dirs["uniform"] / "1.5", tmp_path, simulation_api
+        simulation_dataset_dirs["uniform"] / "1.5", tmp_path
     )
     runner = CliRunner()
 
@@ -1081,7 +1029,7 @@ def test_qi2lab_fiducial_only_then_no_decon_preprocessing(
             arguments.append("--fiducial-registration-only")
         result = runner.invoke(preprocess.app, arguments)
         assert result.exit_code == 0, (result.output, result.exception)
-        return simulation_api["istDatastore"](acquisition_root / "istdatastore")
+        return istDatastore(acquisition_root / "istdatastore")
 
     datastore = run_preprocess(fiducial_only=True)
     assert not datastore.datastore_state["LocalRegistered"]
@@ -1165,7 +1113,6 @@ def test_qi2lab_fiducial_only_then_no_decon_preprocessing(
 )
 def test_qi2lab_commands_decode_simulation_ground_truth(
     simulation_dataset_dirs,
-    simulation_api,
     tmp_path,
     decoder_method,
     decode_run_key,
@@ -1178,8 +1125,6 @@ def test_qi2lab_commands_decode_simulation_ground_truth(
     ----------
     simulation_dataset_dirs : dict
         Verified published simulation directories by distribution.
-    simulation_api : dict
-        Conversion, datastore, and scoring functions for the simulations.
     tmp_path : Path
         Workspace for the converted acquisition.
     decoder_method : str
@@ -1194,7 +1139,7 @@ def test_qi2lab_commands_decode_simulation_ground_truth(
     from ist3d.cli.qi2lab_microscopes import pixeldecode, preprocess
 
     acquisition_root = _convert_cli_acquisition(
-        simulation_dataset_dirs["uniform"] / "0.315", tmp_path, simulation_api
+        simulation_dataset_dirs["uniform"] / "0.315", tmp_path
     )
     case_root = acquisition_root.parent
 
@@ -1205,7 +1150,7 @@ def test_qi2lab_commands_decode_simulation_ground_truth(
     # The 256x256 simulation has a centered stage position: XY is
     # -128 * 0.081 um rounded to 0.01 um, and recorded stage Z is zero.
     # Reopen the datastore; command completion alone is insufficient.
-    datastore = simulation_api["istDatastore"](acquisition_root / "istdatastore")
+    datastore = istDatastore(acquisition_root / "istdatastore")
     affine, origin, spacing = datastore.load_global_coord_xforms_um(tile=0)
     np.testing.assert_array_equal(affine, np.eye(4))
     np.testing.assert_allclose(origin, [0, -10.37, -10.37])
@@ -1233,7 +1178,7 @@ def test_qi2lab_commands_decode_simulation_ground_truth(
         arguments.extend(["--decode-run-key", decode_run_key])
     result = runner.invoke(pixeldecode.app, arguments)
     assert result.exit_code == 0, (result.output, result.exception)
-    datastore = simulation_api["istDatastore"](acquisition_root / "istdatastore")
+    datastore = istDatastore(acquisition_root / "istdatastore")
     baseline = datastore.load_local_decoded_spots(tile=0, decode_run_key=decode_run_key)
     assert baseline is not None
     assert (
@@ -1261,9 +1206,7 @@ def test_qi2lab_commands_decode_simulation_ground_truth(
         )
         assert np.all(histogram > 0) and np.all(cosine > 0)
         assert metadata["iterations"][0]["sampled_pixels"] > 0
-    scores = simulation_api["calculate_F1"](
-        case_root, search_radius=1.0, decode_run_key=decode_run_key
-    )
+    scores = calculate_F1(case_root, search_radius=1.0, decode_run_key=decode_run_key)
     tp, fp, fn = (
         scores[key] for key in ("True Positives", "False Positives", "False Negatives")
     )
@@ -1309,7 +1252,7 @@ def test_qi2lab_commands_decode_simulation_ground_truth(
         assert list(records) == [str(parameters)]
         # Sweep candidates deliberately vary decoding cutoffs. Their saved
         # scores must describe the resulting codewords, including poor fits.
-        scores = simulation_api["calculate_F1"](case_root, search_radius=1.0)
+        scores = calculate_F1(case_root, search_radius=1.0)
         assert scores["True Positives"] > 0
         assert records[str(parameters)] == scores
 
@@ -1385,7 +1328,6 @@ def test_qi2lab_commands_decode_simulation_ground_truth(
 @pytest.mark.parametrize("decoder_method", ["iterative", "cosid"])
 def test_simulation_standard_matrix(
     simulation_dataset_dirs: dict[str, Path],
-    simulation_api: dict[str, Any],
     performance_records: list[dict[str, Any]],
     simulation_standard_dataset_case: tuple[str, str],
     simulation_standard_axial_spacing_um: str,
@@ -1399,8 +1341,6 @@ def test_simulation_standard_matrix(
     ----------
     simulation_dataset_dirs : dict[str, Path]
         Root directories keyed by simulation variant.
-    simulation_api : dict[str, Callable]
-        Simulation conversion, preprocessing, decoding, and scoring functions.
     performance_records : list[dict[str, Any]]
         Accumulated simulation scores and stage timings.
     simulation_standard_dataset_case : tuple[str, str]
@@ -1416,7 +1356,6 @@ def test_simulation_standard_matrix(
     """
     affine_result = _run_standard_simulation_case(
         simulation_dataset_dirs,
-        simulation_api,
         performance_records,
         simulation_standard_dataset_case,
         simulation_standard_axial_spacing_um,
@@ -1429,7 +1368,6 @@ def test_simulation_standard_matrix(
 
     sofima_result = _run_standard_simulation_case(
         simulation_dataset_dirs,
-        simulation_api,
         performance_records,
         simulation_standard_dataset_case,
         simulation_standard_axial_spacing_um,
@@ -1489,7 +1427,6 @@ def simulation_exhaustive_case_spec(request: pytest.FixtureRequest) -> dict[str,
 @pytest.fixture
 def simulation_full_preprocessed_case(
     simulation_dataset_dirs: dict[str, Path],
-    simulation_api: dict[str, Any],
     simulation_exhaustive_case_spec: dict[str, Any],
     tmp_path: Path,
 ) -> dict[str, Any]:
@@ -1499,8 +1436,6 @@ def simulation_full_preprocessed_case(
     ----------
     simulation_dataset_dirs : dict[str, Path]
         Root directories keyed by simulation variant.
-    simulation_api : dict[str, Callable]
-        Simulation conversion, preprocessing, decoding, and scoring functions.
     simulation_exhaustive_case_spec : dict[str, Any]
         Exhaustive simulation case settings.
     tmp_path : Path
@@ -1508,7 +1443,6 @@ def simulation_full_preprocessed_case(
     """
     return _prepare_preprocessed_magnitude_case(
         simulation_dataset_dirs,
-        simulation_api,
         simulation_exhaustive_case_spec,
         tmp_path,
         run_calibration_decode=True,
@@ -1517,7 +1451,6 @@ def simulation_full_preprocessed_case(
 
 @pytest.fixture
 def simulation_full_case_result(
-    simulation_api: dict[str, Any],
     performance_records: list[dict[str, Any]],
     simulation_full_preprocessed_case: dict[str, Any],
 ) -> dict[str, Any]:
@@ -1525,8 +1458,6 @@ def simulation_full_case_result(
 
     Parameters
     ----------
-    simulation_api : dict[str, Callable]
-        Simulation conversion, preprocessing, decoding, and scoring functions.
     performance_records : list[dict[str, Any]]
         Accumulated simulation scores and stage timings.
     simulation_full_preprocessed_case : dict[str, Any]
@@ -1553,7 +1484,6 @@ def simulation_full_case_result(
 
     f1_results, decode_timings, performance_metrics = _run_simulation_decode_and_f1(
         case_root,
-        simulation_api,
         search_radius,
         lowpass_sigma=DEFAULT_LOWPASS_SIGMA,
         magnitude_threshold=default_magnitude_threshold,
