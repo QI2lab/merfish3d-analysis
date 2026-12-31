@@ -31,6 +31,7 @@ if TYPE_CHECKING:
 
     import pandas as pd
     from tensorstore import TensorStore
+    from ufish.api import UFish
     from xarray import DataTree
 
     from ist3d import istDatastore
@@ -113,23 +114,18 @@ def readout_spots(
     bit : int
         Zero-based readout index. The stored bit_idx is one-based.
     """
-    spots = spots.rename(columns={"axis-0": "z", "axis-1": "y", "axis-2": "x"})
-    coordinates = spots[["z", "y", "x"]]
+    spots = spots.set_axis(["z", "y", "x"], axis="columns")
     # Both sums use a 7 x 5 x 5 voxel ROI clipped to the native image.
-    centers = coordinates.to_numpy(dtype=np.intp)
-    for column, pixels in (
-        ("sum_prob_pixels", prediction),
-        ("sum_decon_pixels", image),
-    ):
-        spots[column] = [
-            pixels[
-                max(z - 3, 0) : z + 4, max(y - 2, 0) : y + 3, max(x - 2, 0) : x + 3
-            ].sum()
-            for z, y, x in centers
-        ]
+    probabilities, intensities = [], []
+    for z, y, x in spots.itertuples(index=False, name=None):
+        roi = np.s_[max(z - 3, 0) : z + 4, max(y - 2, 0) : y + 3, max(x - 2, 0) : x + 3]
+        probabilities.append(prediction[roi].sum())
+        intensities.append(image[roi].sum())
+    spots["sum_prob_pixels"] = probabilities
+    spots["sum_decon_pixels"] = intensities
     spots["tile_idx"] = tile
     spots["bit_idx"] = bit + 1
-    spots[["tile_z_px", "tile_y_px", "tile_x_px"]] = coordinates
+    spots[["tile_z_px", "tile_y_px", "tile_x_px"]] = spots[["z", "y", "x"]]
     return spots
 
 
@@ -507,18 +503,21 @@ class istPreprocess:
             )
         run_gpu_workers(self._prepare_readouts, tasks, self.num_gpus)
 
-    def _prepare_readouts(self, tasks: Sequence[int | tuple[int, int]]) -> None:
+    def _prepare_readouts(
+        self, tasks: Sequence[int | tuple[int, int]], model: UFish | None = None
+    ) -> None:
         """Deconvolve selected channels and predict barcode spots on one GPU.
 
         Parameters
         ----------
         tasks : sequence of int or (int, int)
             Zero-based bits followed by dedicated stain (round, channel) pairs.
+        model : UFish or None, default None
+            Loaded predictor for this device. Workers load bundled weights on first use.
         """
         store = self.datastore
         tile = cast("str", self.tile_id)
         tile_index = store.tile_ids.index(tile)
-        model = None
         for task in tasks:
             if isinstance(task, tuple):
                 r, channel = task
