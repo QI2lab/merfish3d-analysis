@@ -861,7 +861,7 @@ def test_bits_decode_in_round_one_before_world_mapping(
     # named-run decoding and cell assignment through the actual library APIs.
     from roifile import roiwrite
 
-    from ist3d.cli.qi2lab_microscopes.segment_fiducial import run_cellpose
+    from ist3d.cli.segment_fiducial import run_cellpose
     from ist3d.utils.cellpose_rois import extract_pixel_rois
 
     fiducial = (reference.max(axis=0) * 60000).astype(np.uint16)

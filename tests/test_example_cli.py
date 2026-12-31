@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
-from ist3d.cli.qi2lab_microscopes import pixeldecode as qi2lab_decode
+from ist3d.cli import pixeldecode as ist3d_decode
 
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLES = ROOT / "examples/paper/zhuang_lab"
@@ -36,6 +36,6 @@ def test_nearest_sampling_preset_preserves_first_key_on_ties(measured, expected)
         Expected nearest Nyquist-spacing preset.
     """
     assert (
-        qi2lab_decode._nearest_nyquist_multiple({3.0: 0.7, 5.0: 0.2}, measured)
+        ist3d_decode._nearest_nyquist_multiple({3.0: 0.7, 5.0: 0.2}, measured)
         == expected
     )

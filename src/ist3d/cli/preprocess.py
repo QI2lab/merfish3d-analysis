@@ -1,4 +1,4 @@
-"""Preprocess qi2lab images in local and global coordinates."""
+"""Register tiles and rounds and predict readout features in an ist3d datastore."""
 
 from pathlib import Path
 from typing import Annotated
@@ -29,19 +29,19 @@ def local_register_data(
         ),
     ] = False,
 ) -> None:
-    """Preprocess and register each tile across rounds in local coordinates.
+    """Register rounds, predict readout features and fuse first-round fiducials.
 
     Parameters
     ----------
     root_path : Path
-        Experiment root directory.
+        Existing datastore or experiment directory containing istdatastore.
     num_gpus : int, default=1
         Number of GPUs available.
     decon : bool, default=True
         Deconvolve fiducial and readout images. Use ``--no-decon`` to process
         corrected images without deconvolution.
     overwrite : bool, default=True
-        Overwrite existing registered data.
+        Recompute local registrations, deconvolutions and feature predictions.
     global_registration_only : bool, default=False
         Skip local preprocessing and rerun only global tile registration and
         fused fiducial OME-Zarr creation on an existing datastore.
@@ -90,7 +90,7 @@ def local_register_data(
 
 
 def main() -> None:
-    """Run the qi2lab preprocessing CLI."""
+    """Run the ist3d preprocessing CLI."""
     app()
 
 

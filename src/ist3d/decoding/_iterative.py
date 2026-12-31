@@ -833,7 +833,7 @@ class _IterativeDecoder(PixelDecoder):
                 if not self._normalization_features_match_metadata(metadata):
                     raise ValueError(
                         "Cached iterative normalization uses a different "
-                        "normalization_features setting. Re-run qi2lab-decode "
+                        "normalization_features setting. Re-run ist3d-decode "
                         "without --skip-optimization to fit the selected features."
                     )
                 (

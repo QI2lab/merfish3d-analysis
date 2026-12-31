@@ -62,7 +62,7 @@ def run_cellpose(
     Parameters
     ----------
     root_path : Path
-        Experiment root directory.
+        Existing datastore or experiment directory containing istdatastore.
     normalization : tuple[float, float], default=(1.0, 99.0)
         Percentile normalization range.
     diameter : float | None, default=None
@@ -128,7 +128,7 @@ def run_cellpose(
         if not cellpose_roi_path.exists():
             raise FileNotFoundError(
                 f"Saved pixel-space ROIs not found: {cellpose_roi_path}. "
-                "Run qi2lab-segment without --outlines-only first."
+                "Run ist3d-segment without --outlines-only first."
             )
         _save_global_rois(
             cast("list[ImagejRoi]", roiread(cellpose_roi_path)),

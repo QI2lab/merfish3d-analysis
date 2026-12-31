@@ -6,7 +6,7 @@ import pandas as pd
 import pytest
 import typer
 
-from ist3d.cli.qi2lab_microscopes.pixeldecode import (
+from ist3d.cli.pixeldecode import (
     _load_optimization_exclusions_file,
     _optimization_exclusions_path,
     decode_pixels,

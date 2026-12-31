@@ -997,7 +997,7 @@ def test_published_simulation_cli_preprocessing_at_1_5_um(
 
 @pytest.mark.integration
 @pytest.mark.gpu
-def test_qi2lab_fiducial_only_then_no_decon_preprocessing(
+def test_ist3d_fiducial_only_then_no_decon_preprocessing(
     simulation_dataset_dirs, tmp_path
 ):
     """Complete fiducial-only preprocessing at 1.5 µm with deconvolution off.
@@ -1009,7 +1009,7 @@ def test_qi2lab_fiducial_only_then_no_decon_preprocessing(
     tmp_path : Path
         Workspace for the converted acquisition.
     """
-    from ist3d.cli.qi2lab_microscopes import preprocess
+    from ist3d.cli import preprocess
 
     acquisition_root = _convert_cli_acquisition(
         simulation_dataset_dirs["uniform"] / "1.5", tmp_path
@@ -1111,7 +1111,7 @@ def test_qi2lab_fiducial_only_then_no_decon_preprocessing(
         pytest.param("cosid", "integration_run", None, False, id="cosid-named-run"),
     ],
 )
-def test_qi2lab_commands_decode_simulation_ground_truth(
+def test_ist3d_commands_decode_simulation_ground_truth(
     simulation_dataset_dirs,
     tmp_path,
     decoder_method,
@@ -1119,7 +1119,7 @@ def test_qi2lab_commands_decode_simulation_ground_truth(
     normalization_features,
     check_exclusions,
 ):
-    """Run the standard qi2lab commands with deconvolution at 0.315 µm.
+    """Run the standard ist3d commands with deconvolution at 0.315 µm.
 
     Parameters
     ----------
@@ -1136,7 +1136,7 @@ def test_qi2lab_commands_decode_simulation_ground_truth(
     check_exclusions : bool
         Check cell-restricted fitting with an excluded gene.
     """
-    from ist3d.cli.qi2lab_microscopes import pixeldecode, preprocess
+    from ist3d.cli import pixeldecode, preprocess
 
     acquisition_root = _convert_cli_acquisition(
         simulation_dataset_dirs["uniform"] / "0.315", tmp_path

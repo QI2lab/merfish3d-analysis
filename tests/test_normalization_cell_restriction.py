@@ -6,7 +6,7 @@ import pytest
 from roifile import ImagejRoi, roiwrite
 from typer.testing import CliRunner
 
-from ist3d.cli.qi2lab_microscopes import pixeldecode
+from ist3d.cli import pixeldecode
 from ist3d.decoding._iterative import _IterativeDecoder
 from ist3d.PixelDecoder import PixelDecoder
 
