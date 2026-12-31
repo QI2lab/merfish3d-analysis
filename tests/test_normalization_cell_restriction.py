@@ -4,10 +4,8 @@ import numpy as np
 import pandas as pd
 import pytest
 from roifile import ImagejRoi, roiwrite
-from typer.testing import CliRunner
 
 from ist3d import istDecode
-from ist3d.cli import decode
 from ist3d.decoding._iterative import _IterativeDecoder
 
 
@@ -375,23 +373,6 @@ def test_cells_without_segmentation_uses_all_features(image_datastore):
     )
     barcodes = pd.DataFrame({"gene_id": ["GeneA"]})
     assert decoder._restrict_barcodes_to_segmented_cells(barcodes) is barcodes
-
-
-@pytest.mark.unit
-def test_cli_rejects_unknown_normalization_features(tmp_path):
-    """CLI rejects unknown normalization features.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Temporary directory for test data.
-    """
-    datastore_path = tmp_path / "datastore"
-    result = CliRunner().invoke(
-        decode.app, [str(datastore_path), "--normalization-features", "invalid"]
-    )
-    assert result.exit_code == 2
-    assert not datastore_path.exists()
 
 
 @pytest.fixture

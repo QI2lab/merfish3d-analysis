@@ -466,19 +466,12 @@ def test_ist3d_fiducial_only_then_no_decon_preprocessing(
 @pytest.mark.integration
 @pytest.mark.gpu
 @pytest.mark.parametrize(
-    "decoder_method,decode_run_key,normalization_features,check_exclusions",
+    "decoder_method,decode_run_key",
     [
-        pytest.param(
-            "iterative", None, "all", False, id="iterative-default-run-all-features"
-        ),
-        pytest.param(
-            "iterative", "integration_run", None, False, id="iterative-named-run"
-        ),
-        pytest.param(
-            "iterative", "exclusion_baseline", None, True, id="iterative-excluded-cells"
-        ),
-        pytest.param("cosid", None, None, False, id="cosid-default-run"),
-        pytest.param("cosid", "integration_run", None, False, id="cosid-named-run"),
+        pytest.param("iterative", None, id="iterative-default-run"),
+        pytest.param("iterative", "integration_run", id="iterative-named-run"),
+        pytest.param("cosid", None, id="cosid-default-run"),
+        pytest.param("cosid", "integration_run", id="cosid-named-run"),
     ],
 )
 def test_ist3d_commands_decode_simulation_ground_truth(
@@ -486,8 +479,6 @@ def test_ist3d_commands_decode_simulation_ground_truth(
     tmp_path,
     decoder_method,
     decode_run_key,
-    normalization_features,
-    check_exclusions,
 ):
     """Run the standard ist3d commands with deconvolution at 0.315 µm.
 
@@ -501,10 +492,6 @@ def test_ist3d_commands_decode_simulation_ground_truth(
         Decoding strategy.
     decode_run_key : str or None
         Named output and normalization run, or None for the default run.
-    normalization_features : str or None
-        Selection of features used for normalization, or None for the default.
-    check_exclusions : bool
-        Check cell-restricted fitting with an excluded gene.
     """
     from ist3d.cli import decode, preprocess
 
@@ -537,8 +524,6 @@ def test_ist3d_commands_decode_simulation_ground_truth(
         assert datastore.load_local_feature_predictor_spots(0, bit) is not None
 
     arguments = [str(acquisition_root), "--decoder", decoder_method]
-    if normalization_features is not None:
-        arguments.extend(["--normalization-features", normalization_features])
     if decode_run_key is not None:
         arguments.extend(["--decode-run-key", decode_run_key])
     result = runner.invoke(decode.app, arguments)
@@ -557,14 +542,11 @@ def test_ist3d_commands_decode_simulation_ground_truth(
     )
     if decoder_method == "iterative":
         for kind in ("global", "iterative"):
-            normalization, background, metadata = (
-                datastore.load_decode_normalization_vectors(decode_run_key, kind)
+            normalization, background, _ = datastore.load_decode_normalization_vectors(
+                decode_run_key, kind
             )
             assert normalization is not None
             assert background is not None
-            assert metadata["normalization_features"] == (
-                normalization_features or "all"
-            )
     else:
         histogram, cosine, _ = datastore.load_decode_normalization_vectors(
             decode_run_key, "cosid"
@@ -611,41 +593,20 @@ def test_ist3d_commands_decode_simulation_ground_truth(
         assert small["True Positives"] > 0 and large["True Positives"] > 0
         assert large == calculate_F1(case_root, search_radius=1.0)
 
-    if check_exclusions:
-        import shapely
-        from roifile import ImagejRoi, roiwrite
-
+    elif decoder_method == "iterative":
         from ist3d import istDecode
 
-        # Choose a frequent nonblank gene and cover only part of the decoded field.
         genes = baseline["gene_id"].astype("string")
         excluded_gene = (
             genes[~genes.str.lower().str.startswith("blank")].value_counts().index[0]
         )
-        x_min, x_max = (
-            baseline["global_x"].min() - 1,
-            baseline["global_x"].quantile(0.75),
-        )
-        y_min, y_max = baseline["global_y"].min() - 1, baseline["global_y"].max() + 1
-        roi = ImagejRoi.frompoints(
-            np.array([[x_min, y_min], [x_max, y_min], [x_max, y_max], [x_min, y_max]])
-        )
-        roiwrite(datastore.cellpose_global_rois_path, [roi], mode="w")
-        polygon = shapely.Polygon(
-            next(iter(datastore.load_global_cellpose_roi_zip().values()))
-        )
-        assert not shapely.intersects_xy(
-            polygon, baseline.global_x, baseline.global_y
-        ).all()
-
-        run = "excluded_cells"
+        run = "excluded_gene"
         decoder = istDecode(
             datastore,
             merfish_bits=datastore.num_bits,
             num_gpus=1,
             verbose=0,
             decode_run_key=run,
-            normalization_features="cells",
         )
         decoder.optimize_normalization_by_decoding(
             n_random_tiles=1,
@@ -656,17 +617,8 @@ def test_ist3d_commands_decode_simulation_ground_truth(
         training = decoder._df_barcodes_loaded
         assert not training.empty
         assert excluded_gene not in training["gene_id"].values
-        assert shapely.intersects_xy(
-            polygon, training.global_x, training.global_y
-        ).all()
         _, _, metadata = datastore.load_decode_normalization_vectors(run, "iterative")
         assert metadata["excluded_gene_ids"] == [excluded_gene]
-        assert metadata["normalization_features"] == "cells"
-        global_cells, _, _ = datastore.load_decode_normalization_vectors(run, "global")
-        global_all, _, _ = datastore.load_decode_normalization_vectors(
-            decode_run_key, "global"
-        )
-        assert not np.allclose(global_cells, global_all)
 
         # Exclusions apply to fitting only; the final decoder still calls that gene.
         decoder.decode_one_tile(

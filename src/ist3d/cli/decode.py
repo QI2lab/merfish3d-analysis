@@ -69,7 +69,6 @@ def _decode_command(*, simulation: bool) -> Callable:
         maximum_pixels_per_RNA: int | None = None,
         magnitude_threshold: float = DEFAULT_DECODE_MAGNITUDE_THRESHOLD,
         normalization_method: Literal["iterative", "global", "none"] = "iterative",
-        normalization_features: Literal["all", "cells"] | None = None,
         optimization_exclusions_file: Path | None = None,
         distance_threshold: float = DEFAULT_DECODE_DISTANCE_THRESHOLD,
         ufish_threshold: float = DEFAULT_UFISH_THRESHOLD,
@@ -114,8 +113,6 @@ def _decode_command(*, simulation: bool) -> Callable:
             Minimum final magnitude.
         normalization_method : {'iterative', 'global', 'none'}, default 'iterative'
             ist3d-iterative normalization source.
-        normalization_features : {'all', 'cells'} or None, default None
-            Use all features by default. Only iterative fitting supports cells.
         optimization_exclusions_file : pathlib.Path or None, default None
             ist3d-iterative gene IDs excluded during normalization, one per line.
         distance_threshold : float, default 0.5177
@@ -194,7 +191,6 @@ def _decode_command(*, simulation: bool) -> Callable:
             decode_run_key=decode_run_key,
             ufish_threshold=ufish_threshold,
             estimate_chromatic_affines=estimate_chromatic_affines,
-            normalization_features=normalization_features,
             cosine_config=cosine_config,
         )
         excluded_gene_ids = None
