@@ -4,6 +4,7 @@ import argparse
 import json
 import random
 from pathlib import Path
+from time import perf_counter
 
 import cv2
 import numpy as np
@@ -130,6 +131,7 @@ def run(sample: str, source: Path, output: Path, published: bool, profile: str) 
     if simulated:
         folder /= profile
     folder.mkdir(parents=True, exist_ok=True)
+    start = perf_counter()
     transforms = []
     if simulated:
         book, images = (
@@ -278,7 +280,6 @@ def run(sample: str, source: Path, output: Path, published: bool, profile: str) 
     np.savetxt(folder / "scaling.txt", decoder.scaling_factors)
     if profile in ("tissue", "culture"):
         pipeline.img_transforms[-1] = LowPassImageTransform(sigma=0.6)
-    # Retain native components for both minimum-size comparisons.
     for f in fields:
         spots = [
             pipeline.predict([read(f, z)])[0].spots.assign(fov=f, z=z)
@@ -288,6 +289,8 @@ def run(sample: str, source: Path, output: Path, published: bool, profile: str) 
             folder / f"fov_{f:03d}_spots.csv.gz", index=False
         )
         print(f"Decoded field {f}", flush=True)
+    if sample == "simulation":
+        (folder / "seconds.txt").write_text(f"{perf_counter() - start}\n")
 
 
 if __name__ == "__main__":

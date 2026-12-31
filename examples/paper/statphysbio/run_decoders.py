@@ -2,6 +2,7 @@
 
 import argparse
 from pathlib import Path
+from time import perf_counter
 
 import pandas as pd
 
@@ -18,7 +19,7 @@ from ist3d.storage import DEFAULT_DATASTORE_DIR
 
 
 def run(source: Path) -> None:
-    """Process one spacing with the simulation magnitude and area settings.
+    """Preprocess one spacing and time each method including shared preprocessing.
 
     Parameters
     ----------
@@ -33,9 +34,12 @@ def run(source: Path) -> None:
         raise FileExistsError("Use a fresh simulation directory for the comparison.")
     convert_simulation(source)
     convert_data(acquisition)
+    start = perf_counter()
     preprocess_simulation(acquisition)
+    preprocessing = perf_counter() - start
     rows = []
     for method in ("iterative", "cosid"):
+        start = perf_counter()
         decode_pixels(
             acquisition,
             decoder=method,
@@ -43,8 +47,9 @@ def run(source: Path) -> None:
             minimum_pixels_per_RNA=9 if dz < 0.5 else 3,
             decode_mode="3d" if dz < 0.5 else "2d",
         )
+        seconds = preprocessing + perf_counter() - start
         score = calculate_F1(source, search_radius=max(dz, 1.0), decode_run_key=method)
-        rows.append({"method": f"ist3d-{method}", **score})
+        rows.append({"method": f"ist3d-{method}", "seconds": seconds, **score})
     pd.DataFrame(rows).to_csv(source / "decoder_scores.csv", index=False)
 
 
