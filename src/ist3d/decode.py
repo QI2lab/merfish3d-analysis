@@ -194,7 +194,7 @@ class istDecode:
         datastore : istDatastore
             Preprocessed acquisition and codebook.
         merfish_bits : int, default 16
-            Number of MERFISH readout bits.
+            Leading barcode readouts to use, from 1 through datastore.num_bits.
         num_gpus : int, default 1
             Number of decoding GPUs.
         verbose : int, default 1
@@ -202,7 +202,7 @@ class istDecode:
         decoder : {'iterative', 'cosid'}, default 'iterative'
             Decoding strategy.
         z_range : Sequence[int] or None, default None
-            Half-open Z-index range.
+            Half-open interval of source planes for fitting and decoding.
         decode_mode : {'auto', '2d', '3d'}, default 'auto'
             Connected-component extraction mode.
         estimate_chromatic_affines : bool, default False
@@ -249,7 +249,6 @@ class istDecode:
         )
         self._is_3D = self._effective_decode_mode == "3d"
         self._decode_run_key = decode_run_key
-        self._z_crop = z_range is not None
         self._z_range = [0, None] if z_range is None else list(z_range)
         self._z_slice = slice(*self._z_range)
         # Transcript tables number readouts from one and store four active bits.
@@ -475,7 +474,7 @@ class istDecode:
                 )
                 self._load_bit_data(gpu_id=gpu_id)
                 sigma = self._effective_lowpass_sigma(lowpass_sigma)
-                if sigma and all(sigma):
+                if sigma is not None:
                     for bit, image in enumerate(self._image_data):
                         self._image_data[bit] = cp.asnumpy(
                             self._lowpass_image(cp.asarray(image), sigma)
@@ -576,7 +575,7 @@ class istDecode:
         return {
             "decoder": self._decoder,
             "merfish_bits": self._n_merfish_bits,
-            "z_range": self._z_range if self._z_crop else None,
+            "z_range": self._z_range,
             "decode_mode": self._decode_mode,
             "decode_run_key": self._decode_run_key,
             "ufish_threshold": self._ufish_threshold,
@@ -1648,18 +1647,6 @@ class istDecode:
         self.save_decoded_barcodes()
         if self._verbose:
             print(f"Number of retained barcodes: {len(self._df_filtered_barcodes)}")
-
-    def _decoded_z_to_source_z(
-        self, decoded_z: pd.Series | np.ndarray | cp.ndarray
-    ) -> pd.Series | np.ndarray | cp.ndarray:
-        """Map cropped Z coordinates to source plane indices.
-
-        Parameters
-        ----------
-        decoded_z : pandas.Series or numpy.ndarray or cupy.ndarray
-            Z coordinates in the cropped image, in pixels.
-        """
-        return float(self._z_range[0]) + decoded_z
 
     @property
     def decoded_image(self) -> np.ndarray:

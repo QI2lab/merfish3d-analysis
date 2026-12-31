@@ -709,8 +709,7 @@ class _IterativeDecoder(istDecode):
         image : cupy.ndarray
             Prediction-weighted image in Z, Y, X order.
         sigma : Sequence[float] or None
-            Lowpass sigma in the sampled image coordinates. If None or any
-            element is zero, the image is returned unchanged.
+            Validated ZYX standard deviations in pixels. None skips smoothing.
 
         Returns
         -------
@@ -720,7 +719,7 @@ class _IterativeDecoder(istDecode):
         import cupy as cp
         from cupyx.scipy.ndimage import gaussian_filter
 
-        if sigma is None or np.any(np.asarray(sigma, dtype=float) == 0):
+        if sigma is None:
             return image
         if self._is_3D:
             return gaussian_filter(image, sigma=sigma)
@@ -741,14 +740,14 @@ class _IterativeDecoder(istDecode):
         Parameters
         ----------
         sigma : Sequence[float] or None
-            Gaussian standard deviations in ZYX pixels; None disables filtering.
+            Gaussian standard deviations in ZYX pixels. None or a zero disables filtering.
         """
         if sigma is None:
             return None
         sigma_zyx = tuple(float(v) for v in sigma)
         if len(sigma_zyx) != 3:
             raise ValueError("lowpass_sigma must contain three values: z, y, x.")
-        return sigma_zyx
+        return sigma_zyx if all(sigma_zyx) else None
 
     def _decode_pixels(
         self, magnitude_threshold: Sequence[float], gpu_id: int = 0
@@ -892,8 +891,7 @@ class _IterativeDecoder(istDecode):
         df_barcode = df_barcode.rename(
             columns={"centroid-0": "z", "centroid-1": "y", "centroid-2": "x"}
         )
-        if self._z_crop:
-            df_barcode["z"] = self._decoded_z_to_source_z(df_barcode["z"])
+        df_barcode["z"] += self._z_slice.start
 
         points = df_barcode[["z", "y", "x"]].to_numpy()
         df_barcode[["tile_z", "tile_y", "tile_x"]] = np.rint(points).astype(int)
@@ -988,7 +986,7 @@ class _IterativeDecoder(istDecode):
         minimum_pixels : float, optional
             Minimum number of pixels for a barcode.
         lowpass_sigma : Sequence[float] or None, default (3, 1, 1)
-            Gaussian standard deviations in ZYX pixels; None disables filtering.
+            Gaussian standard deviations in ZYX pixels. None or a zero disables filtering.
         magnitude_threshold : Sequence[float] or None, optional
             Inclusive lower and upper pixel-trace L2 magnitudes. None uses
             (1.5, 10.0).

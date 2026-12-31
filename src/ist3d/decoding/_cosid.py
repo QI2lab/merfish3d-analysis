@@ -747,8 +747,7 @@ class _CoSiDDecoder(istDecode):
             on_bits = cp.nonzero(cp.asarray(self._codebook_matrix)[codes])[1].reshape(
                 -1, 4
             )
-            if self._z_crop:
-                points[:, 0] = self._decoded_z_to_source_z(points[:, 0])
+            points[:, 0] += self._z_slice.start
             global_points = cp.round(
                 self._warp_pixel(
                     points,
