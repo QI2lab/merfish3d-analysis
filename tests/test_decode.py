@@ -118,7 +118,7 @@ def test_overlap_duplicates_require_same_gene_distinct_tile_and_physical_radius(
         image_datastore, merfish_bits=4, num_gpus=0, verbose=0, decoder="cosid"
     )
     # A 3-4-5 triangle reaches the inclusive 0.5-micrometer radius.
-    decoder._df_barcodes_loaded = pd.DataFrame(
+    table = pd.DataFrame(
         {
             "detection": [0, 1],
             "gene_id": ["A", second_gene],
@@ -130,9 +130,9 @@ def test_overlap_duplicates_require_same_gene_distinct_tile_and_physical_radius(
         }
     )
 
-    decoder._remove_duplicates_in_tile_overlap(radius=0.5)
+    retained = decoder._remove_duplicates_in_tile_overlap(table, radius=0.5)
 
-    assert decoder._df_barcodes_loaded["detection"].tolist() == expected
+    assert retained["detection"].tolist() == expected
 
 
 @pytest.mark.unit
@@ -181,11 +181,12 @@ def test_within_tile_duplicates_follow_physical_clusters_and_preserve_identity(
         ],
     )
     table["global_y"] = 7.0
-    decoder._df_barcodes_loaded = table
 
-    decoder._remove_duplicates_within_tile(radius_xy=0.125, radius_z=0.5)
+    retained = decoder._remove_duplicates_within_tile(
+        table, radius_xy=0.125, radius_z=0.5
+    )
 
-    assert decoder._df_barcodes_loaded["detection"].tolist() == [
+    assert retained["detection"].tolist() == [
         2,
         3,
         4,
@@ -257,9 +258,9 @@ def test_default_duplicate_radius_allows_lateral_drift_between_planes(
     decoder = istDecode(
         datastore, merfish_bits=6, num_gpus=0, verbose=0, decoder="cosid"
     )
-    decoder._load_all_barcodes()
-    decoder._remove_duplicates_within_tile(radius_xy=radius_xy, radius_z=radius_z)
-    retained = decoder._df_barcodes_loaded
+    retained = decoder._remove_duplicates_within_tile(
+        decoder._load_all_barcodes(), radius_xy=radius_xy, radius_z=radius_z
+    )
     assert sorted(retained.detection) == list(range(1 if collapse else 0, 12))
 
 

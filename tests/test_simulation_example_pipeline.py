@@ -614,9 +614,6 @@ def test_ist3d_commands_decode_simulation_ground_truth(
             excluded_gene_ids=[excluded_gene, excluded_gene],
         )
 
-        training = decoder._df_barcodes_loaded
-        assert not training.empty
-        assert excluded_gene not in training["gene_id"].values
         _, _, metadata = datastore.load_decode_normalization_vectors(run, "iterative")
         assert metadata["excluded_gene_ids"] == [excluded_gene]
 

@@ -149,8 +149,6 @@ def components(
         else:
             key = run_key(sample, method, area)
             table = ds.load_local_decoded_spots(tile, decode_run_key=key)
-            if "distance_mean" not in table:
-                table = table.rename(columns={"mean_distance": "distance_mean"})
             frame = table[[*columns, "magnitude_mean"]].copy()
         frame["gene_id"] = pd.Categorical(frame.gene_id, categories=targets)
         tables.append(frame)
@@ -173,15 +171,10 @@ def retained(
     overlap : bool
         Also collapse same-gene detections across overlapping tiles.
     """
-    # optimize_filtering reloads every local table. Operate on the selected rows here.
-    decoder._df_barcodes_loaded = table.reset_index(drop=True)
-    decoder._barcodes_filtered = False
-    decoder._remove_duplicates_within_tile()
+    table = decoder._remove_duplicates_within_tile(table)
     if overlap:
-        decoder._remove_duplicates_in_tile_overlap()
-    if serval:
-        return decoder._df_barcodes_loaded
-    return decoder._filter_all_barcodes_blank_fraction(decoder._df_barcodes_loaded)
+        table = decoder._remove_duplicates_in_tile_overlap(table)
+    return table if serval else decoder._filter_all_barcodes_blank_fraction(table)
 
 
 def sweep(

@@ -121,7 +121,7 @@ def test_iterative_normalization_saves_and_keeps_memory_consistent(
         [10, 20, 30, 40, 50, 60], dtype=cuda.float32
     )
     decoder._iterative_normalization_loaded = False
-    decoder._df_barcodes_loaded = pd.DataFrame(
+    calls = pd.DataFrame(
         [
             ["A", 1, 2, 3, 4, 20, 30, 40, 50, 5, 6],
             ["C", 3, 4, 5, 6, 1, 2, 60, 70, 80, 90],
@@ -129,10 +129,9 @@ def test_iterative_normalization_saves_and_keeps_memory_consistent(
         columns=["gene_id", *decoder._on_bit_columns, *decoder._bit_columns],
     )
     if not empty:
-        decoder._iterative_normalization_vectors()
+        decoder._iterative_normalization_vectors(calls)
 
-    decoder._df_barcodes_loaded = decoder._df_barcodes_loaded.iloc[:0]
-    decoder._iterative_normalization_vectors()
+    decoder._iterative_normalization_vectors(calls.iloc[:0])
 
     normalization, background, metadata = (
         image_datastore.load_decode_normalization_vectors("fit", "iterative")

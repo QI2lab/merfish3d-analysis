@@ -221,7 +221,7 @@ class istDecode:
         self._fitting_transcripts = False
         self._excluded_codeword_indices = ()
         self._verbose = verbose
-        self._barcodes_filtered = False
+        self._df_filtered_barcodes: pd.DataFrame | None = None
         self._estimate_chromatic_affines = bool(estimate_chromatic_affines)
         self._chromatic_affine_config = (
             chromatic_affine_config or ChromaticAffineEstimationConfig()
@@ -466,7 +466,6 @@ class istDecode:
             magnitude_threshold, distance_threshold, minimum_pixels, maximum_pixels
         )
         self._tile_idx = tile_idx
-        self._barcodes_filtered = False
         with _gpu_memory_budget(gpu_id):
             self._prepare_normalization_state(normalization_method, gpu_id=gpu_id)
             self._load_bit_data(gpu_id=gpu_id)
@@ -994,7 +993,7 @@ class istDecode:
         gpu_id : int, default 0
             Local CUDA device index.
         """
-        self._barcodes_filtered = False
+        self._df_filtered_barcodes = None
         self._release_tile_arrays(keep_image=True)
         self._decode_pixels(magnitude_threshold, distance_threshold, gpu_id)
         self._extract_barcodes(minimum_pixels, gpu_id, maximum_pixels=maximum_pixels)
@@ -1524,7 +1523,7 @@ class istDecode:
 
     def save_decoded_barcodes(self) -> None:
         """Save local or filtered global transcript tables."""
-        if self._barcodes_filtered:
+        if self._df_filtered_barcodes is not None:
             self._datastore.save_global_filtered_decoded_spots(
                 self._df_filtered_barcodes, decode_run_key=self._decode_run_key
             )
@@ -1535,7 +1534,7 @@ class istDecode:
                 decode_run_key=self._decode_run_key,
             )
 
-    def _load_all_barcodes(self) -> None:
+    def _load_all_barcodes(self) -> pd.DataFrame:
         """Load the unfiltered local transcript tables."""
         tables = []
         for tile in self._datastore.tile_ids:
@@ -1554,10 +1553,7 @@ class istDecode:
                 "Local transcript tables lack decoding features. Re-decode the tiles."
             )
         genes = calls["gene_id"].astype("string").str.strip()
-        self._df_barcodes_loaded = calls.loc[genes.notna() & genes.ne("")].reset_index(
-            drop=True
-        )
-        self._barcodes_filtered = False
+        return calls.loc[genes.notna() & genes.ne("")].reset_index(drop=True)
 
     @staticmethod
     def _warp_pixel(
@@ -1791,17 +1787,21 @@ class istDecode:
         np.minimum.at(ids, rows, cells)
         table["cell_id"] = np.where(ids < len(rois), ids + 1, 0)
 
-    def _remove_duplicates_in_tile_overlap(self, radius: float = 0.75) -> None:
+    @staticmethod
+    def _remove_duplicates_in_tile_overlap(
+        table: pd.DataFrame, radius: float = 0.75
+    ) -> pd.DataFrame:
         """Keep the closer codeword match in each cross-tile pair of one gene.
 
         Parameters
         ----------
+        table : pandas.DataFrame
+            Transcript coordinates in world micrometers with tile and gene IDs.
         radius : float, default 0.75
             Maximum world-space distance in micrometers.
         """
-        table = self._df_barcodes_loaded
         if len(table) < 2:
-            return
+            return table
         xyz = table[["global_z", "global_y", "global_x"]].to_numpy()
         i, j = cKDTree(xyz).query_pairs(radius, output_type="ndarray").T
         tile = table["tile_idx"].to_numpy()
@@ -1813,13 +1813,14 @@ class istDecode:
         drop = np.where(distance[i] <= distance[j], j, i)
         keep = np.ones(len(table), dtype=bool)
         keep[drop] = False
-        self._df_barcodes_loaded = table.loc[keep].reset_index(drop=True)
+        return table.loc[keep].reset_index(drop=True)
 
     def _remove_duplicates_within_tile(
         self,
+        df: pd.DataFrame,
         radius_xy: float | None = None,
         radius_z: float | None = None,
-    ) -> None:
+    ) -> pd.DataFrame:
         """Collapse same-gene detections in different planes of one tile.
 
         The XY radius and axial window define graph edges. Retain the smallest
@@ -1827,20 +1828,20 @@ class istDecode:
 
         Parameters
         ----------
+        df : pandas.DataFrame
+            Per-plane transcripts with world coordinates in micrometers.
         radius_xy : float or None, default None
             XY search radius in micrometers; None uses three X pixels.
         radius_z : float or None, default None
             Axial search radius in micrometers; None uses one Z step.
         """
-        df = self._df_barcodes_loaded
         if len(df) < 2:
-            return
+            return df
 
         spacing = self._datastore.voxel_size_zyx_um
         radius_xy = 3 * spacing[-1] if radius_xy is None else float(radius_xy)
         radius_z = spacing[0] if radius_z is None else float(radius_z)
 
-        df = df.reset_index(drop=True)
         coords = df[["global_z", "global_y", "global_x"]].to_numpy(
             dtype=float, copy=False
         )
@@ -1872,7 +1873,7 @@ class istDecode:
             order = np.lexsort((local_idx, dmin[local_idx], labels))
             first = np.r_[True, np.diff(labels[order]) != 0]
             retained[local_idx[order[~first]]] = False
-        self._df_barcodes_loaded = df.loc[retained].reset_index(drop=True)
+        return df.loc[retained].reset_index(drop=True)
 
     def optimize_filtering(
         self,
@@ -1894,17 +1895,16 @@ class istDecode:
         target_gross_misid_rate : float, default 0.05
             Gross misidentification-rate target for blank-fraction filtering.
         """
-        self._load_all_barcodes()
+        calls = self._load_all_barcodes()
         if not self._is_3D:
-            self._remove_duplicates_within_tile(
-                radius_xy=duplicate_radius_xy, radius_z=duplicate_radius_z
+            calls = self._remove_duplicates_within_tile(
+                calls, duplicate_radius_xy, duplicate_radius_z
             )
         if len(self._datastore.tile_ids) > 1:
-            self._remove_duplicates_in_tile_overlap()
+            calls = self._remove_duplicates_in_tile_overlap(calls)
         self._df_filtered_barcodes = self._filter_all_barcodes_blank_fraction(
-            self._df_barcodes_loaded, target_gross_misid_rate
+            calls, target_gross_misid_rate
         )
-        self._barcodes_filtered = True
         if assign_to_cells:
             self._assign_cells()
         self.save_decoded_barcodes()

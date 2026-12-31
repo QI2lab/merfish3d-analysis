@@ -329,17 +329,20 @@ class _IterativeDecoder(istDecode):
             )
             self._iterative_normalization_loaded = True
 
-    def _iterative_normalization_vectors(self, gpu_id: int = 0) -> None:
+    def _iterative_normalization_vectors(
+        self, barcodes: pd.DataFrame, gpu_id: int = 0
+    ) -> None:
         """Calculate iterative normalization and background vectors.
 
         Parameters
         ----------
+        barcodes : pandas.DataFrame
+            Training transcripts with on-bit indices and readout intensities.
         gpu_id : int, default = 0
             CUDA device index used for this operation.
         """
         import cupy as cp
 
-        barcodes = self._df_barcodes_loaded
         genes = barcodes["gene_id"].astype("string")
         coding = barcodes.loc[~genes.str.lower().str.startswith("blank")]
         if coding.empty:
@@ -500,19 +503,14 @@ class _IterativeDecoder(istDecode):
                 leave=False,
                 disable=None if self._verbose else True,
             ):
-                self._df_barcodes_loaded = self._training_barcodes(
-                    tiles, cache, iteration, options
-                )
-                self._barcodes_filtered = False
                 # Count each transcript once across adjacent training planes.
-                self._remove_duplicates_within_tile(
-                    radius_xy=self._datastore.voxel_size_zyx_um[-1]
+                calls = self._remove_duplicates_within_tile(
+                    self._training_barcodes(tiles, cache, iteration, options),
+                    radius_xy=self._datastore.voxel_size_zyx_um[-1],
                 )
                 if estimate_chromatic:
                     correspondences = {}
-                    for tile, table in self._df_barcodes_loaded.groupby(
-                        "tile_idx", sort=False
-                    ):
+                    for tile, table in calls.groupby("tile_idx", sort=False):
                         matches = self._chromatic_pairs_from_barcodes(
                             cast("int", tile), table
                         )
@@ -520,7 +518,8 @@ class _IterativeDecoder(istDecode):
                             correspondences.setdefault(wavelength, []).append(pairs)
                     if self._update_chromatic_affines(correspondences):
                         cache.clear()
-                self._iterative_normalization_vectors()
+                self._iterative_normalization_vectors(calls)
+                del calls
         finally:
             self._fitting_transcripts = False
             self._excluded_codeword_indices = previous_exclusions

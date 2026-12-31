@@ -268,7 +268,7 @@ def test_decode_command_fits_and_reuses_named_readouts(image_datastore, method):
     from ist3d.cli.decode import app
 
     ds = image_datastore
-    _populate_masked_acquisition(ds)
+    gains, _ = _populate_masked_acquisition(ds)
     options = [
         "--decoder",
         method,
@@ -295,6 +295,8 @@ def test_decode_command_fits_and_reuses_named_readouts(image_datastore, method):
     assert len(scale) == 6 and np.all(scale > 0)
     if method == "iterative":
         assert metadata["excluded_gene_ids"] == ["B"]
+        active = ds.codebook.iloc[0, 1:].to_numpy(bool)
+        np.testing.assert_allclose(scale, np.where(active, gains, 1))
     local = reopened.load_local_decoded_spots(tile=0, decode_run_key=method)
     assert local.gene_id.value_counts().to_dict() == {"A": 2, "B": 1}
 

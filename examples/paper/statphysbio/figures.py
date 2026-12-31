@@ -42,14 +42,13 @@ def score_serval(source: Path, path: Path, key: str) -> dict:
         table[["z", "y", "x"]].to_numpy(float), spacing, origin, affine, camera
     )
     decoder = istDecode(ds, merfish_bits=ds.num_bits, num_gpus=0, verbose=0)
-    decoder._df_barcodes_loaded = table
     # Include every adjacent pair despite floating-point subtraction at large Z.
     planes = ds.load_local_corrected_image(0, round=0, return_future=None).shape[0]
     radius = np.diff(np.arange(planes) * spacing[0]).max()
-    decoder._remove_duplicates_within_tile(radius_xy=3 * spacing[2], radius_z=radius)
-    ds.save_global_filtered_decoded_spots(
-        decoder._df_barcodes_loaded, decode_run_key=key
+    calls = decoder._remove_duplicates_within_tile(
+        table, radius_xy=3 * spacing[2], radius_z=radius
     )
+    ds.save_global_filtered_decoded_spots(calls, decode_run_key=key)
     return calculate_F1(
         source, search_radius=max(1.0, float(spacing[0])), decode_run_key=key
     )
