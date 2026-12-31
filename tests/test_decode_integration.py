@@ -158,7 +158,7 @@ def test_cosine_fit_and_decode_masked_readout_acquisition(image_datastore, gpu_c
 @pytest.mark.gpu
 @pytest.mark.parametrize("image_datastore", ["with_blank"], indirect=True)
 def test_cosine_releases_each_fov_before_loading_the_next(image_datastore):
-    """Load only one native registered FOV at a time on the GPU.
+    """Load one registered field at a time and combine its readout counts.
 
     Parameters
     ----------
@@ -186,6 +186,11 @@ def test_cosine_releases_each_fov_before_loading_the_next(image_datastore):
     tiles = list(range(image_datastore.num_tiles))
     batches = decoder._run_fit_workers(tiles, "histograms")
     assert list(batches) == tiles
+    for counts in batches.values():
+        for values, histogram in zip(expected, counts, strict=True):
+            np.testing.assert_array_equal(
+                histogram, np.bincount(values.astype(int).ravel())
+            )
     assert not hasattr(decoder, "_image_data")
     np.testing.assert_array_equal(decoder._fit_histogram_divisors(batches), gains + 2)
 
@@ -195,7 +200,7 @@ def test_cosine_releases_each_fov_before_loading_the_next(image_datastore):
 @pytest.mark.parametrize(
     "image_datastore", ["one_tile_with_blank", "with_blank"], indirect=True
 )
-def test_cosine_falls_back_to_one_host_fov_under_existing_memory_budget(
+def test_cosine_decodes_fields_larger_than_the_device_pool(
     image_datastore,
 ):
     """Decode the correct masked intensities when one FOV exceeds available VRAM.
@@ -432,52 +437,6 @@ def test_reject_dim_components(image_datastore, method):
     )
     with pytest.raises(ValueError, match="two z planes"):
         cropped.decode_one_tile(**options)
-
-
-@pytest.mark.integration
-@pytest.mark.gpu
-@pytest.mark.parametrize("image_datastore", ["six_bits_one_tile"], indirect=True)
-def test_cosine_training_memory_budget(image_datastore):
-    """Recover training histograms when workspace allocations exhaust VRAM.
-
-    Parameters
-    ----------
-    image_datastore : istDatastore
-        Registered acquisition with known masked pixel counts.
-    """
-    from functools import partial
-
-    import cupy as cp
-
-    ds = image_datastore
-    gains, raw = _populate_masked_acquisition(ds, (8, 128, 128))
-    decoder = istDecode(ds, merfish_bits=6, decoder="cosid")
-    decoder._tile_idx = 0
-    decoder._load_bit_data()
-    pool = cp.get_default_memory_pool()
-    limit = pool.get_limit()
-    try:
-        pool.free_all_blocks()
-        pool.set_limit(size=pool.used_bytes())
-        counts = decoder._collect_fit_tile("histograms", 0)
-        for values, histogram in zip(raw, counts, strict=True):
-            np.testing.assert_array_equal(
-                histogram, np.bincount(values.astype(int).ravel())
-            )
-        assert isinstance(decoder._image_data, np.ndarray)
-
-        # Combining the counts can evict the last tile entirely.
-        pool.set_limit(size=limit)
-        decoder._load_bit_data()
-        pool.free_all_blocks()
-        pool.set_limit(size=pool.used_bytes())
-        fitted = decoder._retry_on_memory_error(
-            partial(decoder._fit_histogram_divisors, {0: counts})
-        )
-        np.testing.assert_array_equal(fitted, gains + 2)
-    finally:
-        pool.set_limit(size=limit)
-        decoder._cleanup()
 
 
 @pytest.mark.integration

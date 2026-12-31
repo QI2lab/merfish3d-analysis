@@ -18,7 +18,7 @@ from scipy.spatial import cKDTree
 from tqdm import tqdm
 
 from ist3d import istDatastore
-from ist3d._gpu import _gpu_memory_budget, _is_gpu_memory_error, run_gpu_workers
+from ist3d._gpu import _gpu_memory_budget, run_gpu_workers
 from ist3d.utils.chromatic import (
     ChromaticAffineEstimationConfig,
     fit_rna_chromatic_affine,
@@ -667,7 +667,6 @@ class istDecode:
         bit: str,
         gpu_id: int,
         *,
-        return_gpu: bool = False,
         synchronous: bool = False,
     ) -> np.ndarray | cp.ndarray:
         """Load one weighted readout and resample it to the first-round frame.
@@ -680,15 +679,14 @@ class istDecode:
             Barcode readout identifier.
         gpu_id : int
             CUDA device used for interpolation.
-        return_gpu : bool, default False
-            Retain the registered image on the GPU.
         synchronous : bool, default False
             Read arrays sequentially for global iterative normalization.
 
         Returns
         -------
         numpy.ndarray or cupy.ndarray
-            Registered float32 ZYX intensities.
+            Registered float32 ZYX intensities on the GPU for CoSiD or in
+            host memory for iterative decoding.
         """
         import cupy as cp
 
@@ -717,7 +715,7 @@ class istDecode:
             bit_id=bit,
             emission_wavelength_um=emission,
             gpu_id=gpu_id,
-            return_gpu=return_gpu,
+            return_gpu=self._decoder == "cosid",
         )
 
     def _release_tile_arrays(self, *, keep_image: bool = False) -> None:
@@ -751,7 +749,7 @@ class istDecode:
             cp.get_default_pinned_memory_pool().free_all_blocks()
 
     def _load_bit_data(self, *, gpu_id: int = 0) -> None:
-        """Load one registered FOV, releasing the preceding FOV first.
+        """Load one registered BZYX field one readout at a time.
 
         Parameters
         ----------
@@ -763,39 +761,20 @@ class istDecode:
         self._cleanup()
         self._active_gpu_id = gpu_id
         with cp.cuda.Device(gpu_id):
-            if self._decoder == "cosid":
-                try:
-                    self._read_bit_data(gpu_id=gpu_id, return_gpu=True)
-                    return
-                except Exception as exc:
-                    if not _is_gpu_memory_error(exc):
-                        raise
-                self._cleanup()
-            self._read_bit_data(gpu_id=gpu_id, return_gpu=False)
-
-    def _read_bit_data(self, *, gpu_id: int, return_gpu: bool) -> None:
-        """Load and warp native masked readouts in the round-one frame.
-
-        Parameters
-        ----------
-        gpu_id : int
-            CUDA device used for interpolation.
-        return_gpu : bool
-            Retain the full BZYX array on the device when memory permits.
-        """
-        import cupy as cp
-
-        for bit_index, bit_id in enumerate(self._decoding_bit_ids()):
-            warped_data = self._load_registered_bit(
-                self._tile_idx, bit_id, gpu_id, return_gpu=return_gpu
-            )
-            cropped = warped_data[self._z_slice, :, :]
-            if bit_index == 0:
-                self._image_data = (cp if return_gpu else np).empty(
-                    (self._n_merfish_bits, *cropped.shape), dtype=np.float32
-                )
-            self._image_data[bit_index] = cropped
-            del warped_data, cropped
+            for index, bit_id in enumerate(self._decoding_bit_ids()):
+                image = self._load_registered_bit(self._tile_idx, bit_id, gpu_id)
+                cropped = image[self._z_slice]
+                if index == 0:
+                    shape = (self._n_merfish_bits, *cropped.shape)
+                    resident = self._decoder == "cosid" and self._fits_on_gpu(shape)
+                    self._image_data = (cp if resident else np).empty(
+                        shape, dtype=np.float32
+                    )
+                if resident:
+                    self._image_data[index] = cropped
+                else:
+                    cp.asnumpy(cropped, out=self._image_data[index])
+                del image, cropped
 
         self._load_tile_coordinates()
 

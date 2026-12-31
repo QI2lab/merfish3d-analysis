@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 import os
 from dataclasses import asdict
-from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Literal
@@ -15,7 +14,7 @@ import pandas as pd
 from tqdm.auto import trange
 
 from ist3d import istDatastore, istDecode
-from ist3d._gpu import _gpu_memory_budget, _is_gpu_memory_error, run_gpu_workers
+from ist3d._gpu import _gpu_memory_budget, run_gpu_workers
 from ist3d.utils.cosine import (
     DEFAULT_DECODE_DISTANCE_THRESHOLD,
     DEFAULT_DECODE_MAGNITUDE_THRESHOLD,
@@ -32,7 +31,7 @@ from ist3d.utils.decode_warping import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
+    from collections.abc import Sequence
 
     import cupy as cp
 
@@ -152,41 +151,36 @@ class _CoSiDDecoder(istDecode):
         self._cosine_divisors = divisors
         self._normalization_loaded = True
 
-    def _retry_on_memory_error[T](
-        self, operation: Callable[[], T], *, keep_image: bool = False
-    ) -> T:
-        """Retry once after releasing GPU buffers held by the decoder.
+    def _fits_on_gpu(self, shape: tuple[int, int, int, int]) -> bool:
+        """Estimate room for one bit stack and plane or component workspace.
 
         Parameters
         ----------
-        operation : callable
-            Fit or decode step to repeat from the same inputs.
-        keep_image : bool, default False
-            Keep the readouts in host memory for plane-wise processing.
+        shape : tuple of int
+            Registered field dimensions in bit, Z, Y, X order.
         """
         import cupy as cp
 
-        if keep_image:
-            self._release_tile_arrays(keep_image=True)
-        try:
-            return operation()
-        except Exception as exc:
-            if not _is_gpu_memory_error(exc):
-                raise
-
-        # Leave the exception scope so the traceback can release device arrays.
-        if keep_image:
-            image = cp.asnumpy(self._image_data)
-            self._cleanup()
-            self._image_data = image
-        else:
-            self._cleanup()
-        return operation()
+        bits, planes, height, width = shape
+        plane = height * width * np.dtype(np.float32).itemsize
+        volume = planes * plane
+        # Check readouts and scaled outputs separately. Allow three volumes
+        # for magnitude, distance and labels or for readout resampling.
+        fields = (bits + 3) * volume
+        # Dense plane distances, unit traces and their transposed copy, or
+        # the full-field labels and int64 foreground indices during extraction.
+        workspace = max((len(self._decoding_matrix) + 3 * bits) * plane, 3 * volume)
+        pool = cp.get_default_memory_pool()
+        free, _ = cp.cuda.runtime.memGetInfo()
+        available = free + pool.free_bytes()
+        if limit := pool.get_limit():
+            available = min(available, limit - pool.used_bytes())
+        return fields + workspace <= available
 
     def _collect_fit_tile(
         self, stage: FitStage, iteration: int, gpu_id: int = 0
     ) -> object:
-        """Collect training data with one-tile host fallback.
+        """Collect one field's fitting measurements in host memory.
 
         Parameters
         ----------
@@ -199,25 +193,21 @@ class _CoSiDDecoder(istDecode):
         """
         import cupy as cp
 
-        def collect() -> object:
-            """Collect one tile's measurements in host memory."""
-            if stage == "histograms":
-                return [
-                    cp.asnumpy(counts)
-                    for counts in readout_histograms(self._image_data)
-                ]
-            if stage == "training":
-                return self._collect_cosine_training_pixels(iteration, gpu_id)
+        self._release_tile_arrays(keep_image=True)
+        if stage == "histograms":
+            return [
+                cp.asnumpy(counts) for counts in readout_histograms(self._image_data)
+            ]
+        if stage == "training":
+            return self._collect_cosine_training_pixels(iteration, gpu_id)
 
-            final_3d = self._is_3D
-            self._is_3D = self._datastore.microscope_type != "2D"
-            try:
-                pairs = self._collect_chromatic_pairs(gpu_id)
-                return {key: cp.asnumpy(value) for key, value in pairs.items()}
-            finally:
-                self._is_3D = final_3d
-
-        return self._retry_on_memory_error(collect, keep_image=True)
+        final_3d = self._is_3D
+        self._is_3D = self._datastore.microscope_type != "2D"
+        try:
+            pairs = self._collect_chromatic_pairs(gpu_id)
+            return {key: cp.asnumpy(value) for key, value in pairs.items()}
+        finally:
+            self._is_3D = final_3d
 
     def _run_fit_workers(
         self,
@@ -347,9 +337,7 @@ class _CoSiDDecoder(istDecode):
                 ):
                     self._update_chromatic_affines({})
                 batches = self._run_fit_workers(tiles, "histograms")
-                self._histogram_divisors = self._retry_on_memory_error(
-                    partial(self._fit_histogram_divisors, batches)
-                )
+                self._histogram_divisors = self._fit_histogram_divisors(batches)
                 del batches
                 self._cosine_divisors = np.ones(self._n_merfish_bits, dtype=np.float64)
                 iterations = []
@@ -359,39 +347,30 @@ class _CoSiDDecoder(istDecode):
                 ):
                     if estimate_chromatic:
                         offsets = {}
-                        batches = self._run_fit_workers(
-                            tiles, "chromatic", iteration=iteration
-                        )
+                        batches = self._run_fit_workers(tiles, "chromatic", iteration)
                         for tile in tiles:
                             for wavelength, pairs in batches[tile].items():
                                 offsets.setdefault(wavelength, []).append(pairs)
                         del batches
-                        chromatic_changed = self._retry_on_memory_error(
-                            partial(self._update_chromatic_affines, offsets)
-                        )
+                        chromatic_changed = self._update_chromatic_affines(offsets)
                         del offsets
                         if chromatic_changed:
                             previous_signature = None
 
-                    batches = self._run_fit_workers(
-                        tiles, "training", iteration=iteration
-                    )
+                    batches = self._run_fit_workers(tiles, "training", iteration)
                     traces = [batches[tile][0] for tile in tiles]
                     assignments = [batches[tile][1] for tile in tiles]
                     signature = tuple(batches[tile][2] for tile in tiles)
                     del batches
                     diagnostics = {}
                     self._cosine_divisors = cp.asnumpy(
-                        self._retry_on_memory_error(
-                            partial(
-                                fit_cosine_divisors,
-                                self._cosine_divisors,
-                                traces,
-                                assignments,
-                                self._decoding_matrix,
-                                config,
-                                diagnostics=diagnostics,
-                            )
+                        fit_cosine_divisors(
+                            self._cosine_divisors,
+                            traces,
+                            assignments,
+                            self._decoding_matrix,
+                            config,
+                            diagnostics=diagnostics,
                         )
                     )
                     converged = (
@@ -510,31 +489,31 @@ class _CoSiDDecoder(istDecode):
 
         validate_decode_thresholds(magnitude_threshold, distance_threshold)
         shape = self._image_data.shape
-        xp = cp if isinstance(self._image_data, cp.ndarray) else np
         with cp.cuda.Device(gpu_id):
+            resident = isinstance(self._image_data, cp.ndarray) and self._fits_on_gpu(
+                shape
+            )
+            xp = cp if resident else np
             self._scaled_pixel_images = xp.empty(shape, dtype=np.float32)
             self._magnitude_image = xp.empty(shape[1:], dtype=np.float32)
             self._distance_image = xp.empty(shape[1:], dtype=np.float32)
             self._decoded_image = xp.empty(shape[1:], dtype=np.int32)
-            iterator = (
-                trange(shape[1], desc="decoding", leave=False)
-                if self._verbose
-                else range(shape[1])
-            )
-            for z in iterator:
+            for z in trange(
+                shape[1], desc="decoding", leave=False, disable=not self._verbose
+            ):
                 scaled, magnitudes, distances, decoded = self._decode_plane(
                     self._image_data[:, z], magnitude_threshold, distance_threshold
                 )
-                if xp is cp:
+                if resident:
                     self._scaled_pixel_images[:, z] = scaled
                     self._magnitude_image[z] = magnitudes
                     self._distance_image[z] = distances
                     self._decoded_image[z] = decoded
                 else:
                     self._scaled_pixel_images[:, z] = cp.asnumpy(scaled)
-                    self._magnitude_image[z] = cp.asnumpy(magnitudes)
-                    self._distance_image[z] = cp.asnumpy(distances)
-                    self._decoded_image[z] = cp.asnumpy(decoded)
+                    magnitudes.get(out=self._magnitude_image[z])
+                    distances.get(out=self._distance_image[z])
+                    decoded.get(out=self._decoded_image[z])
                 del scaled, magnitudes, distances, decoded
 
     def _collect_cosine_training_pixels(
@@ -792,11 +771,8 @@ class _CoSiDDecoder(istDecode):
             df_barcode["tile_idx"] = self._tile_idx
             self._df_barcodes = df_barcode
             decoded[regions == 0] = -1
-            self._decoded_image = (
-                decoded
-                if isinstance(self._decoded_image, cp.ndarray)
-                else cp.asnumpy(decoded)
-            )
+            if isinstance(self._decoded_image, np.ndarray):
+                decoded.get(out=self._decoded_image)
 
     def _decode_loaded_tile(
         self,
@@ -818,11 +794,7 @@ class _CoSiDDecoder(istDecode):
         gpu_id : int, default 0
             Local CUDA device index.
         """
-
-        def decode() -> None:
-            """Extract components from the current tile's assignments."""
-            self._decode_pixels(magnitude_threshold, distance_threshold, gpu_id)
-            self._extract_barcodes(minimum_pixels, gpu_id)
-
         self._barcodes_filtered = False
-        self._retry_on_memory_error(decode, keep_image=True)
+        self._release_tile_arrays(keep_image=True)
+        self._decode_pixels(magnitude_threshold, distance_threshold, gpu_id)
+        self._extract_barcodes(minimum_pixels, gpu_id)
