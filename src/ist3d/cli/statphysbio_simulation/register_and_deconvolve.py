@@ -1,26 +1,19 @@
-"""
-Perform registration on simulated statphysbio data.
-
-Contributions: Shepherd.
-"""
+"""Preprocess a single simulated StatPhysBio field."""
 
 from pathlib import Path
 
 import numpy as np
 import typer
 
-from ist3d import istDatastore
-from ist3d.preprocess import istPreprocess
+from ist3d import istDatastore, istPreprocess
 from ist3d.utils.dataio import resolve_datastore_path
 
-app = typer.Typer()
-app.pretty_exceptions_enable = False
+app = typer.Typer(pretty_exceptions_enable=False)
 
 
 @app.command()
-def manage_data_registration_states(root_path: Path) -> None:
-    """
-    Manage data registration states.
+def preprocess_simulation(root_path: Path) -> None:
+    """Register simulated rounds and save the native-grid fiducial projection.
 
     Parameters
     ----------
@@ -39,85 +32,44 @@ def local_register_data(root_path: Path) -> None:
     root_path : Path
         Existing datastore or experiment directory containing istdatastore.
     """
-    # initialize datastore
-    datastore_path = resolve_datastore_path(root_path)
-    datastore = istDatastore(datastore_path)
+    datastore = istDatastore(resolve_datastore_path(root_path))
 
-    # initialize registration class
-    registration_factory = istPreprocess(
+    processor = istPreprocess(
         datastore=datastore,
         perform_deformable_registration=False,
         overwrite_outputs=True,
-        decon_fiducial=True,
         decon_readout=True,
     )
 
-    # run local registration across rounds
-    registration_factory.register_all_tiles()
-
-    # update datastore state
-    datastore.datastore_state = {"LocalRegistered": True}
+    processor.register_all_tiles()
 
 
-def global_register_data(
-    root_path: Path, create_max_proj_tiff: bool | None = True
-) -> None:
-    """Register all tiles in first round in global coordinates.
+def global_register_data(root_path: Path, create_max_proj_tiff: bool = True) -> None:
+    """Place the simulated field at the origin with its native voxel spacing.
 
     Parameters
     ----------
     root_path : Path
-        path to experiment
-
-    create_max_proj_tiff : bool or None
-        Also write a maximum-projection TIFF in the fiducial_projection_tiff
-        directory. The projection Scene is always created. Default = True.
+        Experiment root or datastore directory.
+    create_max_proj_tiff : bool, default True
+        Also export the maximum-Z projection as OME-TIFF.
     """
-    # initialize datastore
-    datastore_path = resolve_datastore_path(root_path)
-    datastore = istDatastore(datastore_path)
-
-    affine_zyx_px = np.eye(4, dtype=np.float32)
+    datastore = istDatastore(resolve_datastore_path(root_path))
+    affine = np.eye(4, dtype=np.float32)
     origin = np.zeros(3, dtype=np.float32)
     spacing = datastore.voxel_size_zyx_um
+    datastore.save_global_coord_xforms_um(affine, origin, spacing, tile=0)
 
-    datastore.save_global_coord_xforms_um(
-        affine_zyx_um=affine_zyx_px,
-        origin_zyx_um=origin,
-        spacing_zyx_um=spacing,
-        tile=0,
+    fiducial = np.asarray(
+        datastore.load_local_fiducial_image(0, 0, return_future=False)
     )
-
-    fiducial_fused = np.asarray(
-        datastore.load_local_fiducial_image(tile=0, round=0, return_future=False)
-    )
-    datastore.save_global_fused_image(
-        fused_image=fiducial_fused,
-        affine_zyx_um=affine_zyx_px,
-        origin_zyx_um=origin,
-        spacing_zyx_um=spacing,
-    )
-
-    fiducial_max_projection = (
-        np.max(fiducial_fused, axis=0) if fiducial_fused.ndim == 3 else fiducial_fused
-    )
-    datastore.save_global_fiducial_projection(
-        fiducial_max_projection,
-        affine_zyx_um=affine_zyx_px,
-        origin_zyx_um=origin,
-        spacing_zyx_um=spacing,
-    )
-    del fiducial_fused
-
-    # Write a TIFF for the Cellpose GUI when requested.
+    datastore.save_global_fused_image(fiducial, affine, origin, spacing)
+    projection = fiducial.max(axis=0) if fiducial.ndim == 3 else fiducial
+    datastore.save_global_fiducial_projection(projection, affine, origin, spacing)
     if create_max_proj_tiff:
         datastore.save_calibrated_tiff(
-            fiducial_max_projection,
-            datastore.fiducial_projection_tiff_path,
-            spacing[1],
+            projection, datastore.fiducial_projection_tiff_path, spacing[1]
         )
-
-    # update datastore state
     datastore.datastore_state = {"GlobalRegistered": True, "Fused": True}
 
 
