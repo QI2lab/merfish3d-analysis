@@ -138,30 +138,6 @@ def _observed_region_slices(
     return tuple(slice(before, -after or None) for before, after in pad_width)
 
 
-def _read_noise_variance(read_noise: float) -> np.float32:
-    """Convert calibrated RMS noise to the shifted-count variance.
-
-    Parameters
-    ----------
-    read_noise : float
-        RMS read noise in calibrated image units.
-
-    Returns
-    -------
-    float
-        Variance used in the shifted-count approximation.
-
-    Raises
-    ------
-    ValueError
-        RMS noise is negative, nonfinite or not representable.
-    """
-    sigma = float(read_noise)
-    if not np.isfinite(sigma) or sigma < 0 or sigma > np.sqrt(np.finfo(np.float32).max):
-        raise ValueError("read_noise must be finite, nonnegative and representable")
-    return np.float32(sigma * sigma)
-
-
 @contextmanager
 def _gpu_memory_budget(gpu_id: int) -> Generator[None]:
     """Bound default-pool allocations to physical device memory during an attempt.
@@ -358,12 +334,12 @@ def _prepare_inputs(
     detector_response : numpy.ndarray or None
         Optional positive response broadcastable to YX.
     """
-    measured = np.asarray(image, dtype=np.float32)
+    measured = np.array(image, dtype=np.float32)
     psf = np.asarray(psf, dtype=np.float32)
     for name, array in (("image", measured), ("psf", psf)):
         if array.ndim not in (2, 3) or not array.size or not np.isfinite(array).all():
             raise ValueError(f"{name} must be a nonempty finite 2D or 3D array")
-    measured = np.maximum(measured, 0)
+    np.maximum(measured, 0, out=measured)
     if measured.ndim == 2:
         measured = measured[None]
     if psf.ndim == 2:
@@ -623,11 +599,11 @@ class _Reconstruction:
             self.image, self.psf, self.detector_response
         )
         self.started = False
-        self.variance = _read_noise_variance(self.read_noise)
-        if (
-            not np.isfinite((self.limit, self.max_delta)).all()
-            or min(self.limit, self.max_delta) < 0
-        ):
+        sigma = float(self.read_noise)
+        if not 0 <= sigma <= math.sqrt(np.finfo(np.float32).max):
+            raise ValueError("read_noise must be finite, nonnegative and representable")
+        self.variance = np.float32(sigma * sigma)
+        if not all(0 <= value < math.inf for value in (self.limit, self.max_delta)):
             raise ValueError("Convergence thresholds must be finite and nonnegative")
         if self.max_iterations is not None and self.max_iterations < 1:
             raise ValueError("max_iterations must be positive")
