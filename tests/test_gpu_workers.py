@@ -79,12 +79,16 @@ def _record_worker_device(paths: Sequence[Path], probe_cuda: bool = False) -> No
 @pytest.mark.unit
 @pytest.mark.parametrize(
     "initial_visible, expected",
-    [(None, ["0", "0", "1", "2"]), ("5,2,7", ["5", "5", "2", "7"])],
+    [
+        (None, ["0", "0", "1", "2"]),
+        ("5,2,7", ["5", "5", "2", "7"]),
+        ("5,2", ["5", "5", "2", "2"]),
+    ],
 )
 def test_workers_split_uneven_batches_and_restore_mask(
     monkeypatch, tmp_path, initial_visible, expected
 ):
-    """Assign every item once and use all three requested devices.
+    """Assign every item once within the parent's visible device order.
 
     Parameters
     ----------
