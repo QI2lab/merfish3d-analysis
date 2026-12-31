@@ -570,14 +570,17 @@ def test_concurrent_normalization_writers_preserve_both_updates(
             np.ones(4),
             np.zeros(4),
             decode_mode="2d",
-            metadata={"source": kind},
         )
     # Open both stores before the workers start their short JSON updates.
     stores = (image_datastore, istDatastore(image_datastore.datastore_path))
     with ThreadPoolExecutor(max_workers=2, initializer=Barrier(2).wait) as executor:
         writes = [
             executor.submit(
-                store.save_decode_normalization_vectors, None, kind, *fits[kind]
+                store.save_decode_normalization_vectors,
+                None,
+                kind,
+                *fits[kind],
+                metadata={"source": kind},
             )
             for store, kind in zip(stores, fits, strict=True)
         ]

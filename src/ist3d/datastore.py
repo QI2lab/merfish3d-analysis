@@ -1078,7 +1078,7 @@ class istDatastore:
         decode_mode : str or None, default None
             Decode mode metadata.
         metadata : Mapping[str, Any] or None, default None
-            Additional provenance for these normalization vectors.
+            Provenance for these vectors. None clears this fit's metadata.
         """
         from filelock import FileLock
 
@@ -1091,8 +1091,7 @@ class istDatastore:
             attrs[background_key] = np.asarray(background_vector, dtype=dtype).tolist()
             if decode_mode is not None:
                 attrs["decode_mode"] = decode_mode
-            if metadata is not None or kind == "cosid":
-                attrs[f"{kind}_metadata"] = self._to_json_compatible(metadata)
+            attrs[f"{kind}_metadata"] = self._to_json_compatible(metadata)
             self._save_to_json(attrs, path)
 
     def _init_datastore(self) -> None:
