@@ -198,7 +198,9 @@ def test_cell_mask_rasterizes_global_segmentation_into_tile_pixels(
     sign = -1 if reflected else 1
     roi = ImagejRoi.frompoints([[1, sign], [3, sign], [3, 3 * sign], [1, 3 * sign]])
     roiwrite(roi_path, [roi], mode="w")
-    decoder = istDecode(datastore, merfish_bits=4, num_gpus=0, verbose=0)
+    decoder = istDecode(
+        datastore, merfish_bits=4, num_gpus=0, verbose=0, normalization_features="cells"
+    )
 
     mask = decoder._normalization_cell_mask_for_tile(
         tile_id="tile0000",
@@ -256,7 +258,13 @@ def test_present_empty_segmentation_does_not_fall_back_to_all_pixels(
         )
     )
     assert image_datastore.load_global_cellpose_outlines()
-    decoder = istDecode(image_datastore, merfish_bits=4, num_gpus=0, verbose=0)
+    decoder = istDecode(
+        image_datastore,
+        merfish_bits=4,
+        num_gpus=0,
+        verbose=0,
+        normalization_features="cells",
+    )
 
     mask = decoder._normalization_cell_mask_for_tile(
         tile_id="tile0000",
@@ -361,7 +369,13 @@ def test_cells_without_segmentation_uses_all_features(image_datastore):
     image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
-    decoder = istDecode(image_datastore, merfish_bits=4, num_gpus=0, verbose=0)
+    decoder = istDecode(
+        image_datastore,
+        merfish_bits=4,
+        num_gpus=0,
+        verbose=0,
+        normalization_features="cells",
+    )
     assert (
         decoder._normalization_cell_mask_for_tile(
             tile_id="tile0000", image_shape_zyx=(2, 3, 3)
@@ -398,7 +412,13 @@ def normalization_cache(image_datastore):
     image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
-    return istDecode(image_datastore, merfish_bits=4, num_gpus=0, verbose=0)
+    return istDecode(
+        image_datastore,
+        merfish_bits=4,
+        num_gpus=0,
+        verbose=0,
+        normalization_features="cells",
+    )
 
 
 @pytest.mark.unit
@@ -541,7 +561,7 @@ def test_global_scales_with_empty_cell_masks(image_datastore):
             ds.save_local_feature_predictor_image(
                 np.ones_like(field, dtype=np.float32), tile=tile, bit=bit
             )
-    decoder = istDecode(ds, merfish_bits=ds.num_bits)
+    decoder = istDecode(ds, merfish_bits=ds.num_bits, normalization_features="cells")
     decoder._load_global_normalization_vectors()
     scales, offsets, _ = ds.load_decode_normalization_vectors(None, "global")
     np.testing.assert_array_equal(scales, np.ones(ds.num_bits))
@@ -574,7 +594,7 @@ def test_cell_mask_uses_nonempty_geojson_rings(image_datastore):
             }
         )
     )
-    decoder = istDecode(image_datastore, merfish_bits=4)
+    decoder = istDecode(image_datastore, merfish_bits=4, normalization_features="cells")
     mask = decoder._normalization_cell_mask_for_tile(
         tile_id="tile0000", image_shape_zyx=(2, 8, 8)
     )

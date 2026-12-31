@@ -69,10 +69,13 @@ def test_simulation_recovers_dim_emitters_at_coarse_sampling(image_datastore, me
     # Four active readouts at 0.2 each have magnitude 0.4.
     scale = np.full(6, 100.0)
     offset = np.ones(6) if method == "cosid" else np.zeros(6)
-    ds.save_decode_normalization_vectors(None, method, scale, offset)
+    metadata = {"normalization_features": "all"}
+    ds.save_decode_normalization_vectors(None, method, scale, offset, metadata=metadata)
     args = [str(ds.datastore_path), "--decoder", method, "--skip-optimization"]
     if method == "iterative":
-        ds.save_decode_normalization_vectors(None, "global", scale, offset)
+        ds.save_decode_normalization_vectors(
+            None, "global", scale, offset, metadata=metadata
+        )
     result = CliRunner().invoke(simulation, args)
     assert result.exit_code == 0, result.output or result.exception
     calls = ds.load_global_filtered_decoded_spots()

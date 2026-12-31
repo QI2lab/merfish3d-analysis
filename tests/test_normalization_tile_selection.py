@@ -28,7 +28,12 @@ def decoder(image_datastore, request):
             image[1, 12:20, 18:26] = 1000
         image_datastore.save_local_corrected_image(image, tile=tile, round=0)
     return istDecode(
-        image_datastore, merfish_bits=4, num_gpus=1, verbose=0, decoder=request.param
+        image_datastore,
+        merfish_bits=4,
+        num_gpus=1,
+        verbose=0,
+        decoder=request.param,
+        normalization_features="cells" if request.param == "iterative" else "all",
     )
 
 

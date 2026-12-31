@@ -129,8 +129,8 @@ class istDecode:
     excluded_gene_ids : Sequence[str] or None, default None
         ist3d-iterative codeword exclusions during normalization.
     normalization_features : {'all', 'cells'} or None, default None
-        ist3d-iterative training population. None selects cells, falling back to all
-        features without segmentation. CoSiD uses its native training selection.
+        Both methods use all features by default. Iterative fitting can be
+        restricted to segmented cells.
     cosine_config : CosineOptimizationConfig or None, default None
         CoSiD histogram, training selection, and regularization parameters.
     ufish_threshold : float, default 0.05
@@ -216,7 +216,7 @@ class istDecode:
         excluded_gene_ids : Sequence[str] or None, default None
             ist3d-iterative codeword exclusions during normalization.
         normalization_features : {'all', 'cells'} or None, default None
-            Iterative fit population. None uses cells when available, otherwise all features.
+            Use all features by default. Only iterative fitting supports cells.
         cosine_config : CosineOptimizationConfig or None, default None
             CoSiD normalization settings.
         ufish_threshold : float, default 0.05
@@ -607,6 +607,8 @@ class istDecode:
         random_seed : int, default 0
             Seed for sampling without replacement when no tiles are specified.
         """
+        import cupy as cp
+
         if count < 1:
             raise ValueError("The normalization tile count must be at least one.")
         all_tiles = list(range(len(self._datastore.tile_ids)))
@@ -626,17 +628,12 @@ class istDecode:
             image = self._datastore.load_local_fiducial_image(
                 tile=tile_id, round=0, return_future=False
             )[self._z_slice]
+            mask = None
             if self._decoder == "iterative":
                 mask = self._normalization_cell_mask_for_tile(
                     tile_id=tile_id, image_shape_zyx=image.shape
                 )
-                has_signal = image_has_signal(image, mask=mask)
-            else:
-                import cupy as cp
-
-                with cp.cuda.Device(0):
-                    has_signal = image_has_signal(cp.asarray(image))
-            if has_signal:
+            if image_has_signal(cp.asarray(image), mask=mask):
                 selected.append(tile)
             if len(selected) == target:
                 break

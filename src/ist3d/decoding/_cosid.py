@@ -112,11 +112,11 @@ class _CoSiDDecoder(istDecode):
         excluded_gene_ids : Sequence[str] or None
             Gene exclusions for ist3d-iterative; must be empty.
         normalization_features : {'all', 'cells'} or None
-            Training population for ist3d-iterative; must be None.
+            CoSiD uses all features. Cell-restricted fitting is iterative only.
         cosine_config : CosineOptimizationConfig or None
             CoSiD normalization parameters.
         """
-        if excluded_gene_ids or normalization_features is not None:
+        if excluded_gene_ids or normalization_features not in (None, "all"):
             raise ValueError("CoSiD uses its native training selection.")
         self._normalization_loaded = False
         self._cosine_config = cosine_config or CosineOptimizationConfig()

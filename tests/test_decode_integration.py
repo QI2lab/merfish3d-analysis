@@ -342,7 +342,13 @@ def test_decode_cropped_field_in_source_coordinates(image_datastore, method):
         z_range=(1, 2),
     )
     if method == "iterative":
-        ds.save_decode_normalization_vectors(None, "iterative", gains, np.zeros(6))
+        ds.save_decode_normalization_vectors(
+            None,
+            "iterative",
+            gains,
+            np.zeros(6),
+            metadata={"normalization_features": "all"},
+        )
     else:
         ds.save_decode_normalization_vectors(None, "cosid", gains, np.ones(6))
     decoder.decode_all_tiles()
@@ -372,7 +378,9 @@ def test_iterative_diagnostics(image_datastore, mode, qt_app):
 
     ds = image_datastore
     gains, raw = _populate_masked_acquisition(ds)
-    ds.save_decode_normalization_vectors(None, "global", gains, np.zeros(6))
+    ds.save_decode_normalization_vectors(
+        None, "global", gains, np.zeros(6), metadata={"normalization_features": "all"}
+    )
     decoder = istDecode(ds, merfish_bits=6, decode_mode=mode)
     QTimer.singleShot(0, qt_app.quit)
     gated, scaled, magnitude, distance, decoded = decoder.decode_one_tile(
@@ -466,6 +474,7 @@ def test_iterative_fit_in_cells_with_sparse_chromatic_support(
         merfish_bits=6,
         num_gpus=num_gpus,
         estimate_chromatic_affines=True,
+        normalization_features="cells",
         verbose=2,
     )
     with pytest.warns(UserWarning, match="Blank codewords"):

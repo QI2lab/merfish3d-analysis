@@ -46,15 +46,14 @@ class _IterativeDecoder(istDecode):
         excluded_gene_ids : Sequence[str] or None
             Codewords suppressed during optimization.
         normalization_features : {'all', 'cells'} or None
-            Training population. None selects cells.
+            Training population. None selects all features.
         cosine_config : CosineOptimizationConfig or None
             CoSiD-only settings; must be None.
         """
         if cosine_config is not None:
             raise ValueError("cosine_config requires decoder='cosid'.")
-        normalization_features = (
-            "cells" if normalization_features is None else normalization_features
-        )
+        if normalization_features is None:
+            normalization_features = "all"
         if normalization_features not in {"all", "cells"}:
             raise ValueError("normalization_features must be 'all' or 'cells'.")
         self._normalization_features = normalization_features
