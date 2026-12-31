@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 
+from ist3d._gpu import run_gpu_workers
 from ist3d.storage import PREDICTOR_IMAGE
 from ist3d.utils.dataio import time_stamp
 from ist3d.utils.local_registration import (
@@ -25,6 +26,7 @@ from ist3d.utils.local_registration import (
 )
 from ist3d.utils.sofima_registration import (
     SofimaRegistrationConfig,
+    estimate_sofima_flow_field_xyz_px,
 )
 from ist3d.utils.spacing import round_pixel_size_um
 
@@ -176,99 +178,6 @@ def _process_fiducial_rounds_on_gpu(
         _release_worker_gpu_memory()
 
     return dr.crop_yx_decon
-
-
-def _process_sofima_rounds_on_gpu(
-    dr: "istPreprocess",
-    round_list: Sequence[str],
-    gpu_id: int,
-) -> None:
-    """Estimate and store SOFIMA residuals after affine registration.
-
-    Parameters
-    ----------
-    dr : istPreprocess
-        Registration object pickled into the worker process.
-    round_list : sequence of str
-        Moving fiducial round identifiers assigned to this worker.
-    gpu_id : int
-        Physical GPU index assigned by the parent process.
-    """
-    local_gpu_id = _restrict_worker_to_assigned_gpu(gpu_id)
-
-    import cupy as cp
-
-    tile_id = cast("str", dr._tile_id)
-    cp.cuda.Device(local_gpu_id).use()
-
-    from ist3d.utils.sofima_registration import (
-        estimate_sofima_flow_field_xyz_px,
-    )
-
-    spacing_zyx_um = dr.datastore.voxel_size_zyx_um
-    reference_round_id = dr.datastore.round_ids[0]
-    load_fiducial = (
-        dr.datastore.load_local_fiducial_image
-        if dr.decon_fiducial
-        else dr.datastore.load_local_corrected_image
-    )
-    fixed = np.asarray(
-        load_fiducial(tile=tile_id, round=reference_round_id, return_future=False),
-        dtype=np.float32,
-    )
-    for round_id in round_list:
-        moving = np.asarray(
-            load_fiducial(tile=tile_id, round=round_id, return_future=False)
-        )
-        transform_zyx_um = dr.datastore.load_local_round_transform_zyx_um(
-            tile_id, round_id
-        )
-        warp_start_time = timeit.default_timer()
-        warped = warp_array_to_reference_gpu(
-            moving,
-            transform_zyx_um=cast("np.ndarray", transform_zyx_um),
-            spacing_zyx_um=spacing_zyx_um,
-            reference_shape=fixed.shape,
-            gpu_id=local_gpu_id,
-            diagnostics=dr.registration_diagnostics,
-        )
-        _registration_diag(
-            "fiducial_affine_warp "
-            f"tile={tile_id} round={round_id} "
-            f"shape={tuple(int(v) for v in moving.shape)} "
-            f"elapsed_s={timeit.default_timer() - warp_start_time:.2f}",
-            enabled=dr.registration_diagnostics,
-        )
-        _release_worker_gpu_memory()
-
-        sofima_start_time = timeit.default_timer()
-        sofima_flow_field, metadata = estimate_sofima_flow_field_xyz_px(
-            fixed,
-            warped.astype(np.float32, copy=False),
-            config=dr.sofima_config,
-        )
-        dr.datastore.save_local_sofima_flow_field(
-            sofima_flow_field,
-            tile=tile_id,
-            round=round_id,
-            map_stride_zyx_px=metadata["map_stride_zyx_px"],
-            map_box_start_xyz_px=metadata["map_box_start_xyz_px"],
-            map_box_size_xyz_px=metadata["map_box_size_xyz_px"],
-            reference_shape_zyx_px=fixed.shape,
-            moving_shape_zyx_px=warped.shape,
-            sofima_status=metadata.get("status", "ok"),
-            valid_flow_vectors=metadata.get("valid_flow_vectors"),
-        )
-        _registration_diag(
-            "fiducial_sofima_done "
-            f"tile={tile_id} round={round_id} "
-            f"status={metadata.get('status', 'ok')} "
-            f"valid_flow_vectors={metadata.get('valid_flow_vectors')} "
-            f"elapsed_s={timeit.default_timer() - sofima_start_time:.2f}",
-            enabled=dr.registration_diagnostics,
-        )
-        del moving, warped, sofima_flow_field
-        _release_worker_gpu_memory()
 
 
 def max_projection_from_fused_array(array: TensorStore) -> np.ndarray:
@@ -620,6 +529,72 @@ class istPreprocess:
         self.tile_id = tile_id
         self._apply_registration_to_bits()
 
+    def _fiducial(self, round: int) -> np.ndarray:
+        """Read a previously prepared fiducial for affine or SOFIMA registration.
+
+        Parameters
+        ----------
+        round : int
+            Zero-based acquisition round.
+        """
+        load = (
+            self.datastore.load_local_deconvolved_image
+            if self.decon_fiducial
+            else self.datastore.load_local_corrected_image
+        )
+        return cast(
+            "np.ndarray",
+            load(cast("str", self.tile_id), round=round, return_future=False),
+        )
+
+    def _estimate_residuals(self, rounds: Sequence[int]) -> None:
+        """Estimate SOFIMA displacements on the affine-aligned reference grid.
+
+        Parameters
+        ----------
+        rounds : sequence of int
+            Zero-based moving rounds with saved affine transforms.
+        """
+        from ist3d.utils.rlgc import clear_rlgc_caches
+
+        tile = cast("str", self.tile_id)
+        store = self.datastore
+        fixed = self._fiducial(0).astype(np.float32, copy=False)
+        for r in rounds:
+            transform = store.load_local_round_transform_zyx_um(tile, r)
+            warped = warp_array_to_reference_gpu(
+                self._fiducial(r),
+                transform_zyx_um=cast("np.ndarray", transform),
+                spacing_zyx_um=store.voxel_size_zyx_um,
+                reference_shape=fixed.shape,
+                diagnostics=self.registration_diagnostics,
+            )
+            clear_rlgc_caches(clear_memory_pool=True)
+            start = perf_counter()
+            flow, metadata = estimate_sofima_flow_field_xyz_px(
+                fixed, warped.astype(np.float32, copy=False), config=self.sofima_config
+            )
+            store.save_local_sofima_flow_field(
+                flow,
+                tile=tile,
+                round=r,
+                map_stride_zyx_px=metadata["map_stride_zyx_px"],
+                map_box_start_xyz_px=metadata["map_box_start_xyz_px"],
+                map_box_size_xyz_px=metadata["map_box_size_xyz_px"],
+                reference_shape_zyx_px=fixed.shape,
+                moving_shape_zyx_px=warped.shape,
+                sofima_status=metadata["status"],
+                valid_flow_vectors=metadata["valid_flow_vectors"],
+            )
+            _registration_diag(
+                f"fiducial_sofima_done tile={tile} round={store.round_ids[r]} "
+                f"status={metadata['status']} valid_flow_vectors={metadata['valid_flow_vectors']} "
+                f"elapsed_s={perf_counter() - start:.2f}",
+                enabled=self.registration_diagnostics,
+            )
+            del warped, flow
+            clear_rlgc_caches(clear_memory_pool=True)
+
     def load_global_fiducial_views(
         self, *, use_stored_global_transforms: bool = False
     ) -> list[DataTree]:
@@ -932,13 +907,12 @@ class istPreprocess:
             self.crop_yx_decon = min(job.result() for job in registrations)
             del reference_image
 
-            if self.perform_deformable_registration:
-                residuals = [
-                    workers.submit(_process_sofima_rounds_on_gpu, self, rounds, gpu)
-                    for gpu, rounds in enumerate(batches)
-                ]
-                for job in residuals:
-                    job.result()
+        if self.perform_deformable_registration:
+            run_gpu_workers(
+                self._estimate_residuals,
+                range(1, self.datastore.num_rounds),
+                self.num_gpus,
+            )
 
         _registration_diag(
             "fiducial_registration_all_done "
