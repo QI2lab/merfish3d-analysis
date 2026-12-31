@@ -396,6 +396,27 @@ histogram, divisors, metadata = datastore.load_decode_normalization_vectors(
 Use `--skip-optimization` with an existing profile, or
 `--reprocess-existing` to collapse and filter existing local transcripts.
 
+### Single-field comparison with matched defaults
+
+The following runs used one TITAN RTX (24 GiB) and the same preprocessed
+field for both methods. Times in seconds are means of two fresh processes,
+including readout loading, worker startup, filtering and saving. Neither run
+estimated new chromatic corrections or assigned cells. The timing excludes
+preprocessing and scoring.
+
+| Field | Method | Fit | Decode and filter | Filtered calls | F1 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| StatPhysBio uniform, 0.315 µm, 3D | Iterative | 5.27 | 7.21 | 1,190 | 0.9962 |
+| StatPhysBio uniform, 0.315 µm, 3D | CoSiD | 6.16 | 7.24 | 1,198 | 0.9996 |
+| 4T1 tissue field 45, 2D | Iterative | 20.46 | 23.48 | 22,257 | — |
+| 4T1 tissue field 45, 2D | CoSiD | 21.79 | 23.56 | 22,021 | — |
+
+The simulation contained 1,199 emitters and was also used to explore size
+cutoffs. Both methods had zero false positives at a 1 µm matching radius.
+The tissue field has no ground truth. One-to-one matching by gene within
+1 µm found 16,779 shared filtered calls. The two methods called similar
+numbers of transcripts but differed in which transcripts they retained.
+
 ### Published 4T1 tissue settings
 
 The published comparison used the shared RLGC-ON datastore, generic U-FISH,
