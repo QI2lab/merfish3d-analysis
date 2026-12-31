@@ -2,8 +2,10 @@
 
 import gc
 import itertools
+import os
 import warnings
 from collections.abc import Iterable, Sequence
+from pathlib import Path
 from random import sample
 from typing import TYPE_CHECKING, Any, Literal, cast
 
@@ -18,7 +20,7 @@ from scipy.spatial import cKDTree
 from tqdm import tqdm
 
 from ist3d import istDatastore
-from ist3d._gpu import _is_gpu_memory_error
+from ist3d._gpu import _is_gpu_memory_error, run_gpu_workers
 from ist3d.utils.chromatic import (
     ChromaticAffineEstimationConfig as ChromaticAffineEstimationConfig,
 )
@@ -38,6 +40,8 @@ from ist3d.utils.cosine import (
 from ist3d.utils.cosine import (
     CosineOptimizationConfig as CosineOptimizationConfig,
 )
+from ist3d.utils.cosine import validate_decode_thresholds
+from ist3d.utils.dataio import time_stamp
 from ist3d.utils.decode_warping import (
     load_bit_round_transform_zyx_um,
     load_optimizer_chromatic_affine,
@@ -56,6 +60,48 @@ DEFAULT_DECODE_MAGNITUDE_THRESHOLD = (1.5, 10.0)
 DEFAULT_2D_MINIMUM_PIXELS = 7
 DEFAULT_3D_MINIMUM_PIXELS = 16
 DecoderMethod = Literal["iterative", "cosid"]
+
+
+def _decode_tiles(
+    tiles: Sequence[int],
+    path: Path,
+    settings: dict,
+    options: dict,
+    verbose: int,
+    fit_directory: Path | None = None,
+) -> None:
+    """Decode one tile batch on the worker's sole visible device.
+
+    Parameters
+    ----------
+    tiles : sequence of int
+        Assigned zero-based tile indices.
+    path : Path
+        Datastore directory to reopen in the worker.
+    settings : dict
+        Decoder constructor arguments for this acquisition.
+    options : dict
+        Single-tile thresholds and normalization settings.
+    verbose : int
+        Progress verbosity in the parent.
+    fit_directory : Path or None
+        Destination for temporary iterative fit tables. None saves final calls.
+    """
+    decoder = istDecode(istDatastore(path), **settings)
+    if fit_directory is not None:
+        decoder._optimize_normalization_weights = True
+    gpu = os.environ.get("CUDA_VISIBLE_DEVICES", "0")
+    for index, tile in enumerate(tiles, start=1):
+        label = f"tile {index} of {len(tiles)} (tile index: {tile})."
+        if verbose:
+            print(time_stamp(), f"GPU {gpu}: starting {label}", flush=True)
+        decoder.decode_one_tile(tile, **options)
+        if fit_directory is None:
+            decoder.save_decoded_barcodes()
+        else:
+            decoder._df_barcodes.to_parquet(fit_directory / f"tile{tile:04d}.parquet")
+        if verbose:
+            print(time_stamp(), f"GPU {gpu}: decoded and saved {label}", flush=True)
 
 
 class istDecode:
@@ -449,19 +495,53 @@ class istDecode:
         target_gross_misid_rate : float, default 0.05
             Blank-fraction filtering target.
         """
-        self._decode_all_tiles(
+        if self._num_gpus < 1:
+            raise RuntimeError("Decoding requires at least one GPU.")
+        options = self._decode_options(
+            lowpass_sigma, magnitude_threshold, normalization_method, distance_threshold
+        )
+        if self._decoder == "cosid":
+            validate_decode_thresholds(
+                options["magnitude_threshold"], distance_threshold
+            )
+            self._load_cosine_normalization_vectors()
+        else:
+            # Initialize the shared cache once before any workers read it.
+            if normalization_method != "none":
+                self._load_global_normalization_vectors(lowpass_sigma=lowpass_sigma)
+            if normalization_method == "iterative":
+                self._load_iterative_normalization_vectors()
+        self._cleanup()
+        run_gpu_workers(
+            _decode_tiles,
+            range(self._datastore.num_tiles),
+            self._num_gpus,
+            self._datastore.datastore_path,
+            self._worker_settings(),
+            dict(options, minimum_pixels=minimum_pixels),
+            self._verbose,
+        )
+        self.optimize_filtering(
             assign_to_cells=assign_to_cells,
-            minimum_pixels=minimum_pixels,
             duplicate_radius_xy=duplicate_radius_xy,
             duplicate_radius_z=duplicate_radius_z,
             target_gross_misid_rate=target_gross_misid_rate,
-            **self._decode_options(
-                lowpass_sigma,
-                magnitude_threshold,
-                normalization_method,
-                distance_threshold,
-            ),
         )
+
+    def _worker_settings(self) -> dict:
+        """Pass acquisition settings to workers without pickling image or GPU state."""
+        return {
+            "decoder": self._decoder,
+            "merfish_bits": self._n_merfish_bits,
+            "z_range": self._z_range if self._z_crop else None,
+            "decode_mode": self._decode_mode,
+            "decode_run_key": self._decode_run_key,
+            "ufish_threshold": self._ufish_threshold,
+            "normalization_features": getattr(self, "_normalization_features", None),
+            "cosine_config": getattr(self, "_cosine_config", None),
+            "chromatic_affine_config": self._chromatic_affine_config,
+            "verbose": max(self._verbose - 1, 0),
+        }
 
     def _select_normalization_tiles(
         self, count: int, tile_indices: Sequence[int] | None = None
@@ -1011,7 +1091,7 @@ class istDecode:
         )
         return changed
 
-    def _save_barcodes(self) -> None:
+    def save_decoded_barcodes(self) -> None:
         """Save local or filtered global transcript tables."""
         if self._barcodes_filtered:
             self._datastore.save_global_filtered_decoded_spots(
@@ -1112,10 +1192,6 @@ class istDecode:
         if not hasattr(self, "_df_barcodes"):
             return pd.DataFrame()
         return self._df_barcodes.copy()
-
-    def save_decoded_barcodes(self) -> None:
-        """Save decoded barcodes from the most recent decoding/filtering step."""
-        self._save_barcodes()
 
     def _filter_all_barcodes_blank_fraction(
         self,
@@ -1464,7 +1540,7 @@ class istDecode:
         )
         if assign_to_cells:
             self._assign_cells()
-        self._save_barcodes()
+        self.save_decoded_barcodes()
         if self._verbose:
             print(f"Number of retained barcodes: {len(self._df_filtered_barcodes)}")
 

@@ -4,7 +4,6 @@ import hashlib
 import os
 from collections.abc import Sequence
 from dataclasses import asdict
-from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Literal
@@ -17,7 +16,6 @@ from tqdm.auto import trange
 
 from ist3d import istDatastore, istDecode
 from ist3d._gpu import _gpu_memory_budget, _is_gpu_memory_error, run_gpu_workers
-from ist3d.utils.chromatic import ChromaticAffineEstimationConfig
 from ist3d.utils.cosine import (
     DEFAULT_DECODE_DISTANCE_THRESHOLD,
     DEFAULT_DECODE_MAGNITUDE_THRESHOLD,
@@ -36,68 +34,43 @@ FitStage = Literal["histograms", "chromatic", "training"]
 
 
 def _cosine_fit_worker(
-    datastore_path: Path,
     tile_indices: Sequence[int],
-    gpu_id: int,
-    merfish_bits: int,
+    datastore_path: Path,
+    settings: dict,
     verbose: int,
-    z_range: Sequence[int] | None,
-    ufish_threshold: float,
-    config: CosineOptimizationConfig,
-    chromatic_config: ChromaticAffineEstimationConfig,
     prescaling: np.ndarray | None,
     divisors: np.ndarray | None,
     stage: FitStage,
     iteration: int,
     output_dir: Path,
 ) -> None:
-    """Collect one normalization stage on an isolated CUDA device.
+    """Collect one CoSiD fit stage on the worker's sole visible device.
 
     Parameters
     ----------
+    tile_indices : sequence of int
+        Assigned zero-based tile indices.
     datastore_path : Path
-        Datastore containing registered readouts.
-    tile_indices : Sequence[int]
-        Zero-based assigned tile indices.
-    gpu_id : int
-        Local CUDA device index.
-    merfish_bits : int
-        Number of barcode readouts.
+        Acquisition with registered readouts.
+    settings : dict
+        Decoder constructor arguments for this acquisition.
     verbose : int
-        Progress verbosity.
-    z_range : Sequence[int] or None
-        Half-open source Z-index range.
-    ufish_threshold : float
-        Strict U-FISH intensity mask threshold.
-    config : CosineOptimizationConfig
-        Training selection and normalization settings.
-    chromatic_config : ChromaticAffineEstimationConfig
-        U-FISH centroid and RANSAC settings.
+        Parent progress verbosity.
     prescaling : numpy.ndarray or None
-        Fixed histogram divisors.
+        Histogram divisors when already estimated.
     divisors : numpy.ndarray or None
         Current cosine divisors.
-    stage : {'histograms', 'chromatic', 'training'}
-        Native training operation.
+    stage : {'histograms', 'training', 'chromatic'}
+        Measurements to collect.
     iteration : int
-        Zero-based normalization iteration.
+        Zero-based optimization iteration.
     output_dir : Path
-        Temporary per-tile fit results.
+        Directory for per-tile measurements.
     """
-    cp.cuda.Device(gpu_id).use()
-    decoder = istDecode(
-        datastore=istDatastore(datastore_path),
-        decoder="cosid",
-        merfish_bits=merfish_bits,
-        num_gpus=1,
-        verbose=max(verbose - 1, 0),
-        z_range=z_range,
-        ufish_threshold=ufish_threshold,
-        cosine_config=config,
-        chromatic_affine_config=chromatic_config,
-    )
+    decoder = istDecode(istDatastore(datastore_path), **settings)
     decoder._histogram_divisors = prescaling
     decoder._cosine_divisors = divisors
+    gpu_id = 0
     with _gpu_memory_budget(gpu_id):
         for index, tile_idx in enumerate(tile_indices, start=1):
             decoder._tile_idx = tile_idx
@@ -124,80 +97,6 @@ def _cosine_fit_worker(
                     f"GPU {os.environ.get('CUDA_VISIBLE_DEVICES', gpu_id)}: "
                     f"{stage} {index}/{len(tile_indices)} tiles.",
                 )
-
-
-def _cosine_decode_worker(
-    datastore_path: Path,
-    tile_indices: Sequence[int],
-    gpu_id: int,
-    merfish_bits: int,
-    verbose: int,
-    decode_mode: Literal["auto", "2d", "3d"],
-    magnitude_threshold: float,
-    distance_threshold: float,
-    minimum_pixels: int,
-    ufish_threshold: float,
-    decode_run_key: str | None,
-    z_range: Sequence[int] | None,
-) -> None:
-    """Decode and save assigned tiles on one isolated GPU.
-
-    Parameters
-    ----------
-    datastore_path : Path
-        Datastore with registered readouts and learned normalization.
-    tile_indices : Sequence[int]
-        Zero-based assigned tiles.
-    gpu_id : int
-        Local CUDA device index.
-    merfish_bits : int
-        Number of barcode readouts.
-    verbose : int
-        Progress verbosity.
-    decode_mode : {'auto', '2d', '3d'}
-        Connected-component extraction mode.
-    magnitude_threshold : float
-        Minimum scaled pixel L2 magnitude.
-    distance_threshold : float
-        Maximum unit-vector distance.
-    minimum_pixels : int
-        Minimum connected-component size.
-    ufish_threshold : float
-        Strict U-FISH intensity mask threshold.
-    decode_run_key : str or None
-        Named normalization and decoded-output run.
-    z_range : Sequence[int] or None
-        Half-open source Z-index range.
-    """
-    cp.cuda.Device(gpu_id).use()
-    decoder = istDecode(
-        datastore=istDatastore(datastore_path),
-        decoder="cosid",
-        merfish_bits=merfish_bits,
-        num_gpus=1,
-        verbose=max(verbose - 1, 0),
-        decode_mode=decode_mode,
-        decode_run_key=decode_run_key,
-        ufish_threshold=ufish_threshold,
-        z_range=z_range,
-    )
-    decoder._load_cosine_normalization_vectors()
-    for index, tile_idx in enumerate(tile_indices, start=1):
-        decoder.decode_one_tile(
-            tile_idx=tile_idx,
-            gpu_id=gpu_id,
-            magnitude_threshold=magnitude_threshold,
-            distance_threshold=distance_threshold,
-            minimum_pixels=minimum_pixels,
-        )
-        decoder.save_decoded_barcodes()
-        decoder._cleanup()
-        if verbose:
-            print(
-                time_stamp(),
-                f"GPU {os.environ.get('CUDA_VISIBLE_DEVICES', gpu_id)}: "
-                f"{index}/{len(tile_indices)} tiles decoded.",
-            )
 
 
 class _CoSiDDecoder(istDecode):
@@ -355,16 +254,12 @@ class _CoSiDDecoder(istDecode):
         with TemporaryDirectory(prefix="ist3d-cosid-") as temp:
             directory = Path(temp)
             run_gpu_workers(
-                partial(_cosine_fit_worker, self._datastore.datastore_path),
+                _cosine_fit_worker,
                 tiles,
                 self._num_gpus,
-                0,
-                self._n_merfish_bits,
+                self._datastore.datastore_path,
+                self._worker_settings(),
                 self._verbose,
-                self._z_range if self._z_crop else None,
-                self._ufish_threshold,
-                self._cosine_config,
-                self._chromatic_affine_config,
                 getattr(self, "_histogram_divisors", None),
                 getattr(self, "_cosine_divisors", None),
                 stage,
@@ -1078,64 +973,3 @@ class _CoSiDDecoder(istDecode):
                 decoded,
             )
         return None
-
-    def _decode_all_tiles(
-        self,
-        assign_to_cells: bool = True,
-        magnitude_threshold: float = DEFAULT_DECODE_MAGNITUDE_THRESHOLD,
-        minimum_pixels: int | None = None,
-        *,
-        distance_threshold: float = DEFAULT_DECODE_DISTANCE_THRESHOLD,
-        duplicate_radius_xy: float | None = None,
-        duplicate_radius_z: float | None = None,
-        target_gross_misid_rate: float = 0.05,
-    ) -> None:
-        """Decode all tiles and filter the collapsed transcripts.
-
-        Parameters
-        ----------
-        assign_to_cells : bool, default True
-            Assign transcripts to segmented cells.
-        magnitude_threshold : float, default 0.75
-            Inclusive minimum scaled pixel L2 magnitude.
-        minimum_pixels : int or None, default None
-            Minimum component size, using the 2D or 3D default when None.
-        distance_threshold : float, default 0.5176
-            Inclusive maximum pixel distance to a unit codeword.
-        duplicate_radius_xy : float or None, default None
-            Within-tile duplicate XY radius in microns. None uses three pixels.
-        duplicate_radius_z : float or None, default None
-            Within-tile duplicate Z radius in microns. None uses one Z step.
-        target_gross_misid_rate : float, default 0.05
-            Gross misidentification-rate target for blank-fraction filtering.
-        """
-        if self._num_gpus < 1:
-            raise ValueError("Decoding requires at least one GPU.")
-        validate_decode_thresholds(magnitude_threshold, distance_threshold)
-        minimum_pixels = (
-            self._default_minimum_pixels() if minimum_pixels is None else minimum_pixels
-        )
-        self._load_cosine_normalization_vectors()
-        tiles = list(range(len(self._datastore.tile_ids)))
-        self._cleanup()
-        run_gpu_workers(
-            partial(_cosine_decode_worker, self._datastore.datastore_path),
-            tiles,
-            self._num_gpus,
-            0,
-            self._n_merfish_bits,
-            self._verbose,
-            self._decode_mode,
-            magnitude_threshold,
-            distance_threshold,
-            minimum_pixels,
-            self._ufish_threshold,
-            self._decode_run_key,
-            self._z_range if self._z_crop else None,
-        )
-        self.optimize_filtering(
-            assign_to_cells=assign_to_cells,
-            duplicate_radius_xy=duplicate_radius_xy,
-            duplicate_radius_z=duplicate_radius_z,
-            target_gross_misid_rate=target_gross_misid_rate,
-        )

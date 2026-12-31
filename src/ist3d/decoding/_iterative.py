@@ -1,11 +1,10 @@
 """Foreground/background normalization and soft-decision pixel decoding."""
 
 import gc
-import os
 import tempfile
 import warnings
 from collections.abc import Sequence
-from functools import cached_property, partial
+from functools import cached_property
 from pathlib import Path
 from random import sample
 from typing import Literal, cast
@@ -23,12 +22,13 @@ from skimage.draw import polygon as rasterize_polygon
 from skimage.measure import regionprops_table
 from tqdm.auto import tqdm, trange
 
-from ist3d import istDatastore, istDecode
+from ist3d import istDecode
 from ist3d._gpu import _gpu_memory_budget, run_gpu_workers
 from ist3d.decode import (
     DEFAULT_DECODE_DISTANCE_THRESHOLD,
     DEFAULT_DECODE_LOWPASS_SIGMA,
     DEFAULT_DECODE_MAGNITUDE_THRESHOLD,
+    _decode_tiles,
 )
 from ist3d.utils.cosine import CosineOptimizationConfig
 from ist3d.utils.dataio import time_stamp
@@ -40,214 +40,6 @@ warnings.filterwarnings(
     "ignore",
     message="Only one label was provided to `remove_small_objects`. Did you mean to use a boolean array?",
 )
-
-
-def decode_tiles_worker(
-    datastore_path: Path,
-    tile_indices: Sequence[int],
-    gpu_id: int,
-    merfish_bits: int,
-    verbose: int,
-    decode_mode: Literal["auto", "2d", "3d"],
-    lowpass_sigma: Sequence[float],
-    magnitude_threshold: Sequence[float],
-    minimum_pixels: float,
-    normalization_method: Literal["iterative", "global", "none"],
-    decode_run_key: str | None = None,
-    normalization_features: Literal["all", "cells"] = "cells",
-) -> None:
-    """Decode and save the assigned tiles on one GPU.
-
-    Isolated workers use local GPU index 0; logs show its physical device.
-    ``lowpass_sigma`` is in ZYX pixels.
-
-    Parameters
-    ----------
-    datastore_path : Path
-        Path to the ist3d datastore containing the tiles to decode.
-    tile_indices : Sequence[int]
-        Datastore tile indices assigned to this worker.
-    gpu_id : int
-        Process-local CUDA device index. Isolated workers use 0; progress logs
-        report the corresponding identifier in ``CUDA_VISIBLE_DEVICES`` instead.
-    merfish_bits : int
-        Number of MERFISH bits used by the decoder.
-    verbose : int
-        Print tile start and completion messages when at least 1.
-    decode_mode : Literal['auto', '2d', '3d']
-        Decode connected-component/filtering mode.
-    lowpass_sigma : Sequence[float]
-        Gaussian lowpass standard deviations in ZYX pixel units.
-    magnitude_threshold : Sequence[float]
-        Lower and upper pixel-trace magnitude thresholds.
-    minimum_pixels : float
-        Minimum connected-component size accepted as a transcript.
-    normalization_method : Literal['iterative', 'global', 'none']
-        Normalization source used for pixel traces.
-    decode_run_key : str or None
-        Optional run whose normalization and decoded outputs the worker uses.
-    normalization_features : Literal['all', 'cells']
-        Feature population used to fit normalization vectors.
-    """
-    import cupy as cp
-    import torch
-
-    torch.cuda.set_device(gpu_id)
-    cp.cuda.Device(gpu_id).use()
-    cp.cuda.Stream.null.synchronize()
-
-    # CUDA renumbers each isolated worker's assigned GPU to local device 0.
-    visible_devices = os.environ.get("CUDA_VISIBLE_DEVICES")
-    gpu_label = (
-        visible_devices.split(",")[gpu_id].strip() if visible_devices else str(gpu_id)
-    )
-
-    local_datastore = istDatastore(datastore_path)
-    local_decoder = istDecode(
-        datastore=local_datastore,
-        merfish_bits=merfish_bits,
-        num_gpus=1,
-        verbose=0,
-        decode_mode=decode_mode,
-        decode_run_key=decode_run_key,
-        normalization_features=normalization_features,
-    )
-
-    if normalization_method != "none":
-        local_decoder._load_global_normalization_vectors(
-            gpu_id=gpu_id,
-            lowpass_sigma=lowpass_sigma,
-        )
-    if normalization_method == "iterative":
-        local_decoder._load_iterative_normalization_vectors(gpu_id=gpu_id)
-
-    for tile_tracker, tile_idx in enumerate(tile_indices):
-        if verbose >= 1:
-            print(
-                time_stamp(),
-                f"GPU {gpu_label}: starting tile {tile_tracker + 1} of {len(tile_indices)} (tile index: {tile_idx}).",
-                flush=True,
-            )
-        local_decoder.decode_one_tile(
-            tile_idx=tile_idx,
-            display_results=False,
-            return_results=False,
-            lowpass_sigma=lowpass_sigma,
-            magnitude_threshold=magnitude_threshold,
-            minimum_pixels=minimum_pixels,
-            normalization_method=normalization_method,
-            gpu_id=gpu_id,
-        )
-
-        local_decoder._save_barcodes()
-        local_decoder._cleanup()
-        if verbose >= 1:
-            print(
-                time_stamp(),
-                f"GPU {gpu_label}: decoded and saved tile {tile_tracker + 1} of {len(tile_indices)} (tile index: {tile_idx}).",
-                flush=True,
-            )
-
-    cp.cuda.Stream.null.synchronize()
-    cp.get_default_memory_pool().free_all_blocks()
-    cp.get_default_pinned_memory_pool().free_all_blocks()
-
-
-def _optimize_norm_worker(
-    datastore_path: Path,
-    tile_indices: Sequence[int],
-    gpu_id: int,
-    merfish_bits: int,
-    decode_mode: Literal["auto", "2d", "3d"],
-    temp_dir: Path,
-    iteration: int,
-    lowpass_sigma: Sequence[float],
-    magnitude_threshold: Sequence[float],
-    minimum_pixels: float,
-    excluded_gene_ids: Sequence[str],
-    decode_run_key: str | None = None,
-    normalization_features: Literal["all", "cells"] = "cells",
-) -> None:
-    """Run one normalization iteration for the assigned tiles on one GPU.
-
-    Seed iteration zero with global normalization. Save per-tile features to
-    ``temp_dir``.
-    ``lowpass_sigma`` is in ZYX pixels.
-
-    Parameters
-    ----------
-    datastore_path : Path
-        Path to the existing datastore shared by the GPU workers.
-    tile_indices : Sequence[int]
-        Zero-based tile indices assigned to this worker.
-    gpu_id : int
-        CUDA device index used for decoding and normalization.
-    merfish_bits : int
-        Number of readout bits used from the codebook.
-    decode_mode : Literal['auto', '2d', '3d']
-        Decode connected-component/filtering mode.
-    temp_dir : Path
-        Directory for per-tile normalization Parquet outputs.
-    iteration : int
-        Zero-based normalization iteration; iteration zero starts from global estimates.
-    lowpass_sigma : Sequence[float]
-        Gaussian filter widths in Z, Y, X pixels.
-    magnitude_threshold : Sequence[float]
-        Lower and upper accepted pixel-vector magnitudes.
-    minimum_pixels : float
-        Minimum connected-component size in pixels.
-    excluded_gene_ids : Sequence[str]
-        Codebook gene IDs whose winning pixel assignments are suppressed during
-        iterative optimization.
-    decode_run_key : str or None
-        Optional run whose normalization vectors the worker loads and updates.
-    normalization_features : Literal['all', 'cells']
-        Feature population used to fit normalization vectors.
-    """
-    import cupy as cp
-    import torch
-
-    torch.cuda.set_device(gpu_id)
-    cp.cuda.Device(gpu_id).use()
-    cp.cuda.Stream.null.synchronize()
-
-    local_datastore = istDatastore(datastore_path)
-    local_decoder = istDecode(
-        datastore=local_datastore,
-        merfish_bits=merfish_bits,
-        num_gpus=1,
-        verbose=0,
-        decode_mode=decode_mode,
-        excluded_gene_ids=excluded_gene_ids,
-        decode_run_key=decode_run_key,
-        normalization_features=normalization_features,
-    )
-
-    local_decoder._load_global_normalization_vectors(
-        gpu_id=gpu_id,
-        lowpass_sigma=lowpass_sigma,
-    )
-    local_decoder._optimize_normalization_weights = True
-
-    # Seed the first iteration from global normalization, then refine iteratively.
-    for tile_idx in tile_indices:
-        local_decoder.decode_one_tile(
-            tile_idx=tile_idx,
-            display_results=False,
-            return_results=False,
-            lowpass_sigma=lowpass_sigma,
-            magnitude_threshold=magnitude_threshold,
-            minimum_pixels=minimum_pixels,
-            normalization_method="iterative" if iteration else "global",
-            gpu_id=gpu_id,
-        )
-        local_decoder.decoded_barcodes.to_parquet(
-            temp_dir / f"tile{tile_idx:04d}.parquet"
-        )
-
-    cp.cuda.Stream.null.synchronize()
-    cp.get_default_memory_pool().free_all_blocks()
-    cp.get_default_pinned_memory_pool().free_all_blocks()
 
 
 class _IterativeDecoder(istDecode):
@@ -1538,22 +1330,23 @@ class _IterativeDecoder(istDecode):
             # Each GPU writes its tiles for this fit only.
             with tempfile.TemporaryDirectory() as temp_dir:
                 run_gpu_workers(
-                    partial(_optimize_norm_worker, self._datastore.datastore_path),
+                    _decode_tiles,
                     random_tiles,
                     self._num_gpus,
+                    self._datastore.datastore_path,
+                    dict(
+                        self._worker_settings(),
+                        excluded_gene_ids=self._optimization_excluded_gene_ids,
+                    ),
+                    {
+                        "normalization_method": "iterative" if iteration else "global",
+                        "lowpass_sigma": lowpass_sigma,
+                        "magnitude_threshold": magnitude_threshold,
+                        "minimum_pixels": minimum_pixels,
+                    },
                     0,
-                    self._n_merfish_bits,
-                    self._decode_mode,
                     Path(temp_dir),
-                    iteration,
-                    lowpass_sigma,
-                    magnitude_threshold,
-                    minimum_pixels,
-                    self._optimization_excluded_gene_ids,
-                    self._decode_run_key,
-                    self._normalization_features,
                 )
-
                 tables = sorted(Path(temp_dir).glob("*.parquet"))
                 barcodes = pd.concat(map(pd.read_parquet, tables), ignore_index=True)
 
@@ -1594,76 +1387,3 @@ class _IterativeDecoder(istDecode):
                 cp.get_default_pinned_memory_pool().free_all_blocks()
 
         self._cleanup()
-
-    def _decode_all_tiles(
-        self,
-        assign_to_cells: bool = True,
-        lowpass_sigma: Sequence[float] | None = DEFAULT_DECODE_LOWPASS_SIGMA,
-        magnitude_threshold: Sequence[float] | None = None,
-        minimum_pixels: float | None = None,
-        *,
-        normalization_method: Literal["iterative", "global", "none"] = "iterative",
-        duplicate_radius_xy: float | None = None,
-        duplicate_radius_z: float | None = None,
-        target_gross_misid_rate: float = 0.05,
-    ) -> None:
-        """Decode all tiles and filter the collapsed transcripts.
-
-        Parameters
-        ----------
-        assign_to_cells : bool, default True
-            Assign transcripts to segmented cells.
-        lowpass_sigma : Sequence[float] or None, default (3, 1, 1)
-            Gaussian standard deviations in ZYX pixels; None disables filtering.
-        magnitude_threshold : Sequence[float] or None, optional
-            Inclusive lower and upper pixel-trace L2 magnitudes. None uses
-            (1.5, 10.0).
-        minimum_pixels : float or None, default None
-            Minimum component size, using the 2D or 3D default when None.
-        normalization_method : {"iterative", "global", "none"}, default "iterative"
-            Normalization source for pixel traces.
-        duplicate_radius_xy : float or None, default None
-            XY radius in microns for within-tile duplicate collapse. None uses
-            three X pixels.
-        duplicate_radius_z : float or None, default None
-            Z radius in microns for within-tile duplicate collapse. None uses
-            one Z step.
-        target_gross_misid_rate : float, default 0.05
-            Gross misidentification-rate target for blank-fraction filtering.
-        """
-        if self._num_gpus < 1:
-            raise RuntimeError("No GPUs allocated.")
-        magnitude_threshold, minimum_pixels = self._decode_thresholds(
-            magnitude_threshold, minimum_pixels
-        )
-        # All workers share one run's cached vectors. Calculate them once
-        # before spawning workers so they cannot race to replace the cache.
-        if normalization_method != "none":
-            self._load_global_normalization_vectors(
-                gpu_id=0, lowpass_sigma=lowpass_sigma
-            )
-        if normalization_method == "iterative":
-            self._load_iterative_normalization_vectors(gpu_id=0)
-        all_tiles = list(range(len(self._datastore.tile_ids)))
-        run_gpu_workers(
-            partial(decode_tiles_worker, self._datastore.datastore_path),
-            all_tiles,
-            self._num_gpus,
-            0,
-            self._n_merfish_bits,
-            self._verbose,
-            self._decode_mode,
-            lowpass_sigma,
-            magnitude_threshold,
-            minimum_pixels,
-            normalization_method,
-            self._decode_run_key,
-            getattr(self, "_normalization_features", "cells"),
-        )
-
-        self.optimize_filtering(
-            assign_to_cells=assign_to_cells,
-            duplicate_radius_xy=duplicate_radius_xy,
-            duplicate_radius_z=duplicate_radius_z,
-            target_gross_misid_rate=target_gross_misid_rate,
-        )
