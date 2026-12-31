@@ -23,62 +23,51 @@ segmentation, pixel decoding, filtering, and cell assignment.
 
 ## Downloaded data
 
-In the downloaded data, the directory structure should be as follows:
+Use the directory containing `scan_metadata.csv` as the converter input.
+The converter uses the metadata field `root_name` to locate each NDTiff
+directory. The following layout uses `data` as the prefix. A stack directory
+can end in `_1` or `_2`.
 
-```bash
-/path/to/download/ 
-├── raw_data/ 
-  ├── data_r0001_tile000_xyz/
-  ├── data_r0001_tile000_xyz.csv
-  ...
-  ...
-  ├── data_r0009_tile041_xyz/
-  ├── data_r0009_tile041_xyz.csv
-  ├── codebook.csv
-  ├── bit_order.csv
-  ├── hot_pixel_flir.tiff
-  └── scan_metadata.csv
+```text
+/path/to/data/
+└── raw_data/
+    ├── data_r0001_tile0000_1/
+    ├── …
+    ├── data_r0009_tile0041_1/
+    ├── codebook.csv
+    ├── bit_order.csv
+    ├── hot_pixel_flir.tiff
+    └── scan_metadata.csv
 ```
 
 ## Processing steps
 
-All required processing commands are installed with `ist3d` and
-should be invoked through `uv run`. Commands that support multiple GPUs accept
-`--num-gpus`; the default is one GPU. The commands below reproduce the
-two-GPU workflow used for this dataset.
-
-All of the commands given here are run from the terminal.  
-
-Use `--help` to see the available parameters. For example:
-
-```bash
-uv run qi2lab-decode --help
-```
-
 ### Create the datastore and estimate flatfields
 
-```bash
-uv run ist-datastore /path/to/data
-```
-
-This creates `/path/to/data/istdatastore/`, performs camera conversion and
-hot-pixel correction, then estimates and applies illumination flatfields.
-Each channel uses up to
-100 distinct tiles with first-round fiducial signal. Set the limit with
-`--max-flatfield-images`. The estimated maps are saved as
-`/path/to/data/illuminations.ome.tif` by default.
-
-To reuse an existing `illuminations.ome.tif` instead of estimating new maps,
-place it in the experiment root and pass `--use-illuminations`:
+Keep the datastore beside the raw input directory with `--output-path`.
+For the FLIR camera, pass the measured hot-pixel map.
 
 ```bash
-uv run ist-datastore /path/to/data --use-illuminations
+uv run qi2lab-convert /path/to/data/raw_data \
+  --hot-pixel-image-path /path/to/data/raw_data/hot_pixel_flir.tiff \
+  --output-path /path/to/data/istdatastore
 ```
+
+The converter applies camera corrections and estimates illumination
+flatfields from up to 100 distinct tiles per channel with first-round
+fiducial signal. Use `--max-flatfield-images` to change the limit.
+It saves the estimated maps to `/path/to/data/raw_data/illuminations.ome.tif`.
+To reuse existing maps, place that file in the input directory and add
+`--use-illuminations` to the conversion command.
+
+The remaining commands use the shared [ist3d workflow](../workflow.md).
+They accept `/path/to/data` or `/path/to/data/istdatastore`. This example uses
+two GPUs for preprocessing and decoding. Both commands default to one GPU.
 
 ### Preprocess with fiducial-only deconvolution
 
 ```bash
-uv run qi2lab-preprocess /path/to/data --num-gpus 2 --fiducial-decon-only
+uv run ist3d-preprocess /path/to/data --num-gpus 2 --fiducial-decon-only
 ```
 
 `--fiducial-decon-only` uses deconvolved fiducials for local registration and
@@ -92,7 +81,7 @@ To rerun only global registration and fused fiducial OME-Zarr creation on an
 existing datastore:
 
 ```bash
-uv run qi2lab-preprocess /path/to/data \
+uv run ist3d-preprocess /path/to/data \
   --num-gpus 2 \
   --global-registration-only \
   --overwrite
@@ -101,11 +90,11 @@ uv run qi2lab-preprocess /path/to/data \
 ### poly-dT cell segmentation
 
 The values for Cellpose-SAM need to be pre-determined using the Cellpose GUI.
-`qi2lab-segment` defaults to the Cellpose-SAM v2 model (`cpsam_v2`) and does
+`ist3d-segment` defaults to the Cellpose-SAM v2 model (`cpsam_v2`) and does
 not force a diameter unless you explicitly pass one.
 
 ```bash
-uv run qi2lab-segment /path/to/data --normalization 0.5 99.0 --cellprob-threshold 0.0
+uv run ist3d-segment /path/to/data --normalization 0.5 99.0 --cellprob-threshold 0.0
 ```
 
 ### Pixel decoding, chromatic-affine estimation, and FDR filtering
@@ -113,7 +102,7 @@ uv run qi2lab-segment /path/to/data --normalization 0.5 99.0 --cellprob-threshol
 Because there are 2 smFISH bits at the end of the codebook, we instruct the `ist3d` pixel decoder to process only the initial 16 bits of the codebook.
 
 ```bash
-uv run qi2lab-decode /path/to/data \
+uv run ist3d-decode /path/to/data \
   --num-gpus 2 \
   --merfish-bits 16 \
   --decoder iterative \
@@ -133,7 +122,7 @@ the requested two GPUs.
 Open the read-only viewer with:
 
 ```bash
-uv run viewer /path/to/data
+uv run ist3d-viewer /path/to/data
 ```
 
 Use local native mode to inspect stored tile images, local warped mode to test
