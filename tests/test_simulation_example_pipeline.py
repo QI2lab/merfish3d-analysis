@@ -22,20 +22,15 @@ import pytest
 from typer.testing import CliRunner
 
 from ist3d import istDatastore, istPreprocess
-from ist3d.cli.decode import default_cosid_magnitude_threshold
+from ist3d.cli.decode import default_simulation_magnitude_threshold
 from ist3d.cli.statphysbio_simulation.calculate_F1 import calculate_F1
 from ist3d.cli.statphysbio_simulation.convert_simulation_to_experiment import (
     convert_simulation,
 )
 from ist3d.cli.statphysbio_simulation.convert_to_datastore import convert_data
 from ist3d.cli.statphysbio_simulation.decode import decode_pixels
-from ist3d.decode import (
-    DEFAULT_2D_MINIMUM_PIXELS,
-    DEFAULT_3D_MINIMUM_PIXELS,
-)
-from ist3d.utils.cosine import (
-    DEFAULT_DECODE_MAGNITUDE_THRESHOLD as COSID_MAGNITUDE_THRESHOLD,
-)
+from ist3d.decode import DEFAULT_MINIMUM_PIXELS
+from ist3d.utils.cosine import DEFAULT_DECODE_MAGNITUDE_THRESHOLD
 
 DEFAULT_TESTS_DATA_DIR = Path(__file__).resolve().parent / "data"
 PERFORMANCE_REPORT_ENV = "IST3D_PERFORMANCE_REPORT"
@@ -48,18 +43,7 @@ SIMULATION_DATASET_DIRS = {
 RLGC_MODE = {"0.315": "3D", "1.0": "3D", "1.5": "2D"}
 F1_ACCURACY_ALLOWANCE = 0.02
 SIMULATION_TARGET_GROSS_MISID_RATE = 0.05
-SIMULATION_NORMALIZATION_ITERATIONS = 3
-COSID_NORMALIZATION_ITERATIONS = 10
-SIMULATION_MAGNITUDE_THRESHOLDS = {
-    "0.315": (0.9, 10.0),
-    "1.0": (0.7, 10.0),
-    "1.5": (0.2, 10.0),
-}
-SIMULATION_MINIMUM_PIXELS = {
-    "0.315": DEFAULT_3D_MINIMUM_PIXELS,
-    "1.0": DEFAULT_2D_MINIMUM_PIXELS,
-    "1.5": DEFAULT_2D_MINIMUM_PIXELS,
-}
+SIMULATION_NORMALIZATION_ITERATIONS = 10
 F1_RADIUS_BY_AXIAL_SPACING_UM = {
     "0.315": 1.0,
     "1.0": 1.0,
@@ -112,7 +96,7 @@ ZENODO_ALIGNED_IMAGE_SHA256 = {
 }
 
 # Accuracy targets for both registration modes on Zenodo record 17274305
-# at a decode distance of 0.5176.
+# established with the original distance cutoff.
 STANDARD_EXPECTED_F1_SCORES = {
     ("cells", "0.315", "no-chromatic"): 0.9958,
     ("cells", "0.315", "chromatic"): 0.9933,
@@ -436,30 +420,24 @@ def _run_simulation_case_setup(
     return timings_seconds
 
 
-def _simulation_defaults(
-    axial_spacing_um: str, decoder_method: str
-) -> tuple[float, int, float | tuple[float, float]]:
+def _simulation_defaults(axial_spacing_um: str) -> tuple[float, int, float]:
     """Return the F1 radius in micrometers, minimum pixel count and magnitude bounds.
 
     Parameters
     ----------
     axial_spacing_um : str
         Axial sampling in micrometers for the published simulation.
-    decoder_method : {"iterative", "cosid"}
-        Decoder used for calibration and final scoring.
     """
     search_radius = F1_RADIUS_BY_AXIAL_SPACING_UM.get(axial_spacing_um)
     if search_radius is None:
         pytest.skip(
             f"No F1 search radius configured for axial spacing {axial_spacing_um}."
         )
-    default_minimum_pixels = SIMULATION_MINIMUM_PIXELS[axial_spacing_um]
-    default_magnitude_threshold = (
-        SIMULATION_MAGNITUDE_THRESHOLDS[axial_spacing_um]
-        if decoder_method == "iterative"
-        else default_cosid_magnitude_threshold(float(axial_spacing_um))
+    return (
+        search_radius,
+        DEFAULT_MINIMUM_PIXELS,
+        default_simulation_magnitude_threshold(float(axial_spacing_um)),
     )
-    return search_radius, default_minimum_pixels, default_magnitude_threshold
 
 
 def _prepare_preprocessed_magnitude_case(
@@ -496,7 +474,7 @@ def _prepare_preprocessed_magnitude_case(
 
     source_case_dir = simulation_dataset_dirs[dataset_variant] / axial_spacing_um
     search_radius, default_minimum_pixels, default_magnitude_threshold = (
-        _simulation_defaults(axial_spacing_um, decoder_method)
+        _simulation_defaults(axial_spacing_um)
     )
 
     case_root = _prepare_case_workspace(source_case_dir, tmp_path)
@@ -518,16 +496,9 @@ def _prepare_preprocessed_magnitude_case(
             case_root / "sim_acquisition",
             minimum_pixels_per_RNA=default_minimum_pixels,
             decoder=decoder_method,
-            magnitude_threshold=default_magnitude_threshold
-            if decoder_method == "iterative"
-            else None,
-            cosid_magnitude_threshold=default_magnitude_threshold
-            if decoder_method == "cosid"
-            else COSID_MAGNITUDE_THRESHOLD,
+            magnitude_threshold=default_magnitude_threshold,
             skip_optimization=False,
-            normalization_iterations=SIMULATION_NORMALIZATION_ITERATIONS
-            if decoder_method == "iterative"
-            else COSID_NORMALIZATION_ITERATIONS,
+            normalization_iterations=SIMULATION_NORMALIZATION_ITERATIONS,
             estimate_chromatic_affines=estimate_chromatic_affines,
             target_gross_misid_rate=SIMULATION_TARGET_GROSS_MISID_RATE,
         )
@@ -554,13 +525,12 @@ def _prepare_preprocessed_magnitude_case(
 def _run_simulation_decode_and_f1(
     case_root: Path,
     search_radius: float,
-    magnitude_threshold: tuple[float, float] | float,
+    magnitude_threshold: float,
     case_label: str,
     minimum_pixels_per_rna: int | None = None,
     skip_optimization: bool = False,
     duplicate_radius_xy: float | None = None,
     duplicate_radius_z: float | None = None,
-    normalization_iterations: int | None = None,
     estimate_chromatic_affines: bool = False,
     decoder_method: str = "iterative",
 ) -> tuple[dict[str, float], dict[str, float], dict[str, float]]:
@@ -572,8 +542,8 @@ def _run_simulation_decode_and_f1(
         Prepared simulation case directory.
     search_radius : float
         F1 matching radius in micrometers.
-    magnitude_threshold : tuple[float, float] or float
-        Iterative magnitude interval or CoSiD minimum magnitude.
+    magnitude_threshold : float
+        Minimum scaled trace magnitude.
     case_label : str
         Case identifier in timing records.
     minimum_pixels_per_rna : int or None
@@ -584,8 +554,6 @@ def _run_simulation_decode_and_f1(
         Lateral duplicate radius in micrometers; None uses the default.
     duplicate_radius_z : float or None
         Axial duplicate radius in micrometers; None uses the default.
-    normalization_iterations : int or None
-        Normalization iteration count; None uses the decoder default.
     estimate_chromatic_affines : bool
         Estimate chromatic transforms during normalization.
     decoder_method : str
@@ -600,16 +568,11 @@ def _run_simulation_decode_and_f1(
         acquisition_root,
         minimum_pixels_per_RNA=minimum_pixels_per_rna,
         decoder=decoder_method,
-        magnitude_threshold=magnitude_threshold
-        if decoder_method == "iterative"
-        else None,
-        cosid_magnitude_threshold=magnitude_threshold
-        if decoder_method == "cosid"
-        else COSID_MAGNITUDE_THRESHOLD,
+        magnitude_threshold=magnitude_threshold,
         skip_optimization=skip_optimization,
         duplicate_radius_xy=duplicate_radius_xy,
         duplicate_radius_z=duplicate_radius_z,
-        normalization_iterations=normalization_iterations,
+        normalization_iterations=SIMULATION_NORMALIZATION_ITERATIONS,
         estimate_chromatic_affines=estimate_chromatic_affines,
         target_gross_misid_rate=SIMULATION_TARGET_GROSS_MISID_RATE,
     )
@@ -654,7 +617,7 @@ def _run_simulation_pipeline(
     perform_deformable_registration: bool = False,
     synthetic_chromatic_aberration: bool = False,
     estimate_chromatic_affines: bool = False,
-    magnitude_threshold: tuple[float, float] | float = (0.9, 10.0),
+    magnitude_threshold: float = DEFAULT_DECODE_MAGNITUDE_THRESHOLD,
     minimum_pixels_per_rna: int | None = None,
     case_label: str | None = None,
     decoder_method: str = "iterative",
@@ -673,8 +636,8 @@ def _run_simulation_pipeline(
         Apply the synthetic readout perturbation during conversion.
     estimate_chromatic_affines : bool, default False
         Estimate chromatic transforms during decoder calibration.
-    magnitude_threshold : tuple[float, float] or float
-        ist3d-iterative magnitude interval or CoSiD minimum magnitude.
+    magnitude_threshold : float
+        Minimum scaled trace magnitude.
     minimum_pixels_per_rna : int or None
         Minimum connected region size. None uses the decoder default.
     case_label : str or None
@@ -837,7 +800,7 @@ def _run_standard_simulation_case(
 
     source_case_dir = simulation_dataset_dirs[dataset_variant] / axial_spacing_um
     search_radius, default_minimum_pixels, default_magnitude_threshold = (
-        _simulation_defaults(axial_spacing_um, decoder_method)
+        _simulation_defaults(axial_spacing_um)
     )
 
     case_root = _prepare_case_workspace(source_case_dir, work_root)
@@ -866,17 +829,13 @@ def _run_standard_simulation_case(
         "decon_fiducial": True,
         "decon_readout": True,
         "target_gross_misid_rate": SIMULATION_TARGET_GROSS_MISID_RATE,
-        "normalization_iterations": SIMULATION_NORMALIZATION_ITERATIONS
-        if decoder_method == "iterative"
-        else COSID_NORMALIZATION_ITERATIONS,
+        "normalization_iterations": SIMULATION_NORMALIZATION_ITERATIONS,
         "registration_mode": registration_mode,
         "perform_deformable_registration": perform_deformable_registration,
         "chromatic_mode": chromatic_mode,
         "synthetic_chromatic_aberration": synthetic_chromatic_aberration,
         "estimate_chromatic_affines": estimate_chromatic_affines,
-        "magnitude_threshold_lower": default_magnitude_threshold[0]
-        if decoder_method == "iterative"
-        else default_magnitude_threshold,
+        "magnitude_threshold_lower": default_magnitude_threshold,
         "minimum_pixels_per_rna": default_minimum_pixels,
         "f1_search_radius_um": search_radius,
         "timings_seconds": timings_seconds,
@@ -1155,11 +1114,6 @@ def test_ist3d_commands_decode_simulation_ground_truth(
         assert datastore.load_local_feature_predictor_spots(0, bit) is not None
 
     arguments = [str(acquisition_root), "--decoder", decoder_method]
-    arguments.extend(
-        ["--magnitude-threshold", "0.9", "10"]
-        if decoder_method == "iterative"
-        else ["--cosid-magnitude-threshold", "0.75"]
-    )
     if normalization_features is not None:
         arguments.extend(["--normalization-features", normalization_features])
     if decode_run_key is not None:
@@ -1186,7 +1140,7 @@ def test_ist3d_commands_decode_simulation_ground_truth(
             assert normalization is not None
             assert background is not None
             assert metadata["normalization_features"] == (
-                normalization_features or "cells"
+                normalization_features or "all"
             )
     else:
         histogram, cosine, metadata = datastore.load_decode_normalization_vectors(
@@ -1235,8 +1189,6 @@ def test_ist3d_commands_decode_simulation_ground_truth(
             "min_pixels": 16.0,
             "mag_lower_thresh": 0.9,
         }
-        if decoder_method == "iterative":
-            parameters["mag_upper_thresh"] = 2.0
         assert list(records) == [str(parameters)]
         # Sweep candidates deliberately vary decoding cutoffs. Their saved
         # scores must describe the resulting codewords, including poor fits.
@@ -1283,7 +1235,6 @@ def test_ist3d_commands_decode_simulation_ground_truth(
         decoder.optimize_normalization_by_decoding(
             n_random_tiles=1,
             n_iterations=1,
-            magnitude_threshold=(0.9, 10),
             excluded_gene_ids=[excluded_gene, excluded_gene],
         )
 
@@ -1305,7 +1256,6 @@ def test_ist3d_commands_decode_simulation_ground_truth(
         # Exclusions apply to fitting only; the final decoder still calls that gene.
         decoder.decode_one_tile(
             tile_idx=0,
-            magnitude_threshold=(0.9, 10),
             normalization_method="iterative",
         )
         assert (decoder.decoded_barcodes["gene_id"] == excluded_gene).any()
@@ -1492,17 +1442,13 @@ def simulation_full_case_result(
         "decon_fiducial": True,
         "decon_readout": True,
         "target_gross_misid_rate": SIMULATION_TARGET_GROSS_MISID_RATE,
-        "normalization_iterations": SIMULATION_NORMALIZATION_ITERATIONS
-        if decoder_method == "iterative"
-        else COSID_NORMALIZATION_ITERATIONS,
+        "normalization_iterations": SIMULATION_NORMALIZATION_ITERATIONS,
         "registration_mode": registration_mode,
         "perform_deformable_registration": perform_deformable_registration,
         "chromatic_mode": chromatic_mode,
         "synthetic_chromatic_aberration": synthetic_chromatic_aberration,
         "estimate_chromatic_affines": estimate_chromatic_affines,
-        "magnitude_threshold_lower": default_magnitude_threshold[0]
-        if decoder_method == "iterative"
-        else default_magnitude_threshold,
+        "magnitude_threshold_lower": default_magnitude_threshold,
         "minimum_pixels_per_rna": default_minimum_pixels,
         "f1_search_radius_um": search_radius,
         "timings_seconds": timings_seconds,
