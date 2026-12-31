@@ -1213,22 +1213,16 @@ class istDecode:
             if table is None:
                 raise FileNotFoundError(f"Missing decoded transcripts for {tile}.")
             tables.append(table)
-        self._df_barcodes_loaded = pd.concat(tables, ignore_index=True)
-        if self._df_barcodes_loaded.empty:
-            if "gene_id" not in self._df_barcodes_loaded:
-                self._df_barcodes_loaded["gene_id"] = pd.Series(dtype="string")
-            for column in ("area", "distance_min", "magnitude_mean"):
-                if column not in self._df_barcodes_loaded:
-                    self._df_barcodes_loaded[column] = pd.Series(dtype=np.float32)
-        required = {"gene_id", "area", "distance_min", "magnitude_mean"}
-        if not required.issubset(self._df_barcodes_loaded.columns):
+        calls = pd.concat(tables, ignore_index=True)
+        required = ["gene_id", "area", "distance_min", "magnitude_mean"]
+        if calls.empty:
+            calls = calls.reindex(columns=calls.columns.union(required, sort=False))
+        elif not set(required).issubset(calls):
             raise ValueError(
                 "Local transcript tables lack decoding features. Re-decode the tiles."
             )
-        valid = self._df_barcodes_loaded["gene_id"].notna() & self._df_barcodes_loaded[
-            "gene_id"
-        ].astype(str).str.strip().ne("")
-        self._df_barcodes_loaded = self._df_barcodes_loaded.loc[valid].reset_index(
+        genes = calls["gene_id"].astype("string").str.strip()
+        self._df_barcodes_loaded = calls.loc[genes.notna() & genes.ne("")].reset_index(
             drop=True
         )
         self._barcodes_filtered = False
@@ -1382,12 +1376,13 @@ class istDecode:
                     if upper - lower + 1 <= 10:
                         bins = np.arange(lower - 0.5, upper + 1.5, 1.0)
                     else:
-                        bins = np.unique(np.floor(np.quantile(values, quantiles)))
-                        if bins[0] > lower:
-                            bins = np.insert(bins, 0, float(lower))
-                        if bins[-1] <= upper:
-                            bins = np.append(bins, float(upper + 1))
-                        bins -= 0.5
+                        # The first quantile includes the smallest observed area.
+                        bins = (
+                            np.append(
+                                np.floor(np.quantile(values, quantiles)), upper + 1
+                            )
+                            - 0.5
+                        )
                 else:
                     bins = np.linspace(values.min(), values.max(), 11)
 
@@ -1436,9 +1431,7 @@ class istDecode:
                 all_histogram = cp.zeros(int(np.prod(shape)), dtype=cp.int32)
                 blank_histogram = cp.zeros_like(all_histogram)
                 cp.add.at(all_histogram, bins, 1)
-                blank_bins = bins[is_blank[in_range]]
-                if blank_bins.size:
-                    cp.add.at(blank_histogram, blank_bins, 1)
+                cp.add.at(blank_histogram, bins[is_blank[in_range]], 1)
 
                 nonempty = all_histogram > 0
                 fraction_histogram = cp.full(
@@ -1465,12 +1458,7 @@ class istDecode:
                 np.add.at(blank, groups, blank_histogram[nonempty])
                 total = np.cumsum(total)
                 blank = np.cumsum(blank)
-                rates = (
-                    (blank / float(self._blank_count))
-                    / (total / float(self._barcode_count))
-                    if self._barcode_count > 0
-                    else np.full(len(thresholds), np.inf)
-                )
+                rates = (blank / self._blank_count) / (total / self._barcode_count)
 
                 passing = np.flatnonzero(rates <= target_gross_misid_rate)
                 # Retain the most calls meeting the target, or the lowest
