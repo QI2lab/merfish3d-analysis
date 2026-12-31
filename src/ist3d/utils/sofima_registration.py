@@ -156,10 +156,7 @@ def _stabilize_axial_flow_component(
         Flow field with the Z channel clipped around its robust median, and
         metadata describing the clipping.
     """
-    stabilized = np.asarray(flow_xyz, dtype=np.float32).copy()
-    if stabilized.shape[0] != 3:
-        raise ValueError("SOFIMA flow field must have three XYZ channels.")
-
+    stabilized = flow_xyz.copy()
     axial_flow = stabilized[2]
     finite_mask = np.isfinite(axial_flow)
     if not np.any(finite_mask):
@@ -169,29 +166,27 @@ def _stabilize_axial_flow_component(
             "axial_flow_valid_vectors": 0,
             "axial_flow_median_px": 0.0,
             "axial_flow_max_local_displacement_px": (
-                float(config.max_local_z_displacement_px)
+                config.max_local_z_displacement_px
             ),
             "axial_flow_clipped_vectors": int(axial_flow.size),
         }
 
     finite_values = axial_flow[finite_mask]
     median_z = float(np.median(finite_values))
-    lower = median_z - float(config.max_local_z_displacement_px)
-    upper = median_z + float(config.max_local_z_displacement_px)
+    lower = median_z - config.max_local_z_displacement_px
+    upper = median_z + config.max_local_z_displacement_px
     clipped = np.clip(axial_flow, lower, upper)
     clipped = np.where(finite_mask, clipped, median_z)
     clipped_count = int(
         np.sum(np.abs(clipped - axial_flow) > config.normalization_epsilon)
     )
-    stabilized[2] = clipped.astype(np.float32, copy=False)
+    stabilized[2] = clipped
 
     return stabilized, {
         "axial_flow_stabilized": True,
         "axial_flow_valid_vectors": int(np.sum(finite_mask)),
         "axial_flow_median_px": median_z,
-        "axial_flow_max_local_displacement_px": (
-            float(config.max_local_z_displacement_px)
-        ),
+        "axial_flow_max_local_displacement_px": (config.max_local_z_displacement_px),
         "axial_flow_clipped_vectors": clipped_count,
         "axial_flow_preclip_min_px": float(np.min(finite_values)),
         "axial_flow_preclip_max_px": float(np.max(finite_values)),
@@ -335,13 +330,10 @@ def _refine_flow_vectors_subpixel(
     fixed_starts = indices.astype(np.float32) * np.asarray(step_zyx, dtype=np.float32)
     moving_starts = fixed_starts + vectors[:, ::-1]
     # Keep all candidate patches inside the moving image.
-    interior = np.all(
-        (moving_starts >= 1)
-        & (moving_starts + patch_size_zyx <= np.asarray(pre_image_zyx.shape) - 2),
-        axis=1,
-    )
+    last_start = np.asarray(pre_image_zyx.shape) - patch_size_zyx - 2
+    interior = np.all((moving_starts >= 1) & (moving_starts <= last_start), axis=1)
     indices = indices[interior]
-    if not len(indices):
+    if indices.size == 0:
         return flow_xyz.copy(), 0
 
     fixed_starts = fixed_starts[interior]
@@ -400,63 +392,21 @@ def _refine_flow_vectors_subpixel(
     return refined, len(indices)
 
 
-def _median_initial_flow_field(cleaned_flow_xyz: np.ndarray) -> np.ndarray:
-    """
-    Build a dense SOFIMA mesh initializer from valid local flow vectors.
-
-    SOFIMA's elastic relaxation needs a dense initial mesh, but the cleaned
-    local flow map is sparse. Invalid nodes are initialized to the robust
-    median vector, while valid measured nodes keep their measured displacement.
-    This avoids the expensive CPU scattered interpolation in
-    ``sofima.map_utils.fill_missing`` while preserving the local information
-    available before relaxation.
-
-    Parameters
-    ----------
-    cleaned_flow_xyz : numpy.ndarray
-        Cleaned SOFIMA flow field in ``(3, z, y, x)`` order. Invalid vectors
-        are encoded as NaN.
-
-    Returns
-    -------
-    numpy.ndarray
-        Dense initial flow field in ``(3, z, y, x)`` order.
-    """
-    initial_flow = np.zeros_like(cleaned_flow_xyz, dtype=np.float32)
-    valid_mask = np.all(np.isfinite(cleaned_flow_xyz), axis=0)
-    if not np.any(valid_mask):
-        return initial_flow
-
-    for channel_index in range(3):
-        channel = cleaned_flow_xyz[channel_index]
-        median = float(np.median(channel[valid_mask]))
-        initial_flow[channel_index, ...] = median
-        initial_flow[channel_index][valid_mask] = channel[valid_mask]
-    return initial_flow
-
-
 def _relax_flow_field(
     cleaned_flow_xyz: np.ndarray,
-    initial_flow_xyz: np.ndarray,
     step_zyx: Sequence[int],
     config: SofimaRegistrationConfig,
 ) -> tuple[np.ndarray, dict[str, Any]]:
-    """
-    Relax a sparse SOFIMA flow field with SOFIMA's elastic mesh solver.
+    """Fit an elastic mesh to the measured displacement vectors.
 
-    SOFIMA's patch cross-correlation returns integer local flow vectors. The
-    elastic mesh converts those measurements into the smooth float-valued
-    coordinate map expected by downstream warping. Valid measured vectors pull
-    mesh nodes through zero-length springs; invalid nodes are governed by the
-    internal 3D mesh elasticity.
+    Valid measurements anchor mesh nodes. Internal mesh elasticity governs
+    nodes without a measurement.
 
     Parameters
     ----------
     cleaned_flow_xyz : numpy.ndarray
         Cleaned SOFIMA flow field in ``(3, z, y, x)`` order. Invalid vectors
         are encoded as NaN.
-    initial_flow_xyz : numpy.ndarray
-        Initial dense flow field in ``(3, z, y, x)`` order.
     step_zyx : Sequence[int]
         Flow-grid spacing in image pixels in Z, Y, X order.
     config : SofimaRegistrationConfig
@@ -471,24 +421,27 @@ def _relax_flow_field(
     import jax.numpy as jnp
     from sofima import mesh
 
-    stride_xyz = (float(step_zyx[2]), float(step_zyx[1]), float(step_zyx[0]))
+    # Initialize missing mesh nodes at the median measured XYZ displacement.
+    valid = np.isfinite(cleaned_flow_xyz).all(axis=0)
+    initial = cleaned_flow_xyz.copy()
+    initial[:, ~valid] = np.median(initial[:, valid], axis=1, keepdims=True)
     mesh_config = mesh.IntegrationConfig(
-        dt=float(config.mesh_dt),
-        gamma=float(config.mesh_gamma),
-        k0=float(config.mesh_k0),
-        k=float(config.mesh_k),
-        stride=stride_xyz,
-        num_iters=int(config.mesh_num_iters),
-        max_iters=int(config.mesh_max_iters),
-        stop_v_max=float(config.mesh_stop_v_max),
-        dt_max=float(config.mesh_dt_max),
+        dt=config.mesh_dt,
+        gamma=config.mesh_gamma,
+        k0=config.mesh_k0,
+        k=config.mesh_k,
+        stride=(float(step_zyx[2]), float(step_zyx[1]), float(step_zyx[0])),
+        num_iters=config.mesh_num_iters,
+        max_iters=config.mesh_max_iters,
+        stop_v_max=config.mesh_stop_v_max,
+        dt_max=config.mesh_dt_max,
         prefer_orig_order=False,
-        start_cap=float(config.mesh_start_cap),
-        final_cap=float(config.mesh_final_cap),
+        start_cap=config.mesh_start_cap,
+        final_cap=config.mesh_final_cap,
         remove_drift=False,
     )
     relaxed_flow, kinetic_energy, iterations = mesh.relax_mesh(
-        jnp.asarray(initial_flow_xyz, dtype=jnp.float32),
+        jnp.asarray(initial, dtype=jnp.float32),
         jnp.asarray(cleaned_flow_xyz, dtype=jnp.float32),
         mesh_config,
         mesh_force=mesh.elastic_mesh_3d,
@@ -533,23 +486,23 @@ def _estimate_residual_flow(
     # SOFIMA maps post-image pixels (fixed) into the pre-image (moving).
     calculator = flow_field.JAXMaskedXCorrWithStatsCalculator(
         mean=None,
-        peak_min_distance=int(config.peak_min_distance),
-        peak_radius=int(config.peak_radius),
+        peak_min_distance=config.peak_min_distance,
+        peak_radius=config.peak_radius,
     )
     flow = calculator.flow_field(
         moving_zyx,
         fixed_zyx,
         patch_size=patch_size,
         step=step,
-        batch_size=int(config.batch_size),
-        max_masked=float(config.max_masked),
+        batch_size=config.batch_size,
+        max_masked=config.max_masked,
     )
     cleaned_flow = flow_utils.clean_flow(
         flow,
-        min_peak_ratio=float(config.min_peak_ratio),
-        min_peak_sharpness=float(config.min_peak_sharpness),
-        max_magnitude=float(config.max_magnitude),
-        max_deviation=float(config.max_deviation),
+        min_peak_ratio=config.min_peak_ratio,
+        min_peak_sharpness=config.min_peak_sharpness,
+        max_magnitude=config.max_magnitude,
+        max_deviation=config.max_deviation,
         dim=3,
     )
     cleaned_flow, subpixel_refined_vectors = _refine_flow_vectors_subpixel(
@@ -570,43 +523,34 @@ def _estimate_residual_flow(
             "mesh_final_kinetic_energy": 0.0,
         }
     else:
-        initial_flow_field = _median_initial_flow_field(cleaned_flow)
         sofima_flow_field, relaxation_metadata = _relax_flow_field(
-            cleaned_flow,
-            initial_flow_field,
-            step,
-            config,
+            cleaned_flow, step, config
         )
         sofima_flow_field, axial_metadata = _stabilize_axial_flow_component(
             sofima_flow_field,
             config,
         )
+        relaxation_metadata.update(axial_metadata)
         flow_status = "ok"
-    map_stride_zyx_px = [float(v) for v in step]
 
     metadata = {
         "status": flow_status,
         "valid_flow_vectors": valid_flow_vectors,
         "subpixel_refined_vectors": subpixel_refined_vectors,
         "residual_iterations": 1,
-        "map_stride_zyx_px": map_stride_zyx_px,
-        "map_box_start_xyz_px": [
-            float(patch_size[2]) / 2.0,
-            float(patch_size[1]) / 2.0,
-            float(patch_size[0]) / 2.0,
-        ],
+        "map_stride_zyx_px": [float(v) for v in step],
+        "map_box_start_xyz_px": [size / 2 for size in reversed(patch_size)],
         "map_box_size_xyz_px": [
-            float((sofima_flow_field.shape[3] - 1) * map_stride_zyx_px[2] + 1),
-            float((sofima_flow_field.shape[2] - 1) * map_stride_zyx_px[1] + 1),
-            float((sofima_flow_field.shape[1] - 1) * map_stride_zyx_px[0] + 1),
+            float((size - 1) * stride + 1)
+            for size, stride in zip(
+                sofima_flow_field.shape[:0:-1], reversed(step), strict=True
+            )
         ],
         "mesh_initializer": "median_valid_flow",
         "sofima_config": config.as_metadata(),
+        **relaxation_metadata,
     }
-    metadata.update(relaxation_metadata)
-    if valid_flow_vectors > 0:
-        metadata.update(axial_metadata)
-    return sofima_flow_field.astype(np.float32, copy=False), metadata
+    return sofima_flow_field, metadata
 
 
 def estimate_sofima_flow_field_xyz_px(
@@ -676,7 +620,7 @@ def estimate_sofima_flow_field_xyz_px(
 
     flow, axial_metadata = _stabilize_axial_flow_component(flow, config)
     metadata.update(axial_metadata)
-    corrected = warp(sofima_flow_field_xyz_px=flow).astype(np.float32, copy=False)
+    corrected = warp(sofima_flow_field_xyz_px=flow)
     affine_error = _normalized_mean_squared_error(
         fixed_zyx, moving_affine_initialized_zyx
     )
