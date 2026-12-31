@@ -118,6 +118,8 @@ def test_bounded_bfgs_solves_quadratic_with_active_bound():
         delta = values - center
         return cp.sum(weights * delta**2), 2 * weights * delta
 
+    with pytest.raises(RuntimeError, match="iteration limit"):
+        _bounded_bfgs(objective, cp.ones(3), max_iterations=1)
     observed = _bounded_bfgs(objective, cp.ones(3))
     np.testing.assert_allclose(cp.asnumpy(observed), [1e-6, 1.5, 4.0], atol=2e-5)
 
@@ -219,3 +221,70 @@ def test_cosine_stationarity_uses_inner_solver_tolerances(six_bit_codewords):
     )
     assert second["stationary"]
     assert second["initial_loss"] >= second["final_loss"]
+
+
+@pytest.mark.unit
+@pytest.mark.gpu
+def test_cosine_streams_training_batches(six_bit_codewords):
+    """Fit unit gains when only a subset of the batches fit in the device pool.
+
+    Parameters
+    ----------
+    six_bit_codewords : numpy.ndarray
+        Three weight-four targets with equal readout support.
+    """
+    config = CosineOptimizationConfig()
+    codebook = six_bit_codewords / 2
+    ids = np.tile(np.arange(3), 4096)
+    traces = codebook[ids]
+    with pytest.raises(ValueError, match="finite"):
+        readout_histograms(np.array([[[[-1.0]]]]))
+    with pytest.raises(ValueError, match="No pixels"):
+        fit_cosine_divisors(np.ones(6), [traces[:0]], [ids[:0]], codebook, config)
+    pool = cp.get_default_memory_pool()
+    previous = pool.get_limit()
+    pool.free_all_blocks()
+    try:
+        pool.set_limit(size=pool.used_bytes() + 8 * 1024**2)
+        fitted = fit_cosine_divisors(
+            np.ones(6),
+            [traces[:0], *([traces] * 20)],
+            [ids[:0], *([ids] * 20)],
+            codebook,
+            config,
+        )
+        np.testing.assert_allclose(cp.asnumpy(fitted), np.ones(6))
+    finally:
+        pool.set_limit(size=previous)
+        pool.free_all_blocks()
+
+
+@pytest.mark.unit
+@pytest.mark.gpu
+def test_bounded_bfgs_linear_and_domain_limits():
+    """Solve a linear objective at the bound and stop at an infeasible step."""
+
+    def linear(x):
+        """Evaluate a linear cost.
+
+        Parameters
+        ----------
+        x : cupy.ndarray
+            Positive parameters.
+        """
+        return x.sum(), cp.ones_like(x)
+
+    def restricted(x):
+        """Evaluate a cost defined only for parameters at or above one.
+
+        Parameters
+        ----------
+        x : cupy.ndarray
+            Trial parameter vector.
+        """
+        return cp.where(x.min() < 1, cp.inf, x.sum()), cp.ones_like(x)
+
+    values = _bounded_bfgs(linear, cp.array([2.0]), lower_bound=0.5)
+    np.testing.assert_allclose(cp.asnumpy(values), [0.5])
+    with pytest.raises(RuntimeError, match="line search"):
+        _bounded_bfgs(restricted, cp.ones(1))
