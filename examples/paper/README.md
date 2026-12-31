@@ -105,8 +105,9 @@ Plane indices start at zero. Each window uses ten validation fields
 (seed 0) and 100 training fields (seeds 1–10). The runner trains a separate
 U-FISH model per window, builds independent validation datastores for
 standard and fine-tuned U-FISH, and optimizes ist3d-CoSiD for each model.
-All three decoders use a three-pixel minimum. The final ist3d-CoSiD
-magnitude cutoff is 0.20. Transcript scores use one-to-one same-gene
+All three decoders use a three-pixel minimum. The two ist3d methods share
+the selected U-FISH cutoff, training magnitude and final magnitude minimum
+of 0.20. Transcript scores use one-to-one same-gene
 matches within one XY pixel.
 
 The camera patch limits collected charge to 80,000 electrons per pixel
