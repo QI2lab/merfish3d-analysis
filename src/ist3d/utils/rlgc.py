@@ -14,11 +14,13 @@ first-local KL rollback iteration, with their Z axis and optical halos intact.
 import gc
 import logging
 import math
+from collections import deque
 from collections.abc import Callable, Generator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from itertools import product
 from pathlib import Path
+from typing import cast
 
 import cupy as cp
 import numpy as np
@@ -523,68 +525,54 @@ def _check_staging(layouts: list[_Chunk], volume_size: int) -> None:
             return
 
 
-@dataclass
-class _RlgcCheckpoint:
-    """Park a chunk's reconstruction and CuPy random state on the host.
+class _Checkpoint:
+    """Keep a chunk's rollback candidates and random stream in host memory.
 
-    CuPy 14 has no public Generator serialization. Preserve the actual XORWOW
-    and binomial-state bytes so a resumed chunk uses the same random halves.
-
-    Parameters
-    ----------
-    estimate : numpy.ndarray or None
-        Last padded estimate, including any prepared lookahead update.
-    rng : cupy.random.Generator or None
-        Generator with its device storage detached while parked.
-    rng_buffers : tuple of numpy.ndarray or None
-        Host copies of the generator and binomial state.
-    iterations : int
-        Number of completed updates in the parked estimate.
-    first_kl_stop : int or None
-        First accepted rollback iteration, or None when the cap was reached.
-    accepted : numpy.ndarray or None
-        Owned rollback voxels from the first KL trigger.
-    provisional : numpy.ndarray or None
-        Owned voxels one update after the first accepted rollback iteration.
+    CuPy 14 does not serialize a Generator. Copy its XORWOW and binomial
+    buffers so resuming a chunk draws the same half exposures.
     """
 
-    estimate: np.ndarray | None = None
-    rng: cp.random.Generator | None = None
-    rng_buffers: tuple[np.ndarray, np.ndarray] | None = None
-    iterations: int = 0
-    first_kl_stop: int | None = None
-    accepted: np.ndarray | None = None
-    provisional: np.ndarray | None = None
-
-    def restore(self) -> tuple[cp.ndarray, cp.random.Generator]:
-        """Restore the estimate and exact random stream to CUDA."""
-        self.rng.bit_generator._state = cp.asarray(self.rng_buffers[0], blocking=True)
-        self.rng._binomial_state = cp.asarray(self.rng_buffers[1], blocking=True)
-        return cp.asarray(self.estimate, blocking=True), self.rng
-
-    def park(
-        self, recon: cp.ndarray, rng: cp.random.Generator, iterations: int
+    def __init__(
+        self,
+        iterations: int,
+        recon: cp.ndarray,
+        rng: cp.random.Generator,
+        accepted: np.ndarray,
+        provisional: np.ndarray,
     ) -> None:
-        """Release device state after recording a completed update.
+        """Park the estimate after completing the already sampled update.
 
         Parameters
         ----------
-        recon : cupy.ndarray
-            Latest padded estimate.
-        rng : cupy.random.Generator
-            Generator after drawing the most recent halves.
         iterations : int
-            Total completed updates.
+            Completed updates, two beyond the accepted rollback iteration.
+        recon : cupy.ndarray
+            Latest padded reconstruction.
+        rng : cupy.random.Generator
+            Split-count generator after the completed update.
+        accepted, provisional : numpy.ndarray
+            Owned voxels at rollback and one iteration later.
         """
         self.iterations = iterations
+        self.estimate = cp.asnumpy(recon)
+        self.accepted = accepted
+        self.provisional = provisional
         self.rng = rng
-        self.rng_buffers = (
-            cp.asnumpy(rng.bit_generator._state),
-            cp.asnumpy(rng._binomial_state),
-        )
+        self.state = cp.asnumpy(rng.bit_generator._state)
+        self.binomial = cp.asnumpy(rng._binomial_state)
         rng.bit_generator._state = None
         rng._binomial_state = None
-        self.estimate = cp.asnumpy(recon)
+
+    @property
+    def stop(self) -> int:
+        """First update count accepted by the split-KL rule."""
+        return self.iterations - 2
+
+    def restore(self) -> tuple[cp.ndarray, cp.random.Generator]:
+        """Restore the padded estimate and exact random stream to CUDA."""
+        self.rng.bit_generator._state = cp.asarray(self.state, blocking=True)
+        self.rng._binomial_state = cp.asarray(self.binomial, blocking=True)
+        return cp.asarray(self.estimate, blocking=True), self.rng
 
 
 @dataclass
@@ -663,8 +651,8 @@ class _Reconstruction:
         *,
         shared: bool,
         budget: int | None,
-        checkpoint: _RlgcCheckpoint | None = None,
-    ) -> _RlgcCheckpoint | None:
+        checkpoint: _Checkpoint | None = None,
+    ) -> _Checkpoint | None:
         """Reconstruct a chunk or park it for a shared KL decision.
 
         Parameters
@@ -679,7 +667,7 @@ class _Reconstruction:
             Save a rollback candidate for a multi-chunk KL run.
         budget : int or None
             Maximum total updates, including any completed before resuming.
-        checkpoint : _RlgcCheckpoint or None
+        checkpoint : _Checkpoint or None
             Previous estimate and random stream when resuming.
         """
         optics.prepare(self.psf, chunk.fft_shape, self.normalize_psf)
@@ -839,18 +827,11 @@ class _Reconstruction:
             if candidates is not None:
                 # The halves are already drawn. Finish their update before
                 # parking to preserve the random stream on resume.
-                state = _RlgcCheckpoint(first_kl_stop=completed - 2)
-                state.accepted, state.provisional = candidates
-                state.park(recon, rng, completed)
-                return state
+                return _Checkpoint(completed, recon, rng, *candidates)
             if reason != "max_iterations":
                 break
 
-        if shared:
-            state = _RlgcCheckpoint()
-            state.park(recon, rng, completed)
-            return state
-        if self.logger is not None:
+        if self.logger is not None and not shared:
             self.logger.info(
                 "%schunk=%d stop=%s iterations=%d",
                 self.log_prefix,
@@ -876,9 +857,9 @@ class _Reconstruction:
         if shared:
             _check_staging(chunks, self.image.size)
         output = np.zeros(self.image.shape, dtype=np.float32)
-        checkpoints: dict[int, _RlgcCheckpoint] = {}
+        pending: deque[tuple[_Chunk, _Checkpoint]] = deque()
         common_stop = 0
-
+        finish_reason = "empty_observation"
         for chunk in tqdm(
             chunks, desc="decon", unit="chunk", disable=verbose < 1, leave=False
         ):
@@ -892,43 +873,37 @@ class _Reconstruction:
                     len(chunks),
                     chunk.shape,
                 )
-            if not shared:
-                self._solve(
-                    chunk, optics, output, shared=False, budget=self.max_iterations
-                )
-                continue
             state = self._solve(
-                chunk, optics, output, shared=True, budget=self.max_iterations
+                chunk, optics, output, shared=shared, budget=self.max_iterations
             )
-            checkpoints[chunk.index] = state
-            accepted = (
-                state.iterations if state.first_kl_stop is None else state.first_kl_stop
-            )
-            common_stop = max(common_stop, accepted)
+            if not shared:
+                continue
+            if state is None:
+                # A capped chunk is already at the final common budget.
+                common_stop = cast("int", self.max_iterations)
+                finish_reason = "max_iterations"
+            else:
+                pending.append((chunk, state))
+                common_stop = max(common_stop, state.stop)
+                if finish_reason == "empty_observation":
+                    finish_reason = "shared_split_kl"
             if self.logger is not None:
                 self.logger.info(
                     "%schunk=%d first_kl_stop=%s",
                     self.log_prefix,
                     chunk.index + 1,
-                    state.first_kl_stop,
+                    state.stop if state else None,
                 )
 
-        if not checkpoints:
-            finish_reason = "empty_observation"
-        elif any(state.first_kl_stop is None for state in checkpoints.values()):
-            finish_reason = "max_iterations"
-        else:
-            finish_reason = "shared_split_kl"
-        for chunk in chunks:
-            state = checkpoints.pop(chunk.index, None)
-            if state is None:
-                continue
-            if state.first_kl_stop == common_stop:
-                result = state.accepted
-            elif state.first_kl_stop == common_stop - 1:
-                result = state.provisional
-            elif state.iterations < common_stop:
-                state.accepted = state.provisional = None
+        while pending:
+            chunk, state = pending.popleft()
+            if common_stop == state.stop:
+                output[chunk.destination] = state.accepted
+            elif common_stop == state.stop + 1:
+                output[chunk.destination] = state.provisional
+            elif common_stop == state.iterations:
+                output[chunk.destination] = state.estimate[chunk.retained]
+            else:
                 self._solve(
                     chunk,
                     optics,
@@ -937,10 +912,6 @@ class _Reconstruction:
                     budget=common_stop,
                     checkpoint=state,
                 )
-                continue
-            else:
-                result = state.estimate[chunk.retained]
-            output[chunk.destination] = result
         if shared and self.logger is not None:
             self.logger.info(
                 "%sstop=%s iterations=%d", self.log_prefix, finish_reason, common_stop
