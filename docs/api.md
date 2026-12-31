@@ -159,11 +159,34 @@ uv run ist3d-decode /path/to/experiment --decoder cosid --decode-run-key cosid
 | Training tiles (`--normalization-tiles`) | 20 | 1 |
 | Iterative rounds (`--normalization-iterations`) | 5 | 3 |
 | CoSiD iteration limit (`--normalization-iterations`) | 10 | 10 |
+| Assign to segmented cells (`--assign-to-cells`) | on | off |
 
-The examples below use a preprocessed `istDatastore` instance named
-`datastore`. The Python constructor defaults to 16 bits. Pass `merfish_bits`
-to select the barcode readouts when the acquisition includes other channels.
-Use `--no-assign-to-cells` with `ist3d-decode` to skip cell assignment.
+Both commands use all datastore bits unless you set `--merfish-bits`.
+The Python constructor defaults to 16. Choose a count from 1 through
+`datastore.num_bits` that includes the full barcode and excludes any
+additional readouts. The examples below assume a preprocessed
+`istDatastore` named `datastore` with one bit per barcode column.
+
+To inspect a fitted run, pass its key and the same decoding settings.
+`z_range=(start, stop)` selects a half-open interval of source planes.
+Fitting, single-tile decoding and batch decoding all use the selected
+planes. Transcript Z coordinates remain relative to the full source stack.
+
+```python
+from ist3d import istDecode
+
+decoder = istDecode(
+    datastore, merfish_bits=datastore.num_bits, decode_run_key="iterative"
+)
+readouts, scaled, magnitude, distance, labels = decoder.decode_one_tile(
+    tile_idx=0, return_results=True
+)
+transcripts = decoder.decoded_barcodes
+```
+
+The two readout arrays use bit, Z, Y, X order. The other arrays use
+Z, Y, X order. Rejected pixels have label `-1`. Set `display_results=True`
+to open the channels in NDV.
 
 ### ist3d-iterative
 
@@ -188,6 +211,7 @@ from ist3d import istDecode
 
 decoder = istDecode(
     datastore,
+    merfish_bits=datastore.num_bits,
     decoder="iterative",
     normalization_features="all",
     decode_run_key="iterative",
@@ -201,8 +225,10 @@ Set the iterative magnitude interval with `--magnitude-threshold LOWER UPPER`.
 The acquisition CLI defaults to 1.5–10 in 3D and the simulation CLI to 0.9–10.
 In 2D both CLIs use 0.7–10 at 1 µm and 0.2–10 at 1.5 µm axial spacing.
 Only the iterative decoder accepts `--normalization-method` and Gaussian
-`--lowpass-sigma` overrides. The `ist3d-decode` command also accepts
-`--optimization-exclusions-file` for iterative fitting.
+`--lowpass-sigma` overrides. Both commands accept
+`--optimization-exclusions-file` for iterative fitting. Supply one
+case-sensitive gene ID per line. Relative paths start in the datastore.
+Blank lines and lines beginning with `#` are ignored.
 
 ### ist3d-cosid
 
@@ -213,8 +239,8 @@ other pixels to zero. There is no prediction weighting or low-pass filter.
 
 Divide each readout by its positive-intensity histogram divisor and learned
 cosine divisor, then compare unit pixel vectors with the unit codebook. Both
-the unit-vector distance and minimum magnitude must pass; there is no maximum
-magnitude cutoff.
+the unit-vector distance and minimum magnitude must pass. CoSiD applies no
+upper magnitude cutoff.
 
 | CoSiD option | Default | Applies to |
 | --- | ---: | --- |
@@ -246,6 +272,7 @@ from ist3d.utils.cosine import CosineOptimizationConfig
 
 decoder = istDecode(
     datastore,
+    merfish_bits=datastore.num_bits,
     decoder="cosid",
     cosine_config=CosineOptimizationConfig(),
     decode_run_key="cosid",
@@ -266,13 +293,13 @@ is unchanged, and the solver's existing convergence criteria are met.
 Both methods use the same optional U-FISH centroid chromatic estimator.
 Decoded nonblank on bits are matched to native U-FISH peaks and refined using
 masked intensities. RANSAC estimates ZYX translation and a shared radial XY
-scale relative to the shortest emission wavelength; residuals are composed
-with the current physical correction. A single-plane acquisition has no
+scale relative to the shortest emission wavelength. The decoder composes
+each residual with the current physical correction. A single-plane acquisition has no
 axial information. The returned affine must be finite with positive lateral
 scale, and its final inliers must meet the configured count and lateral-rank
 requirement. Invalid fits or compositions retain the previous correction.
-The Python API exposes `ChromaticAffineEstimationConfig`;
-the CLI exposes `--estimate-chromatic-affines` to enable fitting.
+Enable fitting with `--estimate-chromatic-affines` and adjust the estimator
+in Python with `ChromaticAffineEstimationConfig`.
 
 For a separate bead calibration, supply the multichannel image. The
 optional `--datastore` argument saves the calibration in the existing
@@ -290,6 +317,12 @@ are collapsed before the shared blank-fraction filter and optional cell assignme
 gross misidentification target is 0.05, using the ratio of calls per blank
 codeword to calls per codeword. Filtering uses magnitude, component area,
 and minimum codeword distance.
+
+With `--assign-to-cells`, assignment uses world X and Y in micrometers.
+A transcript strictly inside several Cellpose outlines gets the first
+matching ROI in the archive. IDs start at one. A point outside all
+interiors gets zero. The value stays at -1 when assignment is disabled
+or no outlines are available.
 
 `--decode-run-key` isolates local and filtered outputs and learned vectors
 without copying the preprocessed acquisition. The unqualified default output
