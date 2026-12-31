@@ -187,6 +187,43 @@ def image_datastore(tmp_path, request, six_bit_codewords):
 
 
 @pytest.fixture
+def single_round_acquisition(image_datastore):
+    """Record one fiducial and one barcode with their optical calibrations.
+
+    Parameters
+    ----------
+    image_datastore : istDatastore
+        Single-round, two-channel acquisition.
+    """
+    from scipy.signal import fftconvolve
+
+    from ist3d.utils.psf import generate_qi2lab_psf
+
+    store = image_datastore
+    rng = np.random.default_rng(12)
+    spots = np.zeros((9, 96, 96), dtype=np.float32)
+    for point in rng.integers([1, 8, 8], [8, 88, 88], size=(24, 3)):
+        spots[tuple(point)] = 12000
+    store.channel_psfs = [
+        generate_qi2lab_psf(
+            z_depth=9,
+            voxel_size_zyx_um=tuple(store.voxel_size_zyx_um),
+            emission_wavelength_um=emission,
+        )
+        for emission in (0.52, 0.67)
+    ]
+    store.save_local_wavelengths_um((0.488, 0.52), 0, round=0)
+    store.save_local_stage_position_zyx_um([0, 0, 0], np.eye(4), 0, 0)
+    for c, psf in enumerate(store.channel_psfs):
+        blurred = fftconvolve(spots, psf, mode="same")
+        native = rng.poisson(5 + blurred.clip(min=0)).astype(np.uint16)
+        store.save_local_corrected_image(native, 0, round=0, channel=c, psf_idx=c)
+    store.datastore_state = {"Corrected": True}
+
+    return store
+
+
+@pytest.fixture
 def preprocessor(image_datastore: "istDatastore") -> "istPreprocess":
     """Use corrected fiducials and one fusion worker.
 

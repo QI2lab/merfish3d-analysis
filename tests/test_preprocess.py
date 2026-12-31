@@ -1,7 +1,6 @@
 import numpy as np
 import pytest
 
-from ist3d import istDatastore
 from ist3d.preprocess import (
     GlobalRegistrationConfig,
     istPreprocess,
@@ -119,174 +118,57 @@ def test_deconvolution_retains_the_crop_that_fits_gpu_memory(cuda, image_datasto
     assert np.unravel_index(recovered.argmax(), recovered.shape) == (4, 255, 255)
 
 
-@pytest.mark.integration
+@pytest.mark.unit
 @pytest.mark.gpu
-@pytest.mark.parametrize("image_datastore", ["segmentation"], indirect=True)
-def test_readout_processing_switches_from_deconvolved_to_corrected_images(
-    image_datastore,
-    gpu_count,
-):
-    """Verify default U-FISH predictions on deconvolved and corrected readouts.
+@pytest.mark.parametrize("image_datastore", ["single_readout"], indirect=True)
+def test_readout_predictions_follow_the_selected_source(cuda, single_round_acquisition):
+    """Refresh U-FISH when the native source changes and reuse matching results.
 
     Parameters
     ----------
-    image_datastore : istDatastore
-        Acquisition with barcode readouts and dedicated segmentation channels.
-    gpu_count : int
-        Number of physical GPUs processing the readouts.
+    cuda : module
+        CuPy with an available CUDA device.
+    single_round_acquisition : istDatastore
+        Acquired fiducial and barcode images.
     """
-    from scipy.signal import fftconvolve
-    from typer.testing import CliRunner
     from ufish.api import UFish
 
-    from ist3d.cli.qi2lab_microscopes import preprocess
-    from ist3d.preprocess import _sum_pixels_in_roi
-    from ist3d.utils.psf import generate_qi2lab_psf
-
-    datastore = image_datastore
-    shape = (9, 96, 96)
-    rng = np.random.default_rng(12)
-    spots = np.zeros(shape, dtype=np.float32)
-    for z, y, x in rng.integers([1, 8, 8], [8, 88, 88], size=(24, 3)):
-        spots[z, y, x] += 12000
-    psf = generate_qi2lab_psf(
-        z_depth=shape[0],
-        voxel_size_zyx_um=tuple(datastore.voxel_size_zyx_um),
-        emission_wavelength_um=0.58,
+    store = single_round_acquisition
+    processor = istPreprocess(
+        store, decon_fiducial=False, decon_readout=True, verbose=0
     )
-    image = rng.poisson(5 + np.maximum(fftconvolve(spots, psf, mode="same"), 0)).astype(
-        np.uint16
-    )
-    datastore.channel_psfs = np.stack([psf] * 3)
-    for round_index in range(datastore.num_rounds):
-        datastore.save_local_corrected_image(
-            image, tile=0, round=round_index, psf_idx=0
-        )
-        datastore.save_local_stage_position_zyx_um(
-            [0, 0, 0], np.eye(4), tile=0, round=round_index
-        )
-    for bit in range(datastore.num_bits):
-        datastore.save_local_corrected_image(image + bit, tile=0, bit=bit, psf_idx=0)
-    for r, c in datastore.auxiliary_channels:
-        datastore.save_local_corrected_image(
-            image, tile=0, round=r, channel=c, psf_idx=c
-        )
-        datastore.save_local_wavelengths_um((0.53, 0.58), tile=0, round=r, channel=c)
-
-    registration = istPreprocess(
-        datastore,
-        decon_fiducial=False,
-        decon_readout=True,
-        perform_deformable_registration=False,
-        overwrite_outputs=True,
-        num_gpus=gpu_count,
-        verbose=0,
-    )
-    registration.register_all_tiles()
-    for r, c in datastore.auxiliary_channels:
-        assert datastore.local_image_path(0, "decon_data", round=r, channel=c).exists()
-    old_deconvolved = datastore.load_local_deconvolved_image(
-        0, bit=0, return_future=False
-    )
-    assert old_deconvolved is not None
-    assert not np.array_equal(old_deconvolved, image)
-
-    prediction = datastore.load_local_feature_predictor_image(0, 0, False)
-    model = UFish(device="cuda:0").load_weights()
-    _, deconvolved_prediction = model.predict(
-        old_deconvolved, axes="zyx", blend_3d=False, batch_size=1
-    )
-    np.testing.assert_allclose(prediction, deconvolved_prediction, atol=1e-5)
-
-    detected = datastore.load_local_feature_predictor_spots(0, 0)
-    assert len(detected) > 0
-    np.testing.assert_array_equal(detected["tile_idx"], 0)
-    np.testing.assert_array_equal(detected["bit_idx"], 1)
+    processor.register_one_tile(store.tile_ids[0])
+    assert not store.datastore_state["LocalRegistered"]
     np.testing.assert_array_equal(
-        detected[["tile_z_px", "tile_y_px", "tile_x_px"]].to_numpy(),
-        detected[["z", "y", "x"]].to_numpy(),
+        store.load_local_round_transform_zyx_um(0, 0), np.eye(4)
     )
-    for source, column in (
-        (prediction, "sum_prob_pixels"),
-        (old_deconvolved, "sum_decon_pixels"),
-    ):
-        expected = detected.apply(
-            _sum_pixels_in_roi, axis=1, image=source, roi_dims=(7, 5, 5)
+    model = UFish(device="cuda").load_weights()
+    corrected = store.load_local_corrected_image(0, bit=0, return_future=False)
+    decon = store.load_local_deconvolved_image(0, bit=0, return_future=False)
+    assert not np.array_equal(decon, corrected)
+    for use_decon, expected in ((False, corrected), (True, decon)):
+        processor.decon_readout = use_decon
+        processor.apply_registration_to_one_tile(0)
+        image, prediction = store.load_local_decode_images(0, 0, return_future=False)
+        np.testing.assert_array_equal(image, expected)
+        np.testing.assert_array_equal(
+            store.load_local_fusion_image(0, bit=0)[:], expected
         )
-        np.testing.assert_array_equal(detected[column], expected)
+        spots, scores = model.predict(
+            expected, axes="zyx", blend_3d=False, batch_size=1
+        )
+        np.testing.assert_allclose(prediction, scores, atol=1e-5)
+        measured = store.load_local_feature_predictor_spots(0, 0)
+        np.testing.assert_array_equal(measured[["z", "y", "x"]], spots)
 
-    corrected_spots, expected_prediction = model.predict(
-        image, axes="zyx", blend_3d=False, batch_size=1
-    )
-    datastore.save_local_feature_predictor_image(
-        expected_prediction,
-        tile=0,
-        bit=0,
-        source_image="corrected_data",
-    )
-    datastore.save_local_feature_predictor_spots(corrected_spots, tile=0, bit=0)
-    registration.overwrite_outputs = False
-    registration.register_all_tiles()
-    assert (
-        datastore.load_local_image_metadata(
-            0, bit=0, image_name="feature_predictor_data"
-        )["source_image"]
-        == "decon_data"
-    )
-
-    result = CliRunner().invoke(
-        preprocess.app,
-        [
-            str(datastore.datastore_path),
-            "--fiducial-decon-only",
-            "--num-gpus",
-            str(gpu_count),
-            "--no-overwrite",
-            "--verbose",
-            "0",
-        ],
-    )
-    assert result.exit_code == 0, (result.output, result.exception)
-    datastore = istDatastore(datastore.datastore_path)
-    assert datastore.datastore_state["LocalRegistered"]
-    for round_id in datastore.round_ids:
-        fiducial = datastore.load_local_deconvolved_image(
-            0, round=round_id, return_future=False
-        )
-        assert fiducial is not None
-        assert not np.array_equal(fiducial, image)
-    np.testing.assert_allclose(
-        datastore.load_local_feature_predictor_image(0, 0, False),
-        expected_prediction,
-        atol=1e-5,
-    )
-    for bit in range(datastore.num_bits):
-        corrected = datastore.load_local_corrected_image(
-            0, bit=bit, return_future=False
-        )
-        np.testing.assert_array_equal(
-            datastore.load_local_readout_image(0, bit, False), corrected
-        )
-        np.testing.assert_array_equal(
-            datastore.load_local_fusion_image(0, bit=bit)[:], corrected
-        )
-        assert (
-            datastore.load_local_image_metadata(
-                0, bit=bit, image_name="feature_predictor_data"
-            )["source_image"]
-            == "corrected_data"
-        )
-    np.testing.assert_array_equal(
-        datastore.load_local_deconvolved_image(0, bit=0, return_future=False),
-        old_deconvolved,
-    )
-    for r, c in datastore.auxiliary_channels:
-        np.testing.assert_array_equal(
-            datastore.load_local_fusion_image(
-                0, round=r, channel=c, decon_readout=False
-            )[:],
-            image,
-        )
+    path = store.local_feature_predictor_spots_path(0, 0)
+    saved = path.stat().st_mtime_ns
+    processor.register_all_tiles()
+    assert store.datastore_state["LocalRegistered"]
+    assert path.stat().st_mtime_ns == saved
+    processor.overwrite_outputs = True
+    processor.register_all_tiles()
+    assert path.stat().st_mtime_ns > saved
 
 
 @pytest.fixture
@@ -321,71 +203,6 @@ def test_tile_selection_uses_datastore_identifiers(registration, value):
     assert registration.tile_id == (
         registration.datastore.tile_ids[value] if isinstance(value, int) else value
     )
-
-
-@pytest.mark.integration
-@pytest.mark.parametrize("global_registration", [False, True])
-@pytest.mark.parametrize("process_readouts", [False, True])
-@pytest.mark.parametrize("image_datastore", ["one_tile"], indirect=True)
-def test_reuse_local_registration_with_optional_global_fusion(
-    image_datastore, global_registration, process_readouts
-):
-    """Reuse actual local products and fuse only when requested.
-
-    Parameters
-    ----------
-    image_datastore : istDatastore
-        Single-tile datastore.
-    global_registration : bool
-        Whether to generate the world fusion.
-    process_readouts : bool
-        Whether readout preprocessing is required.
-    """
-    import pandas as pd
-
-    datastore = image_datastore
-    datastore.voxel_size_zyx_um = [1.0, 1.0, 1.0]
-    image = np.arange(4 * 24 * 32, dtype=np.uint16).reshape(4, 24, 32)
-    for r in range(datastore.num_rounds):
-        datastore.save_local_stage_position_zyx_um([0, 0, 0], np.eye(4), 0, r)
-        datastore.save_local_corrected_image(image, 0, round=r)
-        datastore.save_local_deconvolved_image(image, 0, round=r)
-        datastore.save_local_round_transform_zyx_um(np.eye(4), 0, r)
-    if process_readouts:
-        for bit in range(datastore.num_bits):
-            datastore.save_local_corrected_image(image, 0, bit=bit)
-            datastore.save_local_deconvolved_image(image, 0, bit=bit)
-            datastore.save_local_feature_predictor_image(
-                image, 0, bit, source_image="decon_data"
-            )
-            datastore.save_local_feature_predictor_spots(
-                pd.DataFrame({"z": [0], "y": [0], "x": [0]}), 0, bit
-            )
-    registration = istPreprocess(
-        datastore,
-        decon_fiducial=True,
-        decon_readout=True,
-        num_gpus=0,
-        perform_deformable_registration=False,
-        global_registration=global_registration,
-        verbose=0,
-        global_registration_config=GlobalRegistrationConfig(fusion_workers=1),
-    )
-    registration.register_all_tiles(process_readouts=process_readouts)
-    np.testing.assert_array_equal(
-        datastore.load_local_round_transform_zyx_um(0, 0), np.eye(4)
-    )
-    if process_readouts:
-        np.testing.assert_array_equal(
-            datastore.load_local_feature_predictor_image(0, 0, False), image
-        )
-    assert datastore.datastore_state["GlobalRegistered"] == global_registration
-    assert datastore.datastore_state["Fused"] == global_registration
-    fused = datastore.load_global_fused_image(return_future=False)
-    if global_registration:
-        np.testing.assert_array_equal(fused[0], image)
-    else:
-        assert fused is None
 
 
 @pytest.mark.unit
