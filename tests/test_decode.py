@@ -40,7 +40,7 @@ def test_cosine_pixel_decoding_uses_distance_and_minimum_magnitude(
             a * 0.35,
             a,
             [1, 0, 0, 0, 0, 0],
-            a * 0.75,
+            [1, 1, 1, 0, 0, 0],
             b * 0.5,
             a * 0.4,
             b * 0.375,
@@ -71,7 +71,7 @@ def test_cosine_pixel_decoding_uses_distance_and_minimum_magnitude(
     )
     np.testing.assert_allclose(
         cuda.asnumpy(decoder._distance_image).ravel(),
-        [0, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0],
+        [0, 0, 0, 1, 0, 0, 1, sqrt(2 - sqrt(3)), 0, 0, 0, 0],
         atol=5e-4,
     )
 
@@ -412,12 +412,8 @@ def test_decode_and_extract_generated_transcripts_with_physical_coordinates(
     decoder._affine = np.eye(4)
     decoder._affine[:3, 3] = [1, 2, -3]
 
-    if decoder_method == "iterative":
-        decoder._decode_pixels(magnitude_threshold=(1, 2))
-        decoder._extract_barcodes(minimum_pixels=4, maximum_pixels=8)
-    else:
-        decoder._decode_pixels(magnitude_threshold=1.0)
-        decoder._extract_barcodes(minimum_pixels=4)
+    decoder._decode_pixels(magnitude_threshold=(1, 2), distance_threshold=0.5)
+    decoder._extract_barcodes(minimum_pixels=4, maximum_pixels=8)
 
     observed = decoder.decoded_barcodes.sort_values(["gene_id", "z"])
     if empty:
@@ -567,11 +563,6 @@ def test_unit_codebook_excludes_single_bit_targets(decoder_method, image_datasto
     pd.testing.assert_frame_equal(image_datastore.codebook, codebook)
     assert decoder._gene_ids == ["A", "Blank1"]
     assert decoder._blank_count == 1
-    if decoder_method == "iterative":
-        distance = round(sqrt(2 - sqrt(3)), 4)
-        assert distance == 0.5176
-        assert decoder._pixel_assignment_threshold == distance
-        assert decoder._transcript_distance_threshold == distance
     expected = codebook.iloc[:2, 1:].to_numpy()
     np.testing.assert_array_equal(decoder._codebook_matrix, expected)
     np.testing.assert_array_equal(decoder._decoding_matrix, expected / 2)

@@ -297,35 +297,6 @@ class _IterativeDecoder(istDecode):
             == self._ufish_threshold
         )
 
-    @staticmethod
-    def _suppress_excluded_codeword_assignments(
-        decoded_trace: np.ndarray | cp.ndarray,
-        codebook_index_trace: np.ndarray | cp.ndarray,
-        excluded_codeword_indices: Sequence[int],
-    ) -> None:
-        """Mark excluded winning assignments as background, without fallback.
-
-        Parameters
-        ----------
-        decoded_trace : numpy.ndarray or cupy.ndarray
-            Winning pixel assignments, modified in place to mark exclusions as -1.
-        codebook_index_trace : numpy.ndarray or cupy.ndarray
-            Full-codebook row index of each winning assignment.
-        excluded_codeword_indices : Sequence[int]
-            Full-codebook row indices whose winning assignments become background.
-        """
-        if not excluded_codeword_indices:
-            return
-        if isinstance(decoded_trace, np.ndarray):
-            array_module = np
-        else:
-            import cupy as array_module
-        excluded_indices = array_module.asarray(
-            excluded_codeword_indices,
-            dtype=codebook_index_trace.dtype,
-        )
-        decoded_trace[array_module.isin(codebook_index_trace, excluded_indices)] = -1
-
     def _validated_normalization_vectors(
         self, normalization_vector: np.ndarray, background_vector: np.ndarray
     ) -> tuple[cp.ndarray, cp.ndarray]:

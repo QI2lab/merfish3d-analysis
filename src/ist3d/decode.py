@@ -105,10 +105,9 @@ def _decode_tiles(
 class istDecode:
     """Decode a preprocessed ist3d datastore with ist3d-iterative or ist3d-cosid.
 
-    Both methods use the same registered acquisition, chromatic estimator,
-    duplicate collapse, blank-fraction filter, and output format. Their
-    normalization, pixel calling and component measurements retain their own
-    mathematical conventions.
+    Both methods gate and register the same readouts, scale their traces
+    using the selected normalization and share pixel assignment, component
+    measurements, duplicate removal and blank-fraction filtering.
 
     Parameters
     ----------
@@ -238,6 +237,7 @@ class istDecode:
         self._num_gpus = num_gpus
         self._active_gpu_id = 0
         self._optimize_normalization_weights = False
+        self._excluded_codeword_indices = ()
         self._verbose = verbose
         self._barcodes_filtered = False
         self._blank_fraction_filter_results = None
@@ -274,28 +274,15 @@ class istDecode:
         """Select the MERFISH bits and keep gene IDs in decoding order."""
         codebook = cast("pd.DataFrame", self._datastore.codebook).fillna(0)
         bits = codebook.iloc[:, 1 : self._n_merfish_bits + 1].to_numpy()
-        if self._decoder == "cosid":
-            if bits.shape[1] != self._n_merfish_bits or not np.all(
-                np.isin(bits, [0, 1])
-            ):
-                raise ValueError("Decoding requires a binary MERFISH codebook.")
-            # CoSiD excludes targets entirely outside the selected readouts.
-            counts = bits.sum(axis=1)
-            selected = counts > 1
-            if not selected.any() or not np.all(counts[selected] == 4):
-                raise ValueError("Decoding requires weight-four MERFISH codewords.")
-            self._codebook_matrix = bits[selected].astype(np.int32)
-        else:
-            # Iterative decoding drops only single-bit targets.
-            selected = bits.astype(np.int8, copy=False).sum(axis=1) != 1
-            self._codebook_matrix = bits[selected].astype(int, copy=False)
-
-        # CoSiD trains on float32 unit vectors. Iterative scaling uses float64.
-        dtype = np.float32 if self._decoder == "cosid" else np.float64
-        matrix = self._codebook_matrix.astype(dtype)
-        lengths = np.linalg.norm(matrix, axis=1, keepdims=True)
-        lengths[lengths == 0] = 1
-        self._decoding_matrix = matrix / lengths
+        if bits.shape[1] != self._n_merfish_bits or not np.all(np.isin(bits, [0, 1])):
+            raise ValueError("Decoding requires a binary MERFISH codebook.")
+        # Exclude single-bit targets and targets outside the selected readouts.
+        counts = bits.sum(axis=1)
+        selected = counts > 1
+        if not selected.any() or not np.all(counts[selected] == 4):
+            raise ValueError("Decoding requires weight-four MERFISH codewords.")
+        self._codebook_matrix = bits[selected].astype(np.int32)
+        self._decoding_matrix = self._codebook_matrix.astype(np.float32) / 2
         genes = codebook.loc[selected, "gene_id"]
         self._gene_ids = genes.tolist()
         self._barcode_count = len(genes)
@@ -861,7 +848,7 @@ class istDecode:
         image : numpy.ndarray or cupy.ndarray
             Registered masked readout intensities in BYX order.
         magnitude_threshold : float or sequence of float
-            CoSiD lower limit or iterative lower and upper L2 limits.
+            Minimum L2 magnitude or lower and upper limits.
         distance_threshold : float
             Maximum Euclidean distance between unit vectors.
 
@@ -875,12 +862,11 @@ class istDecode:
 
         traces = cp.asarray(image, dtype=cp.float32).reshape(self._n_merfish_bits, -1)
         scaled = self._scale_traces(traces)
-        iterative = self._decoder == "iterative"
-        if iterative:
-            lower, upper = magnitude_threshold
-            distance_threshold = self._pixel_assignment_threshold
-        else:
-            lower, upper = magnitude_threshold, np.inf
+        lower, upper = (
+            (magnitude_threshold, np.inf)
+            if np.ndim(magnitude_threshold) == 0
+            else magnitude_threshold
+        )
         magnitudes = cp.linalg.norm(scaled, axis=0)
         distances = cp.ones(magnitudes.shape, dtype=cp.float32)
         decoded = cp.full(magnitudes.shape, -1, dtype=cp.int32)
@@ -899,14 +885,8 @@ class istDecode:
             )
             decoded[nonzero[keep]] = indices[keep]
 
-        if iterative:
-            self._suppress_excluded_codeword_assignments(
-                decoded, decoded, self._excluded_codeword_indices
-            )
-            magnitudes[magnitudes == 0] = -1
-            decoded = decoded.astype(cp.int16)
-            if not self._optimize_normalization_weights:
-                scaled = cp.round(scaled, 5).astype(cp.float16)
+        if self._excluded_codeword_indices:
+            decoded[cp.isin(decoded, cp.asarray(self._excluded_codeword_indices))] = -1
 
         shape = image.shape[1:]
         return (
@@ -927,36 +907,32 @@ class istDecode:
         Parameters
         ----------
         magnitude_threshold : float or sequence of float
-            CoSiD lower limit or iterative lower and upper L2 limits.
-        distance_threshold : float, default 0.5176
+            Minimum L2 magnitude or lower and upper limits.
+        distance_threshold : float, default 0.5177
             Maximum pixel distance to a unit-normalized codeword.
         gpu_id : int, default 0
             CUDA device index.
         """
         import cupy as cp
 
-        iterative = self._decoder == "iterative"
-        if not iterative:
-            validate_decode_thresholds(magnitude_threshold, distance_threshold)
         shape = self._image_data.shape
         with cp.cuda.Device(gpu_id):
             # Iterative fitting measures the original intensities directly.
             keep_scaled = not self._optimize_normalization_weights
-            dtype = np.float16 if iterative else np.float32
             stack_bytes = (
-                self._image_data.size * np.dtype(dtype).itemsize if keep_scaled else 0
+                self._image_data.size * np.dtype(np.float32).itemsize
+                if keep_scaled
+                else 0
             )
             resident = isinstance(self._image_data, cp.ndarray) and self._fits_on_gpu(
                 shape, stack_bytes
             )
             xp = cp if resident else np
             if keep_scaled:
-                self._scaled_pixel_images = xp.empty(shape, dtype=dtype)
+                self._scaled_pixel_images = xp.empty(shape, dtype=np.float32)
             self._magnitude_image = xp.empty(shape[1:], dtype=np.float32)
             self._distance_image = xp.empty(shape[1:], dtype=np.float32)
-            self._decoded_image = xp.empty(
-                shape[1:], dtype=np.int16 if iterative else np.int32
-            )
+            self._decoded_image = xp.empty(shape[1:], dtype=np.int32)
             for z in trange(
                 shape[1], desc="decoding", leave=False, disable=not self._verbose
             ):
@@ -1104,12 +1080,7 @@ class istDecode:
                     .ravel()[foreground]
                     .astype(cp.float32, copy=False)
                 )
-                distance_mean = component_sum(distances) / area
-                if iterative:
-                    # The iterative cutoff uses the rounded diagnostic distance.
-                    distances = cp.round(distances, 5).astype(cp.float16)
-                else:
-                    distance_mean = distance_mean.astype(cp.float32)
+                distance_mean = (component_sum(distances) / area).astype(cp.float32)
                 cp.minimum.at(distance_min, component_ids, distances)
                 cp.maximum.at(magnitude_max, component_ids, magnitudes)
                 cp.maximum.at(codes, component_ids, decoded.ravel()[foreground])
@@ -1216,11 +1187,6 @@ class istDecode:
             )
             df_barcode["gene_id"] = [self._gene_ids[code] for code in cp.asnumpy(codes)]
             df_barcode["tile_idx"] = self._tile_idx
-            if iterative:
-                self._df_barcodes = df_barcode[
-                    df_barcode["distance_min"] <= self._transcript_distance_threshold
-                ].reset_index(drop=True)
-                return
             self._df_barcodes = df_barcode
             decoded[regions == 0] = -1
             if isinstance(self._decoded_image, np.ndarray):

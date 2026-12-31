@@ -26,7 +26,6 @@ def test_decode_pixels_matches_known_codewords_magnitudes_and_rejections(
     decoder = istDecode(
         image_datastore, merfish_bits=6, num_gpus=1, verbose=0, excluded_gene_ids=["C"]
     )
-    decoder._pixel_assignment_threshold = 0.5
     a, b, c = decoder._codebook_matrix
     traces = np.stack(
         [
@@ -37,7 +36,7 @@ def test_decode_pixels_matches_known_codewords_magnitudes_and_rejections(
             a * 0.49,
             a,
             [1, 0, 0, 0, 0, 0],
-            a * 0.75,
+            [1, 1, 1, 0, 0, 0],
             b * 0.5,
             a * 0.8,
             b * 0.75,
@@ -71,13 +70,13 @@ def test_decode_pixels_matches_known_codewords_magnitudes_and_rejections(
     )
     np.testing.assert_allclose(
         decoder._magnitude_image.ravel(),
-        [1, 1.6, 2, -1, 0.98, 2, 1, 1.5, 1, 1.6, 1.5, 1.6],
+        [1, 1.6, 2, 0, 0.98, 2, 1, np.sqrt(3), 1, 1.6, 1.5, 1.6],
         rtol=0,
         atol=0.001,
     )
     np.testing.assert_allclose(
         decoder._distance_image.ravel(),
-        [0, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0],
+        [0, 0, 0, 1, 0, 0, 1, np.sqrt(2 - np.sqrt(3)), 0, 0, 0, 0],
         rtol=0,
         atol=0.001,
     )
