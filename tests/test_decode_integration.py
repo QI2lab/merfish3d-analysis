@@ -340,3 +340,127 @@ def test_decode_cropped_field_in_source_coordinates(image_datastore, method):
     assert calls.gene_id.tolist() == ["A"]
     np.testing.assert_allclose(calls[["z", "y", "x"]], [[1, 21, 21]])
     np.testing.assert_allclose(calls.global_z, [ds.voxel_size_zyx_um[0]])
+
+
+@pytest.mark.integration
+@pytest.mark.gpu
+@pytest.mark.parametrize("image_datastore", ["six_bits_one_tile"], indirect=True)
+@pytest.mark.parametrize("mode", ["2d", "3d"])
+def test_lowpass_diagnostics(image_datastore, mode, qt_app):
+    """Check Gaussian support in the displayed readouts and transcript coordinates.
+
+    Parameters
+    ----------
+    image_datastore : istDatastore
+        Two-plane acquisition with laterally separated targets.
+    mode : str
+        Plane-wise or volumetric smoothing and extraction.
+    qt_app : QApplication
+        Offscreen application for displaying the diagnostic stack.
+    """
+    from qtpy.QtCore import QTimer
+    from scipy.ndimage import gaussian_filter
+
+    ds = image_datastore
+    gains, raw = _populate_masked_acquisition(ds)
+    ds.save_decode_normalization_vectors(None, "global", gains * 0.2, np.zeros(6))
+    decoder = istDecode(ds, merfish_bits=6, decode_mode=mode)
+    QTimer.singleShot(0, qt_app.quit)
+    weighted, scaled, magnitude, distance, decoded = decoder.decode_one_tile(
+        normalization_method="global",
+        lowpass_sigma=(0.5, 0.5, 0.5),
+        magnitude_threshold=(1, 3),
+        minimum_pixels=3,
+        return_results=True,
+        display_results=True,
+    )
+    expected = gaussian_filter(raw * 0.2, (0, 0.5 if mode == "3d" else 0, 0.5, 0.5))
+    np.testing.assert_allclose(weighted, expected, atol=1e-5)
+    np.testing.assert_allclose(
+        scaled, expected / (0.2 * gains[:, None, None, None]), atol=0.001
+    )
+    np.testing.assert_allclose(
+        magnitude[0, 6, 6], np.linalg.norm(scaled[:, 0, 6, 6]), atol=0.002
+    )
+    assert distance[0, 6, 6] < 0.001
+    np.testing.assert_array_equal(decoder.decoded_image, decoded)
+    assert decoded[0, 6, 6] == 0 and decoded[1, 6, 6] == -1
+    np.testing.assert_allclose(
+        decoder.decoded_barcodes[["z", "y", "x"]], [[0, 6, 6], [0, 16, 16], [1, 21, 21]]
+    )
+
+
+@pytest.mark.integration
+@pytest.mark.gpu
+@pytest.mark.parametrize("image_datastore", ["six_bits_one_tile"], indirect=True)
+@pytest.mark.parametrize("method", ["iterative", "cosid"])
+def test_reject_dim_components(image_datastore, method):
+    """Save and filter an empty field when all pixels fall below the cutoff.
+
+    Parameters
+    ----------
+    image_datastore : istDatastore
+        Registered readouts with maximum normalized magnitude two.
+    method : str
+        Pixel calling method.
+    """
+    ds = image_datastore
+    gains, _ = _populate_masked_acquisition(ds)
+    if method == "cosid":
+        ds.save_decode_normalization_vectors(None, method, gains, np.ones(6))
+        options = {"magnitude_threshold": 3}
+    else:
+        options = {
+            "magnitude_threshold": (3, 4),
+            "normalization_method": "none",
+            "lowpass_sigma": None,
+        }
+    decoder = istDecode(ds, merfish_bits=6, decoder=method, verbose=2)
+    *_, distance, labels = decoder.decode_one_tile(return_results=True, **options)
+    assert np.all(labels == -1)
+    if method == "cosid":
+        assert np.isnan(distance).all()
+    decoder.save_decoded_barcodes()
+    decoder.optimize_filtering()
+    assert ds.load_local_decoded_spots(tile=0).empty
+    assert ds.load_global_filtered_decoded_spots().empty
+
+    cropped = istDecode(
+        ds, merfish_bits=6, decoder=method, decode_mode="3d", z_range=(0, 1)
+    )
+    with pytest.raises(ValueError, match="two z planes"):
+        cropped.decode_one_tile(**options)
+
+
+@pytest.mark.integration
+@pytest.mark.gpu
+@pytest.mark.parametrize("image_datastore", ["six_bits_one_tile"], indirect=True)
+def test_cosine_training_memory_budget(image_datastore):
+    """Recover training histograms when workspace allocations exhaust VRAM.
+
+    Parameters
+    ----------
+    image_datastore : istDatastore
+        Registered acquisition with known masked pixel counts.
+    """
+    import cupy as cp
+
+    ds = image_datastore
+    _, raw = _populate_masked_acquisition(ds, (8, 128, 128))
+    decoder = istDecode(ds, merfish_bits=6, decoder="cosid")
+    decoder._tile_idx = 0
+    decoder._load_bit_data()
+    pool = cp.get_default_memory_pool()
+    limit = pool.get_limit()
+    try:
+        pool.free_all_blocks()
+        pool.set_limit(size=pool.used_bytes())
+        counts = decoder._collect_fit_tile("histograms", 0)
+        for values, histogram in zip(raw, counts, strict=True):
+            np.testing.assert_array_equal(
+                histogram, np.bincount(values.astype(int).ravel())
+            )
+        assert isinstance(decoder._image_data, np.ndarray)
+    finally:
+        pool.set_limit(size=limit)
+        decoder._cleanup()
