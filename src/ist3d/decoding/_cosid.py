@@ -460,7 +460,6 @@ class _CoSiDDecoder(istDecode):
             Digest of selected pixel indices and codeword assignments for convergence.
         """
         import cupy as cp
-        from cucim.skimage.measure import label
 
         config = self._cosine_config
         traces = []
@@ -473,11 +472,10 @@ class _CoSiDDecoder(istDecode):
                 _, _, _, decoded = self._decode_plane(
                     image, config.magnitude_threshold, config.distance_threshold
                 )
-                regions = label(decoded, background=-1, connectivity=2)
-                areas = cp.bincount(regions.ravel())
-                keep = (areas >= config.min_area) & (areas <= config.max_area)
-                keep[0] = False
-                indices = cp.flatnonzero(keep[regions.ravel()])
+                regions, _, _ = self._label_components(
+                    decoded, config.min_area, config.max_area
+                )
+                indices = cp.flatnonzero(regions)
                 if (
                     config.max_pixels_per_plane is not None
                     and len(indices) > config.max_pixels_per_plane

@@ -1010,7 +1010,7 @@ class istDecode:
         Parameters
         ----------
         decoded : cupy.ndarray
-            ZYX codeword indices, with -1 for background.
+            YX or ZYX codeword indices, with -1 for background.
         minimum : int
             Smallest retained pixel count.
         maximum : int or None
@@ -1019,13 +1019,13 @@ class istDecode:
         Returns
         -------
         tuple of cupy.ndarray
-            ZYX labels, original areas by label and retained label IDs.
+            Labels, original areas by label and retained label IDs.
         """
         import cupy as cp
         from cucim.skimage.measure import label
 
-        if self._is_3D:
-            regions = label(decoded, background=-1, connectivity=3)
+        if decoded.ndim == 2 or self._is_3D:
+            regions = label(decoded, background=-1, connectivity=decoded.ndim)
         else:
             regions = cp.empty(decoded.shape, dtype=cp.int32)
             offset = 0
