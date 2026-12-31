@@ -20,7 +20,6 @@ from ist3d import istDecode
 from ist3d._gpu import _available_gpu_bytes, _gpu_memory_budget, run_gpu_workers
 from ist3d.decode import (
     DEFAULT_DECODE_DISTANCE_THRESHOLD,
-    DEFAULT_DECODE_LOWPASS_SIGMA,
     DEFAULT_DECODE_MAGNITUDE_THRESHOLD,
     _decode_tiles,
 )
@@ -278,12 +277,11 @@ class _IterativeDecoder(istDecode):
             "scope": "iterative_optimization",
             "excluded_gene_ids": list(self._optimization_excluded_gene_ids),
             "normalization_features": self._normalization_features,
+            "ufish_threshold": self._ufish_threshold,
         }
 
-    def _normalization_features_match_metadata(
-        self, metadata: dict[str, object] | None
-    ) -> bool:
-        """Check the feature population, treating untagged vectors as cell-based.
+    def _normalization_matches(self, metadata: dict[str, object] | None) -> bool:
+        """Check the feature population and native readout cutoff.
 
         Parameters
         ----------
@@ -291,12 +289,13 @@ class _IterativeDecoder(istDecode):
             Saved normalization metadata. Missing ``normalization_features``
             identifies cell-based normalization.
         """
-        cached_features = (
+        metadata = metadata or {}
+        return (
             metadata.get("normalization_features", "cells")
-            if isinstance(metadata, dict)
-            else "cells"
+            == self._normalization_features
+            and metadata.get("ufish_threshold", self._ufish_threshold)
+            == self._ufish_threshold
         )
-        return cached_features == self._normalization_features
 
     @staticmethod
     def _suppress_excluded_codeword_assignments(
@@ -362,7 +361,6 @@ class _IterativeDecoder(istDecode):
         self,
         gpu_id: int = 0,
         tile_indices: Sequence[int] | None = None,
-        lowpass_sigma: Sequence[float] | None = DEFAULT_DECODE_LOWPASS_SIGMA,
     ) -> None:
         """Load or calculate global normalization and background vectors.
 
@@ -372,9 +370,6 @@ class _IterativeDecoder(istDecode):
             CUDA device index used for this operation.
         tile_indices : Sequence[int], optional
             Explicit tile indices to use when recalculating.
-        lowpass_sigma : Sequence[float], default = (3, 1, 1)
-            Lowpass sigma applied to ``data * prediction`` before estimating
-            the global background and foreground normalization vectors.
         """
         import cupy as cp
 
@@ -388,7 +383,7 @@ class _IterativeDecoder(istDecode):
             if (
                 normalization_vector is not None
                 and background_vector is not None
-                and self._normalization_features_match_metadata(metadata)
+                and self._normalization_matches(metadata)
             ):
                 self._global_normalization_vector, self._global_background_vector = (
                     self._validated_normalization_vectors(
@@ -400,7 +395,6 @@ class _IterativeDecoder(istDecode):
                 self._global_normalization_vectors(
                     gpu_id=gpu_id,
                     tile_indices=tile_indices,
-                    lowpass_sigma=lowpass_sigma,
                 )
 
     def _normalization_tail_median(
@@ -462,10 +456,9 @@ class _IterativeDecoder(istDecode):
         self,
         low_percentile_cut: float = 10.0,
         high_percentile_cut: float = 90.0,
-        hot_pixel_threshold: int = 50000,
         gpu_id: int = 0,
         tile_indices: Sequence[int] | None = None,
-        lowpass_sigma: Sequence[float] | None = DEFAULT_DECODE_LOWPASS_SIGMA,
+        cache: _FieldCache | None = None,
     ) -> None:
         """Calculate global normalization and background vectors.
 
@@ -475,32 +468,22 @@ class _IterativeDecoder(istDecode):
             Lower percentile cut for background estimation.
         high_percentile_cut : float, default 90.0
             Upper percentile cut for normalization estimation.
-        hot_pixel_threshold : int, default 50000
-            Threshold for hot pixel removal.
         gpu_id : int, default = 0
             CUDA device index used for this operation.
         tile_indices : Sequence[int], optional
             Explicit tile indices to use. If omitted, up to five random tiles
             are sampled from the datastore.
-        lowpass_sigma : Sequence[float], default = (3, 1, 1)
-            Lowpass sigma applied to ``data * prediction`` before estimating
-            background and foreground normalization vectors. When global
-            Cellpose polygons are present and normalization_features='cells',
-            percentile samples include only tile pixels inside those cells
-            (extruded across Z). The 'all' setting uses all tile pixels.
+        cache : dict or None, default None
+            Store registered fields for the subsequent single-GPU fit when
+            the images and percentile workspace fit together.
         """
         import cupy as cp
 
         with cp.cuda.Device(gpu_id):
-            effective_lowpass_sigma = self._effective_lowpass_sigma(lowpass_sigma)
-            if tile_indices is not None:
-                random_tiles = [
-                    self._datastore.tile_ids[tile_idx] for tile_idx in tile_indices
-                ]
-            elif len(self._datastore.tile_ids) > 5:
-                random_tiles = sample(self._datastore.tile_ids, 5)
-            else:
-                random_tiles = self._datastore.tile_ids
+            if tile_indices is None:
+                tile_indices = range(self._datastore.num_tiles)
+                if len(tile_indices) > 5:
+                    tile_indices = sample(tile_indices, 5)
 
             normalization_vector = cp.ones(
                 len(self._datastore.bit_ids), dtype=cp.float32
@@ -516,34 +499,41 @@ class _IterativeDecoder(istDecode):
             for bit_idx, bit_id in enumerate(bits):
                 all_images = []
                 all_cell_masks = []
-                for tile_id in tqdm(
-                    random_tiles,
+                for tile in tqdm(
+                    tile_indices,
                     desc="loading tiles",
                     leave=False,
                     disable=self._verbose < 1,
                 ):
-                    current_image = self._load_registered_bit(tile_id, bit_id, gpu_id)
-                    current_image[current_image > hot_pixel_threshold] = cp.median(
-                        current_image[current_image.shape[0] // 2, :, :]
-                    ).astype(cp.float32)
-                    current_image = current_image[self._z_slice, :, :]
-                    current_image = self._lowpass_image(
-                        current_image,
-                        sigma=effective_lowpass_sigma,
-                    )
+                    tile_id = self._datastore.tile_ids[tile]
+                    image = self._load_registered_bit(tile_id, bit_id, gpu_id)[
+                        self._z_slice
+                    ]
+                    if cache is not None and bit_idx < self._n_merfish_bits:
+                        if bit_idx == 0:
+                            shape = (self._n_merfish_bits, *image.shape)
+                            # Allow for an uncached field during refinement.
+                            stacks = 1 if len(cache) + 1 == len(tile_indices) else 2
+                            if self._fits_on_gpu(
+                                shape, stacks * self._n_merfish_bits * image.nbytes
+                            ):
+                                cache[tile] = cp.empty(shape, dtype=cp.float32)
+                        if tile in cache:
+                            cache[tile][bit_idx] = image
+                            image = cache[tile][bit_idx]
                     all_cell_masks.append(
                         self._normalization_cell_mask_for_tile(
                             tile_id=tile_id,
-                            image_shape_zyx=current_image.shape,
+                            image_shape_zyx=image.shape,
                         )
                     )
                     # Reserve space for percentile selection and the next readout.
                     all_images.append(
-                        current_image
-                        if 6 * current_image.nbytes <= _available_gpu_bytes()
-                        else cp.asnumpy(current_image)
+                        image
+                        if 6 * image.nbytes <= _available_gpu_bytes()
+                        else cp.asnumpy(image)
                     )
-                    del current_image
+                    del image
 
                 background_vector[bit_idx] = self._normalization_tail_median(
                     all_images, all_cell_masks, low_percentile_cut
@@ -562,7 +552,10 @@ class _IterativeDecoder(istDecode):
                 cp.asnumpy(normalization_vector),
                 cp.asnumpy(background_vector),
                 decode_mode=self._effective_decode_mode,
-                metadata={"normalization_features": self._normalization_features},
+                metadata={
+                    "normalization_features": self._normalization_features,
+                    "ufish_threshold": self._ufish_threshold,
+                },
             )
 
             self._global_background_vector = background_vector
@@ -591,10 +584,10 @@ class _IterativeDecoder(istDecode):
                     "Iterative normalization is not available for this decode "
                     "run. Run iterative optimization before decoding."
                 )
-            if not self._normalization_features_match_metadata(metadata):
+            if not self._normalization_matches(metadata):
                 raise ValueError(
                     "Cached iterative normalization uses a different "
-                    "normalization_features setting. Re-run ist3d-decode "
+                    "normalization_features or ufish_threshold setting. Re-run ist3d-decode "
                     "without --skip-optimization to fit the selected features."
                 )
             (
@@ -675,59 +668,6 @@ class _IterativeDecoder(istDecode):
         self._iterative_background_vector = background
         self._iterative_normalization_loaded = True
 
-    def _lowpass_image(
-        self,
-        image: cp.ndarray,
-        sigma: Sequence[float] | None,
-    ) -> cp.ndarray:
-        """
-        Apply lowpass filtering to one prediction-weighted bit image.
-
-        Parameters
-        ----------
-        image : cupy.ndarray
-            Prediction-weighted image in Z, Y, X order.
-        sigma : Sequence[float] or None
-            Validated ZYX standard deviations in pixels. None skips smoothing.
-
-        Returns
-        -------
-        cupy.ndarray
-            Filtered image. No post-filter intensity rescaling is applied.
-        """
-        import cupy as cp
-        from cupyx.scipy.ndimage import gaussian_filter
-
-        if sigma is None:
-            return image
-        if self._is_3D:
-            return gaussian_filter(image, sigma=sigma)
-
-        filtered = cp.empty_like(image)
-        for z_idx in range(image.shape[0]):
-            filtered[z_idx, :, :] = gaussian_filter(
-                image[z_idx, :, :],
-                sigma=(sigma[1], sigma[2]),
-            )
-        return filtered
-
-    def _effective_lowpass_sigma(
-        self, sigma: Sequence[float] | None
-    ) -> tuple[float, float, float] | None:
-        """Return a validated sigma tuple for lowpass filtering.
-
-        Parameters
-        ----------
-        sigma : Sequence[float] or None
-            Gaussian standard deviations in ZYX pixels. None or a zero disables filtering.
-        """
-        if sigma is None:
-            return None
-        sigma_zyx = tuple(float(v) for v in sigma)
-        if len(sigma_zyx) != 3:
-            raise ValueError("lowpass_sigma must contain three values: z, y, x.")
-        return sigma_zyx if all(sigma_zyx) else None
-
     def _scale_traces(self, traces: cp.ndarray) -> cp.ndarray:
         """Subtract background, scale each readout and clip to the unit interval.
 
@@ -756,12 +696,8 @@ class _IterativeDecoder(istDecode):
         normalization_method: Literal["iterative", "global", "none"],
         *,
         gpu_id: int = 0,
-        lowpass_sigma: Sequence[float] | None = DEFAULT_DECODE_LOWPASS_SIGMA,
     ) -> None:
         """Load the requested normalization vectors for pixel decoding.
-
-        ``lowpass_sigma`` is in ZYX pixels and matches decoding preprocessing
-        when global normalization must be recalculated.
 
         Parameters
         ----------
@@ -769,10 +705,6 @@ class _IterativeDecoder(istDecode):
             Normalization vectors to load.
         gpu_id : int
             CUDA device index used for decoding and normalization.
-        lowpass_sigma : Sequence[float], default = (3, 1, 1)
-            Lowpass sigma used when global normalization needs to be
-            recalculated, keeping normalization preprocessing aligned with
-            decoding preprocessing.
         """
         if normalization_method == "iterative":
             self._load_iterative_normalization_vectors(gpu_id=gpu_id)
@@ -780,7 +712,6 @@ class _IterativeDecoder(istDecode):
             self._iterative_normalization_loaded = False
             self._load_global_normalization_vectors(
                 gpu_id=gpu_id,
-                lowpass_sigma=lowpass_sigma,
             )
         elif normalization_method == "none":
             self._iterative_normalization_loaded = False
@@ -797,7 +728,6 @@ class _IterativeDecoder(istDecode):
         n_iterations: int = 10,
         minimum_pixels: float | None = None,
         *,
-        lowpass_sigma: Sequence[float] | None = DEFAULT_DECODE_LOWPASS_SIGMA,
         magnitude_threshold: Sequence[float] | None = None,
         tile_indices: Sequence[int] | None = None,
         estimate_chromatic_affines: bool | None = None,
@@ -816,8 +746,6 @@ class _IterativeDecoder(istDecode):
             Number of iterations.
         minimum_pixels : float, optional
             Minimum number of pixels for a barcode.
-        lowpass_sigma : Sequence[float] or None, default (3, 1, 1)
-            Gaussian standard deviations in ZYX pixels. None or a zero disables filtering.
         magnitude_threshold : Sequence[float] or None, optional
             Inclusive lower and upper pixel-trace L2 magnitudes. None uses
             (1.5, 10.0).
@@ -874,12 +802,6 @@ class _IterativeDecoder(istDecode):
         ):
             self._update_chromatic_affines({})
         self._global_normalization_loaded = False
-        self._global_normalization_vectors(
-            gpu_id=0,
-            tile_indices=random_tiles,
-            lowpass_sigma=lowpass_sigma,
-        )
-
         self._iterative_normalization_loaded = False
         cache = {}
         previous_exclusions = self._excluded_codeword_indices
@@ -887,6 +809,10 @@ class _IterativeDecoder(istDecode):
         self._optimize_normalization_weights = True
         try:
             with _gpu_memory_budget(0):
+                self._global_normalization_vectors(
+                    tile_indices=random_tiles,
+                    cache=cache if self._num_gpus == 1 else None,
+                )
                 for iteration in trange(
                     n_iterations,
                     desc="Iterative normalization",
@@ -896,7 +822,6 @@ class _IterativeDecoder(istDecode):
                         random_tiles,
                         cache,
                         iteration,
-                        lowpass_sigma,
                         magnitude_threshold,
                         minimum_pixels,
                     )
@@ -932,7 +857,6 @@ class _IterativeDecoder(istDecode):
         tiles: Sequence[int],
         cache: _FieldCache,
         iteration: int,
-        lowpass_sigma: Sequence[float] | None,
         magnitude_threshold: Sequence[float],
         minimum_pixels: int,
     ) -> pd.DataFrame:
@@ -946,8 +870,6 @@ class _IterativeDecoder(istDecode):
             Registered fields retained on one GPU between iterations.
         iteration : int
             Zero uses global scaling. Later iterations use the latest fit.
-        lowpass_sigma : sequence of float or None
-            Optional Gaussian standard deviations in ZYX pixels.
         magnitude_threshold : sequence of float
             Lower and upper L2 magnitude limits.
         minimum_pixels : int
@@ -966,7 +888,6 @@ class _IterativeDecoder(istDecode):
                     ),
                     {
                         "normalization_method": "iterative" if iteration else "global",
-                        "lowpass_sigma": lowpass_sigma,
                         "magnitude_threshold": magnitude_threshold,
                         "minimum_pixels": minimum_pixels,
                     },
@@ -978,7 +899,7 @@ class _IterativeDecoder(istDecode):
 
         tables = []
         for tile in sorted(tiles):
-            self._load_fit_tile(tile, len(tiles), cache, lowpass_sigma)
+            self._load_fit_tile(tile, len(tiles), cache)
             self._decode_loaded_tile(
                 magnitude_threshold, self._pixel_assignment_threshold, minimum_pixels
             )

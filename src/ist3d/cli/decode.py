@@ -11,7 +11,6 @@ import typer
 
 from ist3d import istDatastore, istDecode
 from ist3d.decode import (
-    DEFAULT_DECODE_LOWPASS_SIGMA,
     DEFAULT_DECODE_MAGNITUDE_THRESHOLD,
     DecoderMethod,
 )
@@ -152,7 +151,6 @@ def _decode_command(*, simulation: bool) -> Callable:
         decoder: DecoderMethod = "iterative",
         magnitude_threshold: tuple[float, float] | None = None,
         cosid_magnitude_threshold: float | None = None,
-        lowpass_sigma: tuple[float, float, float] = DEFAULT_DECODE_LOWPASS_SIGMA,
         normalization_method: Literal["iterative", "global", "none"] = "iterative",
         normalization_features: Literal["all", "cells"] | None = None,
         optimization_exclusions_file: Path | None = None,
@@ -197,8 +195,6 @@ def _decode_command(*, simulation: bool) -> Callable:
             ist3d-iterative magnitude interval. None uses the acquisition sampling preset.
         cosid_magnitude_threshold : float or None
             CoSiD minimum magnitude. Defaults to 0.75, or 0.20 for simulations at 1.5 µm.
-        lowpass_sigma : tuple[float, float, float], default (3, 1, 1)
-            ist3d-iterative Gaussian ZYX standard deviations in pixels.
         normalization_method : {'iterative', 'global', 'none'}, default 'iterative'
             ist3d-iterative normalization source.
         normalization_features : {'all', 'cells'} or None, default None
@@ -208,7 +204,7 @@ def _decode_command(*, simulation: bool) -> Callable:
         distance_threshold : float, default 0.5176
             CoSiD final distance cutoff; ist3d-iterative retains the fixed HW4/HD4 cutoff.
         ufish_threshold : float, default 0.05
-            Strict U-FISH mask threshold for CoSiD and shared chromatic localization.
+            Strict U-FISH cutoff for normalization, decoding and chromatic localization.
         normalization_tiles : int, default 20 (1 for simulations)
             Number of signal-containing training tiles.
         normalization_iterations : int or None, default None
@@ -297,7 +293,6 @@ def _decode_command(*, simulation: bool) -> Callable:
             cosine_config = None
             fit_options.update(
                 minimum_pixels=minimum_pixels_per_RNA,
-                lowpass_sigma=lowpass_sigma,
                 magnitude_threshold=threshold,
             )
             iterations = 3 if simulation else 5
@@ -342,7 +337,6 @@ def _decode_command(*, simulation: bool) -> Callable:
                 **fit_options,
             )
         processor.decode_all_tiles(
-            lowpass_sigma=lowpass_sigma,
             magnitude_threshold=threshold,
             distance_threshold=distance_threshold,
             minimum_pixels=minimum_pixels_per_RNA,

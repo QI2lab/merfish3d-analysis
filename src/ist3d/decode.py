@@ -54,7 +54,6 @@ if TYPE_CHECKING:
 
     _FieldCache = dict[int, cp.ndarray | tuple[tuple[int, ...], csr_matrix]]
 
-DEFAULT_DECODE_LOWPASS_SIGMA = (3.0, 1.0, 1.0)
 DEFAULT_DECODE_MAGNITUDE_THRESHOLD = (1.5, 10.0)
 DEFAULT_2D_MINIMUM_PIXELS = 7
 DEFAULT_3D_MINIMUM_PIXELS = 16
@@ -139,8 +138,7 @@ class istDecode:
     cosine_config : CosineOptimizationConfig or None, default None
         CoSiD histogram, training selection, and regularization parameters.
     ufish_threshold : float, default 0.05
-        Strict U-FISH mask cutoff for chromatic localization and CoSiD decoding.
-        ist3d-iterative pixel decoding retains prediction-weighted intensities.
+        Keep native intensities only where the U-FISH response exceeds this cutoff.
     decode_run_key : str or None, default None
         Optional run name for separate normalization and decoded output.
     """
@@ -226,7 +224,7 @@ class istDecode:
         cosine_config : CosineOptimizationConfig or None, default None
             CoSiD normalization settings.
         ufish_threshold : float, default 0.05
-            Strict mask threshold for chromatic localization and CoSiD.
+            Strict U-FISH cutoff for normalization, decoding and chromatic localization.
         decode_run_key : str or None, default None
             Optional normalization and decoded-output run name.
         """
@@ -312,7 +310,6 @@ class istDecode:
 
     def _decode_options(
         self,
-        lowpass_sigma: Sequence[float] | None,
         magnitude_threshold: float | Sequence[float] | None,
         normalization_method: Literal["iterative", "global", "none"],
         distance_threshold: float,
@@ -321,8 +318,6 @@ class istDecode:
 
         Parameters
         ----------
-        lowpass_sigma : Sequence[float] or None
-            ist3d-iterative Gaussian ZYX standard deviations in pixels.
         magnitude_threshold : float or Sequence[float] or None
             CoSiD lower limit or ist3d-iterative lower and upper magnitude limits.
         normalization_method : {'iterative', 'global', 'none'}
@@ -342,19 +337,13 @@ class istDecode:
                     "ist3d-iterative requires lower and upper magnitude limits."
                 )
             return {
-                "lowpass_sigma": lowpass_sigma,
                 "magnitude_threshold": DEFAULT_DECODE_MAGNITUDE_THRESHOLD
                 if magnitude_threshold is None
                 else magnitude_threshold,
                 "normalization_method": normalization_method,
             }
-        if normalization_method != "iterative" or (
-            lowpass_sigma is not None
-            and tuple(lowpass_sigma) != DEFAULT_DECODE_LOWPASS_SIGMA
-        ):
-            raise ValueError(
-                "Lowpass and normalization_method require ist3d-iterative."
-            )
+        if normalization_method != "iterative":
+            raise ValueError("normalization_method requires ist3d-iterative.")
         if magnitude_threshold is not None and np.ndim(magnitude_threshold) != 0:
             raise ValueError("CoSiD requires a scalar minimum magnitude.")
         return {
@@ -370,7 +359,6 @@ class istDecode:
         n_iterations: int = 10,
         minimum_pixels: float | None = None,
         *,
-        lowpass_sigma: Sequence[float] | None = DEFAULT_DECODE_LOWPASS_SIGMA,
         magnitude_threshold: Sequence[float] | None = None,
         tile_indices: Sequence[int] | None = None,
         estimate_chromatic_affines: bool | None = None,
@@ -386,8 +374,6 @@ class istDecode:
             Iterative refinement rounds or maximum CoSiD fit iterations.
         minimum_pixels : float or None, default None
             ist3d-iterative training component size; CoSiD uses its own configuration.
-        lowpass_sigma : Sequence[float] or None, default (3, 1, 1)
-            ist3d-iterative Gaussian ZYX standard deviations in pixels.
         magnitude_threshold : Sequence[float] or None, default None
             ist3d-iterative training magnitude limits.
         tile_indices : Sequence[int] or None, default None
@@ -404,7 +390,6 @@ class istDecode:
         if self._decoder == "iterative":
             options.update(
                 minimum_pixels=minimum_pixels,
-                lowpass_sigma=lowpass_sigma,
                 magnitude_threshold=magnitude_threshold,
                 excluded_gene_ids=excluded_gene_ids,
             )
@@ -412,10 +397,6 @@ class istDecode:
             minimum_pixels is not None
             or magnitude_threshold is not None
             or excluded_gene_ids
-            or (
-                lowpass_sigma is not None
-                and tuple(lowpass_sigma) != DEFAULT_DECODE_LOWPASS_SIGMA
-            )
         ):
             raise ValueError("Specify CoSiD training settings in cosine_config.")
         self._fit_normalization(n_random_tiles, n_iterations, **options)
@@ -426,7 +407,6 @@ class istDecode:
         gpu_id: int = 0,
         display_results: bool = False,
         return_results: bool = False,
-        lowpass_sigma: Sequence[float] | None = DEFAULT_DECODE_LOWPASS_SIGMA,
         magnitude_threshold: float | Sequence[float] | None = None,
         minimum_pixels: float | None = None,
         *,
@@ -445,8 +425,6 @@ class istDecode:
             Display diagnostic images.
         return_results : bool, default False
             Return diagnostic arrays.
-        lowpass_sigma : Sequence[float] or None, default (3, 1, 1)
-            ist3d-iterative Gaussian ZYX standard deviations in pixels.
         magnitude_threshold : float or Sequence[float] or None, default None
             CoSiD minimum magnitude (0.75) or ist3d-iterative magnitude range (1.5, 10).
         minimum_pixels : float or None, default None
@@ -465,7 +443,7 @@ class istDecode:
         import cupy as cp
 
         options = self._decode_options(
-            lowpass_sigma, magnitude_threshold, normalization_method, distance_threshold
+            magnitude_threshold, normalization_method, distance_threshold
         )
         self._tile_idx = tile_idx
         self._barcodes_filtered = False
@@ -475,12 +453,8 @@ class istDecode:
             if self._decoder == "cosid":
                 self._load_cosine_normalization_vectors()
             else:
-                self._prepare_normalization_state(
-                    normalization_method, gpu_id=gpu_id, lowpass_sigma=lowpass_sigma
-                )
-            self._load_bit_data(
-                gpu_id=gpu_id, lowpass_sigma=options.get("lowpass_sigma")
-            )
+                self._prepare_normalization_state(normalization_method, gpu_id=gpu_id)
+            self._load_bit_data(gpu_id=gpu_id)
             self._decode_loaded_tile(
                 options["magnitude_threshold"],
                 distance_threshold,
@@ -514,7 +488,6 @@ class istDecode:
     def decode_all_tiles(
         self,
         assign_to_cells: bool = True,
-        lowpass_sigma: Sequence[float] | None = DEFAULT_DECODE_LOWPASS_SIGMA,
         magnitude_threshold: float | Sequence[float] | None = None,
         minimum_pixels: float | None = None,
         *,
@@ -530,8 +503,6 @@ class istDecode:
         ----------
         assign_to_cells : bool, default True
             Assign transcripts to segmented cells.
-        lowpass_sigma : Sequence[float] or None, default (3, 1, 1)
-            ist3d-iterative Gaussian ZYX standard deviations in pixels.
         magnitude_threshold : float or Sequence[float] or None, default None
             CoSiD minimum magnitude or ist3d-iterative magnitude range.
         minimum_pixels : float or None, default None
@@ -550,7 +521,7 @@ class istDecode:
         if self._num_gpus < 1:
             raise RuntimeError("Decoding requires at least one GPU.")
         options = self._decode_options(
-            lowpass_sigma, magnitude_threshold, normalization_method, distance_threshold
+            magnitude_threshold, normalization_method, distance_threshold
         )
         if self._decoder == "cosid":
             validate_decode_thresholds(
@@ -560,7 +531,7 @@ class istDecode:
         else:
             # Initialize the shared cache once before any workers read it.
             if normalization_method != "none":
-                self._load_global_normalization_vectors(lowpass_sigma=lowpass_sigma)
+                self._load_global_normalization_vectors()
             if normalization_method == "iterative":
                 self._load_iterative_normalization_vectors()
         self._cleanup()
@@ -768,7 +739,6 @@ class istDecode:
         tile: int,
         count: int,
         cache: _FieldCache,
-        lowpass_sigma: Sequence[float] | None = None,
     ) -> None:
         """Load or reuse one registered field during a single-GPU fit.
 
@@ -780,8 +750,6 @@ class istDecode:
             Number of fields in the fit.
         cache : dict
             Dense BZYX fields or shape and CSR matrix pairs for the current warp.
-        lowpass_sigma : sequence of float or None, default None
-            Optional Gaussian standard deviations in ZYX pixels.
         """
         import cupy as cp
         from cupyx import cusparse
@@ -797,7 +765,7 @@ class istDecode:
             self._load_tile_coordinates()
             return
 
-        self._load_bit_data(lowpass_sigma=lowpass_sigma)
+        self._load_bit_data()
         if not isinstance(self._image_data, cp.ndarray):
             return
         shape = self._image_data.shape
@@ -816,33 +784,22 @@ class istDecode:
         ):
             cache[tile] = shape, cusparse.denseToSparse(flat)
 
-    def _load_bit_data(
-        self, *, gpu_id: int = 0, lowpass_sigma: Sequence[float] | None = None
-    ) -> None:
+    def _load_bit_data(self, *, gpu_id: int = 0) -> None:
         """Load one registered BZYX field one readout at a time.
 
         Parameters
         ----------
         gpu_id : int, default 0
             Local CUDA device used for loading and interpolation.
-        lowpass_sigma : sequence of float or None, default None
-            Optional Gaussian standard deviations in ZYX pixels.
         """
         import cupy as cp
 
         self._cleanup()
         self._active_gpu_id = gpu_id
         with cp.cuda.Device(gpu_id):
-            sigma = (
-                self._effective_lowpass_sigma(lowpass_sigma)
-                if lowpass_sigma is not None
-                else None
-            )
             for index, bit_id in enumerate(self._decoding_bit_ids()):
                 image = self._load_registered_bit(self._tile_idx, bit_id, gpu_id)
                 cropped = image[self._z_slice]
-                if sigma is not None:
-                    cropped = self._lowpass_image(cropped, sigma)
                 if index == 0:
                     shape = (self._n_merfish_bits, *cropped.shape)
                     resident = self._fits_on_gpu(shape)
