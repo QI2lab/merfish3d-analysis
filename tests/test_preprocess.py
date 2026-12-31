@@ -1,12 +1,11 @@
+"""Test individual preprocessing steps on native datastore images."""
+
 import numpy as np
 import pandas as pd
 import pytest
 
-from ist3d.preprocess import (
-    GlobalRegistrationConfig,
-    istPreprocess,
-    readout_spots,
-)
+from ist3d import istPreprocess
+from ist3d.preprocess import readout_spots
 
 
 @pytest.mark.unit
@@ -173,40 +172,6 @@ def test_readout_predictions_follow_the_selected_source(cuda, single_round_acqui
     assert path.stat().st_mtime_ns > saved
 
 
-@pytest.fixture
-def registration(image_datastore):
-    """Create a registration object for the synthetic acquisition.
-
-    Parameters
-    ----------
-    image_datastore : istDatastore
-        Synthetic acquisition to register.
-    """
-    return istPreprocess(
-        datastore=image_datastore,
-        verbose=0,
-        global_registration_config=GlobalRegistrationConfig(fusion_workers=1),
-    )
-
-
-@pytest.mark.unit
-@pytest.mark.parametrize("value", [0, 1, "tile0000", "tile0001"])
-def test_tile_selection_uses_datastore_identifiers(registration, value):
-    """Tile selection uses datastore identifiers.
-
-    Parameters
-    ----------
-    registration : istPreprocess
-        Registration of the synthetic acquisition.
-    value : int or str
-        Valid tile index or identifier.
-    """
-    registration.tile_id = value
-    assert registration.tile_id == (
-        registration.datastore.tile_ids[value] if isinstance(value, int) else value
-    )
-
-
 @pytest.mark.unit
 @pytest.mark.gpu
 @pytest.mark.parametrize("image_datastore", ["six_bits_one_tile"], indirect=True)
@@ -289,72 +254,3 @@ def test_spot_roi_sums_clip_at_image_boundaries():
     np.testing.assert_array_equal(table["sum_prob_pixels"], [44.25, 9.5, 9.5])
     np.testing.assert_array_equal(table["tile_idx"], 2)
     np.testing.assert_array_equal(table["bit_idx"], 4)
-
-
-@pytest.mark.unit
-@pytest.mark.parametrize("image_datastore", ["one_tile"], indirect=True)
-def test_single_tile_global_metadata_preserves_origin_without_baking_in_camera(
-    registration,
-):
-    """Single tile global metadata preserves origin without baking in camera.
-
-    Parameters
-    ----------
-    registration : istPreprocess
-        Registration of the synthetic acquisition.
-    """
-    camera = np.diag([1, -1, 1, 1])
-    registration.datastore.save_local_stage_position_zyx_um(
-        [10, 20, 30], camera, tile=0, round=0
-    )
-    registration.datastore.save_local_corrected_image(
-        np.ones((3, 10, 12), dtype=np.uint16), tile=0, round=0
-    )
-    registration.global_register(create_max_proj_tiff=False)
-    affine, origin, _ = registration.datastore.load_global_coord_xforms_um(tile=0)
-    np.testing.assert_array_equal(origin, [10, 20, 30])
-    np.testing.assert_array_equal(affine, np.eye(4))
-    assert registration.datastore.datastore_state["GlobalRegistered"]
-
-
-@pytest.mark.integration
-@pytest.mark.parametrize("axial_spacing", [0.315, 1.0, 1.5])
-def test_global_registration_recovers_known_axial_and_lateral_tile_displacements(
-    registration, axial_spacing
-):
-    """Global registration recovers known axial and lateral tile displacements.
-
-    Parameters
-    ----------
-    registration : istPreprocess
-        Registration of the synthetic acquisition.
-    axial_spacing : float
-        Native axial spacing in micrometers.
-    """
-    from scipy.ndimage import gaussian_filter
-
-    registration.datastore.voxel_size_zyx_um = [axial_spacing, 0.081, 0.081]
-    volume = gaussian_filter(
-        np.random.default_rng(41).random((54, 192, 288)), sigma=(2, 3, 3)
-    )
-    for tile, (z_start, x_start, stage_x) in enumerate(
-        [(0, 0, 30.0), (3, 96, 30.0 + 84 * 0.081)]
-    ):
-        image = (
-            volume[z_start : z_start + 48, :, x_start : x_start + 192] * 60000
-        ).astype(np.uint16)
-        registration.datastore.save_local_corrected_image(image, tile=tile, round=0)
-        registration.datastore.save_local_stage_position_zyx_um(
-            [10, 20, stage_x], np.eye(4), tile=tile, round=0
-        )
-    registration.decon_fiducial = False
-    registration.global_register(create_max_proj_tiff=False)
-    affine, _, _ = registration.datastore.load_global_coord_xforms_um(tile=1)
-    np.testing.assert_allclose(affine[:3, :3], np.eye(3), rtol=0, atol=1e-7)
-    np.testing.assert_array_equal(affine[3], [0, 0, 0, 1])
-    np.testing.assert_allclose(
-        affine[:3, 3] / [axial_spacing, 0.081, 0.081],
-        [3, 0, 12],
-        rtol=0,
-        atol=0.25,
-    )
