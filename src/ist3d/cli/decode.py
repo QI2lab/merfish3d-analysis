@@ -264,6 +264,7 @@ def _decode_command(*, simulation: bool) -> Callable:
                     param_hint="--optimization-exclusions-file",
                 )
         datastore = istDatastore(resolve_datastore_path(root_path))
+        fit_options: dict = {}
         if decoder == "cosid":
             if magnitude_threshold is not None:
                 raise typer.BadParameter(
@@ -288,18 +289,17 @@ def _decode_command(*, simulation: bool) -> Callable:
                 penalty_l2=penalty_l2,
                 random_seed=fit_seed,
             )
-            fit_options = {}
             iterations = 10
         else:
             threshold = magnitude_threshold or _default_magnitude_threshold(
                 datastore, decode_mode, simulation
             )
             cosine_config = None
-            fit_options = {
-                "minimum_pixels": minimum_pixels_per_RNA,
-                "lowpass_sigma": lowpass_sigma,
-                "magnitude_threshold": threshold,
-            }
+            fit_options.update(
+                minimum_pixels=minimum_pixels_per_RNA,
+                lowpass_sigma=lowpass_sigma,
+                magnitude_threshold=threshold,
+            )
             iterations = 3 if simulation else 5
         processor = istDecode(
             datastore=datastore,

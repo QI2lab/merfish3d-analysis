@@ -113,7 +113,7 @@ class istDecode:
     datastore : istDatastore
         Datastore containing preprocessed images, transforms, and codebook.
     merfish_bits : int, default 16
-        Number of MERFISH readout bits.
+        Leading barcode readouts to use, from 1 through datastore.num_bits.
     num_gpus : int, default 1
         Number of GPUs used by the decoder.
     verbose : int, default 1
@@ -141,6 +141,13 @@ class istDecode:
     decode_run_key : str or None, default None
         Optional run name for separate normalization and decoded output.
     """
+
+    _df_barcodes: pd.DataFrame
+    _image_data: np.ndarray | cp.ndarray
+    _scaled_pixel_images: np.ndarray | cp.ndarray
+    _decoded_image: np.ndarray | cp.ndarray
+    _distance_image: np.ndarray | cp.ndarray
+    _magnitude_image: np.ndarray | cp.ndarray
 
     def __new__(
         cls, *args: Any, decoder: DecoderMethod = "iterative", **kwargs: Any
@@ -349,7 +356,7 @@ class istDecode:
         return {
             "magnitude_threshold": COSID_DECODE_MAGNITUDE_THRESHOLD
             if magnitude_threshold is None
-            else float(magnitude_threshold),
+            else float(cast("float", magnitude_threshold)),
             "distance_threshold": distance_threshold,
         }
 
@@ -778,20 +785,18 @@ class istDecode:
         """
         import cupy as cp
 
-        images = None
         for bit_index, bit_id in enumerate(self._decoding_bit_ids()):
             warped_data = self._load_registered_bit(
                 self._tile_idx, bit_id, gpu_id, return_gpu=return_gpu
             )
             cropped = warped_data[self._z_slice, :, :]
-            if images is None:
-                images = (cp if return_gpu else np).empty(
+            if bit_index == 0:
+                self._image_data = (cp if return_gpu else np).empty(
                     (self._n_merfish_bits, *cropped.shape), dtype=np.float32
                 )
-            images[bit_index] = cropped
+            self._image_data[bit_index] = cropped
             del warped_data, cropped
 
-        self._image_data = images
         self._load_tile_coordinates()
 
     @staticmethod

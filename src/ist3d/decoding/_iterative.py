@@ -125,7 +125,7 @@ class _IterativeDecoder(istDecode):
             return None
 
         shape_zyx = tuple(int(value) for value in image_shape_zyx)
-        cache_key = (str(tile_id), shape_zyx, int(self._z_range[0]))
+        cache_key = (str(tile_id), shape_zyx, self._z_slice.start)
         mask_cache = self._normalization_cell_mask_cache
         if cache_key in mask_cache:
             return mask_cache[cache_key]
@@ -139,7 +139,7 @@ class _IterativeDecoder(istDecode):
         )
         global_to_pixel = np.linalg.inv(pixel_to_global)
 
-        source_z = float(self._z_range[0]) + (shape_zyx[0] - 1) / 2.0
+        source_z = self._z_slice.start + (shape_zyx[0] - 1) / 2.0
         global_z = float((pixel_to_global @ np.asarray([source_z, 0.0, 0.0, 1.0]))[0])
         mask = np.zeros(shape_zyx[-2:], dtype=bool)
         for polygon in polygons:
@@ -189,7 +189,9 @@ class _IterativeDecoder(istDecode):
         return inside
 
     @staticmethod
-    def _normalization_pixels(image: object, cell_mask: object | None) -> object:
+    def _normalization_pixels(
+        image: np.ndarray | cp.ndarray, cell_mask: np.ndarray | cp.ndarray | None
+    ) -> np.ndarray | cp.ndarray:
         """Flatten all voxels, or only voxels whose YX center lies in a cell.
 
         Parameters
@@ -300,8 +302,8 @@ class _IterativeDecoder(istDecode):
 
     @staticmethod
     def _suppress_excluded_codeword_assignments(
-        decoded_trace: object,
-        codebook_index_trace: object,
+        decoded_trace: np.ndarray | cp.ndarray,
+        codebook_index_trace: np.ndarray | cp.ndarray,
         excluded_codeword_indices: Sequence[int],
     ) -> None:
         """Mark excluded winning assignments as background, without fallback.
@@ -768,7 +770,7 @@ class _IterativeDecoder(istDecode):
             else:
                 scale = None
             if scale is not None:
-                background = cp.asarray(background[:bits], dtype=cp.float32)[:, None]
+                background = cp.asarray(background, dtype=cp.float32)[:bits, None]
                 scale = cp.asarray(scale[:bits], dtype=cp.float32)[:, None]
             for z in trange(
                 planes, desc="decoding", leave=False, disable=self._verbose < 1
@@ -1022,10 +1024,8 @@ class _IterativeDecoder(istDecode):
             )
         random_tiles = self._select_normalization_tiles(n_random_tiles, tile_indices)
 
-        # preload global normalization once
         self._iterative_background_vector = None
         self._iterative_normalization_vector = None
-        self._global_background_vector = None
         run_chromatic_estimation = (
             self._estimate_chromatic_affines
             if estimate_chromatic_affines is None
