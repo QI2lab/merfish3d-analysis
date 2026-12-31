@@ -1,27 +1,8 @@
+from itertools import product
 from pathlib import Path
 
 import numpy as np
 import pytest
-
-
-def _flow_to_rgb(flow_xyz: np.ndarray, max_abs_flow: float) -> np.ndarray:
-    """
-    Convert XYZ flow components into an RGB image.
-
-    Parameters
-    ----------
-    flow_xyz : numpy.ndarray
-        Flow field in ``(3, z, y, x)`` order.
-    max_abs_flow : float
-        Symmetric display range in pixels.
-
-    Returns
-    -------
-    numpy.ndarray
-        RGB flow visualization in ``(z, y, x, 3)`` order.
-    """
-    normalized = 0.5 + 0.5 * flow_xyz / max(float(max_abs_flow), 1e-6)
-    return np.moveaxis(np.clip(normalized, 0.0, 1.0), 0, -1)
 
 
 def _save_sofima_recovery_png(
@@ -33,8 +14,7 @@ def _save_sofima_recovery_png(
     expected_flow_xyz: np.ndarray,
     estimated_flow_xyz: np.ndarray,
 ) -> None:
-    """
-    Save a multi-plane SOFIMA recovery diagnostic image.
+    """Save the SOFIMA recovery diagnostic for five Z planes.
 
     Parameters
     ----------
@@ -50,27 +30,21 @@ def _save_sofima_recovery_png(
         Ground-truth flow on the estimator grid in ``(3, z, y, x)`` order.
     estimated_flow_xyz : numpy.ndarray
         Recovered flow on the estimator grid in ``(3, z, y, x)`` order.
-
-    Returns
-    -------
-    None
-        The PNG is written to ``output_path``.
     """
-    import matplotlib
+    from matplotlib.figure import Figure
 
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
-
-    max_abs_flow = float(
-        max(np.max(np.abs(expected_flow_xyz)), np.max(np.abs(estimated_flow_xyz)))
-    )
-    expected_rgb = _flow_to_rgb(expected_flow_xyz, max_abs_flow)
-    estimated_rgb = _flow_to_rgb(estimated_flow_xyz, max_abs_flow)
-    squared_error = (fixed - corrected) ** 2
-    image_vmin = float(min(np.min(fixed), np.min(moving), np.min(corrected)))
-    image_vmax = float(max(np.max(fixed), np.max(moving), np.max(corrected)))
-    error_vmax = float(np.percentile(squared_error, 99.5))
-    z_planes = np.linspace(0, fixed.shape[0] - 1, num=5, dtype=int)
+    fields = np.stack((expected_flow_xyz, estimated_flow_xyz))
+    rgb = 0.5 + 0.5 * fields / np.abs(fields).max()
+    expected, estimated = np.moveaxis(rgb, 1, -1)
+    images = (fixed, moving, corrected)
+    gray = {
+        "cmap": "gray",
+        "vmin": min(a.min() for a in images),
+        "vmax": max(a.max() for a in images),
+    }
+    error = (fixed - corrected) ** 2
+    error_limit = np.percentile(error, 99.5)
+    planes = np.linspace(0, fixed.shape[0] - 1, num=5, dtype=int)
 
     columns = (
         "reference",
@@ -80,39 +54,24 @@ def _save_sofima_recovery_png(
         "corrected",
         "squared error",
     )
-    fig, axes = plt.subplots(
-        len(z_planes),
-        len(columns),
-        figsize=(3.0 * len(columns), 2.6 * len(z_planes)),
-        squeeze=False,
-        constrained_layout=True,
-    )
-
-    for row_index, z_plane in enumerate(z_planes):
-        flow_z = round(
-            z_plane * (estimated_flow_xyz.shape[1] - 1) / (fixed.shape[0] - 1)
-        )
-        panels = (
-            (fixed[z_plane], "gray", image_vmin, image_vmax),
-            (expected_rgb[flow_z], None, None, None),
-            (moving[z_plane], "gray", image_vmin, image_vmax),
-            (estimated_rgb[flow_z], None, None, None),
-            (corrected[z_plane], "gray", image_vmin, image_vmax),
-            (squared_error[z_plane], "magma", 0.0, error_vmax),
-        )
-        for column_index, (panel, cmap, vmin, vmax) in enumerate(panels):
-            ax = axes[row_index, column_index]
-            ax.imshow(panel, cmap=cmap, vmin=vmin, vmax=vmax)
-            ax.set_xticks([])
-            ax.set_yticks([])
-            if row_index == 0:
-                ax.set_title(columns[column_index], fontsize=10)
-            if column_index == 0:
-                ax.set_ylabel(f"z={int(z_plane)}", fontsize=10)
+    fig = Figure(figsize=(18, 13), constrained_layout=True)
+    axes = fig.subplots(len(planes), len(columns))
+    for ax, title in zip(axes[0], columns, strict=True):
+        ax.set_title(title, fontsize=10)
+    for row, z in zip(axes, planes, strict=True):
+        flow_z = round(z * (len(estimated) - 1) / (len(fixed) - 1))
+        row[0].set_ylabel(f"z={z}", fontsize=10)
+        row[0].imshow(fixed[z], **gray)
+        row[1].imshow(expected[flow_z])
+        row[2].imshow(moving[z], **gray)
+        row[3].imshow(estimated[flow_z])
+        row[4].imshow(corrected[z], **gray)
+        row[5].imshow(error[z], cmap="magma", vmin=0, vmax=error_limit)
+        for ax in row:
+            ax.set(xticks=[], yticks=[])
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(output_path, dpi=180)
-    plt.close(fig)
 
 
 @pytest.mark.unit
@@ -142,139 +101,50 @@ def test_sofima_estimator_recovers_object_model_warp_field(
         estimate_sofima_flow_field_xyz_px,
     )
 
+    # Sample the same point sources and extended objects before and after drift.
     upsample = 3
-    camera_shape_zyx = (32, 128, 128)
-    highres_shape_zyx = tuple(axis_size * upsample for axis_size in camera_shape_zyx)
+    shape = np.asarray((32, 128, 128)) * upsample
+    margin = np.array([8, 18, 18])
+    rng = np.random.default_rng(0)
+    points = rng.uniform(margin, shape - margin, (3500, 3)).astype(np.float32)
+    weights = rng.uniform(10, 100, len(points)).astype(np.float32)
+    # Each blob has a ZYX center, integrated brightness and three widths.
+    blobs = rng.uniform(
+        [*margin, 30, 3, 4, 4], [*(shape - margin), 100, 7, 10, 10], (80, 7)
+    ).astype(np.float32)
+    centers = np.vstack((points, blobs[:, :3]))
+    offsets = (
+        np.random.default_rng(1)
+        .normal(0, blobs[:, None, 4:], size=(len(blobs), 96, 3))
+        .astype(np.float32)
+    )
 
-    def _make_objects() -> tuple[
-        np.ndarray,
-        np.ndarray,
-        list[tuple[np.ndarray, np.float32, np.ndarray]],
-    ]:
-        """Generate subpixel point objects and larger Gaussian features."""
-        rng = np.random.default_rng(0)
-        margin = np.asarray((8, 18, 18), dtype=np.float32)
-        highres_shape = np.asarray(highres_shape_zyx, dtype=np.float32)
-        point_count = 3500
-        points_zyx = rng.uniform(
-            margin,
-            highres_shape - margin,
-            size=(point_count, 3),
-        ).astype(np.float32)
-        point_weights = rng.uniform(10, 100, point_count).astype(np.float32)
-        blobs = []
-        for _ in range(80):
-            center_zyx = rng.uniform(margin, highres_shape - margin).astype(np.float32)
-            amplitude = np.float32(rng.uniform(30, 100))
-            sigma_zyx = np.asarray(
-                [
-                    rng.uniform(3.0, 7.0),
-                    rng.uniform(4.0, 10.0),
-                    rng.uniform(4.0, 10.0),
-                ],
-                dtype=np.float32,
-            )
-            blobs.append((center_zyx, amplitude, sigma_zyx))
-        return points_zyx, point_weights, blobs
-
-    def _splat_points(
-        volume: np.ndarray,
-        points_zyx: np.ndarray,
-        point_weights: np.ndarray,
-    ) -> None:
-        """Distribute point intensity by trilinear interpolation.
+    def render(positions):
+        """Blur fine-grid emitters and integrate the lateral camera pixels.
 
         Parameters
         ----------
-        volume : ndarray
-            High-resolution ZYX volume receiving simulated points.
-        points_zyx : ndarray
-            Point positions in high-resolution ZYX pixels.
-        point_weights : ndarray
-            Intensity integrated over each simulated point.
+        positions : numpy.ndarray
+            ZYX point and blob centers on the threefold oversampled grid.
         """
-        shape = np.asarray(volume.shape)
-        base = np.floor(points_zyx).astype(np.int32)
-        fraction = points_zyx - base
-        for dz in (0, 1):
-            weight_z = (1 - fraction[:, 0]) if dz == 0 else fraction[:, 0]
-            zz = base[:, 0] + dz
-            for dy in (0, 1):
-                weight_y = (1 - fraction[:, 1]) if dy == 0 else fraction[:, 1]
-                yy = base[:, 1] + dy
-                for dx in (0, 1):
-                    weight_x = (1 - fraction[:, 2]) if dx == 0 else fraction[:, 2]
-                    xx = base[:, 2] + dx
-                    mask = (
-                        (zz >= 0)
-                        & (yy >= 0)
-                        & (xx >= 0)
-                        & (zz < shape[0])
-                        & (yy < shape[1])
-                        & (xx < shape[2])
-                    )
-                    np.add.at(
-                        volume,
-                        (zz[mask], yy[mask], xx[mask]),
-                        point_weights[mask]
-                        * weight_z[mask]
-                        * weight_y[mask]
-                        * weight_x[mask],
-                    )
+        volume = np.zeros(shape, dtype=np.float32)
+        samples = positions[len(points) :, None] + offsets
+        locations = np.vstack((positions[: len(points)], samples.reshape(-1, 3)))
+        photons = np.concatenate((weights, np.repeat(blobs[:, 3] / 96, 96)))
+        # Distribute each emitter's photons to the eight enclosing voxels.
+        base = np.floor(locations).astype(np.int32)
+        fraction = locations - base
+        for corner in product((0, 1), repeat=3):
+            voxels = base + corner
+            inside = ((voxels >= 0) & (voxels < shape)).all(axis=1)
+            shares = np.where(corner, fraction, 1 - fraction).prod(axis=1)
+            np.add.at(volume, tuple(voxels[inside].T), (photons * shares)[inside])
+        blurred = gaussian_filter(volume + 1, sigma=(3.6, 3.3, 3.3))
+        return downscale_local_mean(
+            blurred[upsample // 2 :: upsample], (1, upsample, upsample)
+        )
 
-    def _render_highres_objects(
-        points_zyx: np.ndarray,
-        point_weights: np.ndarray,
-        blobs: list[tuple[np.ndarray, np.float32, np.ndarray]],
-    ) -> np.ndarray:
-        """Render point and Gaussian objects on the fine grid.
-
-        Parameters
-        ----------
-        points_zyx : ndarray
-            Point positions in high-resolution ZYX pixels.
-        point_weights : ndarray
-            Intensity integrated over each simulated point.
-        blobs : list[tuple[ndarray, float, ndarray]]
-            Gaussian object centers, amplitudes, and ZYX widths in high-resolution pixels.
-        """
-        rng = np.random.default_rng(1)
-        objects = np.zeros(highres_shape_zyx, dtype=np.float32)
-        _splat_points(objects, points_zyx, point_weights)
-        for center_zyx, amplitude, sigma_zyx in blobs:
-            samples = center_zyx + rng.normal(0.0, sigma_zyx, size=(96, 3)).astype(
-                np.float32
-            )
-            _splat_points(
-                objects,
-                samples,
-                np.full(96, amplitude / 96.0, dtype=np.float32),
-            )
-        return objects
-
-    def _image_camera_from_objects(
-        points_zyx: np.ndarray,
-        point_weights: np.ndarray,
-        blobs: list[tuple[np.ndarray, np.float32, np.ndarray]],
-    ) -> np.ndarray:
-        """Blur and sample the fine-grid image on the camera grid.
-
-        Parameters
-        ----------
-        points_zyx : ndarray
-            Point positions in high-resolution ZYX pixels.
-        point_weights : ndarray
-            Intensity integrated over each simulated point.
-        blobs : list[tuple[ndarray, float, ndarray]]
-            Gaussian object centers, amplitudes, and ZYX widths in high-resolution pixels.
-        """
-        highres_image = _render_highres_objects(points_zyx, point_weights, blobs) + 1.0
-        highres_image = gaussian_filter(highres_image, sigma=(3.6, 3.3, 3.3))
-        z_subsampled = highres_image[upsample // 2 :: upsample]
-        return downscale_local_mean(z_subsampled, (1, upsample, upsample))
-
-    points_zyx, point_weights, blobs = _make_objects()
-    fixed = _image_camera_from_objects(points_zyx, point_weights, blobs)
+    fixed = render(centers)
 
     # The default 10 x 32 x 32 patches sample this volume on a 5 x 7 x 7 grid.
     stride_zyx = [5, 16, 16]
@@ -290,7 +160,6 @@ def test_sofima_estimator_recovers_object_model_warp_field(
     )
 
     # Displace point sources and Gaussian centers in camera pixels before imaging.
-    centers = np.vstack((points_zyx, [center for center, _, _ in blobs]))
     displacement = sample_sofima_displacement_zyx_px(
         cuda.asarray(centers.T / upsample),
         cuda.asarray(known_flow_xyz),
@@ -299,15 +168,7 @@ def test_sofima_estimator_recovers_object_model_warp_field(
         mode="nearest",
     )
     moved = centers + cuda.asnumpy(displacement.T) * upsample
-    moved_blobs = [
-        (center, amplitude, sigma)
-        for center, (_, amplitude, sigma) in zip(
-            moved[len(points_zyx) :], blobs, strict=True
-        )
-    ]
-    moving = _image_camera_from_objects(
-        moved[: len(points_zyx)], point_weights, moved_blobs
-    )
+    moving = render(moved)
 
     estimated_flow_xyz, metadata = estimate_sofima_flow_field_xyz_px(fixed, moving)
     assert metadata["map_stride_zyx_px"] == stride_zyx
