@@ -279,7 +279,6 @@ def test_decode_command_fits_and_reuses_named_readouts(image_datastore, method):
     ]
     fit = []
     if method == "iterative":
-        options += ["--lowpass-sigma", "0", "0", "0"]
         exclusions = ds.datastore_path / "exclude.txt"
         exclusions.write_text("B\n")
         fit = ["--optimization-exclusions-file", exclusions.name]
@@ -336,14 +335,10 @@ def test_decode_cropped_field_in_source_coordinates(image_datastore, method):
         z_range=(1, 2),
     )
     if method == "iterative":
-        ds.save_decode_normalization_vectors(
-            None, "iterative", gains * 0.2, np.zeros(6)
-        )
-        options = {"lowpass_sigma": None}
+        ds.save_decode_normalization_vectors(None, "iterative", gains, np.zeros(6))
     else:
         ds.save_decode_normalization_vectors(None, "cosid", gains, np.ones(6))
-        options = {}
-    decoder.decode_all_tiles(**options)
+    decoder.decode_all_tiles()
     calls = ds.load_global_filtered_decoded_spots()
     assert calls.gene_id.tolist() == ["A"]
     np.testing.assert_allclose(calls[["z", "y", "x"]], [[1, 21, 21]])
@@ -354,39 +349,34 @@ def test_decode_cropped_field_in_source_coordinates(image_datastore, method):
 @pytest.mark.gpu
 @pytest.mark.parametrize("image_datastore", ["six_bits_one_tile"], indirect=True)
 @pytest.mark.parametrize("mode", ["2d", "3d"])
-def test_lowpass_diagnostics(image_datastore, mode, qt_app):
-    """Check Gaussian support in the displayed readouts and transcript coordinates.
+def test_iterative_diagnostics(image_datastore, mode, qt_app):
+    """Display gated readouts, scaled pixels and transcript coordinates.
 
     Parameters
     ----------
     image_datastore : istDatastore
         Two-plane acquisition with laterally separated targets.
     mode : str
-        Plane-wise or volumetric smoothing and extraction.
+        Plane-wise or volumetric extraction.
     qt_app : QApplication
         Offscreen application for displaying the diagnostic stack.
     """
     from qtpy.QtCore import QTimer
-    from scipy.ndimage import gaussian_filter
 
     ds = image_datastore
     gains, raw = _populate_masked_acquisition(ds)
-    ds.save_decode_normalization_vectors(None, "global", gains * 0.2, np.zeros(6))
+    ds.save_decode_normalization_vectors(None, "global", gains, np.zeros(6))
     decoder = istDecode(ds, merfish_bits=6, decode_mode=mode)
     QTimer.singleShot(0, qt_app.quit)
-    weighted, scaled, magnitude, distance, decoded = decoder.decode_one_tile(
+    gated, scaled, magnitude, distance, decoded = decoder.decode_one_tile(
         normalization_method="global",
-        lowpass_sigma=(0.5, 0.5, 0.5),
         magnitude_threshold=(1, 3),
         minimum_pixels=3,
         return_results=True,
         display_results=True,
     )
-    expected = gaussian_filter(raw * 0.2, (0, 0.5 if mode == "3d" else 0, 0.5, 0.5))
-    np.testing.assert_allclose(weighted, expected, atol=1e-5)
-    np.testing.assert_allclose(
-        scaled, expected / (0.2 * gains[:, None, None, None]), atol=0.001
-    )
+    np.testing.assert_array_equal(gated, raw)
+    np.testing.assert_allclose(scaled, raw / gains[:, None, None, None], atol=0.001)
     np.testing.assert_allclose(
         magnitude[0, 6, 6], np.linalg.norm(scaled[:, 0, 6, 6]), atol=0.002
     )
@@ -421,7 +411,6 @@ def test_reject_dim_components(image_datastore, method):
         options = {
             "magnitude_threshold": (3, 4),
             "normalization_method": "none",
-            "lowpass_sigma": None,
         }
     decoder = istDecode(ds, merfish_bits=6, decoder=method, verbose=2)
     *_, distance, labels = decoder.decode_one_tile(return_results=True, **options)
@@ -443,13 +432,18 @@ def test_reject_dim_components(image_datastore, method):
 @pytest.mark.integration
 @pytest.mark.gpu
 @pytest.mark.parametrize("image_datastore", ["one_tile_with_blank"], indirect=True)
-def test_iterative_fit_in_cells_with_sparse_chromatic_support(image_datastore):
+@pytest.mark.parametrize("num_gpus", [1, 2])
+def test_iterative_fit_in_cells_with_sparse_chromatic_support(
+    image_datastore, num_gpus
+):
     """Use coding calls inside an outline and retain the underdetermined affine.
 
     Parameters
     ----------
     image_datastore : istDatastore
         Field containing two coding transcripts and one blank.
+    num_gpus : int
+        Maximum worker count. A single field needs one physical device.
     """
     ds = image_datastore
     gains, _ = _populate_masked_acquisition(ds)
@@ -461,19 +455,26 @@ def test_iterative_fit_in_cells_with_sparse_chromatic_support(image_datastore):
             spots = pd.DataFrame([[0, 6, 6], [1, 21, 21]], columns=["z", "y", "x"])
             spots["sum_decon_pixels"] = 9 * gains[bit]
             ds.save_local_feature_predictor_spots(spots, tile=0, bit=bit)
-    decoder = istDecode(ds, merfish_bits=6, estimate_chromatic_affines=True, verbose=2)
+    decoder = istDecode(
+        ds,
+        merfish_bits=6,
+        num_gpus=num_gpus,
+        estimate_chromatic_affines=True,
+        verbose=2,
+    )
     with pytest.warns(UserWarning, match="Blank codewords"):
         decoder.optimize_normalization_by_decoding(
             n_iterations=2,
             tile_indices=[0],
-            lowpass_sigma=None,
             excluded_gene_ids=["Blank1"],
         )
     reopened = istDatastore(ds.datastore_path)
     scales, _, metadata = reopened.load_decode_normalization_vectors(None, "iterative")
     assert metadata["normalization_features"] == "cells"
     assert metadata["excluded_gene_ids"] == ["Blank1"]
-    np.testing.assert_allclose(scales[:4], gains[:4] * 0.2)
+    initial, _, _ = reopened.load_decode_normalization_vectors(None, "global")
+    np.testing.assert_allclose(initial[:4], gains[:4])
+    np.testing.assert_allclose(scales[:4], gains[:4])
     channel = reopened.load_chromatic_affine_transforms_zyx_um()["channels"][
         "wavelength_0.670000"
     ]

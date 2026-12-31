@@ -273,7 +273,6 @@ def _synthetic_decode_options(decoder_method):
     if decoder_method == "cosid":
         return {"magnitude_threshold": 1.0}
     return {
-        "lowpass_sigma": None,
         "magnitude_threshold": (1, 2),
         "normalization_method": "none",
     }
@@ -392,9 +391,9 @@ def test_decode_and_extract_generated_transcripts_with_physical_coordinates(
     )
     decoder._image_data = np.zeros((6, 3, 8, 10), dtype=np.float32)
     if not empty:
-        decoder._image_data[:, :2, 1:3, 2:4] = (
-            decoder._codebook_matrix[0, :, None, None, None] * [0.5, 1.0]
-        )
+        decoder._image_data[:, :2, 1:3, 2:4] = decoder._codebook_matrix[
+            0, :, None, None, None
+        ] * [0.5, 1.0]
         decoder._image_data[:, 2:, 5:7, 6:8] = (
             decoder._codebook_matrix[1, :, None, None, None] * 0.5
         )
@@ -463,7 +462,7 @@ def test_decode_and_extract_generated_transcripts_with_physical_coordinates(
 def test_readout_prediction_precedes_warp_and_crop(
     decoder_method, cuda, image_datastore, stored_global
 ):
-    """Apply weights or masks on the native grid before warping and cropping.
+    """Gate on the native grid before warping and cropping.
 
     Parameters
     ----------
@@ -489,7 +488,7 @@ def test_readout_prediction_precedes_warp_and_crop(
     decoder._tile_idx = 0
     native = np.arange(6 * 8 * 12, dtype=np.float32).reshape(6, 8, 12)
     rows = np.arange(8, dtype=np.float32)
-    weights = (rows + 1) / 8 if decoder_method == "iterative" else rows * 0.05
+    weights = rows * 0.05
     prediction = np.broadcast_to(weights[None, :, None], native.shape)
     datastore = image_datastore
     datastore.voxel_size_zyx_um = [0.5, 0.25, 0.25]
@@ -522,11 +521,7 @@ def test_readout_prediction_precedes_warp_and_crop(
     # Inverse chromatic after round pull: native Z=z+1, Y=7-y, X=x+3.
     # Crop output Z=1:4 only after warping, hence native Z=2:5.
     expected = np.zeros((3, 8, 12), dtype=np.float32)
-    selected = (
-        native * prediction
-        if decoder_method == "iterative"
-        else np.where(prediction > 0.05, native, 0)
-    )
+    selected = np.where(prediction > 0.05, native, 0)
     expected[:, :, :9] = selected[2:5, ::-1, 3:]
     np.testing.assert_allclose(
         cuda.asnumpy(decoder._image_data[0]), expected, rtol=0, atol=1e-5
@@ -1214,8 +1209,6 @@ def test_optimization_and_sampling_requirements(image_datastore):
         iterative.optimize_normalization_by_decoding(n_random_tiles=0)
     with pytest.raises(ValueError, match="normalization_method"):
         iterative.decode_one_tile(normalization_method="invalid")
-    with pytest.raises(ValueError, match="three values"):
-        iterative.decode_one_tile(normalization_method="global", lowpass_sigma=(1, 1))
     with pytest.raises(RuntimeError, match="GPUs"):
         istDecode(ds, merfish_bits=6, num_gpus=0).optimize_normalization_by_decoding()
     with pytest.raises(ValueError, match="iteration"):

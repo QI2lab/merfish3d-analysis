@@ -35,6 +35,8 @@ def test_named_run_workers_share_one_normalization_cache(
     shape = (4, 24, 24)
     prediction = np.zeros(shape, dtype=np.float32)
     prediction[1:3, 9:14, 8:13] = 1
+    foreground = prediction > 0
+    traces = np.empty((2, foreground.sum(), 4), dtype=np.float32)
     for tile in range(2):
         stage = [0, 0, tile * 4]
         datastore.save_local_stage_position_zyx_um(stage, np.eye(4), tile=tile, round=0)
@@ -48,6 +50,7 @@ def test_named_run_workers_share_one_normalization_cache(
         for bit in range(4):
             image = rng.poisson(30, shape).astype(np.uint16)
             image[1:3, 9:14, 8:13] += 200 + 5 * bit
+            traces[tile, :, bit] = image[foreground]
             datastore.save_local_corrected_image(image, tile=tile, bit=bit)
             datastore.save_local_feature_predictor_image(prediction, tile=tile, bit=bit)
 
@@ -75,7 +78,6 @@ def test_named_run_workers_share_one_normalization_cache(
             n_random_tiles=2,
             n_iterations=2,
             minimum_pixels=1,
-            lowpass_sigma=None,
             magnitude_threshold=(0.1, 20),
         )
     expected_norm, expected_background, expected_metadata = (
@@ -85,7 +87,6 @@ def test_named_run_workers_share_one_normalization_cache(
     assert np.all(np.isfinite(expected_background))
     options = {
         "assign_to_cells": False,
-        "lowpass_sigma": None,
         "magnitude_threshold": (0.1, 20),
         "minimum_pixels": 1,
         "normalization_method": normalization_method,
@@ -125,12 +126,18 @@ def test_named_run_workers_share_one_normalization_cache(
     decoder.decode_all_tiles(**options)
     assert cache.read_bytes() == before
     assert cache.stat().st_mtime_ns == timestamp
+    if normalization_method == "iterative":
+        normalization, background = iterative_norm, iterative_background
     for tile in range(2):
         calls = datastore.load_local_decoded_spots(tile, decode_run_key=run)
         assert calls is not None and len(calls) == 1
         assert calls.iloc[0]["gene_id"] == "gene"
         assert calls.iloc[0]["area"] == 50
-        np.testing.assert_allclose(calls[["z", "y", "x"]], [[1.5, 11, 10]])
+        scaled = np.clip((traces[tile] - background) / normalization, 0, 1)
+        center = np.average(
+            np.argwhere(foreground), axis=0, weights=np.linalg.norm(scaled, axis=1)
+        )
+        np.testing.assert_allclose(calls[["z", "y", "x"]], [center])
 
 
 @pytest.mark.unit
@@ -442,7 +449,7 @@ def test_normalization_cache_respects_feature_selection(
             datastore.save_local_feature_predictor_image(
                 np.ones(image.shape, dtype=np.float32), tile=0, bit=bit
             )
-    decoder._load_global_normalization_vectors(tile_indices=[0], lowpass_sigma=None)
+    decoder._load_global_normalization_vectors(tile_indices=[0])
     global_norm, global_background, stored = (
         decoder._datastore.load_decode_normalization_vectors(None, "global")
     )
@@ -452,7 +459,7 @@ def test_normalization_cache_respects_feature_selection(
     else:
         np.testing.assert_allclose(global_norm, [129] * 4)
         np.testing.assert_allclose(global_background, [17, 27, 37, 47])
-        assert stored == {"normalization_features": features}
+        assert stored == {"normalization_features": features, "ufish_threshold": 0.05}
     if matches:
         decoder._load_iterative_normalization_vectors()
         np.testing.assert_array_equal(
@@ -534,7 +541,7 @@ def test_global_scales_with_empty_cell_masks(image_datastore):
                 np.ones_like(field, dtype=np.float32), tile=tile, bit=bit
             )
     decoder = istDecode(ds, merfish_bits=ds.num_bits)
-    decoder._load_global_normalization_vectors(lowpass_sigma=None)
+    decoder._load_global_normalization_vectors()
     scales, offsets, _ = ds.load_decode_normalization_vectors(None, "global")
     np.testing.assert_array_equal(scales, np.ones(ds.num_bits))
     np.testing.assert_array_equal(offsets, np.zeros(ds.num_bits))
