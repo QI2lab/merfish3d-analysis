@@ -39,4 +39,6 @@ def plan(job: Analysis) -> None:
                 "default",
                 "--published",
             )
-    job.add(HERE / "figures.py", job.output)
+    job.add(HERE / "scoring.py", job.output)
+    job.add(SHARED / "simulation_tables.py", job.output)
+    job.add(SHARED / "tune.py", job.output)
