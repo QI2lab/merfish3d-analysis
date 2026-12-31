@@ -257,6 +257,8 @@ def test_present_empty_segmentation_does_not_fall_back_to_all_pixels(
 
     assert mask is not None
     assert not mask.any()
+    calls = pd.DataFrame({"global_x": [1.0], "global_y": [1.0]})
+    assert decoder._restrict_barcodes_to_segmented_cells(calls).empty
 
 
 @pytest.mark.unit
@@ -304,6 +306,11 @@ def test_iterative_normalization_selects_requested_features(
     )
     selected = decoder._restrict_barcodes_to_segmented_cells(barcodes)
     assert selected["gene_id"].tolist() == expected
+    if features == "cells":
+        with pytest.raises(ValueError, match="global_y"):
+            decoder._restrict_barcodes_to_segmented_cells(
+                barcodes.drop(columns="global_y")
+            )
 
 
 @pytest.mark.unit

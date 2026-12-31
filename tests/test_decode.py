@@ -1097,3 +1097,128 @@ def test_cosine_training_limits(options, message):
     """
     with pytest.raises(ValueError, match=message):
         CosineOptimizationConfig(**options)
+
+
+@pytest.mark.unit
+@pytest.mark.gpu
+@pytest.mark.parametrize("image_datastore", ["one_tile_with_blank"], indirect=True)
+def test_blank_fraction_histogram_support(image_datastore):
+    """Count widely separated areas and nearly equal distances, including edge bins.
+
+    Parameters
+    ----------
+    image_datastore : istDatastore
+        Field with a coding and a blank codeword.
+    """
+    decoder = istDecode(image_datastore, merfish_bits=6)
+    calls = pd.DataFrame(
+        {
+            "gene_id": ["A", "A", "Blank1"],
+            "area": [5, 35, 105],
+            "magnitude_mean": [1.0, 1.25, 1.5],
+            "distance_min": [0.1, 0.1, 0.10000001],
+        }
+    )
+    decoder._df_barcodes_loaded = calls
+    decoder._filter_all_barcodes_blank_fraction()
+    fit = decoder._blank_fraction_filter_results
+    assert fit["all_histogram"].sum() == 3
+    assert fit["blank_histogram"].sum() == 1
+    np.testing.assert_allclose(fit["voxel_number_bins"][[0, -1]], [4.5, 105.5])
+    assert decoder._df_filtered_barcodes.area.tolist() == [5, 35]
+    with pytest.raises(ValueError, match="two finite"):
+        decoder._filter_all_barcodes_blank_fraction(intensity_bins=[1, np.inf])
+    decoder._filter_all_barcodes_blank_fraction(intensity_bins=[2, 4])
+    assert decoder._df_filtered_barcodes.empty
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("image_datastore", ["one_tile_with_blank"], indirect=True)
+def test_filter_requires_measured_features(image_datastore):
+    """Keep valid coding calls when a field contains no measured blanks.
+
+    Parameters
+    ----------
+    image_datastore : istDatastore
+        Acquisition with a coding target and one blank.
+    """
+    decoder = istDecode(image_datastore, merfish_bits=6)
+    calls = pd.DataFrame(
+        {"gene_id": ["A", "Blank1"], "area": [7, 7], "distance_min": [0.1, np.nan]}
+    )
+    decoder._df_barcodes_loaded = calls
+    with pytest.raises(ValueError, match="magnitude_mean"):
+        decoder._filter_all_barcodes_blank_fraction()
+    calls["magnitude_mean"] = np.nan
+    decoder._filter_all_barcodes_blank_fraction()
+    assert decoder._df_filtered_barcodes.empty
+    calls["magnitude_mean"] = 1.2
+    decoder._filter_all_barcodes_blank_fraction()
+    assert decoder._df_filtered_barcodes.gene_id.tolist() == ["A"]
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("image_datastore", ["six_bits"], indirect=True)
+def test_refilter_sparse_acquisition(image_datastore):
+    """Distinguish missing or incomplete measurements from an empty tile.
+
+    Parameters
+    ----------
+    image_datastore : istDatastore
+        Two fields with only one measured transcript.
+    """
+    from roifile import roiwrite
+
+    ds = image_datastore
+    decoder = istDecode(ds, merfish_bits=6)
+    ds.save_local_decoded_spots(pd.DataFrame(), tile=0)
+    with pytest.raises(FileNotFoundError, match="tile0001"):
+        decoder.optimize_filtering()
+    ds.save_local_decoded_spots(pd.DataFrame({"gene_id": ["A"]}), tile=1)
+    with pytest.raises(ValueError, match="features"):
+        decoder.optimize_filtering()
+    ds.cellpose_global_rois_path.parent.mkdir(parents=True, exist_ok=True)
+    roiwrite(ds.cellpose_global_rois_path, [], mode="w")
+    ds.save_local_decoded_spots(pd.DataFrame(), tile=1)
+    decoder.optimize_filtering()
+    assert ds.load_global_filtered_decoded_spots().empty
+    ds.save_local_decoded_spots(
+        pd.DataFrame(
+            {
+                "gene_id": ["A"],
+                "area": [7],
+                "distance_min": [0.1],
+                "magnitude_mean": [1.25],
+            }
+        ),
+        tile=1,
+    )
+    decoder.optimize_filtering()
+    assert ds.load_global_filtered_decoded_spots().cell_id.tolist() == [0]
+
+
+@pytest.mark.unit
+@pytest.mark.gpu
+@pytest.mark.parametrize("image_datastore", ["six_bits_one_tile"], indirect=True)
+def test_optimization_and_sampling_requirements(image_datastore):
+    """Report missing compute resources and unsupported sampling choices.
+
+    Parameters
+    ----------
+    image_datastore : istDatastore
+        Single field with six registered readout slots.
+    """
+    ds = image_datastore
+    iterative = istDecode(ds, merfish_bits=6)
+    with pytest.raises(ValueError, match="normalization tile count"):
+        iterative.optimize_normalization_by_decoding(n_random_tiles=0)
+    with pytest.raises(ValueError, match="normalization_method"):
+        iterative.decode_one_tile(normalization_method="invalid")
+    with pytest.raises(ValueError, match="three values"):
+        iterative.decode_one_tile(normalization_method="global", lowpass_sigma=(1, 1))
+    with pytest.raises(RuntimeError, match="GPUs"):
+        istDecode(ds, merfish_bits=6, num_gpus=0).optimize_normalization_by_decoding()
+    with pytest.raises(ValueError, match="iteration"):
+        istDecode(
+            ds, merfish_bits=6, decoder="cosid"
+        ).optimize_normalization_by_decoding(n_iterations=0)
