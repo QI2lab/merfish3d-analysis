@@ -5,6 +5,7 @@ import pandas as pd
 import pytest
 
 from ist3d import istDecode
+from ist3d.utils.cosine import CosineOptimizationConfig
 
 
 @pytest.mark.unit
@@ -980,3 +981,119 @@ def test_blank_fraction_uses_collapsed_transcript_population(
     filtered = datastore.load_global_filtered_decoded_spots()
     assert filtered.gene_id.tolist() == ["A"]
     assert filtered.tile_idx.tolist() == [1]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("image_datastore", ["six_bits_one_tile"], indirect=True)
+@pytest.mark.parametrize(
+    "options,message",
+    [
+        ({"decoder": "unknown"}, "decoder must"),
+        ({"merfish_bits": 0}, "available readout"),
+        ({"merfish_bits": 7}, "available readout"),
+        ({"ufish_threshold": np.nan}, "ufish_threshold"),
+        ({"decode_mode": "volume"}, "decode_mode"),
+        ({"normalization_features": "nuclei"}, "normalization_features"),
+        ({"cosine_config": CosineOptimizationConfig()}, "cosine_config"),
+        ({"decoder": "cosid", "normalization_features": "cells"}, "native training"),
+        ({"decoder": "cosid", "merfish_bits": 3}, "weight-four"),
+    ],
+)
+def test_decoder_configuration(image_datastore, options, message):
+    """Reject unsupported acquisition and training settings.
+
+    Parameters
+    ----------
+    image_datastore : istDatastore
+        Acquisition containing two six-bit targets.
+    options : dict
+        Decoder configuration incompatible with the acquisition or method.
+    message : str
+        Input constraint to report.
+    """
+    with pytest.raises(ValueError, match=message):
+        istDecode(image_datastore, **{"merfish_bits": 6, **options})
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("image_datastore", ["six_bits_one_tile"], indirect=True)
+def test_cosine_codebook_and_calibration(image_datastore):
+    """Require binary codewords and compatible positive calibration vectors.
+
+    Parameters
+    ----------
+    image_datastore : istDatastore
+        Acquisition with six readouts and no initial calibration.
+    """
+    ds = image_datastore
+    decoder = istDecode(ds, merfish_bits=6, decoder="cosid")
+    assert decoder.decoder == "cosid"
+    assert decoder.decoded_barcodes.empty and decoder.decoded_image.size == 0
+    with pytest.raises(ValueError, match="Fit cosine"):
+        decoder.decode_all_tiles()
+    ds.save_decode_normalization_vectors(None, "cosid", np.zeros(6), np.ones(6))
+    with pytest.raises(ValueError, match="positive"):
+        decoder.decode_all_tiles()
+    ds.save_decode_normalization_vectors(
+        None, "cosid", np.ones(6), np.ones(6), metadata={"ufish_threshold": 0.4}
+    )
+    with pytest.raises(ValueError, match="U-FISH"):
+        decoder.decode_all_tiles()
+    book = ds.codebook.copy()
+    book.iloc[0, 1] = 2
+    ds.codebook = book
+    with pytest.raises(ValueError, match="binary"):
+        istDecode(ds, merfish_bits=6, decoder="cosid")
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("image_datastore", ["six_bits_one_tile"], indirect=True)
+def test_method_specific_thresholds(image_datastore):
+    """Reject thresholds that would be ignored or misapplied.
+
+    Parameters
+    ----------
+    image_datastore : istDatastore
+        Six-bit acquisition for both decoders.
+    """
+    iterative = istDecode(image_datastore, merfish_bits=6)
+    with pytest.raises(ValueError, match="fixed"):
+        iterative.decode_all_tiles(distance_threshold=0.3)
+    with pytest.raises(ValueError, match="lower and upper"):
+        iterative.decode_all_tiles(magnitude_threshold=1)
+    cosid = istDecode(image_datastore, merfish_bits=6, decoder="cosid")
+    with pytest.raises(ValueError, match="scalar"):
+        cosid.decode_all_tiles(magnitude_threshold=(1, 2))
+    with pytest.raises(ValueError, match="iterative"):
+        cosid.decode_all_tiles(normalization_method="global")
+    with pytest.raises(ValueError, match="cosine_config"):
+        cosid.optimize_normalization_by_decoding(minimum_pixels=2)
+    with pytest.raises(RuntimeError, match="GPU"):
+        istDecode(image_datastore, merfish_bits=6, num_gpus=0).decode_all_tiles()
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "options,message",
+    [
+        ({"histogram_quantile": 1.0}, "histogram_quantile"),
+        ({"min_area": 8, "max_area": 7}, "areas"),
+        ({"max_pixels_per_plane": 0}, "max_pixels"),
+        ({"penalty_entropy": -0.5}, "penalties"),
+        ({"random_seed": -1}, "random_seed"),
+        ({"distance_threshold": 2.1}, "distance"),
+        ({"magnitude_threshold": np.inf}, "magnitude"),
+    ],
+)
+def test_cosine_training_limits(options, message):
+    """Enforce finite thresholds and valid sampling limits.
+
+    Parameters
+    ----------
+    options : dict
+        Unsupported parameter values for the cosine optimizer.
+    message : str
+        Training limit to report.
+    """
+    with pytest.raises(ValueError, match=message):
+        CosineOptimizationConfig(**options)
