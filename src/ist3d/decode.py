@@ -349,9 +349,9 @@ class istDecode:
         n_iterations : int, default 10
             Iterative refinement rounds or maximum CoSiD fit iterations.
         minimum_pixels : int or None, default None
-            Minimum training component area in XY pixels. Defaults to 5.
+            Minimum training component area in XY pixels.
         maximum_pixels : int or None, default None
-            Maximum training component area in XY pixels. Defaults to 12.
+            Maximum training component area in XY pixels.
         magnitude_threshold : float or sequence of float or None, default None
             Minimum training magnitude or inclusive interval. None uses the fit configuration.
         distance_threshold : float or None, default None

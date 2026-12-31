@@ -21,7 +21,7 @@ if TYPE_CHECKING:
 
 # Round sqrt(2 - sqrt(3)) up to include one missing on-bit of a weight-four word.
 DEFAULT_DECODE_DISTANCE_THRESHOLD = 0.5177
-DEFAULT_DECODE_MAGNITUDE_THRESHOLD = 0.20
+DEFAULT_DECODE_MAGNITUDE_THRESHOLD = 0.35
 DEFAULT_UFISH_THRESHOLD = 0.125
 COSINE_GRADIENT_TOLERANCE = 1e-5
 COSINE_LOSS_TOLERANCE = 1e7 * np.finfo(np.float64).eps
@@ -39,9 +39,9 @@ class CosineOptimizationConfig:
         Minimum training magnitude or inclusive lower and upper L2 limits.
     distance_threshold : float, default 0.5177
         Maximum unit-vector distance to the nearest codeword.
-    min_area : int, default 5
+    min_area : int
         Minimum area of an XY training component, in pixels.
-    max_area : int, default 12
+    max_area : int
         Maximum area of an XY training component, in pixels.
     max_pixels_per_plane : int or None, default 100000
         Maximum number of training pixels sampled per Z plane.
@@ -54,7 +54,7 @@ class CosineOptimizationConfig:
     """
 
     histogram_quantile: float = 0.9
-    magnitude_threshold: float | Sequence[float] = 1.5
+    magnitude_threshold: float | Sequence[float] = 0.75
     distance_threshold: float = DEFAULT_DECODE_DISTANCE_THRESHOLD
     min_area: int = 5
     max_area: int = 12
