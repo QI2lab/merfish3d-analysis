@@ -189,8 +189,8 @@ def register_pair_to_fixed(
 
     _registration_diag(
         "register_pair_to_fixed_start "
-        f"fixed_shape={tuple(int(v) for v in fixed.shape)} "
-        f"moving_shape={tuple(int(v) for v in moving.shape)} "
+        f"fixed_shape={fixed.shape} "
+        f"moving_shape={moving.shape} "
         f"spacing_zyx_um={tuple(float(v) for v in spacing_zyx_um)}",
         enabled=diagnostics,
     )
@@ -301,8 +301,6 @@ def warp_array_to_reference_gpu(
     import cupy as cp
     from cupyx.scipy import ndimage
 
-    cp.cuda.Device(gpu_id).use()
-
     spacing = round_spacing_um(spacing_zyx_um).astype(np.float32)
     origin = np.asarray(reference_origin_zyx_um, dtype=np.float32)
     transform = np.asarray(transform_zyx_um, dtype=np.float32)
@@ -312,10 +310,11 @@ def warp_array_to_reference_gpu(
     matrix_px = (linear_um * spacing[np.newaxis, :]) / spacing[:, np.newaxis]
     offset_px = (linear_um @ origin + translation_um - origin) / spacing
 
+    ref_shape = tuple(reference_shape)
     _registration_diag(
         "warp_array_to_reference_gpu_start "
-        f"image_shape={tuple(int(v) for v in image.shape)} "
-        f"reference_shape={tuple(int(v) for v in reference_shape)} "
+        f"image_shape={image.shape} "
+        f"reference_shape={ref_shape} "
         f"spacing_zyx_um={tuple(float(v) for v in spacing_zyx_um)} "
         f"mode={mode} "
         f"cval={float(cval)} "
@@ -324,22 +323,23 @@ def warp_array_to_reference_gpu(
         enabled=diagnostics,
     )
     start_time = timeit.default_timer()
-    image_gpu = cp.asarray(image)
-    warped_gpu = ndimage.affine_transform(
-        image_gpu,
-        matrix=cp.asarray(matrix_px),
-        offset=cp.asarray(offset_px),
-        output_shape=tuple(int(v) for v in reference_shape),
-        order=order,
-        mode=mode,
-        cval=float(cval),
-    )
-    warped = warped_gpu if return_gpu else cp.asnumpy(warped_gpu)
-    del image_gpu, warped_gpu
-    cp.cuda.Stream.null.synchronize()
-    if not return_gpu:
-        cp.get_default_memory_pool().free_all_blocks()
-        cp.get_default_pinned_memory_pool().free_all_blocks()
+    with cp.cuda.Device(gpu_id):
+        image_gpu = cp.asarray(image)
+        warped_gpu = ndimage.affine_transform(
+            image_gpu,
+            matrix=cp.asarray(matrix_px),
+            offset=cp.asarray(offset_px),
+            output_shape=ref_shape,
+            order=order,
+            mode=mode,
+            cval=float(cval),
+        )
+        warped = warped_gpu if return_gpu else cp.asnumpy(warped_gpu)
+        del image_gpu, warped_gpu
+        cp.cuda.Stream.null.synchronize()
+        if not return_gpu:
+            cp.get_default_memory_pool().free_all_blocks()
+            cp.get_default_pinned_memory_pool().free_all_blocks()
     _registration_diag(
         "warp_array_to_reference_gpu_done "
         f"elapsed_s={timeit.default_timer() - start_time:.2f}",
@@ -475,21 +475,12 @@ def warp_array_to_reference_with_affine_and_sofima_flow_gpu(
     import cupy as cp
     from cupyx.scipy import ndimage
 
-    cp.cuda.Device(gpu_id).use()
-
-    ref_shape = tuple(int(v) for v in reference_shape)
-    spacing = cp.asarray(round_spacing_um(spacing_zyx_um), dtype=cp.float32)
-    origin = cp.asarray(reference_origin_zyx_um, dtype=cp.float32)
-    transform = cp.asarray(transform_zyx_um, dtype=cp.float32)
-    flow_field = cp.asarray(sofima_flow_field_xyz_px, dtype=cp.float32)
-    stride_zyx = cp.asarray(flow_field_stride_zyx_px, dtype=cp.float32)
-    box_start_xyz = cp.asarray(flow_field_box_start_xyz_px, dtype=cp.float32)
-
+    ref_shape = tuple(reference_shape)
     _registration_diag(
         "warp_array_to_reference_with_affine_and_sofima_flow_gpu_start "
-        f"image_shape={tuple(int(v) for v in image.shape)} "
+        f"image_shape={image.shape} "
         f"reference_shape={ref_shape} "
-        f"flow_field_shape={tuple(int(v) for v in flow_field.shape)} "
+        f"flow_field_shape={sofima_flow_field_xyz_px.shape} "
         f"mode={mode} "
         f"cval={float(cval)} "
         f"order={order} "
@@ -499,39 +490,47 @@ def warp_array_to_reference_with_affine_and_sofima_flow_gpu(
     )
     start_time = timeit.default_timer()
 
-    image_gpu = cp.asarray(image)
-    warped = (cp if return_gpu else np).empty(ref_shape, dtype=image.dtype)
-    for z_start in range(0, ref_shape[0], z_batch_size):
-        z_stop = min(z_start + z_batch_size, ref_shape[0])
-        grid = cp.indices((z_stop - z_start, *ref_shape[1:]), dtype=cp.float32)
-        grid[0] += z_start
-        grid += sample_sofima_displacement_zyx_px(
-            grid, flow_field, stride_zyx, box_start_xyz, mode=mode, cval=cval
-        )
+    with cp.cuda.Device(gpu_id):
+        spacing = cp.asarray(round_spacing_um(spacing_zyx_um), dtype=cp.float32)
+        origin = cp.asarray(reference_origin_zyx_um, dtype=cp.float32)
+        transform = cp.asarray(transform_zyx_um, dtype=cp.float32)
+        flow_field = cp.asarray(sofima_flow_field_xyz_px, dtype=cp.float32)
+        stride_zyx = cp.asarray(flow_field_stride_zyx_px, dtype=cp.float32)
+        box_start_xyz = cp.asarray(flow_field_box_start_xyz_px, dtype=cp.float32)
 
-        # Apply the pull affine in physical units before sampling the image once.
-        grid *= spacing[:, None, None, None]
-        grid += origin[:, None, None, None]
-        source = cp.empty_like(grid)
-        for axis, row in enumerate(transform[:3]):
-            source[axis] = (
-                row[0] * grid[0]
-                + row[1] * grid[1]
-                + row[2] * grid[2]
-                + row[3]
-                - origin[axis]
-            ) / spacing[axis]
-        batch = ndimage.map_coordinates(
-            image_gpu, source, order=order, mode=mode, cval=cval
-        )
-        warped[z_start:z_stop] = batch if return_gpu else cp.asnumpy(batch)
-        del grid, source, batch
+        image_gpu = cp.asarray(image)
+        warped = (cp if return_gpu else np).empty(ref_shape, dtype=image.dtype)
+        for z_start in range(0, ref_shape[0], z_batch_size):
+            z_stop = min(z_start + z_batch_size, ref_shape[0])
+            grid = cp.indices((z_stop - z_start, *ref_shape[1:]), dtype=cp.float32)
+            grid[0] += z_start
+            grid += sample_sofima_displacement_zyx_px(
+                grid, flow_field, stride_zyx, box_start_xyz, mode=mode, cval=cval
+            )
 
-    del image_gpu, flow_field
-    cp.cuda.Stream.null.synchronize()
-    if not return_gpu:
-        cp.get_default_memory_pool().free_all_blocks()
-        cp.get_default_pinned_memory_pool().free_all_blocks()
+            # Apply the pull affine in physical units before sampling the image once.
+            grid *= spacing[:, None, None, None]
+            grid += origin[:, None, None, None]
+            source = cp.empty_like(grid)
+            for axis, row in enumerate(transform[:3]):
+                source[axis] = (
+                    row[0] * grid[0]
+                    + row[1] * grid[1]
+                    + row[2] * grid[2]
+                    + row[3]
+                    - origin[axis]
+                ) / spacing[axis]
+            batch = ndimage.map_coordinates(
+                image_gpu, source, order=order, mode=mode, cval=cval
+            )
+            warped[z_start:z_stop] = batch if return_gpu else cp.asnumpy(batch)
+            del grid, source, batch
+
+        del image_gpu, flow_field
+        cp.cuda.Stream.null.synchronize()
+        if not return_gpu:
+            cp.get_default_memory_pool().free_all_blocks()
+            cp.get_default_pinned_memory_pool().free_all_blocks()
 
     _registration_diag(
         "warp_array_to_reference_with_affine_and_sofima_flow_gpu_done "
