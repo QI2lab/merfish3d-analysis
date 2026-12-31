@@ -116,11 +116,9 @@ def test_real_cellpose_segments_fused_projection_scene(
     from scipy.ndimage import gaussian_filter
     from skimage import data
 
+    from ist3d import istPreprocess
     from ist3d.cli.qi2lab_microscopes.segment_fiducial import run_cellpose
-    from ist3d.preprocess import (
-        GlobalRegistrationConfig,
-        istPreprocess,
-    )
+    from ist3d.preprocess import GlobalRegistrationConfig
 
     if not torch.cuda.is_available():
         pytest.skip("Cellpose integration requires CUDA")

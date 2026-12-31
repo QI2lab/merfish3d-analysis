@@ -9,7 +9,7 @@ if TYPE_CHECKING:
     from qtpy.QtWidgets import QApplication
     from shapely.geometry import Polygon
 
-    from ist3d import istDatastore
+    from ist3d import istDatastore, istPreprocess
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
@@ -121,6 +121,7 @@ def image_datastore(tmp_path, request, six_bit_codewords):
         "segmentation": {"nucleus": (2, 1), "cell": (2, 2)},
         "segmentation_fiducial": {"nucleus": (0, 0), "cell": (2, 2)},
         "segmentation_shared": {"nucleus": (0, 0), "cell": (0, 0)},
+        "segmentation_same_stain": {"nucleus": (2, 2), "cell": (2, 2)},
         "segmentation_readout": {"nucleus": (0, 1), "cell": (2, 2)},
         "segmentation_nucleus_only": {"nucleus": (2, 1)},
         "segmentation_cell_first_round": {"cell": (0, 2)},
@@ -183,6 +184,26 @@ def image_datastore(tmp_path, request, six_bit_codewords):
             wavelengths = (0.63, 0.67) if bit < 2 else (0.53, 0.58)
             datastore.save_local_wavelengths_um(wavelengths, tile=tile, bit=bit)
     return datastore
+
+
+@pytest.fixture
+def preprocessor(image_datastore: "istDatastore") -> "istPreprocess":
+    """Use corrected fiducials and one fusion worker.
+
+    Parameters
+    ----------
+    image_datastore : istDatastore
+        Acquisition shared by the preprocessor and downstream consumers.
+    """
+    from ist3d import istPreprocess
+    from ist3d.preprocess import GlobalRegistrationConfig
+
+    return istPreprocess(
+        image_datastore,
+        decon_fiducial=False,
+        verbose=0,
+        global_registration_config=GlobalRegistrationConfig(fusion_workers=1),
+    )
 
 
 @pytest.fixture
