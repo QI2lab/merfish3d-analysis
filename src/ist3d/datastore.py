@@ -3,7 +3,8 @@
 import gzip
 import json
 import re
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Collection, Generator, Mapping, Sequence
+from contextlib import contextmanager
 from copy import deepcopy
 from itertools import chain
 from pathlib import Path
@@ -158,6 +159,12 @@ class istDatastore:
             self._camera = self._load_from_json(self._camera_path)
             self._index_tiles(self._calibration["num_tiles"])
             self._index_order(pd.read_parquet(self._order_path))
+
+    @contextmanager
+    def edit_tile_scene(self) -> Generator[None]:
+        """Group datastore writes under one lock and save tile metadata once."""
+        with edit_scene(self.tile_scene_path):
+            yield
 
     def fiducial_projection_image_path(self) -> Path:
         """Return the current projection image directory within its Scene."""

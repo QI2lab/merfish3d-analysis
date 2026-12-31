@@ -17,7 +17,6 @@ from tqdm import tqdm
 
 from ist3d import istDatastore
 from ist3d.storage import DEFAULT_DATASTORE_DIR
-from ist3d.storage.ome import edit_scene
 from ist3d.utils.dataio import read_metadatafile, resolve_datastore_path
 from ist3d.utils.imageprocessing import (
     _apply_illumination,
@@ -582,7 +581,7 @@ def convert_data(
                 del dataset
             position_list = np.asarray(position_list)
 
-            with edit_scene(datastore.tile_scene_path):
+            with datastore.edit_tile_scene():
                 for tile_idx in tqdm(range(num_tiles), desc="tile", leave=False):
                     raw_image = imread(
                         _first_stack_path(root_path, root_name, round_idx, tile_idx)
