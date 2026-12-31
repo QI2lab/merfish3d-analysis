@@ -44,7 +44,7 @@ jobs:
               "numpy", "scipy", "pandas", "typer", "tqdm", "multiview-stitcher",
               "tifffile", "zarr", "yaozarrs", "roifile", "cellpose", "shapely",
               "joblib", "filelock", "ndstorage", "psfmodels", "pyarrow",
-              "ndv", "matplotlib", "scikit-image", "ome-types",
+              "ndv", "matplotlib", "scikit-image", "ome-types", "ufish",
           }
           requirements = [
               value for value in project["project"]["dependencies"]
