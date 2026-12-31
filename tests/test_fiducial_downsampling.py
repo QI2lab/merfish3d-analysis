@@ -182,6 +182,40 @@ def test_single_tile_fusion_reopens_with_reflected_pixels_and_stage_origin(
     assert datastore.datastore_state["Fused"]
 
 
+def _acquire_tile_pair(datastore, camera, *, sharded=False):
+    """Record two overlapping crops with a three-plane offset and stage error.
+
+    Parameters
+    ----------
+    datastore : istDatastore
+        Two-tile acquisition with calibrated ZYX spacing.
+    camera : numpy.ndarray
+        Camera-to-stage affine in ZYX order.
+    sharded : bool, default False
+        Write sharded native images.
+    """
+    volume = gaussian_filter(
+        np.random.default_rng(41).random((54, 192, 288)), sigma=(2, 3, 3)
+    )
+    # Beads outside the overlap reveal the camera rotation in both tiles.
+    beads = [(12, 80, 40), (24, 120, 50), (18, 100, 235)]
+    for z, y, x in beads:
+        volume[z - 2 : z + 3, y - 2 : y + 3, x - 2 : x + 3] = 1
+    step = 84 * datastore.voxel_size_zyx_um[2]
+    storage = {"chunks": (8, 64, 64), "shards": (48, 192, 192)} if sharded else {}
+    for tile, (z_start, x_start) in enumerate(((0, 0), (3, 96))):
+        image = (
+            volume[z_start : z_start + 48, :, x_start : x_start + 192] * 60000
+        ).astype(np.uint16)
+        image[:, :4, :] = image[:, -4:, :] = 0
+        image[:, :, :4] = image[:, :, -4:] = 0
+        datastore.save_local_corrected_image(image, tile, round=0, **storage)
+        datastore.save_local_stage_position_zyx_um(
+            [10, 20, 30 + tile * step], camera, tile, 0
+        )
+    return volume, beads
+
+
 @pytest.mark.integration
 @pytest.mark.parametrize("axial_spacing", [0.315, 1.0, 1.5])
 def test_global_registration_recovers_known_axial_and_lateral_tile_displacements(
@@ -197,19 +231,7 @@ def test_global_registration_recovers_known_axial_and_lateral_tile_displacements
         Native axial spacing in micrometers.
     """
     preprocessor.datastore.voxel_size_zyx_um = [axial_spacing, 0.081, 0.081]
-    volume = gaussian_filter(
-        np.random.default_rng(41).random((54, 192, 288)), sigma=(2, 3, 3)
-    )
-    for tile, (z_start, x_start, stage_x) in enumerate(
-        [(0, 0, 30.0), (3, 96, 30.0 + 84 * 0.081)]
-    ):
-        image = (
-            volume[z_start : z_start + 48, :, x_start : x_start + 192] * 60000
-        ).astype(np.uint16)
-        preprocessor.datastore.save_local_corrected_image(image, tile=tile, round=0)
-        preprocessor.datastore.save_local_stage_position_zyx_um(
-            [10, 20, stage_x], np.eye(4), tile=tile, round=0
-        )
+    _acquire_tile_pair(preprocessor.datastore, np.eye(4))
     preprocessor.global_register(create_max_proj_tiff=False)
     affine, _, _ = preprocessor.datastore.load_global_coord_xforms_um(tile=1)
     np.testing.assert_allclose(affine[:3, :3], np.eye(3), rtol=0, atol=1e-7)
@@ -248,31 +270,13 @@ def test_two_tile_registration_fuses_directly_to_zarr(
     from skimage.transform import downscale_local_mean
 
     datastore = preprocessor.datastore
-    volume = gaussian_filter(
-        np.random.default_rng(41).random((54, 192, 288)), sigma=(2, 3, 3)
-    )
-    # Beads outside the overlap reveal the camera rotation in both tiles.
-    beads = [(12, 80, 40), (24, 120, 50), (18, 100, 235)]
-    for z, y, x in beads:
-        volume[z - 2 : z + 3, y - 2 : y + 3, x - 2 : x + 3] = 1
     angle = np.deg2rad(camera_angle_deg)
     camera = np.eye(4)
     camera[1:3, 1:3] = [
         [np.cos(angle), -np.sin(angle)],
         [np.sin(angle), np.cos(angle)],
     ]
-    tiles = [(0, 0, 30.0), (3, 96, 30.0 + 84 * 0.4)]
-    for tile, (z_start, x_start, stage_x) in enumerate(tiles):
-        image = (
-            volume[z_start : z_start + 48, :, x_start : x_start + 192] * 60000
-        ).astype(np.uint16)
-        image[:, :4, :] = image[:, -4:, :] = 0
-        image[:, :, :4] = image[:, :, -4:] = 0
-        storage = {"chunks": (8, 64, 64), "shards": (48, 192, 192)} if sharded else {}
-        datastore.save_local_corrected_image(image, tile=tile, round=0, **storage)
-        datastore.save_local_stage_position_zyx_um(
-            [10, 20, stage_x], camera, tile=tile, round=0
-        )
+    volume, beads = _acquire_tile_pair(datastore, camera, sharded=sharded)
     open_group(datastore.tile_scene_path).validate(strict=True)
     scene = read_scene(datastore.tile_scene_path)
     for tile in datastore.tile_ids:
