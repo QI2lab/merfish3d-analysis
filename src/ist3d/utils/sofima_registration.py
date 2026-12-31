@@ -156,70 +156,43 @@ def _stabilize_axial_flow_component(
         Flow field with the Z channel clipped around its robust median, and
         metadata describing the clipping.
     """
+    axial = flow_xyz[2]
+    finite = np.isfinite(axial)
+    values = axial[finite]
+    median = float(np.median(values)) if values.size else 0.0
+    limit = config.max_local_z_displacement_px
     stabilized = flow_xyz.copy()
-    axial_flow = stabilized[2]
-    finite_mask = np.isfinite(axial_flow)
-    if not np.any(finite_mask):
-        stabilized[2] = 0.0
-        return stabilized, {
-            "axial_flow_stabilized": True,
-            "axial_flow_valid_vectors": 0,
-            "axial_flow_median_px": 0.0,
-            "axial_flow_max_local_displacement_px": (
-                config.max_local_z_displacement_px
-            ),
-            "axial_flow_clipped_vectors": int(axial_flow.size),
-        }
+    clipped = stabilized[2]
+    np.clip(axial, median - limit, median + limit, out=clipped)
+    clipped[~finite] = median
 
-    finite_values = axial_flow[finite_mask]
-    median_z = float(np.median(finite_values))
-    lower = median_z - config.max_local_z_displacement_px
-    upper = median_z + config.max_local_z_displacement_px
-    clipped = np.clip(axial_flow, lower, upper)
-    clipped = np.where(finite_mask, clipped, median_z)
-    clipped_count = int(
-        np.sum(np.abs(clipped - axial_flow) > config.normalization_epsilon)
-    )
-    stabilized[2] = clipped
-
-    return stabilized, {
+    metadata = {
         "axial_flow_stabilized": True,
-        "axial_flow_valid_vectors": int(np.sum(finite_mask)),
-        "axial_flow_median_px": median_z,
-        "axial_flow_max_local_displacement_px": (config.max_local_z_displacement_px),
-        "axial_flow_clipped_vectors": clipped_count,
-        "axial_flow_preclip_min_px": float(np.min(finite_values)),
-        "axial_flow_preclip_max_px": float(np.max(finite_values)),
+        "axial_flow_valid_vectors": values.size,
+        "axial_flow_median_px": median,
+        "axial_flow_max_local_displacement_px": limit,
+        "axial_flow_clipped_vectors": axial.size,
     }
+    if values.size:
+        metadata["axial_flow_clipped_vectors"] = int(
+            np.count_nonzero(np.abs(clipped - axial) > config.normalization_epsilon)
+        )
+        metadata["axial_flow_preclip_min_px"] = float(values.min())
+        metadata["axial_flow_preclip_max_px"] = float(values.max())
+    return stabilized, metadata
 
 
-def _normalized_mean_squared_error(
-    fixed_zyx: np.ndarray,
-    moving_zyx: np.ndarray,
-) -> float:
-    """
-    Return normalized mean-squared error between two images.
+def _normalize_fiducial(image: np.ndarray) -> np.ndarray:
+    """Standardize intensities for comparing affine and deformable alignment.
 
     Parameters
     ----------
-    fixed_zyx : numpy.ndarray
-        Fixed reference image.
-    moving_zyx : numpy.ndarray
-        Moving image sampled on the reference grid.
-
-    Returns
-    -------
-    float
-        Mean-squared error after robust intensity normalization.
+    image : numpy.ndarray
+        Fiducial volume on the reference ZYX grid.
     """
-    fixed = np.asarray(fixed_zyx, dtype=np.float32)
-    moving = np.asarray(moving_zyx, dtype=np.float32)
-    epsilon = np.finfo(np.float32).eps
-    fixed_scale = max(float(np.std(fixed)), epsilon)
-    moving_scale = max(float(np.std(moving)), epsilon)
-    fixed_normalized = (fixed - float(np.mean(fixed))) / fixed_scale
-    moving_normalized = (moving - float(np.mean(moving))) / moving_scale
-    return float(np.mean((fixed_normalized - moving_normalized) ** 2))
+    image = np.asarray(image, dtype=np.float32)
+    scale = max(float(np.std(image)), np.finfo(np.float32).eps)
+    return (image - float(np.mean(image))) / scale
 
 
 def _compose_flow_fields_same_grid(
@@ -260,17 +233,12 @@ def _compose_flow_fields_same_grid(
 
     base_flow = jnp.asarray(base_flow_xyz, dtype=jnp.float32)
     residual_flow = jnp.asarray(residual_flow_xyz, dtype=jnp.float32)
-    z_grid, y_grid, x_grid = jnp.indices(base_flow.shape[1:], dtype=jnp.float32)
-    shifted_zyx = (
-        box_start_xyz[2] + z_grid * stride_zyx[0] + residual_flow[2],
-        box_start_xyz[1] + y_grid * stride_zyx[1] + residual_flow[1],
-        box_start_xyz[0] + x_grid * stride_zyx[2] + residual_flow[0],
-    )
-    coords = (
-        (shifted_zyx[0] - box_start_xyz[2]) / stride_zyx[0],
-        (shifted_zyx[1] - box_start_xyz[1]) / stride_zyx[1],
-        (shifted_zyx[2] - box_start_xyz[0]) / stride_zyx[2],
-    )
+    # SOFIMA vectors are XYZ, while map_coordinates samples a ZYX lattice.
+    origin = jnp.asarray(box_start_xyz[::-1], dtype=jnp.float32)[:, None, None, None]
+    stride = jnp.asarray(stride_zyx, dtype=jnp.float32)[:, None, None, None]
+    grid = jnp.indices(base_flow.shape[1:], dtype=jnp.float32)
+    shifted = origin + grid * stride + residual_flow[::-1]
+    coords = tuple((shifted - origin) / stride)
     sampled_base = jnp.stack(
         [
             map_coordinates(component, coords, order=1, mode="nearest")
@@ -621,10 +589,11 @@ def estimate_sofima_flow_field_xyz_px(
     flow, axial_metadata = _stabilize_axial_flow_component(flow, config)
     metadata.update(axial_metadata)
     corrected = warp(sofima_flow_field_xyz_px=flow)
-    affine_error = _normalized_mean_squared_error(
-        fixed_zyx, moving_affine_initialized_zyx
+    reference = _normalize_fiducial(fixed_zyx)
+    affine_error = float(
+        np.mean((reference - _normalize_fiducial(moving_affine_initialized_zyx)) ** 2)
     )
-    sofima_error = _normalized_mean_squared_error(fixed_zyx, corrected)
+    sofima_error = float(np.mean((reference - _normalize_fiducial(corrected)) ** 2))
     metadata["affine_normalized_mse"] = affine_error
     metadata["sofima_normalized_mse"] = sofima_error
     if sofima_error >= affine_error:
