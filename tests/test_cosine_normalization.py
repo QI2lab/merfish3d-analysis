@@ -120,7 +120,7 @@ def test_bounded_bfgs_solves_quadratic_with_active_bound():
 
     with pytest.raises(RuntimeError, match="iteration limit"):
         _bounded_bfgs(objective, cp.ones(3), max_iterations=1)
-    observed = _bounded_bfgs(objective, cp.ones(3))
+    observed, _ = _bounded_bfgs(objective, cp.ones(3))
     np.testing.assert_allclose(cp.asnumpy(observed), [1e-6, 1.5, 4.0], atol=2e-5)
 
 
@@ -140,7 +140,7 @@ def test_bounded_bfgs_resolves_large_curvature():
         delta = values - 1
         return 1e9 * cp.dot(delta, delta), 2e9 * delta
 
-    observed = _bounded_bfgs(objective, cp.array([2.0]))
+    observed, _ = _bounded_bfgs(objective, cp.array([2.0]))
     np.testing.assert_allclose(cp.asnumpy(observed), [1.0], atol=1e-7)
 
 
@@ -211,18 +211,14 @@ def test_cosine_stationarity_uses_inner_solver_tolerances(six_bit_codewords):
     assignments = cp.repeat(cp.arange(2), 20)
     traces = codebook[assignments] * cp.array([0.7, 1.4, 0.8, 1.2, 1.1, 0.9])
     config = CosineOptimizationConfig(penalty_entropy=0, penalty_l2=0)
-    first = {}
-    divisors = fit_cosine_divisors(
-        cp.ones(6), [traces], [assignments], codebook, config, diagnostics=first
+    divisors, stationary = fit_cosine_divisors(
+        cp.ones(6), [traces], [assignments], codebook, config, return_stationary=True
     )
-    assert not first["stationary"]
-    assert first["final_loss"] < first["initial_loss"]
-    second = {}
-    fit_cosine_divisors(
-        divisors, [traces], [assignments], codebook, config, diagnostics=second
+    assert not stationary
+    _, stationary = fit_cosine_divisors(
+        divisors, [traces], [assignments], codebook, config, return_stationary=True
     )
-    assert second["stationary"]
-    assert second["initial_loss"] >= second["final_loss"]
+    assert stationary
 
 
 @pytest.mark.unit
@@ -286,7 +282,7 @@ def test_bounded_bfgs_linear_and_domain_limits():
         """
         return cp.where(x.min() < 1, cp.inf, x.sum()), cp.ones_like(x)
 
-    values = _bounded_bfgs(linear, cp.array([2.0]), lower_bound=0.5)
+    values, _ = _bounded_bfgs(linear, cp.array([2.0]), lower_bound=0.5)
     np.testing.assert_allclose(cp.asnumpy(values), [0.5])
     with pytest.raises(RuntimeError, match="line search"):
         _bounded_bfgs(restricted, cp.ones(1))

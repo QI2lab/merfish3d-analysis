@@ -322,7 +322,6 @@ class _CoSiDDecoder(istDecode):
         self._histogram_divisors = self._fit_histogram_divisors(batches)
         del batches
         self._cosine_divisors = np.ones(self._n_merfish_bits, dtype=np.float64)
-        iterations = []
         previous_signature = None
         for iteration in trange(
             n_iterations, desc="Cosine normalization", disable=not self._verbose
@@ -345,26 +344,19 @@ class _CoSiDDecoder(istDecode):
             assignments = [batches[tile][1] for tile in tiles]
             signature = tuple(batches[tile][2] for tile in tiles)
             del batches
-            diagnostics = {}
-            self._cosine_divisors = cp.asnumpy(
-                fit_cosine_divisors(
-                    self._cosine_divisors,
-                    traces,
-                    assignments,
-                    self._decoding_matrix,
-                    config,
-                    diagnostics=diagnostics,
-                )
+            divisors, stationary = fit_cosine_divisors(
+                self._cosine_divisors,
+                traces,
+                assignments,
+                self._decoding_matrix,
+                config,
+                return_stationary=True,
             )
-            converged = signature == previous_signature and diagnostics["stationary"]
-            n_pixels = sum(len(value) for value in assignments)
+            self._cosine_divisors = cp.asnumpy(divisors)
             del traces, assignments
-            iterations.append({"sampled_pixels": n_pixels, "converged": converged})
-            previous_signature = signature
-            if self._verbose:
-                print(f"Cosine iteration {iteration + 1}: {n_pixels:,} training pixels")
-            if converged:
+            if stationary and signature == previous_signature:
                 break
+            previous_signature = signature
         self._datastore.save_decode_normalization_vectors(
             self._decode_run_key,
             "cosid",
@@ -375,7 +367,6 @@ class _CoSiDDecoder(istDecode):
                 "config": asdict(config),
                 "training_tiles": tiles,
                 "z_range": self._z_range,
-                "iterations": iterations,
                 "estimate_chromatic_affines": estimate_chromatic,
                 "chromatic_config": asdict(self._chromatic_affine_config)
                 if estimate_chromatic

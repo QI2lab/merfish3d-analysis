@@ -134,12 +134,9 @@ def test_cosine_fit_and_decode_masked_readout_acquisition(image_datastore, gpu_c
     for tile in range(datastore.num_tiles):
         calls = datastore.load_local_decoded_spots(tile, decode_run_key=run)
         assert calls.gene_id.value_counts().to_dict() == {"A": 2, "Blank1": 1}
-    histogram, divisors, metadata = datastore.load_decode_normalization_vectors(
-        run, "cosid"
-    )
+    histogram, divisors, _ = datastore.load_decode_normalization_vectors(run, "cosid")
     np.testing.assert_array_equal(histogram, gains + 2)
     assert np.all(divisors > 0)
-    assert metadata["iterations"][0]["sampled_pixels"] == 27 * datastore.num_tiles
 
     reopened = istDatastore(datastore.datastore_path)
     decoder = istDecode(

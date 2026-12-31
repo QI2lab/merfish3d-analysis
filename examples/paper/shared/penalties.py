@@ -52,9 +52,6 @@ def train(
     for iteration in range(10):
         if not active:
             break
-        print(
-            f"Iteration {iteration + 1}, fitting {len(active)} combinations", flush=True
-        )
         batches = {key: [] for key in active}
         for tile in tiles:
             if training is not None:
@@ -75,18 +72,16 @@ def train(
             config = replace(
                 decoder._cosine_config, penalty_l2=pair[0], penalty_entropy=pair[1]
             )
-            diagnostics = {}
-            vectors[pair] = cp.asnumpy(
-                fit_cosine_divisors(
-                    vectors[pair],
-                    traces,
-                    labels,
-                    decoder._decoding_matrix,
-                    config,
-                    diagnostics=diagnostics,
-                )
+            divisors, stationary = fit_cosine_divisors(
+                vectors[pair],
+                traces,
+                labels,
+                decoder._decoding_matrix,
+                config,
+                return_stationary=True,
             )
-            if previous.get(pair) == signature and diagnostics["stationary"]:
+            vectors[pair] = cp.asnumpy(divisors)
+            if stationary and previous.get(pair) == signature:
                 active.remove(pair)
             previous[pair] = signature
             del traces, labels

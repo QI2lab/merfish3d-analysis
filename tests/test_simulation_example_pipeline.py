@@ -1086,11 +1086,10 @@ def test_ist3d_commands_decode_simulation_ground_truth(
                 normalization_features or "all"
             )
     else:
-        histogram, cosine, metadata = datastore.load_decode_normalization_vectors(
+        histogram, cosine, _ = datastore.load_decode_normalization_vectors(
             decode_run_key, "cosid"
         )
         assert np.all(histogram > 0) and np.all(cosine > 0)
-        assert metadata["iterations"][0]["sampled_pixels"] > 0
     scores = calculate_F1(case_root, search_radius=1.0, decode_run_key=decode_run_key)
     tp, fp, fn = (
         scores[key] for key in ("True Positives", "False Positives", "False Negatives")
