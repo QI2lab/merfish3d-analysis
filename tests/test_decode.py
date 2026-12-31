@@ -550,9 +550,7 @@ def test_readout_prediction_precedes_warp_and_crop(
 
 @pytest.mark.unit
 @pytest.mark.parametrize("image_datastore", ["with_blank"], indirect=True)
-@pytest.mark.parametrize(
-    "decoder_method", [pytest.param("iterative", marks=pytest.mark.gpu), "cosid"]
-)
+@pytest.mark.parametrize("decoder_method", ["iterative", "cosid"])
 def test_unit_codebook_excludes_single_bit_targets(decoder_method, image_datastore):
     """Exclude single-bit targets and check decoder-specific HW4 geometry.
 

@@ -985,131 +985,6 @@ class _IterativeDecoder(istDecode):
                 f"'none'. Got {normalization_method!r}."
             )
 
-    def _display_results(self) -> None:
-        """Display image, normalized pixels, labels, magnitude, and distance in NDV."""
-        from ist3d.viewer.diagnostics import show_diagnostic_images
-
-        show_diagnostic_images(
-            {
-                "image": self._image_data,
-                "scaled pixels": self._scaled_pixel_images,
-                "decoded": self._decoded_image,
-                "magnitude": self._magnitude_image,
-                "distance": self._distance_image,
-            },
-            self._datastore.voxel_size_zyx_um,
-        )
-
-    def _decode_thresholds(
-        self, magnitude_threshold: Sequence[float] | None, minimum_pixels: float | None
-    ) -> tuple[Sequence[float], float]:
-        """Resolve the shared iterative fit and decode thresholds.
-
-        Parameters
-        ----------
-        magnitude_threshold : sequence of float or None
-            Inclusive pixel-trace magnitude bounds, defaulting to (1.5, 10.0).
-        minimum_pixels : float or None
-            Minimum component size, defaulting to the decoder's 2D or 3D limit.
-        """
-        if magnitude_threshold is None:
-            magnitude_threshold = DEFAULT_DECODE_MAGNITUDE_THRESHOLD
-        if minimum_pixels is None:
-            minimum_pixels = self._default_minimum_pixels()
-        return magnitude_threshold, minimum_pixels
-
-    def _decode_one_tile(
-        self,
-        tile_idx: int = 0,
-        gpu_id: int = 0,
-        display_results: bool = False,
-        return_results: bool = False,
-        lowpass_sigma: Sequence[float] | None = DEFAULT_DECODE_LOWPASS_SIGMA,
-        magnitude_threshold: Sequence[float] | None = None,
-        minimum_pixels: float | None = None,
-        *,
-        normalization_method: Literal["iterative", "global", "none"] = "iterative",
-    ) -> tuple[np.ndarray, ...] | None:
-        """Decode one tile.
-
-        Helper function to decode one tile. Can also display results in NDV or return results as np.ndarray.
-
-        Parameters
-        ----------
-        tile_idx : int, default 0
-            Tile index.
-        gpu_id : int, default 0
-            GPU ID to use for decoding.
-        display_results : bool, default False
-            Display results in NDV.
-        return_results : bool, default False
-            Return results as np.ndarray
-        lowpass_sigma : Sequence[float] or None, default (3, 1, 1)
-            Gaussian standard deviations in ZYX pixels; None disables filtering.
-        magnitude_threshold : Sequence[float] or None, optional
-            Inclusive lower and upper pixel-trace L2 magnitudes. None uses
-            (1.5, 10.0).
-        minimum_pixels : float, optional
-            Minimum number of pixels for a barcode.
-        normalization_method : {"iterative", "global", "none"}, default "iterative"
-            Normalization source for pixel traces. ``iterative`` uses cached or
-            calculated iterative normalization, ``global`` uses global
-            normalization, and ``none`` decodes unnormalized traces.
-
-        Returns
-        -------
-        tuple[np.ndarray,...]
-            If return_results is True, returns a tuple of np.ndarray containing the following:
-            1. Image data (filtered or unfiltered).
-            2. Scaled pixel images.
-            3. Magnitude image.
-            4. Distance image.
-            5. Decoded image.
-        """
-        import cupy as cp
-
-        with cp.cuda.Device(gpu_id):
-            magnitude_threshold, minimum_pixels = self._decode_thresholds(
-                magnitude_threshold, minimum_pixels
-            )
-            self._prepare_normalization_state(
-                normalization_method=normalization_method,
-                gpu_id=gpu_id,
-                lowpass_sigma=lowpass_sigma,
-            )
-
-            self._tile_idx = tile_idx
-            self._load_bit_data(
-                gpu_id=gpu_id,
-            )
-            sigma = self._effective_lowpass_sigma(lowpass_sigma)
-            if sigma is not None and all(sigma):
-                for bit, image in enumerate(self._image_data):
-                    self._image_data[bit] = cp.asnumpy(
-                        self._lowpass_image(cp.asarray(image), sigma)
-                    )
-
-            self._decode_pixels(
-                magnitude_threshold=magnitude_threshold,
-                gpu_id=gpu_id,
-            )
-            self._extract_barcodes(minimum_pixels=minimum_pixels, gpu_id=gpu_id)
-
-            if display_results:
-                if not (self._df_barcodes.empty):
-                    print(f"Number of extracted barcodes: {len(self._df_barcodes)}")
-                else:
-                    print("No barcodes extracted.")
-                self._display_results()
-            if return_results:
-                return (
-                    self._image_data,
-                    self._scaled_pixel_images,
-                    self._magnitude_image,
-                    self._distance_image,
-                    self._decoded_image,
-                )
-
     def _fit_normalization(
         self,
         n_random_tiles: int = 5,
@@ -1156,9 +1031,10 @@ class _IterativeDecoder(istDecode):
 
         if self._num_gpus < 1:
             raise RuntimeError("No GPUs allocated.")
-        magnitude_threshold, minimum_pixels = self._decode_thresholds(
-            magnitude_threshold, minimum_pixels
-        )
+        if magnitude_threshold is None:
+            magnitude_threshold = DEFAULT_DECODE_MAGNITUDE_THRESHOLD
+        if minimum_pixels is None:
+            minimum_pixels = self._default_minimum_pixels()
         (
             self._optimization_excluded_gene_ids,
             excluded_codeword_indices,

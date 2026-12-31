@@ -862,26 +862,6 @@ class _CoSiDDecoder(istDecode):
                 else cp.asnumpy(decoded)
             )
 
-    def _display_results(self) -> None:
-        """Display masked images, scaled intensities, and retained assignments."""
-        import cupy as cp
-
-        from ist3d.viewer.diagnostics import show_diagnostic_images
-
-        decoded = cp.asnumpy(self._decoded_image)
-        show_diagnostic_images(
-            {
-                "image": cp.asnumpy(self._image_data),
-                "scaled pixels": cp.asnumpy(self._scaled_pixel_images),
-                "decoded": decoded,
-                "magnitude": cp.asnumpy(self._magnitude_image),
-                "distance": np.where(
-                    decoded >= 0, cp.asnumpy(self._distance_image), np.nan
-                ),
-            },
-            self._datastore.voxel_size_zyx_um,
-        )
-
     def _decode_loaded_tile(
         self,
         magnitude_threshold: float,
@@ -915,68 +895,3 @@ class _CoSiDDecoder(istDecode):
         self._use_host_tile()
         self._decode_pixels(magnitude_threshold, distance_threshold, gpu_id)
         self._extract_barcodes(minimum_pixels, gpu_id)
-
-    def _decode_one_tile(
-        self,
-        tile_idx: int = 0,
-        gpu_id: int = 0,
-        display_results: bool = False,
-        return_results: bool = False,
-        magnitude_threshold: float = DEFAULT_DECODE_MAGNITUDE_THRESHOLD,
-        minimum_pixels: int | None = None,
-        *,
-        distance_threshold: float = DEFAULT_DECODE_DISTANCE_THRESHOLD,
-    ) -> tuple[np.ndarray, ...] | None:
-        """Decode one tile using the learned cosine normalization.
-
-        Parameters
-        ----------
-        tile_idx : int, default 0
-            Zero-based tile index.
-        gpu_id : int, default 0
-            CUDA device index.
-        display_results : bool, default False
-            Display diagnostic images in NDV.
-        return_results : bool, default False
-            Return diagnostic arrays.
-        magnitude_threshold : float, default 0.75
-            Inclusive minimum scaled pixel L2 magnitude.
-        minimum_pixels : int or None, default None
-            Minimum component size. None selects seven pixels in 2D or
-            sixteen voxels in 3D.
-        distance_threshold : float, default 0.5176
-            Inclusive maximum distance to the nearest unit codeword.
-
-        Returns
-        -------
-        tuple of numpy.ndarray or None
-            Masked readout intensities in BZYX order, scaled BZYX intensities,
-            ZYX magnitudes, ZYX distances, and retained ZYX codeword labels
-            when return_results is True. Distances outside retained components
-            are NaN.
-        """
-        import cupy as cp
-
-        self._load_cosine_normalization_vectors()
-        self._tile_idx = tile_idx
-        self._barcodes_filtered = False
-        minimum_pixels = (
-            self._default_minimum_pixels() if minimum_pixels is None else minimum_pixels
-        )
-        with cp.cuda.Device(gpu_id), _gpu_memory_budget(gpu_id):
-            self._load_bit_data(gpu_id=gpu_id)
-            self._decode_loaded_tile(
-                magnitude_threshold, distance_threshold, minimum_pixels, gpu_id
-            )
-        if display_results:
-            self._display_results()
-        if return_results:
-            decoded = cp.asnumpy(self._decoded_image)
-            return (
-                cp.asnumpy(self._image_data),
-                cp.asnumpy(self._scaled_pixel_images),
-                cp.asnumpy(self._magnitude_image),
-                np.where(decoded >= 0, cp.asnumpy(self._distance_image), np.nan),
-                decoded,
-            )
-        return None

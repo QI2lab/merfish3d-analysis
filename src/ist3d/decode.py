@@ -18,7 +18,7 @@ from scipy.spatial import cKDTree
 from tqdm import tqdm
 
 from ist3d import istDatastore
-from ist3d._gpu import _is_gpu_memory_error, run_gpu_workers
+from ist3d._gpu import _gpu_memory_budget, _is_gpu_memory_error, run_gpu_workers
 from ist3d.utils.chromatic import (
     ChromaticAffineEstimationConfig,
     fit_rna_chromatic_affine,
@@ -325,13 +325,17 @@ class istDecode:
                 raise ValueError(
                     "ist3d-iterative uses the fixed HW4/HD4 distance cutoff."
                 )
-            if magnitude_threshold is not None and np.ndim(magnitude_threshold) == 0:
+            if magnitude_threshold is not None and np.shape(magnitude_threshold) != (
+                2,
+            ):
                 raise ValueError(
                     "ist3d-iterative requires lower and upper magnitude limits."
                 )
             return {
                 "lowpass_sigma": lowpass_sigma,
-                "magnitude_threshold": magnitude_threshold,
+                "magnitude_threshold": DEFAULT_DECODE_MAGNITUDE_THRESHOLD
+                if magnitude_threshold is None
+                else magnitude_threshold,
                 "normalization_method": normalization_method,
             }
         if normalization_method != "iterative" or (
@@ -445,21 +449,58 @@ class istDecode:
         Returns
         -------
         tuple of numpy.ndarray or None
-            Diagnostic images when requested, in the selected decoder's format.
+            Registered and scaled BZYX readouts, then ZYX magnitude, distance
+            and codeword index. Rejected CoSiD distances are NaN.
         """
-        return self._decode_one_tile(
-            tile_idx=tile_idx,
-            gpu_id=gpu_id,
-            display_results=display_results,
-            return_results=return_results,
-            minimum_pixels=minimum_pixels,
-            **self._decode_options(
-                lowpass_sigma,
-                magnitude_threshold,
-                normalization_method,
-                distance_threshold,
-            ),
+        import cupy as cp
+
+        options = self._decode_options(
+            lowpass_sigma, magnitude_threshold, normalization_method, distance_threshold
         )
+        self._tile_idx = tile_idx
+        self._barcodes_filtered = False
+        if minimum_pixels is None:
+            minimum_pixels = self._default_minimum_pixels()
+        if self._decoder == "cosid":
+            self._load_cosine_normalization_vectors()
+            with _gpu_memory_budget(gpu_id):
+                self._load_bit_data(gpu_id=gpu_id)
+                self._decode_loaded_tile(
+                    minimum_pixels=minimum_pixels, gpu_id=gpu_id, **options
+                )
+        else:
+            with cp.cuda.Device(gpu_id):
+                self._prepare_normalization_state(
+                    normalization_method, gpu_id=gpu_id, lowpass_sigma=lowpass_sigma
+                )
+                self._load_bit_data(gpu_id=gpu_id)
+                sigma = self._effective_lowpass_sigma(lowpass_sigma)
+                if sigma and all(sigma):
+                    for bit, image in enumerate(self._image_data):
+                        self._image_data[bit] = cp.asnumpy(
+                            self._lowpass_image(cp.asarray(image), sigma)
+                        )
+                self._decode_pixels(options["magnitude_threshold"], gpu_id)
+                self._extract_barcodes(minimum_pixels=minimum_pixels, gpu_id=gpu_id)
+
+        if not (display_results or return_results):
+            return None
+        decoded = cp.asnumpy(self._decoded_image)
+        distances = cp.asnumpy(self._distance_image)
+        if self._decoder == "cosid":
+            distances = np.where(decoded >= 0, distances, np.nan)
+        images = {
+            "image": cp.asnumpy(self._image_data),
+            "scaled pixels": cp.asnumpy(self._scaled_pixel_images),
+            "magnitude": cp.asnumpy(self._magnitude_image),
+            "distance": distances,
+            "decoded": decoded,
+        }
+        if display_results:
+            from ist3d.viewer.diagnostics import show_diagnostic_images
+
+            show_diagnostic_images(images, self._datastore.voxel_size_zyx_um)
+        return tuple(images.values()) if return_results else None
 
     def decode_all_tiles(
         self,
@@ -557,8 +598,6 @@ class istDecode:
         tile_indices : Sequence[int] or None, default None
             Explicit zero-based candidates. Inspect all unique candidates.
         """
-        import cupy as cp
-
         if count < 1:
             raise ValueError("The normalization tile count must be at least one.")
         all_tiles = list(range(len(self._datastore.tile_ids)))
@@ -586,6 +625,8 @@ class istDecode:
                 )
                 has_signal = image_has_signal(image, mask=mask)
             else:
+                import cupy as cp
+
                 with cp.cuda.Device(0):
                     has_signal = image_has_signal(cp.asarray(image))
             if has_signal:
@@ -1275,8 +1316,6 @@ class istDecode:
         vector_distance_bins : Sequence[float] or None
             Minimum unit-codeword distance bin edges. None uses equal-width bins.
         """
-        import cupy as cp
-
         columns = ["magnitude_mean", "area", "distance_min"]
         missing = sorted({"gene_id", *columns} - set(self._df_barcodes_loaded.columns))
         if missing:
@@ -1379,6 +1418,8 @@ class istDecode:
                 vector_distance_bins=edges[2],
             )
             shape = tuple(len(bins) - 1 for bins in edges)
+            import cupy as cp
+
             data = cp.asarray(features)
             indices = cp.column_stack(
                 [
@@ -1630,10 +1671,10 @@ class istDecode:
         np.ndarray
             Copy of the latest decoded ZYX label image, or an empty array before decoding.
         """
-        import cupy as cp
-
         if not hasattr(self, "_decoded_image"):
             return np.empty((0,), dtype=np.int16)
         if isinstance(self._decoded_image, np.ndarray):
             return self._decoded_image.copy()
+        import cupy as cp
+
         return cp.asnumpy(self._decoded_image)
