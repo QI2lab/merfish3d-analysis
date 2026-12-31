@@ -115,6 +115,43 @@ def test_deconvolution_retains_the_crop_that_fits_gpu_memory(cuda, calibrated_re
 
 @pytest.mark.unit
 @pytest.mark.gpu
+@pytest.mark.parametrize("image_datastore", ["segmentation"], indirect=True)
+def test_readout_worker_predicts_only_barcodes(cuda, single_round_acquisition):
+    """Deconvolve both uses of a channel and call U-FISH only on its barcode.
+
+    Parameters
+    ----------
+    cuda : module
+        CuPy with an available CUDA device.
+    single_round_acquisition : istDatastore
+        First-round images with a dedicated nuclear stain in the final round.
+    """
+    from ufish.api import UFish
+
+    store = single_round_acquisition
+    r, c = store.segmentation_sources["nucleus"]
+    native = store.load_local_corrected_image(0, bit=0, return_future=False)
+    store.save_local_corrected_image(native, 0, round=r, channel=c, psf_idx=c)
+    processor = istPreprocess(store, decon_readout=True, registration_diagnostics=True)
+    processor.tile_id = 0
+    model = UFish(device="cuda").load_weights()
+    processor._prepare_readouts([0, (r, c)], model)
+
+    restored, prediction = store.load_local_decode_images(0, 0, return_future=False)
+    stain = store.load_local_deconvolved_image(
+        0, round=r, channel=c, return_future=False
+    )
+    np.testing.assert_array_equal(stain, restored)
+    assert (
+        store.local_image_path(0, "feature_predictor_data", round=r, channel=c) is None
+    )
+    spots = store.load_local_feature_predictor_spots(0, 0)
+    assert not spots.empty
+    np.testing.assert_array_equal(spots[["z", "y", "x"]], model.call_spots(prediction))
+
+
+@pytest.mark.unit
+@pytest.mark.gpu
 @pytest.mark.parametrize("image_datastore", ["single_readout"], indirect=True)
 def test_readout_predictions_follow_the_selected_source(cuda, single_round_acquisition):
     """Refresh U-FISH when the native source changes and reuse matching results.
@@ -127,11 +164,10 @@ def test_readout_predictions_follow_the_selected_source(cuda, single_round_acqui
         Acquired fiducial and barcode images.
     """
     store = single_round_acquisition
-    processor = istPreprocess(
-        store, decon_fiducial=False, decon_readout=True, verbose=0
-    )
+    processor = istPreprocess(store, decon_readout=True, verbose=0)
     processor.register_one_tile(store.tile_ids[0])
     assert not store.datastore_state["LocalRegistered"]
+    assert store.local_image_path(0, "decon_data", round=0) is not None
     np.testing.assert_array_equal(
         store.load_local_round_transform_zyx_um(0, 0), np.eye(4)
     )
@@ -208,6 +244,7 @@ def test_fiducial_only_saves_round_pulls_in_micrometers(
         store,
         decon_fiducial=False,
         perform_deformable_registration=deformable,
+        registration_diagnostics=True,
         verbose=0,
     )
     processor.register_all_tiles(process_readouts=False)
