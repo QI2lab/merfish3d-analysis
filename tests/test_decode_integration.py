@@ -445,10 +445,12 @@ def test_cosine_training_memory_budget(image_datastore):
     image_datastore : istDatastore
         Registered acquisition with known masked pixel counts.
     """
+    from functools import partial
+
     import cupy as cp
 
     ds = image_datastore
-    _, raw = _populate_masked_acquisition(ds, (8, 128, 128))
+    gains, raw = _populate_masked_acquisition(ds, (8, 128, 128))
     decoder = istDecode(ds, merfish_bits=6, decoder="cosid")
     decoder._tile_idx = 0
     decoder._load_bit_data()
@@ -463,6 +465,16 @@ def test_cosine_training_memory_budget(image_datastore):
                 histogram, np.bincount(values.astype(int).ravel())
             )
         assert isinstance(decoder._image_data, np.ndarray)
+
+        # Combining the counts can evict the last tile entirely.
+        pool.set_limit(size=limit)
+        decoder._load_bit_data()
+        pool.free_all_blocks()
+        pool.set_limit(size=pool.used_bytes())
+        fitted = decoder._retry_on_memory_error(
+            partial(decoder._fit_histogram_divisors, {0: counts})
+        )
+        np.testing.assert_array_equal(fitted, gains + 2)
     finally:
         pool.set_limit(size=limit)
         decoder._cleanup()

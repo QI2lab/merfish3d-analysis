@@ -538,3 +538,36 @@ def test_global_scales_with_empty_cell_masks(image_datastore):
     scales, offsets, _ = ds.load_decode_normalization_vectors(None, "global")
     np.testing.assert_array_equal(scales, np.ones(ds.num_bits))
     np.testing.assert_array_equal(offsets, np.zeros(ds.num_bits))
+
+
+@pytest.mark.unit
+def test_cell_mask_uses_nonempty_geojson_rings(image_datastore):
+    """Rasterize valid XY geometry when another cell has no vertices.
+
+    Parameters
+    ----------
+    image_datastore : istDatastore
+        Acquisition with a projection and world-space cell outlines.
+    """
+    path = image_datastore.cellpose_outlines_path
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(
+            {
+                "features": [
+                    {
+                        "properties": {"cell_id": cell},
+                        "geometry": {"type": "Polygon", "coordinates": [ring]},
+                    }
+                    for cell, ring in enumerate(
+                        [[], [[0, 0], [1, 0], [1, 1], [0, 1], [0, 0]]], start=1
+                    )
+                ]
+            }
+        )
+    )
+    decoder = istDecode(image_datastore, merfish_bits=4)
+    mask = decoder._normalization_cell_mask_for_tile(
+        tile_id="tile0000", image_shape_zyx=(2, 8, 8)
+    )
+    assert mask[1, 1] and not mask[6, 6]

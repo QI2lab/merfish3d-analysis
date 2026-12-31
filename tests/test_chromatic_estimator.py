@@ -294,3 +294,20 @@ def test_rna_correspondence_support():
         )
         assert affine is None
         assert diagnostics["status"] == status
+
+
+@pytest.mark.unit
+@pytest.mark.gpu
+def test_axial_fit_needs_finite_depths():
+    """Reject a 3D fit without depth while preserving usable lateral support."""
+    points = np.random.default_rng(11).uniform(0, 10, (20, 3))
+    target = points.copy()
+    target[:, 0] = np.nan
+    target[:, 1:] += (0.3, -0.2)
+    config = ChromaticAffineEstimationConfig()
+    affine, diagnostics = fit_rna_chromatic_affine(points, target, config=config)
+    assert affine is None and diagnostics["status"] == "too_few_inliers"
+    lateral, _ = fit_rna_chromatic_affine(
+        points, target, config=config, estimate_z=False
+    )
+    np.testing.assert_allclose(cp.asnumpy(lateral[:3, 3]), [0, 0.3, -0.2], atol=1e-6)
