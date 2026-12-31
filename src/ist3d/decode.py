@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import gc
 import itertools
-import os
 import warnings
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Literal, cast
@@ -31,7 +30,6 @@ from ist3d.utils.cosine import (
     CosineOptimizationConfig,
     validate_decode_thresholds,
 )
-from ist3d.utils.dataio import time_stamp
 from ist3d.utils.decode_warping import (
     load_bit_round_transform_zyx_um,
     load_optimizer_chromatic_affine,
@@ -44,7 +42,7 @@ from ist3d.utils.decode_warping import (
 from ist3d.utils.imageprocessing import image_has_signal
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Sequence
+    from collections.abc import Sequence
     from pathlib import Path
 
     import cupy as cp
@@ -85,18 +83,14 @@ def _decode_tiles(
     decoder = istDecode(istDatastore(path), **settings)
     if fit_directory is not None:
         decoder._fitting_transcripts = True
-    gpu = os.environ.get("CUDA_VISIBLE_DEVICES", "0")
-    for index, tile in enumerate(tiles, start=1):
-        label = f"tile {index} of {len(tiles)} (tile index: {tile})."
-        if verbose:
-            print(time_stamp(), f"GPU {gpu}: starting {label}", flush=True)
+    for tile in tqdm(
+        tiles, desc="Decoding tiles", leave=False, disable=None if verbose else True
+    ):
         decoder.decode_one_tile(tile, **options)
         if fit_directory is None:
             decoder.save_decoded_barcodes()
         else:
             decoder._df_barcodes.to_parquet(fit_directory / f"tile{tile:04d}.parquet")
-        if verbose:
-            print(time_stamp(), f"GPU {gpu}: decoded and saved {label}", flush=True)
 
 
 class istDecode:
@@ -646,17 +640,6 @@ class istDecode:
             )
         return selected
 
-    def _decoding_bit_ids(self) -> Iterable[str]:
-        """Return decoding readouts with the requested progress display."""
-        bits = self._datastore.bit_ids[: self._n_merfish_bits]
-        if self._verbose > 1:
-            print("load raw data")
-        if self._verbose >= 1:
-            return tqdm(
-                bits, desc="bit" if self._verbose > 1 else "loading", leave=False
-            )
-        return bits
-
     def _masked_readout(self, tile: int | str, bit: str) -> cp.ndarray:
         """Gate native intensity by the U-FISH probability before registration.
 
@@ -819,7 +802,13 @@ class istDecode:
         self._cleanup()
         self._active_gpu_id = gpu_id
         with cp.cuda.Device(gpu_id):
-            for index, bit_id in enumerate(self._decoding_bit_ids()):
+            bits = tqdm(
+                self._datastore.bit_ids[: self._n_merfish_bits],
+                desc="Loading readouts",
+                leave=False,
+                disable=None if self._verbose else True,
+            )
+            for index, bit_id in enumerate(bits):
                 image = self._load_registered_bit(self._tile_idx, bit_id, gpu_id)
                 cropped = image[self._z_slice]
                 if index == 0:
@@ -969,7 +958,10 @@ class istDecode:
             self._distance_image = xp.empty(shape[1:], dtype=np.float32)
             self._decoded_image = xp.empty(shape[1:], dtype=np.int32)
             for z in trange(
-                shape[1], desc="decoding", leave=False, disable=not self._verbose
+                shape[1],
+                desc="decoding",
+                leave=False,
+                disable=None if self._verbose else True,
             ):
                 scaled, magnitudes, distances, decoded = self._decode_plane(
                     self._image_data[:, z], magnitude_threshold, distance_threshold
@@ -1834,12 +1826,6 @@ class istDecode:
         self._df_filtered_barcodes = annotated.loc[keep].copy()
         self._df_filtered_barcodes["cell_id"] = -1
         self._barcodes_filtered = True
-        if self._verbose > 1:
-            print(
-                f"Blank fraction threshold: {diagnostics['chosen_threshold']}; "
-                f"estimated gross misidentification rate: "
-                f"{diagnostics['achieved_gross_misid_rate']}"
-            )
 
     def _assign_cells(self) -> None:
         """Assign strict XY interiors to the first containing Cellpose ROI."""
@@ -1881,8 +1867,6 @@ class istDecode:
         keep = np.ones(len(table), dtype=bool)
         keep[drop] = False
         self._df_barcodes_loaded = table.loc[keep].reset_index(drop=True)
-        if self._verbose > 1:
-            print("Dropped overlapping transcripts:", len(table) - keep.sum())
 
     def _remove_duplicates_within_tile(
         self,
@@ -1942,8 +1926,6 @@ class istDecode:
             first = np.r_[True, np.diff(labels[order]) != 0]
             retained[local_idx[order[~first]]] = False
         self._df_barcodes_loaded = df.loc[retained].reset_index(drop=True)
-        if self._verbose > 1:
-            print("Dropped within-tile transcripts:", len(df) - retained.sum())
 
     def optimize_filtering(
         self,

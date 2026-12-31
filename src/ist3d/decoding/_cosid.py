@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import os
 from dataclasses import asdict
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -21,7 +20,6 @@ from ist3d.utils.cosine import (
     readout_histograms,
     validate_cosine_divisors,
 )
-from ist3d.utils.dataio import time_stamp
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -37,7 +35,6 @@ def _cosine_fit_worker(
     tile_indices: Sequence[int],
     datastore_path: Path,
     settings: dict,
-    verbose: int,
     prescaling: np.ndarray | None,
     divisors: np.ndarray | None,
     stage: FitStage,
@@ -54,8 +51,6 @@ def _cosine_fit_worker(
         Acquisition with registered readouts.
     settings : dict
         Decoder constructor arguments for this acquisition.
-    verbose : int
-        Parent progress verbosity.
     prescaling : numpy.ndarray or None
         Histogram divisors when already estimated.
     divisors : numpy.ndarray or None
@@ -72,7 +67,7 @@ def _cosine_fit_worker(
     decoder._cosine_divisors = divisors
     gpu_id = 0
     with _gpu_memory_budget(gpu_id):
-        for index, tile_idx in enumerate(tile_indices, start=1):
+        for tile_idx in tile_indices:
             decoder._tile_idx = tile_idx
             decoder._load_bit_data(gpu_id=gpu_id)
             value = decoder._collect_fit_tile(stage, iteration)
@@ -88,12 +83,6 @@ def _cosine_fit_worker(
             else:
                 np.savez(output, **{str(key): pairs for key, pairs in value.items()})
             del value
-            if verbose:
-                print(
-                    time_stamp(),
-                    f"GPU {os.environ.get('CUDA_VISIBLE_DEVICES', gpu_id)}: "
-                    f"{stage} {index}/{len(tile_indices)} tiles.",
-                )
 
 
 class _CoSiDDecoder(istDecode):
@@ -246,7 +235,6 @@ class _CoSiDDecoder(istDecode):
                 self._num_gpus,
                 self._datastore.datastore_path,
                 self._worker_settings(),
-                self._verbose,
                 getattr(self, "_histogram_divisors", None),
                 getattr(self, "_cosine_divisors", None),
                 stage,
@@ -324,7 +312,10 @@ class _CoSiDDecoder(istDecode):
         self._cosine_divisors = np.ones(self._n_merfish_bits, dtype=np.float64)
         previous_signature = None
         for iteration in trange(
-            n_iterations, desc="Cosine normalization", disable=not self._verbose
+            n_iterations,
+            desc="Cosine normalization",
+            leave=False,
+            disable=None if self._verbose else True,
         ):
             if estimate_chromatic:
                 offsets = {}

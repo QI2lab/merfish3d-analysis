@@ -19,7 +19,6 @@ from tqdm.auto import tqdm, trange
 from ist3d import istDecode
 from ist3d._gpu import _available_gpu_bytes, run_gpu_workers
 from ist3d.decode import _decode_tiles
-from ist3d.utils.dataio import time_stamp
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -85,11 +84,6 @@ class _IterativeDecoder(istDecode):
             if not polygon.is_empty and polygon.is_valid and polygon.area > 0:
                 polygons.append(polygon)
 
-        if polygons and self._verbose >= 1:
-            print(
-                time_stamp(),
-                "Restricting global and iterative normalization to segmented cells.",
-            )
         return polygons
 
     def _normalization_cell_mask_for_tile(
@@ -385,12 +379,7 @@ class _IterativeDecoder(istDecode):
 
         lower = background is None
         tails = []
-        for index in trange(
-            len(images),
-            desc="background est." if lower else "normalization est.",
-            leave=False,
-            disable=self._verbose < 1,
-        ):
+        for index in range(len(images)):
             image = cp.asarray(images[index], dtype=cp.float32)
             if not lower:
                 image = image - background
@@ -453,19 +442,14 @@ class _IterativeDecoder(istDecode):
 
             bits = tqdm(
                 self._datastore.bit_ids,
-                desc="bit",
+                desc="Global normalization",
                 leave=False,
-                disable=self._verbose < 1,
+                disable=None if self._verbose else True,
             )
             for bit_idx, bit_id in enumerate(bits):
                 all_images = []
                 all_cell_masks = []
-                for tile in tqdm(
-                    tile_indices,
-                    desc="loading tiles",
-                    leave=False,
-                    disable=self._verbose < 1,
-                ):
+                for tile in tile_indices:
                     tile_id = self._datastore.tile_ids[tile]
                     image = self._load_registered_bit(tile_id, bit_id, gpu_id)[
                         self._z_slice
@@ -573,23 +557,23 @@ class _IterativeDecoder(istDecode):
         """
         import cupy as cp
 
-        with cp.cuda.Device(gpu_id):
-            if self._iterative_normalization_vector is None:
-                bits = slice(self._n_merfish_bits)
-                previous = cp.asnumpy(self._global_normalization_vector[bits]).round(1)
-                previous_background = cp.asnumpy(
-                    self._global_background_vector[bits]
-                ).round(1)
-            else:
-                previous = cp.asnumpy(self._iterative_normalization_vector)
-                previous_background = cp.asnumpy(self._iterative_background_vector)
-
-        # Keep the previous fit when no coding transcripts were detected.
         barcodes = self._df_barcodes_loaded
         genes = barcodes["gene_id"].astype("string")
         coding = barcodes.loc[~genes.str.lower().str.startswith("blank")]
-        normalization, background = previous, previous_background
-        if not coding.empty:
+        if coding.empty:
+            # Keep the previous fit when no coding transcripts were detected.
+            if self._iterative_normalization_vector is None:
+                bits = slice(self._n_merfish_bits)
+                with cp.cuda.Device(gpu_id):
+                    normalization = cp.asnumpy(
+                        self._global_normalization_vector[bits]
+                    ).round(1)
+                    background = cp.asnumpy(self._global_background_vector[bits])
+                    background = background.round(1)
+            else:
+                normalization = cp.asnumpy(self._iterative_normalization_vector)
+                background = cp.asnumpy(self._iterative_background_vector)
+        else:
             intensities = coding[self._bit_columns]
             on_bits = coding[self._on_bit_columns].to_numpy(dtype=int) - 1
             active = np.zeros(intensities.shape, dtype=bool)
@@ -605,17 +589,6 @@ class _IterativeDecoder(istDecode):
             normalization = np.nan_to_num(normalization, nan=1.0)
             normalization[normalization == 0] = 1
             background = np.nan_to_num(background)
-
-            if self._verbose > 1:
-                print(time_stamp(), "Normalizations updated.")
-                print(
-                    "Background delta:",
-                    np.abs(background - previous_background).round(1),
-                )
-                print("Background estimate:", background)
-                print("Foreground delta:", np.abs(normalization - previous).round(1))
-                print("Foreground estimate:", normalization)
-                print("Num. barcodes:", len(coding))
 
         self._datastore.save_decode_normalization_vectors(
             self._decode_run_key,
@@ -713,11 +686,6 @@ class _IterativeDecoder(istDecode):
             self._optimization_excluded_gene_ids,
             excluded_codeword_indices,
         ) = self._resolve_excluded_gene_ids(excluded_gene_ids)
-        if excluded_codeword_indices and self._verbose >= 1:
-            print(
-                "Excluding codewords from iterative optimization: "
-                + ", ".join(self._optimization_excluded_gene_ids)
-            )
         blank_exclusions = [
             gene_id
             for gene_id in self._optimization_excluded_gene_ids
@@ -746,7 +714,8 @@ class _IterativeDecoder(istDecode):
             for iteration in trange(
                 n_iterations,
                 desc="Iterative normalization",
-                disable=self._verbose < 1,
+                leave=False,
+                disable=None if self._verbose else True,
             ):
                 barcodes = self._training_barcodes(tiles, cache, iteration, options)
                 self._barcodes_filtered = False

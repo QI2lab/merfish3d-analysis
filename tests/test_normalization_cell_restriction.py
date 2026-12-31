@@ -15,7 +15,7 @@ from ist3d.decoding._iterative import _IterativeDecoder
 @pytest.mark.gpu
 @pytest.mark.parametrize("normalization_method", ["global", "iterative"])
 def test_named_run_workers_share_one_normalization_cache(
-    image_datastore, normalization_method, capfd, gpu_count
+    image_datastore, normalization_method, gpu_count
 ):
     """Share fitted normalization vectors across tiles in a named run.
 
@@ -25,8 +25,6 @@ def test_named_run_workers_share_one_normalization_cache(
         Two-tile acquisition populated with corrected readouts.
     normalization_method : str
         Global or iterative normalization source.
-    capfd : pytest.CaptureFixture
-        Captured worker output used to verify tile processing.
     gpu_count : int
         Number of physical GPUs decoding the two tiles.
     """
@@ -93,13 +91,6 @@ def test_named_run_workers_share_one_normalization_cache(
         "normalization_method": normalization_method,
     }
     decoder.decode_all_tiles(**options)
-    output = capfd.readouterr().out
-    chunk_size = 2 // gpu_count
-    for tile in range(2):
-        gpu = tile // chunk_size
-        label = f"tile {tile % chunk_size + 1} of {chunk_size} (tile index: {tile})."
-        assert f"GPU {gpu}: starting {label}" in output
-        assert f"GPU {gpu}: decoded and saved {label}" in output
     iterative_norm, iterative_background, stored = (
         datastore.load_decode_normalization_vectors(run, "iterative")
     )
