@@ -259,8 +259,10 @@ upper magnitude cutoff.
 Training includes accepted blank codewords and does not depend on Cellpose
 segmentation. CuPy evaluates the objective and gradient, with both
 regularization terms weighted by the training-pixel count. A bounded projected
-BFGS solver learns positive divisors. GPU 0 evaluates the joint objective
-one field's training samples at a time.
+BFGS solver learns positive divisors. GPU 0 keeps the training samples
+in VRAM for repeated objective evaluations when the samples and solver
+workspace fit together. Otherwise, it transfers one field's samples per
+batch.
 
 On one GPU, CoSiD keeps registered fields in VRAM across fitting passes
 as space permits. A change to the chromatic transform clears these fields

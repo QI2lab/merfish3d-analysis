@@ -14,7 +14,7 @@ import pandas as pd
 from tqdm.auto import trange
 
 from ist3d import istDatastore, istDecode
-from ist3d._gpu import _gpu_memory_budget, run_gpu_workers
+from ist3d._gpu import _available_gpu_bytes, _gpu_memory_budget, run_gpu_workers
 from ist3d.utils.cosine import (
     DEFAULT_DECODE_DISTANCE_THRESHOLD,
     DEFAULT_DECODE_MAGNITUDE_THRESHOLD,
@@ -159,8 +159,6 @@ class _CoSiDDecoder(istDecode):
         shape : tuple of int
             Registered field dimensions in bit, Z, Y, X order.
         """
-        import cupy as cp
-
         bits, planes, height, width = shape
         plane = height * width * np.dtype(np.float32).itemsize
         volume = planes * plane
@@ -170,12 +168,7 @@ class _CoSiDDecoder(istDecode):
         # Dense plane distances, unit traces and their transposed copy, or
         # the full-field labels and int64 foreground indices during extraction.
         workspace = max((len(self._decoding_matrix) + 3 * bits) * plane, 3 * volume)
-        pool = cp.get_default_memory_pool()
-        free, _ = cp.cuda.runtime.memGetInfo()
-        available = free + pool.free_bytes()
-        if limit := pool.get_limit():
-            available = min(available, limit - pool.used_bytes())
-        return fields + workspace <= available
+        return fields + workspace <= _available_gpu_bytes()
 
     def _collect_fit_tile(
         self, stage: FitStage, iteration: int, gpu_id: int = 0

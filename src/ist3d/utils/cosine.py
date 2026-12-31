@@ -12,6 +12,8 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
+from ist3d._gpu import _available_gpu_bytes
+
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
 
@@ -428,6 +430,15 @@ def fit_cosine_divisors(
     codebook = cp.asarray(codebook)
     if not any(len(ids) for ids in assignments):
         raise ValueError("No pixels met the cosine normalization training criteria.")
+
+    # Reuse training batches across line searches when the largest batch
+    # also has room for float64 unit traces, targets and gradient products.
+    workspace = 4 * max(batch.size for batch in traces) * np.dtype(np.float64).itemsize
+    transfer = sum(batch.nbytes for batch in traces if isinstance(batch, np.ndarray))
+    transfer += sum(ids.nbytes for ids in assignments if isinstance(ids, np.ndarray))
+    if transfer and transfer + workspace <= _available_gpu_bytes():
+        traces = [cp.asarray(batch) for batch in traces]
+        assignments = [cp.asarray(ids) for ids in assignments]
 
     def objective(values: cp.ndarray) -> tuple[cp.ndarray, cp.ndarray]:
         """Evaluate the regularized cosine objective on the current device.

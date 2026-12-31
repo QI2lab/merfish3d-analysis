@@ -85,6 +85,18 @@ def _gpu_memory_budget(gpu_id: int) -> Generator[None]:
             pool.set_limit(size=original_limit)
 
 
+def _available_gpu_bytes() -> int:
+    """Return reusable and free bytes within the current CuPy device limit."""
+    import cupy as cp
+
+    free, _ = cp.cuda.runtime.memGetInfo()
+    pool = cp.get_default_memory_pool()
+    available = free + pool.free_bytes()
+    if limit := pool.get_limit():
+        return min(available, limit - pool.used_bytes())
+    return available
+
+
 def _is_gpu_memory_error(exc: BaseException) -> bool:
     """Identify CUDA allocation failures eligible for a smaller working set.
 
