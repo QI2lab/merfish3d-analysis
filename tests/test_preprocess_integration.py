@@ -4,6 +4,7 @@ import numpy as np
 import pytest
 from scipy.ndimage import gaussian_filter, map_coordinates
 from scipy.signal import fftconvolve
+from tensorstore import TensorStore
 from tifffile import imread
 from yaozarrs import open_group
 
@@ -85,7 +86,7 @@ def test_register_all_tiles(gpu_count, acquisition):
     acquisition : istDatastore
         Corrected volumes on the native ZYX grid.
     """
-    from ist3d.utils.decode_warping import warp_bit_image_to_reference
+    from ist3d.PixelDecoder import PixelDecoder
     from ist3d.viewer.models import WarpChainOptions
     from ist3d.viewer.warping import load_local_warped_image_channels
 
@@ -101,6 +102,7 @@ def test_register_all_tiles(gpu_count, acquisition):
     processor.register_all_tiles()
 
     store = istDatastore(acquisition.datastore_path)
+    decoder = PixelDecoder(store, merfish_bits=store.num_bits, verbose=0)
     open_group(store.tile_scene_path).validate(strict=True)
     for flag in ("LocalRegistered", "GlobalRegistered", "Fused"):
         assert store.datastore_state[flag]
@@ -122,6 +124,12 @@ def test_register_all_tiles(gpu_count, acquisition):
             assert isinstance(flow, np.ndarray)
             assert np.isfinite(flow).all()
             assert metadata["valid_flow_vectors"] > 0
+            lazy = store.load_local_sofima_flow_field(
+                tile=tile, round=r, return_future=None
+            )
+            assert lazy is not None and isinstance(lazy[0], TensorStore)
+            region = np.s_[:, 1:, :, 1:]
+            np.testing.assert_array_equal(lazy[0][region].read().result(), flow[region])
 
         rigid = load_local_warped_image_channels(
             store,
@@ -165,15 +173,7 @@ def test_register_all_tiles(gpu_count, acquisition):
             np.testing.assert_array_equal(spots["tile_idx"], tile)
             np.testing.assert_array_equal(spots["bit_idx"], bit + 1)
             assert prediction.max() > 0.5
-            wavelengths = store.load_local_wavelengths_um(tile, bit=bit)
-            assert wavelengths is not None
-            aligned = warp_bit_image_to_reference(
-                image,
-                datastore=store,
-                tile=tile,
-                bit_id=bit_id,
-                emission_wavelength_um=wavelengths[1],
-            )
+            aligned, _ = decoder._load_registered_bit(tile, bit_id, gpu_id=0)
             peak = np.unravel_index(aligned.argmax(), aligned.shape)
             np.testing.assert_allclose(peak, BEADS[tile] - [0, 0, 64 * tile], atol=1)
         for r, c in store.auxiliary_channels:
