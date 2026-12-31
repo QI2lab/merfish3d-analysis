@@ -95,6 +95,25 @@ def validate_decode_thresholds(
         raise ValueError("distance_threshold must be between zero and two.")
 
 
+def validate_cosine_divisors(divisors: np.ndarray | cp.ndarray, n_bits: int) -> None:
+    """Check learned or stored divisors on their current device.
+
+    Parameters
+    ----------
+    divisors : numpy.ndarray or cupy.ndarray
+        Histogram or cosine normalization vector.
+    n_bits : int
+        Readout count in the active codebook.
+    """
+    if (
+        divisors.shape != (n_bits,)
+        or not (np.isfinite(divisors) & (divisors > 0)).all()
+    ):
+        raise ValueError(
+            "Cosine divisors must be finite, positive, and match the codebook."
+        )
+
+
 def readout_histograms(images: np.ndarray | cp.ndarray) -> list[cp.ndarray]:
     """Calculate unit-width histograms of readout intensities.
 
@@ -230,7 +249,7 @@ def cosine_loss(
 
 def _bounded_bfgs(
     objective: Callable[[cp.ndarray], tuple[cp.ndarray, cp.ndarray]],
-    initial: cp.ndarray,
+    initial: np.ndarray | cp.ndarray,
     lower_bound: float = 1e-6,
     gradient_tolerance: float = COSINE_GRADIENT_TOLERANCE,
     loss_tolerance: float = COSINE_LOSS_TOLERANCE,
@@ -245,7 +264,7 @@ def _bounded_bfgs(
     ----------
     objective : Callable
         GPU objective returning a scalar loss and its gradient.
-    initial : cupy.ndarray
+    initial : numpy.ndarray or cupy.ndarray
         Initial parameter vector.
     lower_bound : float, default 1e-6
         Inclusive lower bound on every parameter.
@@ -441,9 +460,7 @@ def fit_cosine_divisors(
                 config.penalty_l2,
             )
 
-        return _bounded_bfgs(
-            objective, cp.asarray(divisors, dtype=cp.float64), diagnostics=diagnostics
-        )
+        return _bounded_bfgs(objective, divisors, diagnostics=diagnostics)
 
     try:
         # Keep training batches resident for repeated objective evaluations.
@@ -458,6 +475,5 @@ def fit_cosine_divisors(
         # Retry the same fit without retaining the full training population.
         cp.get_default_memory_pool().free_all_blocks()
         result = solve(traces, assignments)
-    if not cp.all(cp.isfinite(result)):
-        raise RuntimeError("Cosine normalization produced nonfinite divisors.")
+    validate_cosine_divisors(result, codebook.shape[1])
     return result

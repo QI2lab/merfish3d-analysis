@@ -187,7 +187,7 @@ def test_training_pixel_selection_uses_area_magnitude_and_blank_codewords(
     decoder._load_cosine_normalization_vectors()
     decoder._image_data = image
     decoder._tile_idx = 0
-    traces, assignments = decoder._collect_cosine_training_pixels(iteration=0)
+    traces, assignments, _ = decoder._collect_cosine_training_pixels(iteration=0)
     if cap is None:
         np.testing.assert_array_equal(cp.asnumpy(cp.bincount(assignments)), [5, 12])
     else:
@@ -288,3 +288,24 @@ def test_bounded_bfgs_linear_and_domain_limits():
     np.testing.assert_allclose(cp.asnumpy(values), [0.5])
     with pytest.raises(RuntimeError, match="line search"):
         _bounded_bfgs(restricted, cp.ones(1))
+
+
+@pytest.mark.unit
+@pytest.mark.gpu
+def test_solver_stops_when_descent_underflows():
+    """Report an unresolved step when the squared gradient rounds to zero."""
+
+    def objective(x):
+        """Evaluate a quadratic near the origin.
+
+        Parameters
+        ----------
+        x : cupy.ndarray
+            Small positive readout scale.
+        """
+        return cp.dot(x, x) / 2, x
+
+    with pytest.raises(RuntimeError, match="line search"):
+        _bounded_bfgs(
+            objective, cp.array([1e-180]), lower_bound=0, gradient_tolerance=0
+        )

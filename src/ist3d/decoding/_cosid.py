@@ -23,6 +23,7 @@ from ist3d.utils.cosine import (
     fit_cosine_divisors,
     histogram_divisors,
     readout_histograms,
+    validate_cosine_divisors,
     validate_decode_thresholds,
 )
 from ist3d.utils.dataio import time_stamp
@@ -137,15 +138,8 @@ class _CoSiDDecoder(istDecode):
         )
         if prescaling is None or divisors is None:
             raise ValueError("Fit cosine normalization before decoding.")
-        for vector in (prescaling, divisors):
-            if (
-                vector.shape != (self._n_merfish_bits,)
-                or not np.all(np.isfinite(vector))
-                or np.any(vector <= 0)
-            ):
-                raise ValueError(
-                    "Cosine divisors must be finite, positive, and match the codebook."
-                )
+        validate_cosine_divisors(prescaling, self._n_merfish_bits)
+        validate_cosine_divisors(divisors, self._n_merfish_bits)
         if (
             metadata
             and metadata.get("ufish_threshold", self._ufish_threshold)
@@ -214,7 +208,7 @@ class _CoSiDDecoder(istDecode):
                 ]
             if stage == "training":
                 traces, assignments, signature = self._collect_cosine_training_pixels(
-                    iteration, gpu_id, return_signature=True
+                    iteration, gpu_id
                 )
                 return cp.asnumpy(traces), cp.asnumpy(assignments), signature
 
@@ -547,8 +541,8 @@ class _CoSiDDecoder(istDecode):
                 del scaled, magnitudes, distances, decoded
 
     def _collect_cosine_training_pixels(
-        self, iteration: int, gpu_id: int = 0, *, return_signature: bool = False
-    ) -> tuple[cp.ndarray, cp.ndarray] | tuple[cp.ndarray, cp.ndarray, str]:
+        self, iteration: int, gpu_id: int = 0
+    ) -> tuple[cp.ndarray, cp.ndarray, str]:
         """Select histogram-prescaled traces from accepted XY components.
 
         Parameters
@@ -557,9 +551,6 @@ class _CoSiDDecoder(istDecode):
             Zero-based normalization iteration, used for reproducible sampling.
         gpu_id : int, default 0
             CUDA device index.
-        return_signature : bool, default False
-            Include an exact fingerprint of the selected pixel indices and
-            barcode assignments, including any training subsampling.
 
         Returns
         -------
@@ -567,8 +558,8 @@ class _CoSiDDecoder(istDecode):
             Selected prescaled pixel intensities, pixels by readouts.
         cupy.ndarray
             Zero-based codeword indices of the selected pixels.
-        str, optional
-            Selection fingerprint when return_signature is True.
+        str
+            Digest of selected pixel indices and codeword assignments for convergence.
         """
         import cupy as cp
         from cucim.skimage.measure import label
@@ -576,7 +567,7 @@ class _CoSiDDecoder(istDecode):
         config = self._cosine_config
         traces = []
         assignments = []
-        digest = hashlib.sha256() if return_signature else None
+        digest = hashlib.sha256()
         with cp.cuda.Device(gpu_id):
             for z in range(self._image_data.shape[1]):
                 image = cp.asarray(self._image_data[:, z])
@@ -597,7 +588,7 @@ class _CoSiDDecoder(istDecode):
                             config.random_seed,
                             iteration,
                             self._tile_idx,
-                            z + self._z_range[0],
+                            z + self._z_slice.start,
                         ]
                     )
                     indices = indices[
@@ -607,12 +598,9 @@ class _CoSiDDecoder(istDecode):
                             )
                         )
                     ]
-                if digest is not None:
-                    digest.update(
-                        np.asarray([z, indices.size], dtype=np.int64).tobytes()
-                    )
-                    digest.update(cp.asnumpy(indices.astype(cp.int64)).tobytes())
-                    digest.update(cp.asnumpy(decoded.ravel()[indices]).tobytes())
+                digest.update(np.asarray([z, indices.size], dtype=np.int64).tobytes())
+                digest.update(cp.asnumpy(indices.astype(cp.int64)).tobytes())
+                digest.update(cp.asnumpy(decoded.ravel()[indices]).tobytes())
                 if not len(indices):
                     continue
                 selected = image.reshape(self._n_merfish_bits, -1)[:, indices].T
@@ -623,7 +611,7 @@ class _CoSiDDecoder(istDecode):
                 if traces
                 else (cp.empty((0, self._n_merfish_bits)), cp.empty(0, dtype=cp.int32))
             )
-            return (*result, digest.hexdigest()) if digest is not None else result
+            return *result, digest.hexdigest()
 
     def _collect_chromatic_pairs(self, gpu_id: int = 0) -> dict[float, cp.ndarray]:
         """Pair native U-FISH centroids for decoded on bits across wavelengths.
