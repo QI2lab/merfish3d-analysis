@@ -81,12 +81,11 @@ def max_projection_from_fused_array(array: TensorStore) -> np.ndarray:
     Parameters
     ----------
     array : tensorstore.TensorStore
-        Fused ZYX pixels with optional leading singleton axes.
+        Fused fiducial or stain pixels in ZYX order.
     """
     import tensorstore as ts
 
-    volume = array[(0,) * (array.ndim - 3)]
-    view = ts.downsample(volume, (volume.shape[0], 1, 1), method="max")[0]
+    view = ts.downsample(array, (array.shape[0], 1, 1), method="max")[0]
     height, width = view.shape
     projection = np.empty(view.shape, dtype=view.dtype.numpy_dtype)
     for y in range(0, height, 1024):
@@ -285,7 +284,7 @@ class istPreprocess:
             store.load_local_corrected_image(tile, return_future=False, **selection),
         )
         if not deconvolve:
-            return image.astype(np.uint16, copy=False) if fiducial else image
+            return image
 
         from ist3d.utils.rlgc import chunked_rlgc, chunked_rlgc_2d
 
@@ -401,8 +400,6 @@ class istPreprocess:
         store = self.datastore
         tile = cast("str", self.tile_id)
         fixed = self._fiducial(0)
-        if not self.decon_fiducial:
-            fixed = fixed.astype(np.uint16, copy=False)
         for r in rounds:
             moving = self._load_image(round=r)
             transform = register_pair_to_fixed(
@@ -426,8 +423,6 @@ class istPreprocess:
         rounds : sequence of int
             Zero-based moving rounds with saved affine transforms.
         """
-        from ist3d.utils.rlgc import clear_rlgc_caches
-
         tile = cast("str", self.tile_id)
         store = self.datastore
         fixed = self._fiducial(0).astype(np.float32, copy=False)
@@ -440,7 +435,6 @@ class istPreprocess:
                 reference_shape=fixed.shape,
                 diagnostics=self.registration_diagnostics,
             )
-            clear_rlgc_caches(clear_memory_pool=True)
             start = perf_counter()
             flow, metadata = estimate_sofima_flow_field_xyz_px(
                 fixed, warped.astype(np.float32, copy=False), config=self.sofima_config
@@ -464,7 +458,6 @@ class istPreprocess:
                 enabled=self.registration_diagnostics,
             )
             del warped, flow
-            clear_rlgc_caches(clear_memory_pool=True)
 
     @property
     def _readout_source(self) -> Literal["decon_data", "corrected_data"]:
