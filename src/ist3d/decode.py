@@ -18,7 +18,7 @@ from scipy.spatial import cKDTree
 from tqdm import tqdm
 
 from ist3d import istDatastore
-from ist3d._gpu import _gpu_memory_budget, run_gpu_workers
+from ist3d._gpu import _available_gpu_bytes, _gpu_memory_budget, run_gpu_workers
 from ist3d.utils.chromatic import (
     ChromaticAffineEstimationConfig,
     fit_rna_chromatic_affine,
@@ -49,7 +49,10 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     import cupy as cp
+    from cupyx.scipy.sparse import csr_matrix
     from tensorstore import TensorStore
+
+    _FieldCache = dict[int, cp.ndarray | tuple[tuple[int, ...], csr_matrix]]
 
 DEFAULT_DECODE_LOWPASS_SIGMA = (3.0, 1.0, 1.0)
 DEFAULT_DECODE_MAGNITUDE_THRESHOLD = (1.5, 10.0)
@@ -747,6 +750,74 @@ class istDecode:
             cp.cuda.Device(self._active_gpu_id).synchronize()
             cp.get_default_memory_pool().free_all_blocks()
             cp.get_default_pinned_memory_pool().free_all_blocks()
+
+    def _fits_on_gpu(
+        self, shape: tuple[int, int, int, int], stack_bytes: int | None = None
+    ) -> bool:
+        """Estimate room for one bit stack and plane or component workspace.
+
+        Parameters
+        ----------
+        shape : tuple of int
+            Registered field dimensions in bit, Z, Y, X order.
+        stack_bytes : int or None, default None
+            Additional storage for the field. Defaults to a dense float32 stack.
+        """
+        bits, planes, height, width = shape
+        plane = height * width * np.dtype(np.float32).itemsize
+        volume = planes * plane
+        # Check readouts and scaled outputs separately. Allow three volumes
+        # for magnitude, distance and labels or for readout resampling.
+        fields = (bits * volume if stack_bytes is None else stack_bytes) + 3 * volume
+        # Dense plane distances, unit traces and their transposed copy, or
+        # the full-field labels and int64 foreground indices during extraction.
+        workspace = max((len(self._decoding_matrix) + 3 * bits) * plane, 3 * volume)
+        return fields + workspace <= _available_gpu_bytes()
+
+    def _load_fit_tile(self, tile: int, count: int, cache: _FieldCache) -> None:
+        """Load or reuse one registered field during a single-GPU fit.
+
+        Parameters
+        ----------
+        tile : int
+            Zero-based training tile index.
+        count : int
+            Number of fields in the fit.
+        cache : dict
+            Dense BZYX fields or shape and CSR matrix pairs for the current warp.
+        """
+        import cupy as cp
+        from cupyx import cusparse
+
+        self._tile_idx = tile
+        field = cache.get(tile)
+        if field is not None:
+            if isinstance(field, tuple):
+                shape, sparse = field
+                self._image_data = cusparse.sparseToDense(sparse).T.reshape(shape)
+            else:
+                self._image_data = field
+            self._load_tile_coordinates()
+            return
+
+        self._load_bit_data()
+        if not isinstance(self._image_data, cp.ndarray):
+            return
+        shape = self._image_data.shape
+        # Leave room to load or expand any remaining field.
+        dense = sum(isinstance(a, cp.ndarray) for a in cache.values())
+        if dense + 1 == count or self._fits_on_gpu(shape):
+            cache[tile] = self._image_data
+            return
+        # cuSPARSE expects column-major input. Each column is one masked
+        # XY plane. CSR stores float32 intensities and int32 indices.
+        flat = self._image_data.reshape(-1, shape[-2] * shape[-1]).T
+        nnz = int(cp.count_nonzero(flat))
+        size = (2 * nnz + flat.shape[0] + 1) * flat.itemsize
+        if max(nnz, *flat.shape) <= np.iinfo(np.int32).max and self._fits_on_gpu(
+            shape, size
+        ):
+            cache[tile] = shape, cusparse.denseToSparse(flat)
 
     def _load_bit_data(self, *, gpu_id: int = 0) -> None:
         """Load one registered BZYX field one readout at a time.

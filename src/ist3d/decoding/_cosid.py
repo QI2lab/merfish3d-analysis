@@ -14,7 +14,7 @@ import pandas as pd
 from tqdm.auto import trange
 
 from ist3d import istDatastore, istDecode
-from ist3d._gpu import _available_gpu_bytes, _gpu_memory_budget, run_gpu_workers
+from ist3d._gpu import _gpu_memory_budget, run_gpu_workers
 from ist3d.utils.cosine import (
     DEFAULT_DECODE_DISTANCE_THRESHOLD,
     DEFAULT_DECODE_MAGNITUDE_THRESHOLD,
@@ -34,7 +34,8 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
     import cupy as cp
-    from cupyx.scipy.sparse import csr_matrix
+
+    from ist3d.decode import _FieldCache
 
 FitStage = Literal["histograms", "chromatic", "training"]
 
@@ -152,29 +153,6 @@ class _CoSiDDecoder(istDecode):
         self._cosine_divisors = divisors
         self._normalization_loaded = True
 
-    def _fits_on_gpu(
-        self, shape: tuple[int, int, int, int], stack_bytes: int | None = None
-    ) -> bool:
-        """Estimate room for one bit stack and plane or component workspace.
-
-        Parameters
-        ----------
-        shape : tuple of int
-            Registered field dimensions in bit, Z, Y, X order.
-        stack_bytes : int or None, default None
-            Additional storage for the field. Defaults to a dense float32 stack.
-        """
-        bits, planes, height, width = shape
-        plane = height * width * np.dtype(np.float32).itemsize
-        volume = planes * plane
-        # Check readouts and scaled outputs separately. Allow three volumes
-        # for magnitude, distance and labels or for readout resampling.
-        fields = (bits * volume if stack_bytes is None else stack_bytes) + 3 * volume
-        # Dense plane distances, unit traces and their transposed copy, or
-        # the full-field labels and int64 foreground indices during extraction.
-        workspace = max((len(self._decoding_matrix) + 3 * bits) * plane, 3 * volume)
-        return fields + workspace <= _available_gpu_bytes()
-
     def _collect_fit_tile(
         self, stage: FitStage, iteration: int, gpu_id: int = 0
     ) -> object:
@@ -211,7 +189,7 @@ class _CoSiDDecoder(istDecode):
         self,
         tiles: Sequence[int],
         stage: FitStage,
-        cache: dict[int, cp.ndarray | tuple[tuple[int, ...], csr_matrix]],
+        cache: _FieldCache,
         iteration: int = 0,
     ) -> dict:
         """Reuse registered fields on a single GPU until the warp changes.
@@ -228,41 +206,11 @@ class _CoSiDDecoder(istDecode):
         iteration : int, default 0
             Zero-based normalization iteration.
         """
-        import cupy as cp
-        from cupyx import cusparse
-
         if self._num_gpus > 1:
             return self._run_fit_workers(tiles, stage, iteration)
         results = {}
         for tile in tiles:
-            self._tile_idx = tile
-            field = cache.get(tile)
-            if field is None:
-                self._load_bit_data()
-            else:
-                if isinstance(field, tuple):
-                    shape, sparse = field
-                    self._image_data = cusparse.sparseToDense(sparse).T.reshape(shape)
-                else:
-                    self._image_data = field
-                if stage == "chromatic":
-                    self._load_tile_coordinates()
-            if field is None and isinstance(self._image_data, cp.ndarray):
-                shape = self._image_data.shape
-                # Leave room to load or expand any remaining field.
-                dense = sum(isinstance(a, cp.ndarray) for a in cache.values())
-                if dense + 1 == len(tiles) or self._fits_on_gpu(shape):
-                    cache[tile] = self._image_data
-                else:
-                    # cuSPARSE expects column-major input. Each column is
-                    # one masked XY plane. CSR uses float32 and int32.
-                    flat = self._image_data.reshape(-1, shape[-2] * shape[-1]).T
-                    nnz = int(cp.count_nonzero(flat))
-                    size = (2 * nnz + flat.shape[0] + 1) * flat.itemsize
-                    fits_int32 = max(nnz, *flat.shape) <= np.iinfo(np.int32).max
-                    if fits_int32 and self._fits_on_gpu(shape, size):
-                        cache[tile] = shape, cusparse.denseToSparse(flat)
-                    del flat
+            self._load_fit_tile(tile, len(tiles), cache)
             results[tile] = self._collect_fit_tile(stage, iteration)
             self._release_tile_arrays()
         return results
