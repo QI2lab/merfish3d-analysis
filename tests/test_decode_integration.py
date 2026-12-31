@@ -219,16 +219,23 @@ def test_cosine_decodes_fields_larger_than_the_device_pool(
     original_limit = pool.get_limit()
     pool.free_all_blocks()
     try:
-        pool.set_limit(size=2 * expected.nbytes + 3 * expected[0].nbytes)
+        limit = expected.nbytes - expected[0, 0].nbytes
+        # Fit one tile from RAM, or two tiles with room for one dense field.
+        pool.set_limit(
+            size=limit
+            if datastore.num_tiles == 1
+            else 2 * expected.nbytes + 3 * expected[0].nbytes
+        )
         decoder.optimize_normalization_by_decoding(
             tile_indices=list(range(datastore.num_tiles)), n_iterations=3
         )
-        limit = expected.nbytes - expected[0, 0].nbytes
         pool.set_limit(size=limit)
         for tile in range(datastore.num_tiles):
             decoder.decode_one_tile(tile_idx=tile)
             assert isinstance(decoder._image_data, np.ndarray)
             np.testing.assert_array_equal(decoder._image_data, expected)
+            labels = decoder.decoded_image
+            assert (labels >= 0).sum() == 27
             assert decoder.decoded_barcodes.gene_id.value_counts().to_dict() == {
                 "A": 2,
                 "Blank1": 1,
@@ -415,8 +422,7 @@ def test_reject_dim_components(image_datastore, method):
     decoder = istDecode(ds, merfish_bits=6, decoder=method, verbose=2)
     *_, distance, labels = decoder.decode_one_tile(return_results=True, **options)
     assert np.all(labels == -1)
-    if method == "cosid":
-        assert np.isnan(distance).all()
+    assert np.isnan(distance).all()
     decoder.save_decoded_barcodes()
     decoder.optimize_filtering()
     assert ds.load_local_decoded_spots(tile=0).empty
