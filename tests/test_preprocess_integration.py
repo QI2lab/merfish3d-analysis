@@ -173,7 +173,7 @@ def test_register_all_tiles(gpu_count, acquisition):
             np.testing.assert_array_equal(spots["tile_idx"], tile)
             np.testing.assert_array_equal(spots["bit_idx"], bit + 1)
             assert prediction.max() > 0.5
-            aligned, _ = decoder._load_registered_bit(tile, bit_id, gpu_id=0)
+            aligned = decoder._load_registered_bit(tile, bit_id, gpu_id=0)
             peak = np.unravel_index(aligned.argmax(), aligned.shape)
             np.testing.assert_allclose(peak, beads[tile] - [0, 0, 64 * tile], atol=1)
         for r, c in store.auxiliary_channels:
