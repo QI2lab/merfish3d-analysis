@@ -10,10 +10,8 @@ import pandas as pd
 from decode import run_key
 
 from ist3d import istDatastore, istDecode
-from ist3d.utils.cosine import DEFAULT_DECODE_DISTANCE_THRESHOLD
 from ist3d.utils.dataio import resolve_datastore_path
 
-DISTANCES = (0.25, 0.30, 0.35, 0.40, 0.45, 0.50, DEFAULT_DECODE_DISTANCE_THRESHOLD)
 WORLD = ["global_z", "global_y", "global_x"]
 
 
@@ -217,6 +215,7 @@ def sweep(
     expression = reference(bulk, targets)
     rows, sizes = [], {}
     genes = pd.DataFrame(index=targets)
+    distances = (0.25, 0.30, 0.35, 0.40, 0.45, 0.50, 0.5177)
     methods = ["iterative", "cosid", "serval-upstream" if upstream else "serval"]
     for method in methods:
         serval = method.startswith("serval")
@@ -224,10 +223,10 @@ def sweep(
             ds, merfish_bits=ds.num_bits, decode_mode="2d", num_gpus=0, verbose=0
         )
         calls = components(ds, sample, method, output, area)
-        for limit in DISTANCES:
+        for limit in distances:
             selected = (
                 calls
-                if limit == DISTANCES[-1]
+                if limit == distances[-1]
                 else calls.loc[calls.distance_mean <= limit]
             )
             final = retained(

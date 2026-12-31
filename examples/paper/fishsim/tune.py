@@ -12,30 +12,10 @@ from thresholds import operating_points, sweep
 
 from ist3d import istDatastore, istDecode
 from ist3d._gpu import _gpu_memory_budget
-from ist3d.utils.cosine import (
-    DEFAULT_DECODE_MAGNITUDE_THRESHOLD,
-    DEFAULT_UFISH_THRESHOLD,
-    CosineOptimizationConfig,
-)
+from ist3d.utils.cosine import CosineOptimizationConfig
 from ist3d.utils.dataio import resolve_datastore_path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "shared"))
-
-UFISH_THRESHOLDS = (
-    0.001,
-    0.01,
-    0.025,
-    0.05,
-    0.075,
-    0.1,
-    0.15,
-    0.2,
-    0.25,
-    0.3,
-    0.35,
-    0.4,
-    0.5,
-)
 
 
 def tune(
@@ -43,7 +23,7 @@ def tune(
     *,
     three_pixel: bool = True,
     selected: pd.Series | None = None,
-    ufish_threshold: float = DEFAULT_UFISH_THRESHOLD,
+    ufish_threshold: float = 0.125,
 ) -> pd.DataFrame:
     """Fit and score CoSiD settings on a single synthetic image.
 
@@ -65,7 +45,7 @@ def tune(
     ds = istDatastore(path)
     if three_pixel:
         config = CosineOptimizationConfig()
-        magnitude = DEFAULT_DECODE_MAGNITUDE_THRESHOLD
+        magnitude = 0.35
     else:
         _, _, metadata = ds.load_decode_normalization_vectors("cosid-paper", "cosid")
         if metadata is None:
@@ -146,7 +126,7 @@ if __name__ == "__main__":
     refine_ufish = args.stage == "ufish"
     output.mkdir(exist_ok=True)
     selected = None
-    thresholds = (DEFAULT_UFISH_THRESHOLD,)
+    thresholds = (0.125,)
     parameters = ["point", "l2", "entropy"]
     scores_file, summary_file = "penalties.csv", "penalty_summary.csv"
     if args.stage in ("magnitudes", "ufish"):
@@ -157,7 +137,21 @@ if __name__ == "__main__":
         if refine_ufish:
             scores_file, summary_file = "ufish_thresholds.csv", "ufish_summary.csv"
             parameters.append("ufish_threshold")
-            thresholds = UFISH_THRESHOLDS
+            thresholds = (
+                0.001,
+                0.01,
+                0.025,
+                0.05,
+                0.075,
+                0.1,
+                0.15,
+                0.2,
+                0.25,
+                0.3,
+                0.35,
+                0.4,
+                0.5,
+            )
             # Prefer the larger final cutoff when the F1 scores tie.
             ranking = ranking.sort_values("decode_magnitude", ascending=False)
         selected = ranking.loc[ranking["F1 Score"].idxmax()]

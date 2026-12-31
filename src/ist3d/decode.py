@@ -24,9 +24,6 @@ from ist3d.utils.chromatic import (
     ufish_weighted_centroids,
 )
 from ist3d.utils.cosine import (
-    DEFAULT_DECODE_DISTANCE_THRESHOLD,
-    DEFAULT_DECODE_MAGNITUDE_THRESHOLD,
-    DEFAULT_UFISH_THRESHOLD,
     CosineOptimizationConfig,
     validate_decode_thresholds,
 )
@@ -51,7 +48,6 @@ if TYPE_CHECKING:
 
     _FieldCache = dict[int, cp.ndarray | tuple[tuple[int, ...], csr_matrix]]
 
-DEFAULT_MINIMUM_PIXELS = 2
 DecoderMethod = Literal["iterative", "cosid"]
 
 
@@ -178,7 +174,7 @@ class istDecode:
         chromatic_affine_config: ChromaticAffineEstimationConfig | None = None,
         excluded_gene_ids: Sequence[str] | None = None,
         cosine_config: CosineOptimizationConfig | None = None,
-        ufish_threshold: float = DEFAULT_UFISH_THRESHOLD,
+        ufish_threshold: float = 0.125,
         decode_run_key: str | None = None,
     ) -> None:
         """Initialize the selected decoding workflow.
@@ -428,13 +424,12 @@ class istDecode:
         gpu_id: int = 0,
         display_results: bool = False,
         return_results: bool = False,
-        magnitude_threshold: float
-        | Sequence[float] = DEFAULT_DECODE_MAGNITUDE_THRESHOLD,
-        minimum_pixels: int = DEFAULT_MINIMUM_PIXELS,
+        magnitude_threshold: float | Sequence[float] = 0.35,
+        minimum_pixels: int = 2,
         *,
         maximum_pixels: int | None = None,
         normalization_method: Literal["iterative", "global", "none"] = "iterative",
-        distance_threshold: float = DEFAULT_DECODE_DISTANCE_THRESHOLD,
+        distance_threshold: float = CosineOptimizationConfig.distance_threshold,
     ) -> tuple[np.ndarray, ...] | None:
         """Decode one tile with the selected normalization strategy.
 
@@ -499,13 +494,12 @@ class istDecode:
     def decode_all_tiles(
         self,
         assign_to_cells: bool = True,
-        magnitude_threshold: float
-        | Sequence[float] = DEFAULT_DECODE_MAGNITUDE_THRESHOLD,
-        minimum_pixels: int = DEFAULT_MINIMUM_PIXELS,
+        magnitude_threshold: float | Sequence[float] = 0.35,
+        minimum_pixels: int = 2,
         *,
         maximum_pixels: int | None = None,
         normalization_method: Literal["iterative", "global", "none"] = "iterative",
-        distance_threshold: float = DEFAULT_DECODE_DISTANCE_THRESHOLD,
+        distance_threshold: float = CosineOptimizationConfig.distance_threshold,
         duplicate_radius_xy: float | None = None,
         duplicate_radius_z: float | None = None,
         target_gross_misid_rate: float = 0.05,
@@ -920,7 +914,7 @@ class istDecode:
     def _decode_pixels(
         self,
         magnitude_threshold: float | Sequence[float],
-        distance_threshold: float = DEFAULT_DECODE_DISTANCE_THRESHOLD,
+        distance_threshold: float = CosineOptimizationConfig.distance_threshold,
         gpu_id: int = 0,
     ) -> None:
         """Decode each XY plane into device or host arrays.

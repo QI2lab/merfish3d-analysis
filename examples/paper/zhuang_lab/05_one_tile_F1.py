@@ -11,8 +11,6 @@ import pandas as pd
 import typer
 
 from ist3d import istDatastore, istDecode
-from ist3d.decode import DEFAULT_MINIMUM_PIXELS
-from ist3d.utils.cosine import DEFAULT_DECODE_MAGNITUDE_THRESHOLD
 from ist3d.utils.dataio import resolve_datastore_path
 from ist3d.utils.metrics import calculate_F1_with_radius
 
@@ -21,11 +19,10 @@ app = typer.Typer(pretty_exceptions_enable=False)
 
 def decode_pixels(
     root_path: Path,
-    minimum_pixels_per_RNA: int = DEFAULT_MINIMUM_PIXELS,
+    minimum_pixels_per_RNA: int = 2,
     *,
     decoder: Literal["iterative", "cosid"] = "iterative",
-    magnitude_threshold: float
-    | tuple[float, float] = DEFAULT_DECODE_MAGNITUDE_THRESHOLD,
+    magnitude_threshold: float | tuple[float, float] = 0.35,
 ) -> None:
     """Perform pixel decoding.
 

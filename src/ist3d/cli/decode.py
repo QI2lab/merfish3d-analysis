@@ -10,13 +10,8 @@ from typing import Literal
 import typer
 
 from ist3d import istDatastore, istDecode
-from ist3d.decode import DEFAULT_MINIMUM_PIXELS, DecoderMethod
-from ist3d.utils.cosine import (
-    DEFAULT_DECODE_DISTANCE_THRESHOLD,
-    DEFAULT_DECODE_MAGNITUDE_THRESHOLD,
-    DEFAULT_UFISH_THRESHOLD,
-    CosineOptimizationConfig,
-)
+from ist3d.decode import DecoderMethod
+from ist3d.utils.cosine import CosineOptimizationConfig
 from ist3d.utils.dataio import resolve_datastore_path
 
 app = typer.Typer(pretty_exceptions_enable=False)
@@ -63,15 +58,15 @@ def _decode_command(*, simulation: bool) -> Callable:
     def decode_pixels(
         root_path: Path,
         num_gpus: int = 1,
-        minimum_pixels_per_RNA: int = DEFAULT_MINIMUM_PIXELS,
+        minimum_pixels_per_RNA: int = 2,
         *,
         decoder: DecoderMethod = "iterative",
         maximum_pixels_per_RNA: int | None = None,
-        magnitude_threshold: float = DEFAULT_DECODE_MAGNITUDE_THRESHOLD,
+        magnitude_threshold: float = 0.35,
         normalization_method: Literal["iterative", "global", "none"] = "iterative",
         optimization_exclusions_file: Path | None = None,
-        distance_threshold: float = DEFAULT_DECODE_DISTANCE_THRESHOLD,
-        ufish_threshold: float = DEFAULT_UFISH_THRESHOLD,
+        distance_threshold: float = CosineOptimizationConfig.distance_threshold,
+        ufish_threshold: float = 0.125,
         normalization_tiles: int = 1 if simulation else 20,
         normalization_iterations: int = 10,
         histogram_quantile: float = CosineOptimizationConfig.histogram_quantile,

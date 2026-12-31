@@ -12,12 +12,9 @@ import typer
 
 from ist3d.cli.statphysbio_simulation.calculate_F1 import calculate_F1
 from ist3d.cli.statphysbio_simulation.decode import decode_pixels
-from ist3d.decode import DEFAULT_MINIMUM_PIXELS, DecoderMethod
-from ist3d.utils.cosine import DEFAULT_DECODE_MAGNITUDE_THRESHOLD
-from ist3d.utils.dataio import time_stamp
+from ist3d.decode import DecoderMethod
 
-app = typer.Typer()
-app.pretty_exceptions_enable = False
+app = typer.Typer(pretty_exceptions_enable=False)
 
 
 @app.command()
@@ -25,12 +22,9 @@ def sweep_decode_params(
     root_path: Path,
     *,
     decoder: DecoderMethod = "iterative",
-    mag_threshold_range: tuple[float, float] = (
-        DEFAULT_DECODE_MAGNITUDE_THRESHOLD,
-        2.0,
-    ),
+    mag_threshold_range: tuple[float, float] = (0.35, 2.0),
     mag_threshold_step: float = 0.1,
-    minimum_pixels_range: tuple[float, float] = (DEFAULT_MINIMUM_PIXELS, 11.0),
+    minimum_pixels_range: tuple[float, float] = (2, 11.0),
     minimum_pixels_step: float = 2.0,
 ) -> None:
     """Sweep through decoding parameters and calculate F1 scores.
@@ -78,14 +72,10 @@ def sweep_decode_params(
             }
 
             try:
-                print(
-                    time_stamp(),
-                    f"min pixels: {round(pixels, 2)}; magnitude threshold: {round(mag, 2)}",
-                )
                 decode_pixels(
                     root_path=root_path / "sim_acquisition",
                     decoder=decoder,
-                    magnitude_threshold=round(mag, 2),
+                    magnitude_threshold=params["mag_lower_thresh"],
                     minimum_pixels_per_RNA=int(pixels),
                     skip_optimization=fit_complete,
                     target_gross_misid_rate=params["target_gross_misid_rate"],

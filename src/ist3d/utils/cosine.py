@@ -19,13 +19,6 @@ if TYPE_CHECKING:
 
     import cupy as cp
 
-# Round sqrt(2 - sqrt(3)) up to include one missing on-bit of a weight-four word.
-DEFAULT_DECODE_DISTANCE_THRESHOLD = 0.5177
-DEFAULT_DECODE_MAGNITUDE_THRESHOLD = 0.35
-DEFAULT_UFISH_THRESHOLD = 0.125
-COSINE_GRADIENT_TOLERANCE = 1e-5
-COSINE_LOSS_TOLERANCE = 1e7 * np.finfo(np.float64).eps
-
 
 @dataclass(frozen=True)
 class CosineOptimizationConfig:
@@ -55,7 +48,8 @@ class CosineOptimizationConfig:
 
     histogram_quantile: float = 0.9
     magnitude_threshold: float | Sequence[float] = 0.75
-    distance_threshold: float = DEFAULT_DECODE_DISTANCE_THRESHOLD
+    # Round sqrt(2 - sqrt(3)) up to include one missing on-bit.
+    distance_threshold: float = 0.5177
     min_area: int = 5
     max_area: int = 12
     max_pixels_per_plane: int | None = 100_000
@@ -261,8 +255,8 @@ def _bounded_bfgs(
     objective: Callable[[cp.ndarray], tuple[cp.ndarray, cp.ndarray]],
     initial: np.ndarray | cp.ndarray,
     lower_bound: float = 1e-6,
-    gradient_tolerance: float = COSINE_GRADIENT_TOLERANCE,
-    loss_tolerance: float = COSINE_LOSS_TOLERANCE,
+    gradient_tolerance: float = 1e-5,
+    loss_tolerance: float = 1e7 * np.finfo(np.float64).eps,
     max_iterations: int = 15000,
     max_line_search: int = 20,
 ) -> tuple[cp.ndarray, bool]:
@@ -279,7 +273,7 @@ def _bounded_bfgs(
     gradient_tolerance : float, default 1e-5
         Infinity-norm tolerance for the projected gradient.
     loss_tolerance : float
-        Relative loss-decrease tolerance, matching the previous L-BFGS-B fit.
+        Relative decrease in loss required to continue the fit.
     max_iterations : int, default 15000
         Maximum number of quasi-Newton steps.
     max_line_search : int, default 20
