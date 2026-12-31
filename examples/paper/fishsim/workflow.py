@@ -56,5 +56,7 @@ def plan(job: Analysis) -> None:
                     root / model / name,
                     "--cosid-settings",
                     focused / model / "cosid-tuning/ufish_summary.csv",
+                    "--magnitude-threshold",
+                    "0.20",
                 )
     job.add(HERE / "scoring.py", job.output)
