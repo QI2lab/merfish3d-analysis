@@ -7,7 +7,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from ist3d.DataRegistration import _cleanup_fusion_worker_semaphore
+from ist3d.storage.mvs import _cleanup_fusion_worker_semaphore
 
 pytestmark = pytest.mark.skipif(os.name != "posix", reason="POSIX named semaphores")
 
@@ -43,7 +43,7 @@ import gc
 import multiprocessing as mp
 from joblib import Parallel, delayed
 from joblib.externals.loky import get_reusable_executor
-from ist3d.DataRegistration import _fusion_batch_options
+from ist3d.storage.mvs import fusion_batch_options
 
 def work(remove_first):
     from multiprocessing.synchronize import sem_unlink
@@ -57,7 +57,7 @@ def work(remove_first):
     return remove_first
 
 if __name__ == "__main__":
-    options = _fusion_batch_options(2)
+    options = fusion_batch_options(2)
     result = Parallel(**options["batch_func_kwargs"])(
         delayed(work)(remove_first) for remove_first in [False, True, False, True]
     )

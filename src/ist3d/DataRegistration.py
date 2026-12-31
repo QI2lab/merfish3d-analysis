@@ -39,6 +39,7 @@ import numpy as np
 
 from ist3d import istDatastore
 from ist3d.storage import PREDICTOR_IMAGE
+from ist3d.storage.mvs import fuse_views_to_scene, fusion_batch_options
 from ist3d.storage.ome import edit_scene
 from ist3d.utils.local_registration import (
     _registration_diag,
@@ -97,244 +98,6 @@ class GlobalRegistrationConfig:
     n_parallel_pairwise_regs: int = 1
     fusion_workers: int | None = None
     affine_round_decimals: int | None = 2
-
-
-def _cleanup_fusion_worker_semaphore(name: str) -> None:
-    """Unregister a worker semaphore even if another cleanup already removed it.
-
-    Python 3.12's SemLock cleanup skips unregistering when sem_unlink raises
-    FileNotFoundError. That leaves a stale entry in the standard resource
-    tracker, producing another missing-semaphore warning at shutdown. Only
-    ENOENT is harmless here; other unlink errors must remain visible and tracked.
-
-    Parameters
-    ----------
-    name : str
-        POSIX semaphore name registered by the worker resource tracker.
-    """
-    from multiprocessing.resource_tracker import unregister
-    from multiprocessing.synchronize import sem_unlink
-
-    try:
-        sem_unlink(name)
-    except FileNotFoundError:
-        pass
-    unregister(name, "semaphore")
-
-
-def _configure_loky_fusion_worker() -> None:
-    """Disable Loky's RSS recycler and tolerate already-unlinked semaphores.
-
-    Keep this initializer at module scope so Loky can pickle it for workers.
-    """
-    from joblib.externals.loky import process_executor
-
-    process_executor._USE_PSUTIL = False
-    if os.name == "posix":
-        from multiprocessing.synchronize import SemLock
-
-        # This initializer runs in the child only. Keep Loky's own tracker and
-        # synchronization primitives unchanged; this handles stdlib locks that
-        # libraries create inside fusion workers.
-        SemLock._cleanup = staticmethod(_cleanup_fusion_worker_semaphore)
-
-
-def _fusion_batch_options(fusion_workers: int | None = None) -> dict[str, Any]:
-    """Use the same joblib workers for fusion and pyramid levels.
-
-    Parameters
-    ----------
-    fusion_workers : int or None, default None
-        Number of processes. None uses the available CPUs.
-    """
-    from joblib._parallel_backends import LokyBackend
-    from multiview_stitcher.misc_utils import process_batch_using_joblib
-
-    workers = fusion_workers or os.cpu_count() or 1
-    backend = LokyBackend(
-        idle_worker_timeout=24 * 60 * 60,
-        inner_max_num_threads=1,
-        initializer=_configure_loky_fusion_worker,
-    )
-    return {
-        "batch_func": process_batch_using_joblib,
-        "n_batch": 4 * workers,
-        "batch_func_kwargs": {"n_jobs": workers, "backend": backend},
-    }
-
-
-def _fuse_views_to_scene(
-    datastore: istDatastore,
-    msims: list[Any],
-    *,
-    fusion_type: str,
-    batch_options: dict[str, Any],
-    output_spacing: dict[str, float] | None = None,
-    output_chunksize: dict[str, int] | None = None,
-    compression: str = "blosc-zstd",
-    compression_level: int = 1,
-    extra_attributes: dict[str, Any] | None = None,
-    verbose: bool = False,
-    output_stack_properties: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    """Fuse directly into a Scene and return the MVS world grid.
-
-    Parameters
-    ----------
-    datastore : istDatastore
-        Datastore receiving the fused image and its NGFF v0.6 metadata.
-    msims : list
-        Multiscale tile images with stored ``global_registered`` transforms.
-    fusion_type : {'fiducial', 'nucleus', 'cell', 'all_channels'}
-        Downsampled scalar volume or full-resolution multichannel product.
-    batch_options : dict
-        MVS batch function, batch size, and worker scheduling options.
-    output_spacing : dict[str, float] or None
-        ZYX spacing in micrometers. None uses the supplied grid or native spacing.
-    output_chunksize : dict[str, int] or None
-        Chunk lengths in pixels by spatial axis. None uses MVS defaults.
-    compression : {'blosc-zstd', 'blosc-lz4', 'zstd'}
-        Lossless codec used for fused pixels and pyramid levels.
-    compression_level : int
-        Compression effort from 1 through 9.
-    extra_attributes : dict or None, default None
-        Additional NGFF image attributes saved with the fused image.
-    verbose : bool, default False
-        Show progress while fusing blocks and writing pyramid levels.
-    output_stack_properties : dict or None, default None
-        Existing world grid (shape, origin and spacing keyed by spatial axes).
-        None calculates the union of the input views.
-    """
-    from multiview_stitcher import fusion, misc_utils, msi_utils, ngff_utils
-    from multiview_stitcher import spatial_image_utils as si_utils
-    from tqdm import tqdm
-    from yaozarrs import v06
-    from zarr.codecs import BloscCodec, BytesCodec, ZstdCodec
-
-    global_transform_key = "global_registered"
-    sims = [msi_utils.get_sim_from_msim(msim) for msim in msims]
-    if fusion_type != "all_channels":
-        # MVS adds a time and a channel axis to each single-round fiducial view.
-        # Publish the volume in ZYX so it shares the Scene's world axes.
-        sims = [sim.squeeze(("t", "c"), drop=True) for sim in sims]
-    grid = fusion.process_output_stack_properties(
-        sims,
-        output_spacing=output_spacing,
-        transform_key=global_transform_key,
-        output_stack_properties=output_stack_properties,
-    )
-    spatial_dims = si_utils.get_spatial_dims_from_sim(sims[0])
-    nonspatial_dims = si_utils.get_nonspatial_dims_from_sim(sims[0])
-    dims = [*nonspatial_dims, *spatial_dims]
-    output_chunks = fusion.process_output_chunksize(sims, output_chunksize)
-    level_shapes, relative_factors, absolute_factors = msi_utils.calc_resolution_levels(
-        grid["shape"]
-    )
-    spacing = [float(grid["spacing"][dim]) for dim in spatial_dims]
-    origin = np.asarray([grid["origin"][dim] for dim in spatial_dims])
-    affine = np.eye(4, dtype=np.float32)
-    metadata_grid = grid
-    scene_affine = None
-    if fusion_type != "all_channels":
-        # Keep the pyramid offsets local and map the image origin to world in
-        # the Scene. Napari uses the Scene affine for positioning.
-        metadata_grid = {**grid, "origin": dict.fromkeys(spatial_dims, 0.0)}
-        scene_affine = affine.copy()
-        scene_affine[:3, 3] = origin
-    # MVS can stop downsampling each axis at a different level. Keep its exact
-    # per-level scales and bin centers in the NGFF 0.6 dataset sequences.
-    transforms, axes = ngff_utils.calc_ngff_coordinate_transformations_and_axes(
-        metadata_grid, absolute_factors, nsdims=nonspatial_dims
-    )
-    intrinsic = v06.CoordinateSystem(name="intrinsic", axes=axes)
-    datasets = [
-        v06.Dataset(
-            path=str(level),
-            coordinateTransformations=[
-                v06.SequenceTransformation(
-                    input=v06.CoordinateSystemRef(path=str(level)),
-                    output=v06.CoordinateSystemRef(name=intrinsic.name),
-                    transformations=steps,
-                )
-            ],
-        )
-        for level, steps in enumerate(transforms)
-    ]
-    image = v06.Image(
-        multiscales=[v06.Multiscale(coordinateSystems=[intrinsic], datasets=datasets)]
-    )
-    if compression == "zstd":
-        codec = ZstdCodec(level=compression_level)
-    else:
-        codec = BloscCodec(
-            cname="lz4" if compression == "blosc-lz4" else "zstd",
-            clevel=compression_level,
-            shuffle="bitshuffle",
-            typesize=sims[0].dtype.itemsize,
-        )
-    creation_kwargs = {
-        "zarr_format": 3,
-        "codecs": [BytesCodec(), codec],
-        "dimension_names": dims,
-    }
-    output_zarr_path = datastore.add_fused_image(
-        fusion_type,
-        image,
-        scene_affine=scene_affine,
-        extra_attributes={
-            **(extra_attributes or {}),
-            "affine_zyx_um": affine.tolist(),
-            "origin_zyx_um": origin.astype(np.float32).tolist(),
-            "spacing_zyx_um": spacing,
-        },
-    )
-    # The high-level MVS writer assumes TCZYX. Its block writer also handles ZYX.
-    block_fusion = fusion.prepare_block_fusion(
-        str(output_zarr_path / datasets[0].path),
-        fuse_kwargs={
-            "images": sims,
-            "transform_key": global_transform_key,
-            "output_stack_properties": grid,
-            "output_chunksize": output_chunks,
-            "backend": "numpy",
-        },
-        zarr_array_creation_kwargs=creation_kwargs,
-        verbose=verbose,
-    )
-    n_batch = batch_options["n_batch"]
-    blocks = block_fusion["nblocks"]
-    for batch in tqdm(
-        misc_utils.ndindex_batches(blocks, n_batch),
-        total=ceil(np.prod(blocks) / n_batch),
-        desc="Fusing",
-        disable=not verbose,
-    ):
-        batch_options["batch_func"](
-            block_fusion["func"], batch, **batch_options["batch_func_kwargs"]
-        )
-
-    if len(datasets) == 1:
-        return grid
-
-    # MVS opens level zero lazily and downsamples each level from the previous one.
-    previous_level = None
-    for level, dataset in enumerate(datasets):
-        shape = level_shapes[level]
-        chunks = [1] * len(nonspatial_dims) + [
-            min(output_chunks[dim], shape[dim]) for dim in spatial_dims
-        ]
-        previous_level = ngff_utils.write_and_return_downsampled_sim(
-            previous_level,
-            dims=dims,
-            output_zarr_array_url=str(output_zarr_path / dataset.path),
-            chunksizes=chunks,
-            downscale_factors_per_spatial_dim=relative_factors[level],
-            zarr_array_creation_kwargs=creation_kwargs,
-            res_level=level,
-            show_progressbar=verbose,
-            **batch_options,
-        )
-    return grid
 
 
 def _restrict_worker_to_assigned_gpu(gpu_id: int) -> int:
@@ -1160,8 +923,8 @@ class DataRegistration:
         if self._verbose >= 1:
             print(time_stamp(), "Starting global fiducial fusion.")
         fusion_start_time = timeit.default_timer()
-        options = _fusion_batch_options(self._global_registration_config.fusion_workers)
-        grid = _fuse_views_to_scene(
+        options = fusion_batch_options(self._global_registration_config.fusion_workers)
+        grid = fuse_views_to_scene(
             self._datastore,
             msims,
             fusion_type="fiducial",
@@ -1269,7 +1032,7 @@ class DataRegistration:
                     transform_key="global_registered",
                 )
                 views.append(msi_utils.get_msim_from_sim(sim, scale_factors=[]))
-            _fuse_views_to_scene(
+            fuse_views_to_scene(
                 datastore,
                 views,
                 fusion_type=product,
