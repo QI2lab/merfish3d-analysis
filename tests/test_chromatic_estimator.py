@@ -213,41 +213,10 @@ def test_ufish_ransac_chromatic_fit_from_decoded_volume(
         chromatic_affine_config=ChromaticAffineEstimationConfig(min_pairs=3),
         decoder=decoder_method,
     )
-    options = (
-        {"lowpass_sigma": None, "magnitude_threshold": (0.7, 10)}
-        if decoder_method == "iterative"
-        else {}
+    decoder.optimize_normalization_by_decoding(
+        n_random_tiles=1, n_iterations=4, magnitude_threshold=0.7, maximum_pixels=100
     )
-    if decoder_method == "iterative":
-        # This isolated-spot fixture has essentially zero background and too
-        # little foreground to estimate a global percentile reliably. Use
-        # known intensity divisors to test localization and the shared fit.
-        for kind, metadata in (
-            ("global", {"normalization_features": "cells"}),
-            ("iterative", decoder._iterative_normalization_metadata()),
-        ):
-            datastore.save_decode_normalization_vectors(
-                None,
-                kind,
-                np.full(6, 1000.0),
-                np.zeros(6),
-                decode_mode="3d",
-                metadata=metadata,
-            )
-        decoder._update_chromatic_affines({})
-        decoder.decode_one_tile(minimum_pixels=7, **options)
-        pairs = decoder._chromatic_pairs_from_barcodes(0, decoder.decoded_barcodes)
-        assert decoder._update_chromatic_affines(
-            {key: [value] for key, value in pairs.items()}
-        )
-    else:
-        decoder.optimize_normalization_by_decoding(n_random_tiles=1, n_iterations=4)
-        assert not hasattr(decoder, "_image_data")
-        decoder.decode_one_tile(minimum_pixels=7)
-        assert decoder.decoded_barcodes.groupby("gene_id").size().to_dict() == {
-            "A": 2,
-            "B": 2,
-        }
+    assert not hasattr(decoder, "_image_data")
     correction = datastore.load_chromatic_affine_transform_zyx_um(wavelength_um=0.67)
     # Compare corrections at the actual spot locations, not only at the origin.
     native_points = np.asarray([center for center, _ in centers]) + chromatic_shift
@@ -255,7 +224,7 @@ def test_ufish_ransac_chromatic_fit_from_decoded_volume(
     corrected = points @ correction[:3, :3].T + correction[:3, 3]
     expected = np.asarray([center for center, _ in centers]) * spacing
     np.testing.assert_allclose((corrected - expected) / spacing, 0, atol=0.2)
-    decoder.decode_one_tile(minimum_pixels=7, **options)
+    decoder.decode_one_tile(minimum_pixels=7)
     assert decoder.decoded_barcodes.groupby("gene_id").size().to_dict() == {
         "A": 2,
         "B": 2,
