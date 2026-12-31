@@ -591,7 +591,7 @@ def test_blank_fraction_histogram_includes_upper_edges_and_matches_known_counts(
     decoder = istDecode(
         image_datastore, merfish_bits=6, num_gpus=1, verbose=0, decoder="cosid"
     )
-    decoder._df_barcodes_loaded = pd.DataFrame(
+    calls = pd.DataFrame(
         {
             "detection": range(7),
             "gene_id": ["A", "A", "A", "Blank1", "Blank1", "A", "A"],
@@ -601,37 +601,31 @@ def test_blank_fraction_histogram_includes_upper_edges_and_matches_known_counts(
         }
     )
 
-    decoder._filter_all_barcodes_blank_fraction(
+    filtered = decoder._filter_all_barcodes_blank_fraction(
+        calls,
         target_gross_misid_rate=target,
         intensity_bins=[0, 1, 1.75, 2],
         voxel_number_bins=[0, 4],
         vector_distance_bins=[0, 0.1],
     )
 
-    result = decoder._blank_fraction_filter_results
-    np.testing.assert_array_equal(result["all_histogram"].ravel(), [2, 2, 1])
-    np.testing.assert_array_equal(result["blank_histogram"].ravel(), [0, 1, 1])
+    assert filtered.detection.tolist() == expected_ids
     np.testing.assert_array_equal(
-        result["blank_fraction_histogram"].ravel(), [0, 0.5, 1]
+        filtered.blank_fraction, [0, 0, 0.5, 0.5, 1][: len(expected_ids)]
     )
-    # Gross rate uses blank/codebook counts and all retained transcripts.
-    np.testing.assert_allclose(
-        result["threshold_sweep"]["gross_misid_rate"], [0, 0.5, 0.8]
-    )
-    assert decoder._df_filtered_barcodes["detection"].tolist() == expected_ids
 
 
 @pytest.mark.unit
 @pytest.mark.gpu
 @pytest.mark.parametrize(
-    "target, retained, reached",
-    [(0.05, 8, False), (0.55, 8, True), (0.65, 10, True)],
+    "target, retained",
+    [(0.05, 8), (0.55, 8), (0.65, 10)],
 )
 @pytest.mark.parametrize("image_datastore", ["with_blank"], indirect=True)
 def test_blank_fraction_groups_equal_bin_scores(
-    cuda, image_datastore, target, retained, reached
+    cuda, image_datastore, target, retained
 ):
-    """Select complete equal-score bins and report unreachable targets.
+    """Keep equal-score bins together, including at unreachable targets.
 
     Parameters
     ----------
@@ -643,11 +637,9 @@ def test_blank_fraction_groups_equal_bin_scores(
         Gross misidentification target.
     retained : int
         Expected count of retained transcripts.
-    reached : bool
-        Whether the target is achievable.
     """
     decoder = istDecode(image_datastore, merfish_bits=6, verbose=0, decoder="cosid")
-    decoder._df_barcodes_loaded = pd.DataFrame(
+    calls = pd.DataFrame(
         {
             "gene_id": ["A", "A", "A", "Blank1"] * 2 + ["A", "Blank1"],
             "magnitude_mean": [0.5] * 4 + [1.5] * 4 + [2.5] * 2,
@@ -655,22 +647,17 @@ def test_blank_fraction_groups_equal_bin_scores(
             "distance_min": 0.1,
         }
     )
-    decoder._filter_all_barcodes_blank_fraction(
+    filtered = decoder._filter_all_barcodes_blank_fraction(
+        calls,
         target_gross_misid_rate=target,
         intensity_bins=[0, 1, 2, 3],
         voxel_number_bins=[0, 4],
         vector_distance_bins=[0, 0.1],
     )
-    result = decoder._blank_fraction_filter_results
-    sweep = result["threshold_sweep"]
-    np.testing.assert_array_equal(sweep["threshold"], [0.25, 0.5])
-    np.testing.assert_array_equal(sweep["kept_transcripts"], [8, 10])
-    np.testing.assert_allclose(sweep["gross_misid_rate"], [0.5, 0.6])
-    assert result["target_reached"] is reached
-    assert result["achieved_gross_misid_rate"] == pytest.approx(
-        0.5 if retained == 8 else 0.6
+    assert filtered.index.tolist() == list(range(retained))
+    np.testing.assert_array_equal(
+        filtered.blank_fraction, ([0.25] * 8 + [0.5] * 2)[:retained]
     )
-    assert decoder._df_filtered_barcodes.index.tolist() == list(range(retained))
 
 
 @pytest.mark.unit
@@ -687,7 +674,7 @@ def test_blank_fraction_handles_constant_features(cuda, image_datastore):
         Acquisition with one coding and one blank barcode.
     """
     decoder = istDecode(image_datastore, merfish_bits=6, verbose=0, decoder="cosid")
-    decoder._df_barcodes_loaded = pd.DataFrame(
+    calls = pd.DataFrame(
         {
             "gene_id": ["A"] * 9 + ["Blank1"],
             "magnitude_mean": 1.0,
@@ -695,13 +682,10 @@ def test_blank_fraction_handles_constant_features(cuda, image_datastore):
             "distance_min": 0.1,
         }
     )
-    decoder._filter_all_barcodes_blank_fraction()
-    result = decoder._blank_fraction_filter_results
-    np.testing.assert_array_equal(result["all_histogram"], [[[10]]])
-    np.testing.assert_array_equal(result["blank_histogram"], [[[1]]])
-    assert result["target_reached"] is False
-    assert result["achieved_gross_misid_rate"] == pytest.approx(0.2)
-    assert len(decoder._df_filtered_barcodes) == 10
+    filtered = decoder._filter_all_barcodes_blank_fraction(calls)
+    assert len(filtered) == 10
+    np.testing.assert_allclose(filtered.blank_fraction, 0.1)
+    assert filtered.blank_fraction_bin.nunique() == 1
 
 
 @pytest.mark.integration
@@ -956,10 +940,6 @@ def test_blank_fraction_uses_collapsed_transcript_population(
         datastore.save_local_decoded_spots(table.loc[table.tile_idx == tile], tile)
     decoder = istDecode(datastore, merfish_bits=6, verbose=0, decoder=decoder_method)
     decoder.optimize_filtering(assign_to_cells=False)
-    diagnostics = decoder._blank_fraction_filter_results
-    assert diagnostics["all_histogram"].sum() == 2
-    assert diagnostics["blank_histogram"].sum() == 1
-    assert diagnostics["achieved_gross_misid_rate"] <= 0.05
     filtered = datastore.load_global_filtered_decoded_spots()
     assert filtered.gene_id.tolist() == ["A"]
     assert filtered.tile_idx.tolist() == [1]
@@ -1101,17 +1081,12 @@ def test_blank_fraction_histogram_support(image_datastore):
             "distance_min": [0.1, 0.1, 0.10000001],
         }
     )
-    decoder._df_barcodes_loaded = calls
-    decoder._filter_all_barcodes_blank_fraction()
-    fit = decoder._blank_fraction_filter_results
-    assert fit["all_histogram"].sum() == 3
-    assert fit["blank_histogram"].sum() == 1
-    np.testing.assert_allclose(fit["voxel_number_bins"][[0, -1]], [4.5, 105.5])
-    assert decoder._df_filtered_barcodes.area.tolist() == [5, 35]
+    filtered = decoder._filter_all_barcodes_blank_fraction(calls)
+    assert filtered.area.tolist() == [5, 35]
     with pytest.raises(ValueError, match="two finite"):
-        decoder._filter_all_barcodes_blank_fraction(intensity_bins=[1, np.inf])
-    decoder._filter_all_barcodes_blank_fraction(intensity_bins=[2, 4])
-    assert decoder._df_filtered_barcodes.empty
+        decoder._filter_all_barcodes_blank_fraction(calls, intensity_bins=[1, np.inf])
+    filtered = decoder._filter_all_barcodes_blank_fraction(calls, intensity_bins=[2, 4])
+    assert filtered.empty
 
 
 @pytest.mark.unit
@@ -1128,15 +1103,14 @@ def test_filter_requires_measured_features(image_datastore):
     calls = pd.DataFrame(
         {"gene_id": ["A", "Blank1"], "area": [7, 7], "distance_min": [0.1, np.nan]}
     )
-    decoder._df_barcodes_loaded = calls
     with pytest.raises(ValueError, match="magnitude_mean"):
-        decoder._filter_all_barcodes_blank_fraction()
+        decoder._filter_all_barcodes_blank_fraction(calls)
     calls["magnitude_mean"] = np.nan
-    decoder._filter_all_barcodes_blank_fraction()
-    assert decoder._df_filtered_barcodes.empty
+    filtered = decoder._filter_all_barcodes_blank_fraction(calls)
+    assert filtered.empty
     calls["magnitude_mean"] = 1.2
-    decoder._filter_all_barcodes_blank_fraction()
-    assert decoder._df_filtered_barcodes.gene_id.tolist() == ["A"]
+    filtered = decoder._filter_all_barcodes_blank_fraction(calls)
+    assert filtered.gene_id.tolist() == ["A"]
 
 
 @pytest.mark.integration

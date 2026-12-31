@@ -181,8 +181,7 @@ def retained(
         decoder._remove_duplicates_in_tile_overlap()
     if serval:
         return decoder._df_barcodes_loaded
-    decoder._filter_all_barcodes_blank_fraction(target_gross_misid_rate=0.05)
-    return decoder._df_filtered_barcodes
+    return decoder._filter_all_barcodes_blank_fraction(decoder._df_barcodes_loaded)
 
 
 def sweep(

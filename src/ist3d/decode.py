@@ -222,7 +222,6 @@ class istDecode:
         self._excluded_codeword_indices = ()
         self._verbose = verbose
         self._barcodes_filtered = False
-        self._blank_fraction_filter_results = None
         self._estimate_chromatic_affines = bool(estimate_chromatic_affines)
         self._chromatic_affine_config = (
             chromatic_affine_config or ChromaticAffineEstimationConfig()
@@ -1620,15 +1619,18 @@ class istDecode:
 
     def _filter_all_barcodes_blank_fraction(
         self,
+        calls: pd.DataFrame,
         target_gross_misid_rate: float = 0.05,
         intensity_bins: Sequence[float] | None = None,
         voxel_number_bins: Sequence[float] | None = None,
         vector_distance_bins: Sequence[float] | None = None,
-    ) -> None:
+    ) -> pd.DataFrame:
         """Filter collapsed transcripts using their feature-bin blank fractions.
 
         Parameters
         ----------
+        calls : pandas.DataFrame
+            Collapsed transcripts with measured magnitude, area and distance.
         target_gross_misid_rate : float, default 0.05
             Target ratio of retained calls per blank barcode to calls per barcode.
         intensity_bins : Sequence[float] or None
@@ -1639,7 +1641,7 @@ class istDecode:
             Minimum unit-codeword distance bin edges. None uses equal-width bins.
         """
         columns = ["magnitude_mean", "area", "distance_min"]
-        missing = sorted({"gene_id", *columns} - set(self._df_barcodes_loaded.columns))
+        missing = sorted({"gene_id", *columns} - set(calls.columns))
         if missing:
             raise ValueError(
                 "Blank-fraction filtering requires columns: "
@@ -1647,48 +1649,19 @@ class istDecode:
                 + ". Re-decode the tiles."
             )
 
-        annotated = self._df_barcodes_loaded.copy()
-        features = annotated[columns].to_numpy(dtype=np.float64, copy=False)
-        annotated[["voxel_intensity", "voxel_number", "vector_distance"]] = features
+        features = calls[columns].to_numpy(dtype=np.float64, copy=False)
         is_blank = (
-            annotated["gene_id"]
+            calls["gene_id"]
             .astype("string")
             .str.lower()
             .str.startswith("blank", na=False)
             .to_numpy(dtype=bool)
         )
-        annotated["is_blank"] = is_blank
         valid = np.isfinite(features).all(axis=1)
-        flat_bins = np.full(len(annotated), -1, dtype=np.int64)
-        fractions = np.full(len(annotated), np.nan)
-        keep = np.zeros(len(annotated), dtype=bool)
-        diagnostics = {
-            "target_gross_misid_rate": float(target_gross_misid_rate),
-            "chosen_threshold": np.nan,
-            "achieved_gross_misid_rate": np.inf,
-            "target_reached": False,
-            "all_histogram": np.zeros((0, 0, 0), dtype=np.int64),
-            "blank_histogram": np.zeros((0, 0, 0), dtype=np.int64),
-            "blank_fraction_histogram": np.zeros((0, 0, 0), dtype=float),
-            "intensity_bins": np.array([], dtype=float),
-            "voxel_number_bins": np.array([], dtype=float),
-            "vector_distance_bins": np.array([], dtype=float),
-            "threshold_sweep": pd.DataFrame(
-                columns=["threshold", "gross_misid_rate", "kept_transcripts"]
-            ),
-        }
-
-        if annotated.empty:
-            diagnostics["reason"] = "no_transcripts"
-        elif not valid.any():
-            diagnostics["reason"] = "no_valid_features"
-        elif self._blank_count <= 0:
-            keep = valid
-            diagnostics["reason"] = "no_blank_barcodes"
-        elif not is_blank[valid].any():
-            keep = valid
-            diagnostics["reason"] = "no_blank_transcripts"
-        else:
+        flat_bins = np.full(len(calls), -1, dtype=np.int64)
+        fractions = np.full(len(calls), np.nan)
+        keep = valid
+        if self._blank_count and is_blank[valid].any():
             edges = []
             quantiles = np.linspace(0, 1, 11)
             for axis, supplied in enumerate(
@@ -1735,11 +1708,6 @@ class istDecode:
                 bins[-1] = np.nextafter(bins[-1], np.inf)
                 edges.append(bins)
 
-            diagnostics.update(
-                intensity_bins=edges[0],
-                voxel_number_bins=edges[1],
-                vector_distance_bins=edges[2],
-            )
             shape = tuple(len(bins) - 1 for bins in edges)
             import cupy as cp
 
@@ -1753,9 +1721,8 @@ class istDecode:
             in_range = valid & cp.asnumpy(
                 cp.all((indices >= 0) & (indices < cp.asarray(shape)), axis=1)
             )
-            if not in_range.any():
-                diagnostics["reason"] = "no_transcripts_in_histogram_range"
-            else:
+            keep = in_range
+            if in_range.any():
                 bins = cp.ravel_multi_index(tuple(indices[in_range].T), dims=shape)
                 all_histogram = cp.zeros(int(np.prod(shape)), dtype=cp.int32)
                 blank_histogram = cp.zeros_like(all_histogram)
@@ -1772,9 +1739,9 @@ class istDecode:
                 flat_bins[in_range] = cp.asnumpy(bins)
                 fractions[in_range] = cp.asnumpy(fraction_histogram[bins])
 
-                all_histogram = cp.asnumpy(all_histogram).reshape(shape)
-                blank_histogram = cp.asnumpy(blank_histogram).reshape(shape)
-                fraction_histogram = cp.asnumpy(fraction_histogram).reshape(shape)
+                all_histogram = cp.asnumpy(all_histogram)
+                blank_histogram = cp.asnumpy(blank_histogram)
+                fraction_histogram = cp.asnumpy(fraction_histogram)
                 nonempty = all_histogram > 0
 
                 # Group bins with equal blank fractions before accumulating counts.
@@ -1795,29 +1762,17 @@ class istDecode:
                 selected = passing[-1] if passing.size else rates.argmin()
                 threshold = float(thresholds[selected])
                 keep = in_range & (fractions <= threshold)
-                diagnostics.update(
-                    chosen_threshold=threshold,
-                    achieved_gross_misid_rate=float(rates[selected]),
-                    target_reached=bool(passing.size),
-                    all_histogram=all_histogram,
-                    blank_histogram=blank_histogram,
-                    blank_fraction_histogram=fraction_histogram,
-                    threshold_sweep=pd.DataFrame(
-                        {
-                            "threshold": thresholds.astype(float),
-                            "gross_misid_rate": rates,
-                            "kept_transcripts": total,
-                        }
-                    ),
-                )
 
-        annotated["blank_fraction_bin"] = flat_bins
-        annotated["blank_fraction"] = fractions
-        annotated["blank_fraction_keep"] = keep
-        self._blank_fraction_filter_results = diagnostics
-        self._df_filtered_barcodes = annotated.loc[keep].copy()
-        self._df_filtered_barcodes["cell_id"] = -1
-        self._barcodes_filtered = True
+        filtered = calls.loc[keep].copy()
+        filtered[["voxel_intensity", "voxel_number", "vector_distance"]] = features[
+            keep
+        ]
+        filtered["is_blank"] = is_blank[keep]
+        filtered["blank_fraction_bin"] = flat_bins[keep]
+        filtered["blank_fraction"] = fractions[keep]
+        filtered["blank_fraction_keep"] = True
+        filtered["cell_id"] = -1
+        return filtered
 
     def _assign_cells(self) -> None:
         """Assign strict XY interiors to the first containing Cellpose ROI."""
@@ -1946,9 +1901,10 @@ class istDecode:
             )
         if len(self._datastore.tile_ids) > 1:
             self._remove_duplicates_in_tile_overlap()
-        self._filter_all_barcodes_blank_fraction(
-            target_gross_misid_rate=float(target_gross_misid_rate)
+        self._df_filtered_barcodes = self._filter_all_barcodes_blank_fraction(
+            self._df_barcodes_loaded, target_gross_misid_rate
         )
+        self._barcodes_filtered = True
         if assign_to_cells:
             self._assign_cells()
         self.save_decoded_barcodes()

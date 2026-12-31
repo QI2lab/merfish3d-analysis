@@ -382,10 +382,9 @@ def evaluate(
         collapsed = retained(
             decoder, pd.concat(tables.pop(pair), ignore_index=True), True, True
         )
-        decoder._filter_all_barcodes_blank_fraction(target_gross_misid_rate=0.05)
         for prefix, table in [
             ("collapsed_", collapsed),
-            ("", decoder._df_filtered_barcodes),
+            ("", decoder._filter_all_barcodes_blank_fraction(collapsed)),
         ]:
             calls = table.gene_id.value_counts().reindex(targets, fill_value=0)
             result = metrics(calls, expression)
