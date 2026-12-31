@@ -19,7 +19,8 @@ if TYPE_CHECKING:
 
     import cupy as cp
 
-DEFAULT_DECODE_DISTANCE_THRESHOLD = 0.5176
+# Round sqrt(2 - sqrt(3)) up to include one missing on-bit of a weight-four word.
+DEFAULT_DECODE_DISTANCE_THRESHOLD = 0.5177
 DEFAULT_DECODE_MAGNITUDE_THRESHOLD = 0.75
 DEFAULT_UFISH_THRESHOLD = 0.05
 COSINE_GRADIENT_TOLERANCE = 1e-5
@@ -34,9 +35,9 @@ class CosineOptimizationConfig:
     ----------
     histogram_quantile : float, default 0.9
         Quantile of positive integer intensity bins used for prescaling.
-    magnitude_threshold : float, default 1.0
-        Minimum L2 magnitude of a normalized training pixel.
-    distance_threshold : float, default 0.5176
+    magnitude_threshold : float or sequence of float, default 1.0
+        Minimum training magnitude or inclusive lower and upper L2 limits.
+    distance_threshold : float, default 0.5177
         Maximum unit-vector distance to the nearest codeword.
     min_area : int, default 5
         Minimum area of an XY training component, in pixels.
@@ -53,7 +54,7 @@ class CosineOptimizationConfig:
     """
 
     histogram_quantile: float = 0.9
-    magnitude_threshold: float = 1.0
+    magnitude_threshold: float | Sequence[float] = 1.0
     distance_threshold: float = DEFAULT_DECODE_DISTANCE_THRESHOLD
     min_area: int = 5
     max_area: int = 12
@@ -80,19 +81,26 @@ class CosineOptimizationConfig:
 
 
 def validate_decode_thresholds(
-    magnitude_threshold: float, distance_threshold: float
+    magnitude_threshold: float | Sequence[float], distance_threshold: float
 ) -> None:
-    """Validate scalar magnitude and unit-vector distance cutoffs.
+    """Validate magnitude and unit-vector distance cutoffs.
 
     Parameters
     ----------
-    magnitude_threshold : float
-        Minimum pixel L2 magnitude.
+    magnitude_threshold : float or sequence of float
+        Minimum pixel L2 magnitude or inclusive lower and upper limits.
     distance_threshold : float
         Maximum Euclidean distance between unit vectors.
     """
-    if not isfinite(magnitude_threshold) or magnitude_threshold < 0:
-        raise ValueError("magnitude_threshold must be finite and nonnegative.")
+    limits = np.asarray(magnitude_threshold)
+    if limits.shape not in ((), (2,)) or not np.all(
+        np.isfinite(limits) & (limits >= 0)
+    ):
+        raise ValueError(
+            "magnitude_threshold requires one or two finite nonnegative values."
+        )
+    if limits.ndim and limits[0] > limits[1]:
+        raise ValueError("The lower magnitude limit exceeds the upper limit.")
     if not 0 <= distance_threshold <= 2:
         raise ValueError("distance_threshold must be between zero and two.")
 
