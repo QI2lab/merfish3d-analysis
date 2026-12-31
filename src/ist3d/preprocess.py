@@ -40,7 +40,6 @@ import numpy as np
 from ist3d import istDatastore
 from ist3d.storage import PREDICTOR_IMAGE
 from ist3d.storage.mvs import fuse_views_to_scene, fusion_batch_options
-from ist3d.storage.ome import edit_scene
 from ist3d.utils.local_registration import (
     _registration_diag,
     register_pair_to_fixed,
@@ -48,7 +47,7 @@ from ist3d.utils.local_registration import (
     warp_array_to_reference_gpu,
 )
 from ist3d.utils.sofima_registration import SofimaRegistrationConfig
-from ist3d.utils.spacing import round_pixel_size_um, round_spacing_um
+from ist3d.utils.spacing import round_pixel_size_um
 
 if TYPE_CHECKING:
     import pandas as pd
@@ -788,6 +787,105 @@ class istPreprocess:
 
         return msims
 
+    def global_register(
+        self, create_max_proj_tiff: bool = True, *, fuse_segmentation: bool = True
+    ) -> None:
+        """Register first-round tiles in world coordinates and fuse their images.
+
+        A single tile retains its stage origin and camera orientation with an
+        identity global correction.
+
+        Parameters
+        ----------
+        create_max_proj_tiff : bool, default True
+            Also export the fiducial maximum-Z projection as OME-TIFF.
+        fuse_segmentation : bool, default True
+            Fuse configured stains on the fiducial world grid.
+        """
+        from multiview_stitcher import (
+            msi_utils,
+            param_utils,
+            registration,
+            spatial_image_utils,
+        )
+
+        store = self.datastore
+        config = self.global_registration_config or GlobalRegistrationConfig()
+        views = self.load_global_fiducial_views()
+        if store.num_tiles == 1:
+            transforms = [np.eye(4, dtype=np.float32)]
+        else:
+            self._progress(f"Registering {store.num_tiles} fiducial tiles.")
+            transforms = registration.register(
+                views,
+                reg_channel_index=config.reg_channel_index,
+                transform_key="stage_metadata",
+                pre_registration_pruning_method=None,
+                registration_binning=dict(
+                    zip("zyx", config.registration_binning_zyx, strict=True)
+                ),
+                post_registration_do_quality_filter=config.post_registration_do_quality_filter,
+                groupwise_resolution_kwargs={
+                    "reference_view": config.reference_view,
+                    "transform": config.transform,
+                },
+                n_parallel_pairwise_regs=config.n_parallel_pairwise_regs,
+            )
+        with store.edit_tile_scene():
+            for tile, view, transform in zip(
+                store.tile_ids, views, transforms, strict=True
+            ):
+                affine = np.asarray(transform).squeeze()
+                if store.num_tiles > 1 and config.affine_round_decimals is not None:
+                    affine = np.round(affine, config.affine_round_decimals)
+                msi_utils.set_affine_transform(
+                    view,
+                    param_utils.affine_to_xaffine(affine),
+                    transform_key="global_registered",
+                    base_transform_key="stage_metadata",
+                )
+                sim = msi_utils.get_sim_from_msim(view)
+                store.save_global_coord_xforms_um(
+                    affine_zyx_um=affine,
+                    origin_zyx_um=spatial_image_utils.get_origin_from_sim(
+                        sim, asarray=True
+                    ),
+                    spacing_zyx_um=(
+                        store.voxel_size_zyx_um
+                        if store.num_tiles == 1
+                        else spatial_image_utils.get_spacing_from_sim(sim, asarray=True)
+                    ),
+                    tile=tile,
+                )
+        self.fuse_global_fiducial_views(
+            views,
+            create_max_proj_tiff=create_max_proj_tiff,
+            fuse_segmentation=fuse_segmentation,
+        )
+
+    def fuse_global_registered(
+        self, create_max_proj_tiff: bool = True, *, fuse_segmentation: bool = True
+    ) -> None:
+        """Fuse saved tile placements, fitting them first if absent.
+
+        Parameters
+        ----------
+        create_max_proj_tiff : bool, default True
+            Also export the fiducial maximum-Z projection as OME-TIFF.
+        fuse_segmentation : bool, default True
+            Fuse configured stains on the fiducial world grid.
+        """
+        if self.datastore.load_global_coord_xforms_um(0)[0] is None:
+            self.global_register(
+                create_max_proj_tiff, fuse_segmentation=fuse_segmentation
+            )
+            return
+        self.fuse_global_fiducial_views(
+            self.load_global_fiducial_views(use_stored_global_transforms=True),
+            create_max_proj_tiff=create_max_proj_tiff,
+            fuse_segmentation=fuse_segmentation,
+        )
+
     def fuse_global_fiducial_views(
         self,
         msims: list[Any],
@@ -936,200 +1034,6 @@ class istPreprocess:
                 verbose=self.verbose >= 1,
             )
             fused.add(product)
-
-    def global_register(
-        self,
-        create_max_proj_tiff: bool = True,
-        *,
-        fuse_segmentation: bool = True,
-    ) -> None:
-        """Globally register first-round fiducial tiles and write fused OME-Zarr.
-
-        The method reads each tile's first fiducial round, combines stage
-        metadata with multiview-stitcher global registration, saves per-tile
-        global transforms back to the datastore, and fuses the transformed
-        views directly into the datastore as OME-Zarr v0.6.
-
-        Parameters
-        ----------
-        create_max_proj_tiff : bool, default=True
-            If True, write ``fiducial_projection_tiff/fiducial_max_projection.ome.tiff``
-            from the downsampled fused fiducial OME-Zarr, retaining its spacing.
-        fuse_segmentation : bool, default True
-            Also fuse configured segmentation sources. False fuses fiducials only.
-
-        Notes
-        -----
-        For one tile, save its stage origin rounded to the MVS grid precision
-        and an identity registration correction without a pairwise fit, then
-        fuse the tile.
-        """
-        from multiview_stitcher import (
-            msi_utils,
-            param_utils,
-            registration,
-        )
-        from multiview_stitcher import spatial_image_utils as si_utils
-
-        if len(self.datastore.tile_ids) == 1:
-            origin, _camera_to_stage = self.datastore.load_local_stage_position_zyx_um(
-                self.datastore.tile_ids[0], self.datastore.round_ids[0]
-            )
-            self.datastore.save_global_coord_xforms_um(
-                affine_zyx_um=np.eye(4, dtype=np.float32),
-                origin_zyx_um=np.round(origin, 2),
-                spacing_zyx_um=self.datastore.voxel_size_zyx_um,
-                tile=self.datastore.tile_ids[0],
-            )
-            self.datastore.datastore_state = {"GlobalRegistered": True}
-            if self.verbose >= 1:
-                print(
-                    time_stamp(),
-                    "Skipping global registration because datastore has one tile.",
-                )
-            self.fuse_global_registered(
-                create_max_proj_tiff=create_max_proj_tiff,
-                fuse_segmentation=fuse_segmentation,
-            )
-            return
-
-        if self.verbose >= 1:
-            print(time_stamp(), "Starting global fiducial registration.")
-
-        msims = self.load_global_fiducial_views(
-            use_stored_global_transforms=False,
-        )
-
-        registration_config = (
-            self.global_registration_config or GlobalRegistrationConfig()
-        )
-        stage_transform_key = "stage_metadata"
-        global_transform_key = "global_registered"
-        registration_binning = dict(
-            zip(
-                "zyx",
-                (int(value) for value in registration_config.registration_binning_zyx),
-                strict=True,
-            )
-        )
-        if self.verbose >= 1:
-            print(
-                time_stamp(),
-                "Running multiview-stitcher global registration "
-                f"tiles={len(msims)} registration_binning={registration_binning} "
-                "pre_registration_pruning_method=None "
-                "post_registration_do_quality_filter="
-                f"{registration_config.post_registration_do_quality_filter} "
-                "n_parallel_pairwise_regs="
-                f"{registration_config.n_parallel_pairwise_regs}",
-            )
-        registration_start_time = timeit.default_timer()
-        global_transforms = registration.register(
-            msims,
-            reg_channel_index=int(registration_config.reg_channel_index),
-            transform_key=stage_transform_key,
-            new_transform_key=global_transform_key,
-            pre_registration_pruning_method=None,
-            registration_binning=registration_binning,
-            post_registration_do_quality_filter=bool(
-                registration_config.post_registration_do_quality_filter
-            ),
-            groupwise_resolution_kwargs={
-                "reference_view": int(registration_config.reference_view),
-                "transform": registration_config.transform,
-            },
-            n_parallel_pairwise_regs=int(registration_config.n_parallel_pairwise_regs),
-        )
-        if self.verbose >= 1:
-            print(
-                time_stamp(),
-                "Finished multiview-stitcher global registration "
-                f"elapsed_s={timeit.default_timer() - registration_start_time:.2f}",
-            )
-
-        with edit_scene(self.datastore.tile_scene_path):
-            for tile_idx, (msim, transform) in enumerate(
-                zip(msims, global_transforms, strict=True)
-            ):
-                affine = np.asarray(transform).squeeze()
-                if registration_config.affine_round_decimals is not None:
-                    affine = np.round(
-                        affine,
-                        int(registration_config.affine_round_decimals),
-                    )
-                msi_utils.set_affine_transform(
-                    msim,
-                    param_utils.affine_to_xaffine(affine),
-                    transform_key=global_transform_key,
-                    base_transform_key=stage_transform_key,
-                )
-                sim = msi_utils.get_sim_from_msim(msim)
-                origin = si_utils.get_origin_from_sim(sim, asarray=True)
-                spacing = round_spacing_um(
-                    si_utils.get_spacing_from_sim(sim, asarray=True)
-                )
-                self.datastore.save_global_coord_xforms_um(
-                    affine_zyx_um=affine,
-                    origin_zyx_um=origin,
-                    spacing_zyx_um=spacing,
-                    tile=tile_idx,
-                )
-
-        self.fuse_global_fiducial_views(
-            msims=msims,
-            create_max_proj_tiff=create_max_proj_tiff,
-            fuse_segmentation=fuse_segmentation,
-        )
-
-        if self.verbose >= 1:
-            print(time_stamp(), "Finished global fiducial registration.")
-
-    def fuse_global_registered(
-        self,
-        create_max_proj_tiff: bool = True,
-        *,
-        fuse_segmentation: bool = True,
-    ) -> None:
-        """Fuse fiducials, registering globally first when transforms are absent.
-
-        Parameters
-        ----------
-        create_max_proj_tiff : bool, default=True
-            If True, write ``fiducial_projection_tiff/fiducial_max_projection.ome.tiff``
-            from the downsampled fused fiducial OME-Zarr, retaining its spacing.
-        fuse_segmentation : bool, default True
-            Also fuse configured segmentation sources. False fuses fiducials only.
-        """
-        if (
-            self.datastore.load_global_coord_xforms_um(self.datastore.tile_ids[0])[0]
-            is None
-        ):
-            self.global_register(
-                create_max_proj_tiff=create_max_proj_tiff,
-                fuse_segmentation=fuse_segmentation,
-            )
-            return
-
-        if self.verbose >= 1:
-            print(
-                time_stamp(),
-                "Starting global fiducial fusion from stored transforms.",
-            )
-
-        msims = self.load_global_fiducial_views(
-            use_stored_global_transforms=True,
-        )
-        self.fuse_global_fiducial_views(
-            msims=msims,
-            create_max_proj_tiff=create_max_proj_tiff,
-            fuse_segmentation=fuse_segmentation,
-        )
-
-        if self.verbose >= 1:
-            print(
-                time_stamp(),
-                "Finished global fiducial fusion from stored transforms.",
-            )
 
     def _generate_registrations(self) -> None:
         """Register fiducials to the first round and save local transforms.
