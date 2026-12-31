@@ -747,36 +747,15 @@ def _mutual_nearest_matches(
         empty = np.empty((0, 3), dtype=np.float32)
         return empty, empty
 
-    reference_tree = cKDTree(reference_points_um)
-    moving_tree = cKDTree(moving_points_um)
-    dist_to_moving, moving_indices = moving_tree.query(
-        reference_points_um,
-        distance_upper_bound=float(radius_um),
+    distance, moving = cKDTree(moving_points_um).query(
+        reference_points_um, distance_upper_bound=radius_um
     )
-    dist_to_ref, reference_indices = reference_tree.query(
-        moving_points_um,
-        distance_upper_bound=float(radius_um),
+    _, reference = cKDTree(reference_points_um).query(
+        moving_points_um, distance_upper_bound=radius_um
     )
-    ref_matches = []
-    mov_matches = []
-    for reference_index, moving_index in enumerate(moving_indices):
-        if moving_index >= moving_points_um.shape[0]:
-            continue
-        if not np.isfinite(dist_to_moving[reference_index]):
-            continue
-        if reference_indices[moving_index] != reference_index:
-            continue
-        if not np.isfinite(dist_to_ref[moving_index]):
-            continue
-        ref_matches.append(reference_index)
-        mov_matches.append(int(moving_index))
-    if not ref_matches:
-        empty = np.empty((0, 3), dtype=np.float32)
-        return empty, empty
-    return (
-        reference_points_um[np.asarray(ref_matches, dtype=np.int64)],
-        moving_points_um[np.asarray(mov_matches, dtype=np.int64)],
-    )
+    candidates = np.flatnonzero(np.isfinite(distance))
+    matches = candidates[reference[moving[candidates]] == candidates]
+    return reference_points_um[matches], moving_points_um[moving[matches]]
 
 
 def fit_affine_source_to_reference(
@@ -812,30 +791,17 @@ def fit_affine_source_to_reference(
             "At least four matched beads are required for 3D affine fitting."
         )
 
-    keep = np.ones(source.shape[0], dtype=bool)
+    design = np.column_stack((source, np.ones(len(source))))
+    keep = np.ones(len(source), dtype=bool)
     affine = np.eye(4, dtype=np.float64)
-    for _iteration in range(max(1, int(max_iterations))):
-        design = np.concatenate(
-            [source[keep], np.ones((int(np.sum(keep)), 1), dtype=np.float64)],
-            axis=1,
-        )
-        solution, *_ = np.linalg.lstsq(design, reference[keep], rcond=None)
-        affine = np.eye(4, dtype=np.float64)
-        affine[:3, :3] = solution[:3, :].T
-        affine[:3, 3] = solution[3, :]
-        predicted = (
-            np.concatenate([source, np.ones((source.shape[0], 1))], axis=1) @ affine.T
-        )[:, :3]
-        residuals = np.linalg.norm(predicted - reference, axis=1)
-        next_keep = residuals <= float(outlier_threshold_um)
-        if np.sum(next_keep) < 4 or np.array_equal(next_keep, keep):
+    for _ in range(max(1, int(max_iterations))):
+        solution, *_ = np.linalg.lstsq(design[keep], reference[keep], rcond=None)
+        affine[:3] = solution.T
+        residuals = np.linalg.norm((design @ affine.T)[:, :3] - reference, axis=1)
+        next_keep = residuals <= outlier_threshold_um
+        if next_keep.sum() < 4 or np.array_equal(next_keep, keep):
             break
         keep = next_keep
-
-    predicted = (
-        np.concatenate([source, np.ones((source.shape[0], 1))], axis=1) @ affine.T
-    )[:, :3]
-    residuals = np.linalg.norm(predicted - reference, axis=1)
     kept_residuals = residuals[keep]
     diagnostics = {
         "matched_beads": int(source.shape[0]),
