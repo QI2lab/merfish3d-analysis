@@ -1,8 +1,7 @@
 """
-Calculate F1-score between qi2lab filtered decoded spots assigned to cells and MERLIN.
+Compare cell-assigned ist3d transcripts with deposited MERlin calls.
 
-We preserve the existing qi2lab coordinate swap when assembling the qi2lab
-coordinate array so the comparison stays aligned with MERLIN output.
+Match ist3d ZXY coordinates to MERlin ZYX coordinates for this acquisition.
 
 Contributors: Shepherd, Codex.
 """
@@ -20,7 +19,7 @@ from ist3d.utils.metrics import calculate_F1_with_radius
 app = typer.Typer(pretty_exceptions_enable=False)
 
 
-def load_qi2lab_transcripts_within_cells(specified_dir: Path) -> pd.DataFrame:
+def load_ist3d_transcripts_within_cells(specified_dir: Path) -> pd.DataFrame:
     """Load filtered decoded features and keep only transcripts assigned to cells.
 
     Parameters
@@ -80,19 +79,19 @@ def calculate_F1(
     search_radius : float
         Maximum distance in microns between matching transcripts.
     """
-    qi2lab_spots = load_qi2lab_transcripts_within_cells(specified_dir)
-    qi2lab_coords = qi2lab_spots[["global_z", "global_x", "global_y"]].to_numpy()
-    qi2lab_gene_ids = qi2lab_spots["gene_id"].to_numpy()
+    ist3d_spots = load_ist3d_transcripts_within_cells(specified_dir)
+    ist3d_coords = ist3d_spots[["global_z", "global_x", "global_y"]].to_numpy()
+    ist3d_gene_ids = ist3d_spots["gene_id"].to_numpy()
 
     merlin_spots = pd.read_csv(merlin_path)
     merlin_coords = merlin_spots[["global_z", "global_y", "global_x"]].to_numpy()
     merlin_gene_ids = merlin_spots["target_molecule_name"].to_numpy()
 
     results, _, _, _ = calculate_F1_with_radius(
-        qi2lab_coords, qi2lab_gene_ids, merlin_coords, merlin_gene_ids, search_radius
+        ist3d_coords, ist3d_gene_ids, merlin_coords, merlin_gene_ids, search_radius
     )
 
-    print(f"Number of qi2lab transcripts within cells: {len(qi2lab_spots)}")
+    print(f"Number of ist3d transcripts within cells: {len(ist3d_spots)}")
     print(f"Number of Zhuang spots: {len(merlin_spots)}")
 
     return results

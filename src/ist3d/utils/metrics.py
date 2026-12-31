@@ -6,8 +6,8 @@ from scipy.spatial import cKDTree
 
 
 def calculate_F1_with_radius(
-    qi2lab_coords: ArrayLike,
-    qi2lab_gene_ids: ArrayLike,
+    ist3d_coords: ArrayLike,
+    ist3d_gene_ids: ArrayLike,
     gt_coords: ArrayLike,
     gt_gene_ids: ArrayLike,
     radius: float,
@@ -19,9 +19,9 @@ def calculate_F1_with_radius(
 
     Parameters
     ----------
-    qi2lab_coords : ArrayLike
+    ist3d_coords : ArrayLike
         Decoded transcript coordinates.
-    qi2lab_gene_ids : ArrayLike
+    ist3d_gene_ids : ArrayLike
         Decoded transcript gene identifiers.
     gt_coords : ArrayLike
         Ground-truth transcript coordinates.
@@ -37,13 +37,13 @@ def calculate_F1_with_radius(
         false-negative coordinates.
     """
     # Canonicalize inputs
-    qi2lab_coords = np.asarray(qi2lab_coords, float)
+    ist3d_coords = np.asarray(ist3d_coords, float)
     gt_coords = np.asarray(gt_coords, float)
     # Force gene IDs to a common comparable dtype (strings) to avoid category/int/object mismatches
-    qi2lab_gene_ids = np.asarray(qi2lab_gene_ids).astype(str)
+    ist3d_gene_ids = np.asarray(ist3d_gene_ids).astype(str)
     gt_gene_ids = np.asarray(gt_gene_ids).astype(str)
 
-    Nq = qi2lab_coords.shape[0]
+    Nq = ist3d_coords.shape[0]
     Ng = gt_coords.shape[0]
 
     # Trivial cases
@@ -86,7 +86,7 @@ def calculate_F1_with_radius(
                 "False Negatives": 0,
             },
             np.empty((0, 3), float),
-            qi2lab_coords.copy(),
+            ist3d_coords.copy(),
             np.empty((0, 3), float),
         )
 
@@ -95,12 +95,12 @@ def calculate_F1_with_radius(
     pair_g_idx_all: list[np.ndarray] = []
     pair_dist_all: list[np.ndarray] = []
 
-    common_genes = np.intersect1d(np.unique(qi2lab_gene_ids), np.unique(gt_gene_ids))
+    common_genes = np.intersect1d(np.unique(ist3d_gene_ids), np.unique(gt_gene_ids))
     for gene in common_genes:
-        q_idx = np.flatnonzero(qi2lab_gene_ids == gene)
+        q_idx = np.flatnonzero(ist3d_gene_ids == gene)
         g_idx = np.flatnonzero(gt_gene_ids == gene)
 
-        q_pts = qi2lab_coords[q_idx]
+        q_pts = ist3d_coords[q_idx]
         g_pts = gt_coords[g_idx]
 
         q_tree = cKDTree(q_pts)
@@ -121,7 +121,7 @@ def calculate_F1_with_radius(
         q_used = np.zeros(Nq, dtype=bool)
         g_used = np.zeros(Ng, dtype=bool)
         tp_coords = np.empty((0, 3), float)
-        fp_coords = qi2lab_coords.copy()
+        fp_coords = ist3d_coords.copy()
         fn_coords = gt_coords.copy()
         tp = 0
     else:
@@ -149,8 +149,8 @@ def calculate_F1_with_radius(
         matched_q = np.asarray(matched_q, dtype=int)
 
         tp = int(matched_q.size)
-        tp_coords = qi2lab_coords[matched_q]
-        fp_coords = qi2lab_coords[~q_used]
+        tp_coords = ist3d_coords[matched_q]
+        fp_coords = ist3d_coords[~q_used]
         fn_coords = gt_coords[~g_used]
 
     # Counts & metrics

@@ -1,5 +1,5 @@
 """
-Decode using qi2lab GPU decoder and (re)-segment cells based on decoded RNA.
+Decode one tile with ist3d and compare its transcripts with MERlin.
 
 Contributor: Shepherd.
 """
@@ -98,11 +98,11 @@ def decode_pixels(
     )
 
     decoded_spots = pixel_decoder.decoded_barcodes
-    qi2lab_coords = decoded_spots[["tile_z", "tile_y", "tile_x"]].to_numpy()
-    qi2lab_gene_ids = decoded_spots["gene_id"].to_numpy()
+    ist3d_coords = decoded_spots[["tile_z", "tile_y", "tile_x"]].to_numpy()
+    ist3d_gene_ids = decoded_spots["gene_id"].to_numpy()
 
     results, _, _, _ = calculate_F1_with_radius(
-        qi2lab_coords, qi2lab_gene_ids, merlin_coords, merlin_gene_ids, 15.0
+        ist3d_coords, ist3d_gene_ids, merlin_coords, merlin_gene_ids, 15.0
     )
 
     print(f"F1 score: {results['F1 Score']}")
@@ -119,7 +119,7 @@ def decode_pixels(
         [1, 1, 1],
         points=(
             ("MERlin", merlin_coords, "cyan", "o"),
-            ("qi2lab", qi2lab_coords, "orange", "s"),
+            ("ist3d", ist3d_coords, "orange", "s"),
         ),
         units="px",
     )

@@ -24,9 +24,9 @@ def build_figure(root_path: Path, sim_path: Path = "example_16bit_cells") -> Non
     Parameters
     ----------
     root_path : Path
-        path to experiment
+        Simulation release directory containing the RNA distributions.
     sim_path : Path, default "example_16bit_cells"
-        path to simulation within experiment
+        Distribution directory with one subdirectory per axial spacing.
     """
     z_spacings = ["0.315", "1.0", "1.5"]
 
@@ -80,8 +80,8 @@ def build_figure(root_path: Path, sim_path: Path = "example_16bit_cells") -> Non
             raise FileNotFoundError(
                 f"Filtered decoded spots not found: {datastore_path}"
             )
-        qi2lab_coords = decoded_spots[["global_z", "global_y", "global_x"]].to_numpy()
-        qi2lab_gene_ids = decoded_spots["gene_id"].to_numpy()
+        ist3d_coords = decoded_spots[["global_z", "global_y", "global_x"]].to_numpy()
+        ist3d_gene_ids = decoded_spots["gene_id"].to_numpy()
         gt_coords = gt_spots[["Z", "X", "Y"]].to_numpy()
         gt_gene_ids = codebook_genes[(gt_spots["Gene_label"].to_numpy(dtype=int) - 1)]
         gt_coords_offset = [
@@ -95,7 +95,7 @@ def build_figure(root_path: Path, sim_path: Path = "example_16bit_cells") -> Non
         gt_coords = gt_coords + gt_coords_offset
 
         z_f1, mq, q_fp, g_fn = calculate_F1_with_radius(
-            qi2lab_coords, qi2lab_gene_ids, gt_coords, gt_gene_ids, 1.0
+            ist3d_coords, ist3d_gene_ids, gt_coords, gt_gene_ids, 1.0
         )
 
         # Build one points array + one categorical status property
