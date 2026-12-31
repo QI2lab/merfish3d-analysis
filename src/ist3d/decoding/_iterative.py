@@ -561,18 +561,15 @@ class _IterativeDecoder(istDecode):
         genes = barcodes["gene_id"].astype("string")
         coding = barcodes.loc[~genes.str.lower().str.startswith("blank")]
         if coding.empty:
-            # Keep the previous fit when no coding transcripts were detected.
-            if self._iterative_normalization_vector is None:
-                bits = slice(self._n_merfish_bits)
-                with cp.cuda.Device(gpu_id):
-                    normalization = cp.asnumpy(
-                        self._global_normalization_vector[bits]
-                    ).round(1)
-                    background = cp.asnumpy(self._global_background_vector[bits])
-                    background = background.round(1)
-            else:
-                normalization = cp.asnumpy(self._iterative_normalization_vector)
-                background = cp.asnumpy(self._iterative_background_vector)
+            # Keep an existing fit or initialize from the global estimates.
+            if self._iterative_normalization_vector is not None:
+                return
+            bits = slice(self._n_merfish_bits)
+            with cp.cuda.Device(gpu_id):
+                normalization = cp.asnumpy(
+                    self._global_normalization_vector[bits]
+                ).round(1)
+                background = cp.asnumpy(self._global_background_vector[bits]).round(1)
         else:
             intensities = coding[self._bit_columns]
             on_bits = coding[self._on_bit_columns].to_numpy(dtype=int) - 1

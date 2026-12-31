@@ -92,7 +92,7 @@ def test_decode_pixels_matches_known_codewords_magnitudes_and_rejections(
 def test_iterative_normalization_saves_and_keeps_memory_consistent(
     cuda, image_datastore, empty
 ):
-    """Iterative normalization saves and keeps memory consistent.
+    """Keep global or fitted scales when a fitting round has no coding calls.
 
     Parameters
     ----------
@@ -101,7 +101,7 @@ def test_iterative_normalization_saves_and_keeps_memory_consistent(
     image_datastore : istDatastore
         Synthetic acquisition datastore.
     empty : bool
-        Supply no valid decoded training features.
+        Use global scales when True. Otherwise fit two transcripts first.
     """
     decoder = istDecode(
         image_datastore,
@@ -129,9 +129,10 @@ def test_iterative_normalization_saves_and_keeps_memory_consistent(
         ],
         columns=["gene_id", *decoder._on_bit_columns, *decoder._bit_columns],
     )
-    if empty:
-        decoder._df_barcodes_loaded = decoder._df_barcodes_loaded.iloc[:0]
+    if not empty:
+        decoder._iterative_normalization_vectors()
 
+    decoder._df_barcodes_loaded = decoder._df_barcodes_loaded.iloc[:0]
     decoder._iterative_normalization_vectors()
 
     normalization, background, metadata = (
