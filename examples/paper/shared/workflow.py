@@ -119,6 +119,7 @@ def experiment(
     job.add(SHARED / "prepare_laminar.py", sample, source, output)
     for script in (
         "embed_laminar",
+        "cluster_laminar",
         "plot_laminar",
         "laminar_spatial",
         "plot_laminar_spatial",
