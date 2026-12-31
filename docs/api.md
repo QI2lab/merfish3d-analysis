@@ -264,11 +264,14 @@ in VRAM for repeated objective evaluations when the samples and solver
 workspace fit together. Otherwise, it transfers one field's samples per
 batch.
 
-On one GPU, CoSiD keeps registered fields in VRAM across fitting passes
-as space permits. A change to the chromatic transform clears these fields
-so the next pass samples the corrected images. The cache lasts for one
-fit. Multi-GPU fitting and final decoding use an isolated worker per
-assigned GPU.
+On one GPU, CoSiD reuses registered fields across fitting passes. It
+keeps dense arrays in VRAM while allowing room to process the next field.
+For additional fields, it stores nonzero intensities and their positions
+in compressed sparse row (CSR) format when they fit. The next pass
+reconstructs sparse fields at full float32 precision and reloads uncached
+fields from the datastore. A chromatic transform update clears the cache,
+as does the end of the fit. Multi-GPU fitting and final decoding use an
+isolated worker per assigned GPU.
 
 CoSiD checks available device memory before allocating the registered
 readouts and again before allocating the decoded images. A stack that
