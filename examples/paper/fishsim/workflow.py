@@ -8,7 +8,7 @@ HERE = Path(__file__).resolve().parent
 
 
 def plan(job: Analysis) -> None:
-    """Compare both PSF windows using decoder settings selected on focused fields.
+    """Score both PSF windows, then tune ist3d on focused fields only.
 
     Parameters
     ----------
@@ -33,16 +33,6 @@ def plan(job: Analysis) -> None:
                 "synthetic",
             )
             job.add(HERE / "preprocess.py", field)
-        if root == focused:
-            for stage in ("penalties", "magnitudes", "ufish"):
-                job.add(HERE / "tune.py", focused, stage)
-        for name in scenarios:
-            job.add(
-                HERE / "decode_field.py",
-                root / "ufish" / name,
-                "--cosid-settings",
-                focused / "ufish/cosid-tuning/ufish_summary.csv",
-                "--magnitude-threshold",
-                "0.20",
-            )
     job.add(HERE / "scoring.py", job.output)
+    job.add(SHARED / "simulation_tables.py", job.output)
+    job.add(SHARED / "tune.py", job.output)
