@@ -1,6 +1,6 @@
 # Datastore Viewer
 
-`viewer` opens a read-only PyQt controller for an existing ist3d datastore.
+`ist3d-viewer` opens a read-only PyQt controller for an existing ist3d datastore.
 The controller opens NDV windows for image channels and uses VisPy sparse
 overlays for transcript points and cell boundaries.
 
@@ -12,16 +12,18 @@ viewer.
 Open an experiment root:
 
 ```bash
-uv run viewer /path/to/experiment
+uv run ist3d-viewer /path/to/experiment
 ```
 
 or open a datastore directly:
 
 ```bash
-uv run viewer /path/to/experiment/istdatastore
+uv run ist3d-viewer /path/to/experiment/istdatastore
 ```
 
-The viewer never writes to the datastore.
+Both paths open the same [istDatastore](datastore.md). Omit the path to
+choose a directory in the GUI. To view just the saved fusion products,
+use `uv run ist3d-view-fused /path/to/experiment`. Both viewers are read-only.
 
 To launch the same viewer from Python, pass the experiment or datastore path
 to `DatastoreViewer`.

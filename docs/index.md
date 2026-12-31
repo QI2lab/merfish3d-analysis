@@ -1,8 +1,10 @@
 # Welcome to ist3d Documentation
 
 `ist3d` processes 2D and 3D barcoded RNA-FISH data on Linux with NVIDIA GPUs.
-Use the [workflow](workflow.md) to create a datastore and register the acquisition.
-The [decoder guide](api.md#pixel-decoding) covers the Python and command-line options.
+Create an [istDatastore](datastore.md) with the converter for your acquisition
+format. Run `ist3d-preprocess` or use [istPreprocess](api.md#preprocessing)
+in Python to register the acquisition. The [command reference](installation.md#command-line-tools)
+and [workflow](workflow.md) cover segmentation, decoding and fusion.
 
 _WARNING: alpha software._ We are sharing this early in case it is useful to other groups. Please expect breaking changes.
 

@@ -1,7 +1,8 @@
 # ist3d workflow
 
-The acquisition, registration and segmentation steps are shared by both
-decoders. Choose a decoder when fitting the normalization and calling transcripts.
+Choose a converter for the acquisition format. Both decoders work with the
+resulting [istDatastore](datastore.md). For an existing datastore, start at
+[preprocessing](#local-registration-and-feature-prediction).
 
 ## Initialize datastore
 
@@ -30,10 +31,22 @@ flowchart TD
     maps --> scene
 ```
 
-`ist-datastore` stores each stack on its native grid. Stage positions,
-axis orientation and voxel spacing determine its initial placement in the world.
+For qi2lab microscope data, run `uv run qi2lab-convert /path/to/experiment`.
+The [other converters](installation.md#command-line-tools) use the same
+datastore API. Each stack stays on its native grid. Stage positions, camera
+orientation and voxel spacing determine its initial placement in the world.
 
 ## Local registration and feature prediction
+
+Run the shared preprocessing workflow on the converted datastore. This
+command includes global registration and fiducial fusion.
+
+```bash
+uv run ist3d-preprocess /path/to/experiment/istdatastore
+```
+
+The [Python equivalent](api.md#preprocessing) passes the open datastore to
+`istPreprocess` and calls `register_all_tiles()`.
 
 ```mermaid
 flowchart TD
@@ -46,7 +59,7 @@ flowchart TD
     uf --> save["Save predictions and spot coordinates"]
 ```
 
-`qi2lab-preprocess` deconvolves fiducials and readouts by default.
+`ist3d-preprocess` deconvolves fiducials and readouts by default.
 Use `--fiducial-decon-only` for fiducial RLGC alone or `--no-decon` to skip
 both. Dedicated segmentation stains follow the readout deconvolution setting
 and skip U-FISH. A single-plane PSF selects [independent XY deconvolution](api.md#rlgc-deconvolution-and-psfs).
@@ -77,12 +90,18 @@ the same world grid. Cellpose uses the configured stain projections or the
 fiducial projection when no sources are set. It stores labels in the projection
 Scene and saves cell outlines in pixel and world coordinates.
 
-Replacing the projection clears its segmentation and ROI files. Rerun
-`qi2lab-segment` if cell outlines are needed. To repeat global registration
-and fusion using existing local transforms, run
+To repeat global registration and fusion using existing local transforms, run
 
 ```bash
-uv run qi2lab-preprocess /path/to/experiment --global-registration-only --overwrite
+uv run ist3d-preprocess /path/to/experiment --global-registration-only --overwrite
+```
+
+Use `--global-fusion-only` to reuse saved tile placements. Replacing the
+projection clears its segmentation and ROI files. For cell assignment, run
+segmentation after the last fusion of the fiducials.
+
+```bash
+uv run ist3d-segment /path/to/experiment
 ```
 
 ## Fuse all channels
@@ -91,7 +110,7 @@ Once local and global registrations are complete, create one multichannel
 OME-NGFF v0.6 image in `istdatastore/fused.ome.zarr`:
 
 ```bash
-uv run qi2lab-fuseall /path/to/experiment \
+uv run ist3d-fuseall /path/to/experiment \
   --output-chunk-zyx 32 2048 2048 \
   --fusion-workers 30 \
   --compression blosc-lz4 \
@@ -112,8 +131,12 @@ the fused image and its pyramid levels.
 ## Pixel decoding
 
 Select `--decoder iterative` (default) or `--decoder cosid` in
-`qi2lab-decode` or `sim-decode`. See [decoder settings](api.md#pixel-decoding)
+`ist3d-decode` or `ist3d-sim-decode`. See [decoder settings](api.md#pixel-decoding)
 for the corresponding `PixelDecoder` parameters.
+
+```bash
+uv run ist3d-decode /path/to/experiment --decoder iterative
+```
 
 ```mermaid
 flowchart TD
@@ -153,12 +176,12 @@ flowchart TD
 
 World coordinates include the tile position, camera calibration, voxel spacing
 and global registration. The default blank-fraction filter targets a gross
-misidentification rate of 5%. Use `--no-assign-to-cells` with `qi2lab-decode`
+misidentification rate of 5%. Use `--no-assign-to-cells` with `ist3d-decode`
 to skip cell assignment.
 
 ## Viewer inspection
 
-Open `uv run viewer /path/to/experiment` to inspect registered images,
+Open `uv run ist3d-viewer /path/to/experiment` to inspect registered images,
 transcripts and cell boundaries. The [viewer](viewer.md) can display local
 affine and SOFIMA warps.
 
