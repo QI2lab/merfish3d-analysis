@@ -133,6 +133,8 @@ def test_calibrate_shifted_beads_on_a_registered_grid(tmp_path, image_datastore)
             "21",
             "--min-intensity-quantile",
             "0",
+            "--max-beads",
+            "16",
             "--save-intermediates",
         ],
     )
@@ -273,3 +275,13 @@ def test_shared_lateral_psf():
         generate_channel_psfs(
             num_z=1, voxel_size_zyx_um=(0.1, 0.1), wavelengths_um=[0.52]
         )
+
+
+@pytest.mark.unit
+@pytest.mark.gpu
+def test_bead_detection_without_signal():
+    """Return no bead localizations from a dark camera field."""
+    from ist3d.utils.chromatic import detect_bead_centroids
+
+    spots = detect_bead_centroids(np.zeros((5, 64, 64), dtype=np.float32))
+    assert spots.empty

@@ -545,3 +545,36 @@ def test_cosine_fit_without_positive_pixels(image_datastore):
         None,
         None,
     )
+
+
+@pytest.mark.integration
+@pytest.mark.gpu
+@pytest.mark.parametrize("image_datastore", ["six_bits_one_tile"], indirect=True)
+def test_chromatic_matching_requires_localized_on_bits(image_datastore):
+    """Separate absent U-FISH data from peaks without valid local support.
+
+    Parameters
+    ----------
+    image_datastore : istDatastore
+        Acquisition with mixed-wavelength, weight-four targets.
+    """
+    ds = image_datastore
+    gains, _ = _populate_masked_acquisition(ds)
+    ds.save_decode_normalization_vectors(None, "cosid", gains, np.ones(6))
+    decoder = istDecode(ds, merfish_bits=6, decoder="cosid")
+    decoder.decode_one_tile()
+    assert decoder.decoded_image[0, 6, 6] == 0
+    calls = decoder.decoded_barcodes
+    calls = calls.loc[calls.gene_id == "A"]
+    assert decoder._chromatic_pairs_from_barcodes(0, calls.iloc[:0]) == {}
+    with pytest.raises(FileNotFoundError, match="U-FISH"):
+        decoder._chromatic_pairs_from_barcodes(0, calls)
+
+    for bit, peaks in enumerate([[], [[0, np.nan, 6]], [[1, 1, 30]], [[0, 6, 6]]]):
+        table = pd.DataFrame(peaks, columns=["z", "y", "x"])
+        table["sum_decon_pixels"] = 100.0
+        ds.save_local_feature_predictor_spots(table, tile=0, bit=bit)
+    assert decoder._chromatic_pairs_from_barcodes(0, calls) == {}
+    assert decoder._chromatic_pairs_from_barcodes(0, calls.assign(z=np.nan)) == {}
+    with pytest.raises(ValueError, match="positive integer"):
+        decoder.decode_one_tile(minimum_pixels=1.5)
