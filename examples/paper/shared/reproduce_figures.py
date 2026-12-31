@@ -23,7 +23,7 @@ def reproduce(source: Path, output: Path) -> None:
     source : Path
         Paper source data archive with joint Leiden assignments, crops and calls.
     output : Path
-        Destination for the PDFs, PNGs and individual PSF panels.
+        Destination for the PDFs, ONGs and individual PSF panels.
     """
     output.mkdir(parents=True, exist_ok=True)
     with ZipFile(source) as archive, TemporaryDirectory() as tmp:

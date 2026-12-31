@@ -2,7 +2,7 @@
 
 `examples/paper/run.py` can redraw the paper from its source data or run
 all five analyses from the raw acquisitions. Both paths save print-resolution
-PNGs and PDFs in `/results/figures/`, named by dataset and plot type.
+ONGs and PDFs in `/results/figures/`, named by dataset and plot type.
 
 ## Environment
 
