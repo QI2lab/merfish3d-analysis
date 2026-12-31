@@ -38,11 +38,6 @@ if TYPE_CHECKING:
 
     from ist3d.utils.cosine import CosineOptimizationConfig
 
-warnings.filterwarnings(
-    "ignore",
-    message="Only one label was provided to `remove_small_objects`. Did you mean to use a boolean array?",
-)
-
 
 class _IterativeDecoder(istDecode):
     """Decode pixels with iterative median-based normalization."""
@@ -867,228 +862,88 @@ class _IterativeDecoder(istDecode):
         against the exact transcript-distance threshold before saving.
         """
         import cupy as cp
-        from cucim.skimage.measure import label
-        from cucim.skimage.measure import regionprops_table as gpu_regionprops_table
-        from cucim.skimage.morphology import remove_small_objects
 
         with cp.cuda.Device(gpu_id):
-            if self._verbose > 1:
-                print("extract barcodes")
-
-            decoded_image_cp = cp.asarray(self._decoded_image, dtype=cp.int16)
-            intensities = (
-                self._image_data
-                if self._optimize_normalization_weights
-                else self._scaled_pixel_images
+            decoded = cp.asarray(self._decoded_image)
+            regions, areas, selected = self._label_components(
+                decoded, max(1, int(minimum_pixels)), maximum_pixels
             )
-            intensity_image = intensities.transpose(1, 2, 3, 0)
-
-            if self._verbose > 1:
-                print("")
-                print("label image")
-            if self._is_3D:
-                # create label image for all valid codewords at once
-                codewords_label_image_cp = label(
-                    decoded_image_cp, background=-1, connectivity=3
-                ).astype(cp.int32, copy=False)
-            else:
-                z = decoded_image_cp.shape[0]
-                codewords_label_image_cp = cp.zeros(
-                    decoded_image_cp.shape, dtype=cp.int32
-                )
-
-                offset = 0
-                for zi in range(z):
-                    lab2d, n = label(
-                        decoded_image_cp[zi],
-                        background=-1,
-                        connectivity=2,
-                        return_num=True,
-                    )
-                    lab2d = lab2d.astype(cp.int32, copy=False)
-
-                    # make globally unique, keep background as 0
-                    if n:
-                        codewords_label_image_cp[zi] = cp.where(
-                            lab2d != 0, lab2d + offset, 0
-                        )
-                        offset += int(n)
-
-            if self._verbose > 1:
-                print("remove large")
-            pixel_counts = cp.bincount(codewords_label_image_cp.ravel())
-            large_labels = cp.where(pixel_counts > maximum_pixels)[0]
-            large_labels = large_labels[large_labels != 0]  # exclude background
-
-            if large_labels.size:
-                codewords_label_image_cp[
-                    cp.isin(codewords_label_image_cp, large_labels)
-                ] = 0
-
-            if self._verbose > 1:
-                print("remove small")
-            codewords_label_image_cp = remove_small_objects(
-                codewords_label_image_cp, max_size=max(int(minimum_pixels) - 1, 0)
+            # All voxels of a component have one codeword. Reduce only foreground
+            # pixels so background voxels never contend for the same GPU address.
+            pixels = cp.flatnonzero(regions.ravel())
+            labels = regions.ravel()[pixels]
+            codes = cp.full(areas.size, -1, dtype=cp.int32)
+            distances = cp.full(areas.size, cp.inf, dtype=cp.float32)
+            cp.maximum.at(codes, labels, decoded.ravel()[pixels].astype(cp.int32))
+            cp.minimum.at(
+                distances,
+                labels,
+                cp.asarray(self._distance_image, dtype=cp.float32).ravel()[pixels],
             )
+            decoded_ids = cp.asnumpy(codes[selected])
+            distance_min = cp.asnumpy(distances[selected])
+            regions = cp.asnumpy(regions)
 
-            props_distance = gpu_regionprops_table(
-                codewords_label_image_cp,
-                intensity_image=cp.asarray(self._distance_image, dtype=cp.float32),
-                properties=["label", "intensity_min", "area"],
-            )
-            df_distance = pd.DataFrame(
-                {
-                    key: (
-                        cp.asnumpy(value)
-                        if isinstance(value, cp.ndarray)
-                        else np.asarray(value)
-                    )
-                    for key, value in props_distance.items()
-                }
-            )
-            if not df_distance.empty:
-                df_distance = df_distance[df_distance["area"] > 0].copy()
-                df_distance = df_distance.sort_values("label").reset_index(drop=True)
-                df_distance = df_distance.rename(
-                    columns={"intensity_min": "distance_min"}
-                )
+        # regionprops_table measures nonzero labels in increasing order.
+        intensities = (
+            self._image_data
+            if self._optimize_normalization_weights
+            else self._scaled_pixel_images
+        )
+        props = regionprops_table(
+            regions,
+            intensity_image=intensities.transpose(1, 2, 3, 0),
+            properties=["area", "centroid", "intensity_mean", "inertia_tensor_eigvals"],
+        )
+        df_barcode = pd.DataFrame(props)
+        df_barcode["distance_min"] = distance_min
+        df_barcode["magnitude_mean"] = regionprops_table(
+            regions,
+            intensity_image=self._magnitude_image,
+            properties=["intensity_mean"],
+        )["intensity_mean"]
+        df_barcode["barcode_id"] = decoded_ids + 1
+        df_barcode["gene_id"] = [self._gene_ids[x] for x in decoded_ids]
+        df_barcode["tile_idx"] = self._tile_idx
 
-            # Move labels to CPU for the existing regionprops path.
-            codewords_label_image = cp.asnumpy(codewords_label_image_cp)
+        # Use zero-based indices for selecting intensities and one-based
+        # readout numbers in the transcript table.
+        on_bits = np.argsort(~self._codebook_matrix.astype(bool), axis=1)[:, :4]
+        selected = on_bits[decoded_ids].astype(np.int32)
+        df_barcode[self._on_bit_columns] = selected + 1
 
-            del decoded_image_cp
-            gc.collect()
-            cp.cuda.Stream.null.synchronize()
-            cp.get_default_memory_pool().free_all_blocks()
+        df_barcode = df_barcode.rename(
+            columns={"centroid-0": "z", "centroid-1": "y", "centroid-2": "x"}
+        )
+        if self._z_crop:
+            df_barcode["z"] = self._decoded_z_to_source_z(df_barcode["z"])
 
-            if self._verbose > 1:
-                print("regionprops table")
+        points = df_barcode[["z", "y", "x"]].to_numpy()
+        df_barcode[["tile_z", "tile_y", "tile_x"]] = np.rint(points).astype(int)
+        world = self._warp_pixel(
+            points,
+            self._spacing,
+            self._origin,
+            self._affine,
+            self._camera_to_stage_affine,
+        )
+        df_barcode[["global_z", "global_y", "global_x"]] = np.round(world, 2)
 
-            props = regionprops_table(
-                codewords_label_image,
-                intensity_image=intensity_image,
-                properties=[
-                    "label",
-                    "area",
-                    "centroid",
-                    "intensity_mean",
-                    "inertia_tensor_eigvals",
-                ],
-            )
-            df_barcode = pd.DataFrame(props)
-
-            props_magnitude = regionprops_table(
-                codewords_label_image,
-                intensity_image=self._magnitude_image,
-                properties=["label", "intensity_mean"],
-            )
-            df_magnitude = pd.DataFrame(props_magnitude)
-
-            if not df_distance.empty:
-                df_barcode = df_barcode.merge(
-                    df_distance[["label", "distance_min"]],
-                    on="label",
-                    how="left",
-                )
-
-            if not df_magnitude.empty:
-                df_magnitude = df_magnitude.rename(
-                    columns={"intensity_mean": "magnitude_mean"}
-                )
-                df_barcode = df_barcode.merge(
-                    df_magnitude[["label", "magnitude_mean"]],
-                    on="label",
-                    how="left",
-                )
-
-            df_barcode = df_barcode[df_barcode["area"] > 0.1].reset_index(drop=True)
-            if "distance_min" not in df_barcode.columns:
-                df_barcode["distance_min"] = np.nan
-
-            labels_flat = codewords_label_image.ravel()
-            decoded_flat = self._decoded_image.ravel()
-
-            max_label = int(labels_flat.max())
-            label_to_id = np.full(max_label + 1, -1, dtype=np.int16)
-
-            # The first voxel in each connected component gives its codeword.
-            labels, first = np.unique(labels_flat, return_index=True)
-            label_to_id[labels] = decoded_flat[first]
-            label_to_id[0] = -1
-
-            region_labels = df_barcode["label"].to_numpy(dtype=np.int64)
-            decoded_ids = label_to_id[region_labels].astype(np.int32, copy=False)
-            df_barcode["decoded_id"] = decoded_ids
-            df_barcode = df_barcode[df_barcode["decoded_id"] >= 0].reset_index(
-                drop=True
-            )
-
-            # barcode_id is 1-based, matches old code
-            df_barcode["barcode_id"] = df_barcode["decoded_id"].astype(np.int32) + 1
-            df_barcode["gene_id"] = [
-                self._gene_ids[x]
-                for x in df_barcode["decoded_id"].to_numpy(dtype=np.int32)
-            ]
-            df_barcode["tile_idx"] = self._tile_idx
-
-            # Use zero-based indices for selecting intensities and one-based
-            # readout numbers in the transcript table.
-            on_bits = np.argsort(~self._codebook_matrix.astype(bool), axis=1)[:, :4]
-            selected = on_bits[df_barcode["decoded_id"].to_numpy()].astype(np.int32)
-            df_barcode[self._on_bit_columns] = selected + 1
-
-            df_barcode = df_barcode.rename(
-                columns={"centroid-0": "z", "centroid-1": "y", "centroid-2": "x"}
-            )
-            if self._z_crop:
-                df_barcode["z"] = self._decoded_z_to_source_z(df_barcode["z"])
-
-            points = df_barcode[["z", "y", "x"]].to_numpy()
-            df_barcode[["tile_z", "tile_y", "tile_x"]] = np.rint(points).astype(int)
-            world = self._warp_pixel(
-                points,
-                self._spacing,
-                self._origin,
-                self._affine,
-                self._camera_to_stage_affine,
-            )
-            df_barcode[["global_z", "global_y", "global_x"]] = np.round(world, 2)
-
-            df_barcode = df_barcode.rename(
-                columns={
-                    f"intensity_mean-{i}": name
-                    for i, name in enumerate(self._bit_columns)
-                }
-            )
-            bit_means = df_barcode[self._bit_columns].to_numpy(
-                dtype=np.float64, copy=False
-            )
-            signal_sum = np.take_along_axis(bit_means, selected, axis=1).sum(axis=1)
-            df_barcode["signal_mean"] = signal_sum / 4
-            df_barcode["bkd_mean"] = (bit_means.sum(axis=1) - signal_sum) / (
-                self._n_merfish_bits - 4
-            )
-            df_barcode["s-b_mean"] = df_barcode["signal_mean"] - df_barcode["bkd_mean"]
-            df_barcode = df_barcode.drop(columns=["label", "decoded_id"])
-            self._df_barcodes = df_barcode[
-                df_barcode["distance_min"] <= self._transcript_distance_threshold
-            ].reset_index(drop=True)
-
-            # Cleanup
-            del (
-                codewords_label_image,
-                codewords_label_image_cp,
-                props,
-                props_distance,
-                props_magnitude,
-                df_distance,
-                df_magnitude,
-                df_barcode,
-            )
-            gc.collect()
-            cp.cuda.Stream.null.synchronize()
-            cp.get_default_memory_pool().free_all_blocks()
-            cp.get_default_pinned_memory_pool().free_all_blocks()
+        df_barcode = df_barcode.rename(
+            columns={
+                f"intensity_mean-{i}": name for i, name in enumerate(self._bit_columns)
+            }
+        )
+        bit_means = df_barcode[self._bit_columns].to_numpy(dtype=np.float64, copy=False)
+        signal_sum = np.take_along_axis(bit_means, selected, axis=1).sum(axis=1)
+        df_barcode["signal_mean"] = signal_sum / 4
+        df_barcode["bkd_mean"] = (bit_means.sum(axis=1) - signal_sum) / (
+            self._n_merfish_bits - 4
+        )
+        df_barcode["s-b_mean"] = df_barcode["signal_mean"] - df_barcode["bkd_mean"]
+        self._df_barcodes = df_barcode[
+            df_barcode["distance_min"] <= self._transcript_distance_threshold
+        ].reset_index(drop=True)
 
     def _prepare_normalization_state(
         self,

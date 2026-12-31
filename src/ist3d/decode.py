@@ -788,6 +788,47 @@ class istDecode:
         )
         return distances.min(axis=1), distances.argmin(axis=1)
 
+    def _label_components(
+        self, decoded: cp.ndarray, minimum: int, maximum: int | None = None
+    ) -> tuple[cp.ndarray, cp.ndarray, cp.ndarray]:
+        """Label connected calls and retain components within inclusive size limits.
+
+        Parameters
+        ----------
+        decoded : cupy.ndarray
+            ZYX codeword indices, with -1 for background.
+        minimum : int
+            Smallest retained pixel count.
+        maximum : int or None
+            Largest retained count, or None for no upper bound.
+
+        Returns
+        -------
+        tuple of cupy.ndarray
+            ZYX labels, original areas by label and retained label IDs.
+        """
+        import cupy as cp
+        from cucim.skimage.measure import label
+
+        if self._is_3D:
+            regions = label(decoded, background=-1, connectivity=3)
+        else:
+            regions = cp.empty(decoded.shape, dtype=cp.int32)
+            offset = 0
+            for z in range(decoded.shape[0]):
+                plane, count = label(
+                    decoded[z], background=-1, connectivity=2, return_num=True
+                )
+                regions[z] = cp.where(plane > 0, plane + offset, 0)
+                offset += int(count)
+        areas = cp.bincount(regions.ravel())
+        keep = areas >= minimum
+        if maximum is not None:
+            keep &= areas <= maximum
+        keep[0] = False
+        regions[~keep[regions]] = 0
+        return regions, areas, cp.flatnonzero(keep)
+
     def _tile_grid(
         self, tile: int | str
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:

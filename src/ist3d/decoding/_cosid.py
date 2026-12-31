@@ -711,29 +711,12 @@ class _CoSiDDecoder(istDecode):
             CUDA device index.
         """
         import cupy as cp
-        from cucim.skimage.measure import label
 
         if minimum_pixels < 1 or int(minimum_pixels) != minimum_pixels:
             raise ValueError("minimum_pixels must be a positive integer.")
         with cp.cuda.Device(gpu_id):
             decoded = cp.asarray(self._decoded_image)
-            if self._is_3D:
-                regions = label(decoded, background=-1, connectivity=3)
-            else:
-                regions = cp.zeros(decoded.shape, dtype=cp.int32)
-                offset = 0
-                for z in range(decoded.shape[0]):
-                    plane, count = label(
-                        decoded[z], background=-1, connectivity=2, return_num=True
-                    )
-                    regions[z] = cp.where(plane > 0, plane + offset, 0)
-                    offset += int(count)
-
-            areas = cp.bincount(regions.ravel())
-            keep = areas >= minimum_pixels
-            keep[0] = False
-            selected = cp.flatnonzero(keep)
-            regions[~keep[regions]] = 0
+            regions, areas, selected = self._label_components(decoded, minimum_pixels)
             foreground = cp.flatnonzero(regions.ravel())
             n_components = selected.size
             lookup = cp.zeros(areas.size, dtype=cp.int32)
