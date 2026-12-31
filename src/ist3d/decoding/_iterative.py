@@ -15,7 +15,6 @@ import pandas as pd
 import shapely
 from shapely.geometry import Polygon
 from skimage.draw import polygon as rasterize_polygon
-from skimage.measure import regionprops_table
 from tqdm.auto import tqdm, trange
 
 from ist3d import istDecode
@@ -73,7 +72,6 @@ class _IterativeDecoder(istDecode):
         ) = self._resolve_excluded_gene_ids(excluded_gene_ids)
         self._pixel_assignment_threshold = DEFAULT_DECODE_DISTANCE_THRESHOLD
         self._transcript_distance_threshold = DEFAULT_DECODE_DISTANCE_THRESHOLD
-        self._optimize_normalization_weights = False
         self._global_normalization_loaded = False
         self._iterative_normalization_loaded = False
         self._normalization_cell_mask_cache: dict[
@@ -759,7 +757,7 @@ class _IterativeDecoder(istDecode):
         self._decoded_image = np.empty(shape, dtype=np.int16)
         self._magnitude_image = np.empty(shape, dtype=np.float16)
         self._scaled_pixel_images = np.empty(self._image_data.shape, dtype=np.float16)
-        self._distance_image = np.empty(shape, dtype=np.float16)
+        self._distance_image = np.empty(shape, dtype=np.float32)
         with cp.cuda.Device(gpu_id):
             if self._iterative_normalization_loaded:
                 background = self._iterative_background_vector
@@ -801,115 +799,10 @@ class _IterativeDecoder(istDecode):
                 self._magnitude_image[z] = cp.asnumpy(cp.round(norms, 5)).reshape(
                     height, width
                 )
-                self._distance_image[z] = cp.asnumpy(cp.round(distance, 5)).reshape(
-                    height, width
-                )
+                self._distance_image[z] = cp.asnumpy(distance).reshape(height, width)
                 self._scaled_pixel_images[:, z] = cp.asnumpy(
                     cp.round(traces, 5)
                 ).reshape(bits, height, width)
-
-    def _extract_barcodes(
-        self, minimum_pixels: int = 3, maximum_pixels: int = 500, gpu_id: int = 0
-    ) -> None:
-        """Extract connected-component transcripts from the decoded image.
-
-        Parameters
-        ----------
-        minimum_pixels : int, default 3
-            Minimum number of pixels for a barcode.
-        maximum_pixels : int, default 500
-            Maximum number of pixels for a barcode.
-        gpu_id : int, default = 0
-            CUDA device index used for this operation.
-
-        Notes
-        -----
-        After connected-component extraction, each transcript is annotated with
-        ``distance_min`` from the voxelwise distance image and filtered locally
-        against the exact transcript-distance threshold before saving.
-        """
-        import cupy as cp
-
-        with cp.cuda.Device(gpu_id):
-            decoded = cp.asarray(self._decoded_image)
-            regions, areas, selected = self._label_components(
-                decoded, max(1, int(minimum_pixels)), maximum_pixels
-            )
-            # All voxels of a component have one codeword. Reduce only foreground
-            # pixels so background voxels never contend for the same GPU address.
-            pixels = cp.flatnonzero(regions.ravel())
-            labels = regions.ravel()[pixels]
-            codes = cp.full(areas.size, -1, dtype=cp.int32)
-            distances = cp.full(areas.size, cp.inf, dtype=cp.float32)
-            cp.maximum.at(codes, labels, decoded.ravel()[pixels].astype(cp.int32))
-            cp.minimum.at(
-                distances,
-                labels,
-                cp.asarray(self._distance_image, dtype=cp.float32).ravel()[pixels],
-            )
-            decoded_ids = cp.asnumpy(codes[selected])
-            distance_min = cp.asnumpy(distances[selected])
-            regions = cp.asnumpy(regions)
-
-        # regionprops_table measures nonzero labels in increasing order.
-        intensities = (
-            self._image_data
-            if self._optimize_normalization_weights
-            else self._scaled_pixel_images
-        )
-        props = regionprops_table(
-            regions,
-            intensity_image=intensities.transpose(1, 2, 3, 0),
-            properties=["area", "centroid", "intensity_mean", "inertia_tensor_eigvals"],
-        )
-        df_barcode = pd.DataFrame(props)
-        df_barcode["distance_min"] = distance_min
-        df_barcode["magnitude_mean"] = regionprops_table(
-            regions,
-            intensity_image=self._magnitude_image,
-            properties=["intensity_mean"],
-        )["intensity_mean"]
-        df_barcode["barcode_id"] = decoded_ids + 1
-        df_barcode["gene_id"] = [self._gene_ids[x] for x in decoded_ids]
-        df_barcode["tile_idx"] = self._tile_idx
-
-        # Use zero-based indices for selecting intensities and one-based
-        # readout numbers in the transcript table.
-        on_bits = np.argsort(~self._codebook_matrix.astype(bool), axis=1)[:, :4]
-        selected = on_bits[decoded_ids].astype(np.int32)
-        df_barcode[self._on_bit_columns] = selected + 1
-
-        df_barcode = df_barcode.rename(
-            columns={"centroid-0": "z", "centroid-1": "y", "centroid-2": "x"}
-        )
-        df_barcode["z"] += self._z_slice.start
-
-        points = df_barcode[["z", "y", "x"]].to_numpy()
-        df_barcode[["tile_z", "tile_y", "tile_x"]] = np.rint(points).astype(int)
-        world = self._warp_pixel(
-            points,
-            self._spacing,
-            self._origin,
-            self._affine,
-            self._camera_to_stage_affine,
-        )
-        df_barcode[["global_z", "global_y", "global_x"]] = np.round(world, 2)
-
-        df_barcode = df_barcode.rename(
-            columns={
-                f"intensity_mean-{i}": name for i, name in enumerate(self._bit_columns)
-            }
-        )
-        bit_means = df_barcode[self._bit_columns].to_numpy(dtype=np.float64, copy=False)
-        signal_sum = np.take_along_axis(bit_means, selected, axis=1).sum(axis=1)
-        df_barcode["signal_mean"] = signal_sum / 4
-        df_barcode["bkd_mean"] = (bit_means.sum(axis=1) - signal_sum) / (
-            self._n_merfish_bits - 4
-        )
-        df_barcode["s-b_mean"] = df_barcode["signal_mean"] - df_barcode["bkd_mean"]
-        self._df_barcodes = df_barcode[
-            df_barcode["distance_min"] <= self._transcript_distance_threshold
-        ].reset_index(drop=True)
 
     def _prepare_normalization_state(
         self,

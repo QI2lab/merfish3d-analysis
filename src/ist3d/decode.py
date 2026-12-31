@@ -239,6 +239,7 @@ class istDecode:
         self._n_merfish_bits = merfish_bits
         self._num_gpus = num_gpus
         self._active_gpu_id = 0
+        self._optimize_normalization_weights = False
         self._verbose = verbose
         self._barcodes_filtered = False
         self._blank_fraction_filter_results = None
@@ -498,6 +499,8 @@ class istDecode:
         distances = cp.asnumpy(self._distance_image)
         if self._decoder == "cosid":
             distances = np.where(decoded >= 0, distances, np.nan)
+        else:
+            distances = np.round(distances, 5).astype(np.float16)
         images = {
             "image": cp.asnumpy(self._image_data),
             "scaled pixels": cp.asnumpy(self._scaled_pixel_images),
@@ -923,6 +926,193 @@ class istDecode:
         keep[0] = False
         regions[~keep[regions]] = 0
         return regions, areas, cp.flatnonzero(keep)
+
+    def _extract_barcodes(
+        self, minimum_pixels: int, gpu_id: int = 0, *, maximum_pixels: int | None = None
+    ) -> None:
+        """Extract connected-component transcripts from accepted pixels.
+
+        Parameters
+        ----------
+        minimum_pixels : int
+            Inclusive minimum component size, in pixels or voxels.
+        gpu_id : int, default 0
+            CUDA device index.
+        """
+        import cupy as cp
+
+        if minimum_pixels < 1 or int(minimum_pixels) != minimum_pixels:
+            raise ValueError("minimum_pixels must be a positive integer.")
+        iterative = self._decoder == "iterative"
+        if iterative and maximum_pixels is None:
+            maximum_pixels = 500
+        intensities = (
+            self._image_data
+            if self._optimize_normalization_weights
+            else self._scaled_pixel_images
+        )
+        with cp.cuda.Device(gpu_id):
+            decoded = cp.asarray(self._decoded_image)
+            regions, areas, selected = self._label_components(
+                decoded, minimum_pixels, maximum_pixels
+            )
+            foreground = cp.flatnonzero(regions.ravel())
+            n_components = selected.size
+            lookup = cp.zeros(areas.size, dtype=cp.int32)
+            lookup[selected] = cp.arange(n_components, dtype=cp.int32)
+            component_ids = lookup[regions.ravel()[foreground]]
+            area = areas[selected].astype(cp.float64)
+
+            def component_sum(values: cp.ndarray) -> cp.ndarray:
+                """Sum retained-pixel measurements by connected component.
+
+                Parameters
+                ----------
+                values : cupy.ndarray
+                    One measurement per retained pixel.
+                """
+                return cp.bincount(
+                    component_ids, weights=values, minlength=n_components
+                )
+
+            # Compact region indices allow all measurements to be accumulated
+            # by GPU reductions, without one regionprops call per spot.
+            bit_means = cp.empty((n_components, self._n_merfish_bits), dtype=cp.float32)
+            codes = cp.full(n_components, -1, dtype=cp.int32)
+            distance_min = cp.full(n_components, cp.inf, dtype=cp.float32)
+            magnitude_max = cp.zeros(n_components, dtype=cp.float32)
+            if n_components:
+                distances = cp.asarray(self._distance_image).ravel()[foreground]
+                magnitudes = (
+                    cp.asarray(self._magnitude_image)
+                    .ravel()[foreground]
+                    .astype(cp.float32, copy=False)
+                )
+                distance_mean = component_sum(distances) / area
+                if iterative:
+                    # The iterative cutoff uses the rounded diagnostic distance.
+                    distances = cp.round(distances, 5).astype(cp.float16)
+                else:
+                    distance_mean = distance_mean.astype(cp.float32)
+                cp.minimum.at(distance_min, component_ids, distances)
+                cp.maximum.at(magnitude_max, component_ids, magnitudes)
+                cp.maximum.at(codes, component_ids, decoded.ravel()[foreground])
+                magnitude_total = component_sum(magnitudes)
+                magnitude_mean = (magnitude_total / area).astype(cp.float32)
+
+                height, width = decoded.shape[1:]
+                coords = cp.column_stack(
+                    (
+                        foreground // (height * width),
+                        (foreground // width) % height,
+                        foreground % width,
+                    )
+                ).astype(cp.float64)
+                centroids = cp.column_stack(
+                    [component_sum(coords[:, axis]) / area for axis in range(3)]
+                )
+                points = (
+                    centroids
+                    if iterative
+                    else cp.column_stack(
+                        [
+                            component_sum(magnitudes * coords[:, axis])
+                            / magnitude_total
+                            for axis in range(3)
+                        ]
+                    )
+                )
+                centered = coords - centroids[component_ids]
+                covariance = cp.empty((n_components, 3, 3), dtype=cp.float64)
+                for axis in range(3):
+                    for other in range(axis, 3):
+                        covariance[:, axis, other] = (
+                            component_sum(centered[:, axis] * centered[:, other]) / area
+                        )
+                        covariance[:, other, axis] = covariance[:, axis, other]
+                # The inertia tensor is tr(C)I - C for the spatial covariance C.
+                inertia = (
+                    cp.trace(covariance, axis1=1, axis2=2)[:, None, None] * cp.eye(3)
+                    - covariance
+                )
+                eigenvalues = cp.maximum(cp.linalg.eigvalsh(inertia)[:, ::-1], 0)
+                for bit in range(self._n_merfish_bits):
+                    values = cp.asarray(intensities[bit]).ravel()[foreground]
+                    bit_means[:, bit] = component_sum(values) / area
+            else:
+                distance_mean = cp.empty(0, dtype=cp.float32)
+                magnitude_mean = cp.empty(0, dtype=cp.float32)
+                points = cp.empty((0, 3), dtype=cp.float64)
+                eigenvalues = cp.empty((0, 3), dtype=cp.float64)
+
+            on_bits = cp.nonzero(cp.asarray(self._codebook_matrix)[codes])[1].reshape(
+                -1, 4
+            )
+            points[:, 0] += self._z_slice.start
+            global_points = cp.round(
+                self._warp_pixel(
+                    points,
+                    self._spacing,
+                    self._origin,
+                    self._affine,
+                    self._camera_to_stage_affine,
+                ),
+                2,
+            )
+            means = bit_means.astype(cp.float64)
+            signal_sum = cp.take_along_axis(means, on_bits, axis=1).sum(axis=1)
+            n_off = self._n_merfish_bits - 4
+            background = (
+                (means.sum(axis=1) - signal_sum) / n_off
+                if n_off
+                else cp.zeros(n_components)
+            )
+            columns = {
+                "area": area,
+                **{
+                    name: bit_means[:, bit]
+                    for bit, name in enumerate(self._bit_columns)
+                },
+                **{
+                    f"inertia_tensor_eigvals-{axis}": eigenvalues[:, axis]
+                    for axis in range(3)
+                },
+                "distance_min": distance_min,
+                "distance_mean": distance_mean,
+                **{axis: points[:, index] for index, axis in enumerate("zyx")},
+                "magnitude_mean": magnitude_mean,
+                "magnitude_max": magnitude_max,
+                "barcode_id": codes + 1,
+                **{
+                    name: on_bits[:, index] + 1
+                    for index, name in enumerate(self._on_bit_columns)
+                },
+                **{
+                    f"tile_{axis}": cp.rint(points[:, index]).astype(cp.int64)
+                    for index, axis in enumerate("zyx")
+                },
+                **{
+                    f"global_{axis}": global_points[:, index]
+                    for index, axis in enumerate("zyx")
+                },
+                "signal_mean": signal_sum / 4,
+                "bkd_mean": background,
+                "s-b_mean": signal_sum / 4 - background,
+            }
+            df_barcode = pd.DataFrame(
+                {key: cp.asnumpy(value) for key, value in columns.items()}
+            )
+            df_barcode["gene_id"] = [self._gene_ids[code] for code in cp.asnumpy(codes)]
+            df_barcode["tile_idx"] = self._tile_idx
+            if iterative:
+                self._df_barcodes = df_barcode[
+                    df_barcode["distance_min"] <= self._transcript_distance_threshold
+                ].reset_index(drop=True)
+                return
+            self._df_barcodes = df_barcode
+            decoded[regions == 0] = -1
+            if isinstance(self._decoded_image, np.ndarray):
+                decoded.get(out=self._decoded_image)
 
     def _tile_grid(
         self, tile: int | str
