@@ -18,7 +18,6 @@ def plan(job: Analysis) -> None:
     config = job.output / "config"
     scenarios = [f"scenario{i}" for i in range(1, 11)]
     job.add(HERE / "download_config.py", job.data / "fishsim/config", config)
-    job.add(SHARED / "plot_psf.py", job.figures)
     job.add(HERE / "simulate.py", config, job.output, "--jobs", job.jobs)
     focused = job.output / "focused"
     for root in (focused, job.output / "defocused"):

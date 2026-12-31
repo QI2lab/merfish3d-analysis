@@ -33,7 +33,6 @@ class Analysis:
         self.data = data
         self.output = output
         self.figures = output.parent / "figures"
-        self.laminar: Path | None = None
         self.jobs = jobs
         self.inputs: list[Path] = []
         self.links: dict[Path, Path] = {}
@@ -111,8 +110,7 @@ def experiment(
             directory / "penalties.tsv",
         )
     job.add(SHARED / "prepare_laminar.py", sample, source, output)
-    job.laminar = output / "laminar" / laminar_name
-    job.add(SHARED / "embed_laminar.py", job.laminar)
-    job.add(SHARED / "cluster_laminar.py", job.laminar)
-    job.add(SHARED / "plot_laminar.py", job.laminar, "--output", job.figures)
-    job.add(SHARED / "laminar_spatial.py", job.laminar)
+    laminar = output / "laminar" / laminar_name
+    job.add(SHARED / "embed_laminar.py", laminar)
+    job.add(SHARED / "cluster_laminar.py", laminar)
+    job.add(SHARED / "plot_laminar.py", laminar, "--output", job.figures)

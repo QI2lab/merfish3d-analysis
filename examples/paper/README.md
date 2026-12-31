@@ -1,8 +1,9 @@
 # Paper analyses
 
-`examples/paper/run.py` can redraw the paper from its source data or run
-all five analyses from the raw acquisitions. Both paths save print-resolution
-PNGs and PDFs in `/results/figures/`, named by dataset and plot type.
+`examples/paper/run.py` processes the five datasets in order from raw inputs.
+It writes simulation tables to `/results/tables/` and experimental figures to
+`/results/figures/`. The print-resolution PNG and PDF filenames identify the
+specimen and plot type.
 
 ## Environment
 
@@ -24,35 +25,6 @@ access on first use.
 The figures use Arial regular, bold, italic and bold italic. If the paper's
 TrueType files are not installed, pass their directory with `--fonts` or
 set `IST3D_FIGURE_FONTS`. Different editions can change the lettering.
-
-## Reproduce the paper figures
-
-Use the December 29 manuscript's `Source_data.zip` to render the published
-measurements on the CPU. The first argument can also be the directory
-containing this archive. Choose a new results directory.
-
-```bash
-uv run --group examples python examples/paper/run.py /data/Source_data.zip /results \
-    --figures-only --fonts /path/to/arial
-```
-
-This command reads the measured PSF, count tables, spatial summaries, penalty
-grids, joint Leiden assignments, palettes, nuclear crops and registered
-transcript coordinates. It draws the maps from the cluster IDs and colors
-each transcript by its containing bin. It needs neither the finished figures
-nor the original GPU models. To recompute the embeddings and Leiden partitions,
-run the raw analyses below.
-
-| Filename prefix | Plots |
-| --- | --- |
-| `FISHsim_PSF` | Point spread function and five individual panels |
-| `4T1_cells` | Recovery, Leiden maps, Serval cutoff comparison and CoSiD penalty grid |
-| `4T1_tissue` | Recovery, Leiden maps, nuclear insets, Serval cutoff comparison and penalty grid |
-| `Zhuang` | Recovery, Leiden maps, section enlargements, DAPI insets, Serval cutoff comparison and penalty grids for both pixel minima |
-| `spatial` | Decoder agreement, the Serval cutoff effect and comparison with MERlin |
-
-The paper reports StatPhysBio results in tables. The raw example also
-saves a recovery plot.
 
 ## Local data
 
@@ -169,9 +141,7 @@ choose a different results root. The workflows share the serial Serval
 pipeline with the corrected implementation of the CoSiD objective published
 by [Tsui et al. (2026)](https://doi.org/10.1093/bioinformatics/btag707).
 The experimental workflows also save gene counts, component sizes, distance
-sweeps and spatial correlations. The spatial agreement and cutoff plots
-combine all three samples. With `--only`, the runner adds the selected
-sample's name to these plots.
+sweeps and pairwise correlations.
 
 ### Laminar maps
 
