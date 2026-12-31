@@ -37,7 +37,6 @@ COMPARISONS = {
     "z3": "Zhuang_3px",
     "z2": "Zhuang_2px",
 }
-GRIDS = {**COMPARISONS, "trained": "4T1_cells_fine_tuned"}
 # Calls in millions, Pearson r and FDR in percent, each with its tick interval.
 LIMITS = {
     "cells": (1.81, 0.4, (0.92, 1), 0.02, 7.5, 2),
@@ -352,7 +351,6 @@ if __name__ == "__main__":
     parser.add_argument("--tag", choices=COMPARISONS, required=True)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--penalties", type=Path)
-    parser.add_argument("--trained-penalties", type=Path)
     args = parser.parse_args()
     apply_style()
     output = args.output or args.directory
@@ -368,9 +366,8 @@ if __name__ == "__main__":
         pairs,
         output / f"{COMPARISONS[args.tag]}_recovery",
     )
-    for tag, source in (
-        (args.tag, args.penalties),
-        ("trained", args.trained_penalties),
-    ):
-        if source:
-            grid(pd.read_csv(source, sep="\t"), output / f"{GRIDS[tag]}_penalties")
+    if args.penalties:
+        grid(
+            pd.read_csv(args.penalties, sep="\t"),
+            output / f"{COMPARISONS[args.tag]}_penalties",
+        )

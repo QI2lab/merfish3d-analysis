@@ -100,12 +100,6 @@ def experiment(
         job.add(SHARED / "penalties.py", sample, output, bulk, "--area", area)
         directory = output / f"area{area}"
         tag = {"culture": "cells", "tissue": "tissue", "zhuang": f"z{area}"}[sample]
-        trained = []
-        if sample == "culture":
-            # The focused FISHsim transfer experiment has its own measurements.
-            table = SHARED.parent / "4t1_cell_culture/fine-tuned-penalties.tsv"
-            job.inputs.append(table)
-            trained = ["--trained-penalties", table]
         job.add(
             SHARED / "figures.py",
             directory,
@@ -115,7 +109,6 @@ def experiment(
             job.figures,
             "--penalties",
             directory / "penalties.tsv",
-            *trained,
         )
     job.add(SHARED / "prepare_laminar.py", sample, source, output)
     job.laminar = output / "laminar" / laminar_name

@@ -46,7 +46,7 @@ run the raw analyses below.
 | Filename prefix | Plots |
 | --- | --- |
 | `FISHsim_PSF` | Point spread function and five individual panels |
-| `4T1_cells` | Recovery, Leiden maps, Serval cutoff comparison and both U-FISH penalty grids |
+| `4T1_cells` | Recovery, Leiden maps, Serval cutoff comparison and CoSiD penalty grid |
 | `4T1_tissue` | Recovery, Leiden maps, nuclear insets, Serval cutoff comparison and penalty grid |
 | `Zhuang` | Recovery, Leiden maps, section enlargements, DAPI insets, Serval cutoff comparison and penalty grids for both pixel minima |
 | `spatial` | Decoder agreement, the Serval cutoff effect and comparison with MERlin |
@@ -179,9 +179,7 @@ by [Tsui et al. (2026)](https://doi.org/10.1093/bioinformatics/btag707).
 The experimental workflows also save gene counts, component sizes, distance
 sweeps and spatial correlations. The spatial agreement and cutoff plots
 combine all three samples. With `--only`, the runner adds the selected
-sample's name to these plots. The fine-tuned culture penalty grid uses the
-separate focused U-FISH transfer measurements in
-`4t1_cell_culture/fine-tuned-penalties.tsv`.
+sample's name to these plots.
 
 ### Laminar maps
 

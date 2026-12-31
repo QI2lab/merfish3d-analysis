@@ -12,7 +12,7 @@ import plot_laminar_spatial
 import plot_psf
 from cluster_laminar import SAMPLES, call_sets
 from figure_style import apply_style
-from figures import COMPARISONS, GRIDS, comparison, grid, pairwise
+from figures import COMPARISONS, comparison, grid, pairwise
 
 
 def reproduce(source: Path, output: Path) -> None:
@@ -40,7 +40,6 @@ def reproduce(source: Path, output: Path) -> None:
                 pairwise(counts),
                 output / f"{name}_recovery",
             )
-        for tag, name in GRIDS.items():
             grid(
                 pd.read_csv(archive.open(f"{tag}_grid.csv")),
                 output / f"{name}_penalties",
