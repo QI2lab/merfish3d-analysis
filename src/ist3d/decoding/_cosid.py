@@ -22,9 +22,6 @@ from ist3d.utils.cosine import (
     validate_cosine_divisors,
 )
 from ist3d.utils.dataio import time_stamp
-from ist3d.utils.decode_warping import (
-    optimizer_calibration_is_applicable,
-)
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -299,142 +296,93 @@ class _CoSiDDecoder(istDecode):
 
     def _fit_normalization(
         self,
-        n_random_tiles: int = 5,
-        n_iterations: int = 10,
-        *,
-        tile_indices: Sequence[int] | None = None,
-        estimate_chromatic_affines: bool | None = None,
+        tiles: Sequence[int],
+        n_iterations: int,
+        estimate_chromatic: bool,
+        cache: _FieldCache,
     ) -> None:
-        """Learn cosine normalization and optional chromatic corrections.
+        """Learn histogram and cosine divisors from pixel traces in XY components.
 
         Parameters
         ----------
-        n_random_tiles : int, default 5
-            Target number of signal-containing training tiles.
-        n_iterations : int, default 10
+        tiles : sequence of int
+            Signal-containing training tiles in reduction order.
+        n_iterations : int
             Maximum number of alternating fit iterations.
-        tile_indices : Sequence[int] or None, default None
-            Explicit training tile candidates, instead of random selection.
-        estimate_chromatic_affines : bool or None, default None
-            Override the instance's chromatic estimation setting.
-
-        Notes
-        -----
-        Prescaling uses positive intensity histograms. Training always uses
-        XY connected components, independently of final 2D or 3D extraction.
-        Convergence requires identical selected training pixels and assignments
-        on consecutive passes, no chromatic change, and negligible progress
-        under the inner solver's existing objective or projected-gradient
-        tolerance.
+        estimate_chromatic : bool
+            Update chromatic corrections from decoded transcripts during fitting.
+        cache : dict
+            Registered fields retained between passes on one GPU.
         """
         import cupy as cp
 
-        if self._num_gpus < 1 or n_iterations < 1:
-            raise ValueError(
-                "Cosine normalization requires at least one GPU and iteration."
-            )
-        with _gpu_memory_budget(0):
-            tiles = self._select_normalization_tiles(n_random_tiles, tile_indices)
-            config = self._cosine_config
-            estimate_chromatic = (
-                self._estimate_chromatic_affines
-                if estimate_chromatic_affines is None
-                else bool(estimate_chromatic_affines)
-            )
-            self._normalization_loaded = False
-            previous_calibration = (
-                self._datastore.load_chromatic_affine_transforms_zyx_um()
-            )
-            cache = {}
-            try:
-                if estimate_chromatic and not optimizer_calibration_is_applicable(
-                    previous_calibration
-                ):
-                    self._update_chromatic_affines({})
-                batches = self._fit_measurements(tiles, "histograms", cache)
-                self._histogram_divisors = self._fit_histogram_divisors(batches)
+        config = self._cosine_config
+        self._normalization_loaded = False
+        batches = self._fit_measurements(tiles, "histograms", cache)
+        self._histogram_divisors = self._fit_histogram_divisors(batches)
+        del batches
+        self._cosine_divisors = np.ones(self._n_merfish_bits, dtype=np.float64)
+        iterations = []
+        previous_signature = None
+        for iteration in trange(
+            n_iterations, desc="Cosine normalization", disable=not self._verbose
+        ):
+            if estimate_chromatic:
+                offsets = {}
+                batches = self._fit_measurements(tiles, "chromatic", cache, iteration)
+                for tile in tiles:
+                    for wavelength, pairs in batches[tile].items():
+                        offsets.setdefault(wavelength, []).append(pairs)
                 del batches
-                self._cosine_divisors = np.ones(self._n_merfish_bits, dtype=np.float64)
-                iterations = []
-                previous_signature = None
-                for iteration in trange(
-                    n_iterations, desc="Cosine normalization", disable=not self._verbose
-                ):
-                    if estimate_chromatic:
-                        offsets = {}
-                        batches = self._fit_measurements(
-                            tiles, "chromatic", cache, iteration
-                        )
-                        for tile in tiles:
-                            for wavelength, pairs in batches[tile].items():
-                                offsets.setdefault(wavelength, []).append(pairs)
-                        del batches
-                        chromatic_changed = self._update_chromatic_affines(offsets)
-                        del offsets
-                        if chromatic_changed:
-                            cache.clear()
-                            previous_signature = None
+                chromatic_changed = self._update_chromatic_affines(offsets)
+                del offsets
+                if chromatic_changed:
+                    cache.clear()
+                    previous_signature = None
 
-                    batches = self._fit_measurements(
-                        tiles, "training", cache, iteration
-                    )
-                    traces = [batches[tile][0] for tile in tiles]
-                    assignments = [batches[tile][1] for tile in tiles]
-                    signature = tuple(batches[tile][2] for tile in tiles)
-                    del batches
-                    diagnostics = {}
-                    self._cosine_divisors = cp.asnumpy(
-                        fit_cosine_divisors(
-                            self._cosine_divisors,
-                            traces,
-                            assignments,
-                            self._decoding_matrix,
-                            config,
-                            diagnostics=diagnostics,
-                        )
-                    )
-                    converged = (
-                        signature == previous_signature and diagnostics["stationary"]
-                    )
-                    n_pixels = sum(len(value) for value in assignments)
-                    del traces, assignments
-                    iterations.append(
-                        {"sampled_pixels": n_pixels, "converged": converged}
-                    )
-                    previous_signature = signature
-                    if self._verbose:
-                        print(
-                            f"Cosine iteration {iteration + 1}: {n_pixels:,} training pixels"
-                        )
-                    if converged:
-                        break
-                self._datastore.save_decode_normalization_vectors(
-                    self._decode_run_key,
-                    "cosid",
-                    self._histogram_divisors,
+            batches = self._fit_measurements(tiles, "training", cache, iteration)
+            traces = [batches[tile][0] for tile in tiles]
+            assignments = [batches[tile][1] for tile in tiles]
+            signature = tuple(batches[tile][2] for tile in tiles)
+            del batches
+            diagnostics = {}
+            self._cosine_divisors = cp.asnumpy(
+                fit_cosine_divisors(
                     self._cosine_divisors,
-                    metadata={
-                        "ufish_threshold": self._ufish_threshold,
-                        "config": asdict(config),
-                        "training_tiles": tiles,
-                        "z_range": self._z_range,
-                        "iterations": iterations,
-                        "estimate_chromatic_affines": estimate_chromatic,
-                        "chromatic_config": asdict(self._chromatic_affine_config)
-                        if estimate_chromatic
-                        else None,
-                    },
+                    traces,
+                    assignments,
+                    self._decoding_matrix,
+                    config,
+                    diagnostics=diagnostics,
                 )
-            except BaseException:
-                if estimate_chromatic:
-                    self._datastore.save_chromatic_affine_transforms_zyx_um(
-                        previous_calibration
-                    )
-                raise
-            finally:
-                cache.clear()
-                self._cleanup()
-            self._normalization_loaded = True
+            )
+            converged = signature == previous_signature and diagnostics["stationary"]
+            n_pixels = sum(len(value) for value in assignments)
+            del traces, assignments
+            iterations.append({"sampled_pixels": n_pixels, "converged": converged})
+            previous_signature = signature
+            if self._verbose:
+                print(f"Cosine iteration {iteration + 1}: {n_pixels:,} training pixels")
+            if converged:
+                break
+        self._datastore.save_decode_normalization_vectors(
+            self._decode_run_key,
+            "cosid",
+            self._histogram_divisors,
+            self._cosine_divisors,
+            metadata={
+                "ufish_threshold": self._ufish_threshold,
+                "config": asdict(config),
+                "training_tiles": tiles,
+                "z_range": self._z_range,
+                "iterations": iterations,
+                "estimate_chromatic_affines": estimate_chromatic,
+                "chromatic_config": asdict(self._chromatic_affine_config)
+                if estimate_chromatic
+                else None,
+            },
+        )
+        self._normalization_loaded = True
 
     def _scale_traces(self, traces: cp.ndarray) -> cp.ndarray:
         """Apply histogram and cosine divisors to each readout.

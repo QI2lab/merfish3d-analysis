@@ -17,17 +17,9 @@ from skimage.draw import polygon as rasterize_polygon
 from tqdm.auto import tqdm, trange
 
 from ist3d import istDecode
-from ist3d._gpu import _available_gpu_bytes, _gpu_memory_budget, run_gpu_workers
-from ist3d.decode import (
-    DEFAULT_DECODE_DISTANCE_THRESHOLD,
-    DEFAULT_DECODE_MAGNITUDE_THRESHOLD,
-    DEFAULT_MINIMUM_PIXELS,
-    _decode_tiles,
-)
+from ist3d._gpu import _available_gpu_bytes, run_gpu_workers
+from ist3d.decode import _decode_tiles
 from ist3d.utils.dataio import time_stamp
-from ist3d.utils.decode_warping import (
-    optimizer_calibration_is_applicable,
-)
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -694,49 +686,30 @@ class _IterativeDecoder(istDecode):
 
     def _fit_normalization(
         self,
-        n_random_tiles: int = 5,
-        n_iterations: int = 10,
-        minimum_pixels: float | None = None,
-        *,
-        magnitude_threshold: Sequence[float] | None = None,
-        tile_indices: Sequence[int] | None = None,
-        estimate_chromatic_affines: bool | None = None,
-        excluded_gene_ids: Sequence[str] | None = None,
+        tiles: Sequence[int],
+        n_iterations: int,
+        estimate_chromatic: bool,
+        cache: _FieldCache,
+        options: dict,
+        excluded_gene_ids: Sequence[str] | None,
     ) -> None:
-        """Refine normalization vectors using exact-called transcripts.
-
-        In 2D mode, collapse adjacent-plane calibration calls within one X
-        pixel in XY and one Z step before updating the vectors.
+        """Refine foreground and background estimates with decoded transcripts.
 
         Parameters
         ----------
-        n_random_tiles : int, default 5
-            Target number of random tiles with fiducial signal above background.
-        n_iterations : int, default 10
-            Number of iterations.
-        minimum_pixels : float, optional
-            Minimum number of pixels for a barcode.
-        magnitude_threshold : Sequence[float] or None, optional
-            Inclusive lower and upper pixel-trace L2 magnitudes. None uses
-            (1.5, 10.0).
-        tile_indices : Sequence[int], optional
-            Explicit candidate tile indices to screen for normalization. If omitted,
-            sample without replacement until ``n_random_tiles`` qualify or tiles run out.
-        estimate_chromatic_affines : bool or None, optional
-            If True, estimate chromatic affine transforms after each iterative
-            decoding round. If None, use the instance setting supplied at
-            construction.
-        excluded_gene_ids : Sequence[str] or None, optional
-            Codebook gene IDs to suppress during iterative decoding. Excluded
-            codewords remain in the nearest-neighbor search but their winning
-            assignments are marked as background.
+        tiles : sequence of int
+            Signal-containing training tiles.
+        n_iterations : int
+            Number of refinement rounds.
+        estimate_chromatic : bool
+            Update chromatic corrections from decoded transcripts during fitting.
+        cache : dict
+            Registered fields retained between passes on one GPU.
+        options : dict
+            Training pixel and connected-component limits.
+        excluded_gene_ids : sequence of str or None
+            Codewords suppressed after nearest-neighbor assignment during fitting.
         """
-        if self._num_gpus < 1:
-            raise RuntimeError("No GPUs allocated.")
-        if magnitude_threshold is None:
-            magnitude_threshold = DEFAULT_DECODE_MAGNITUDE_THRESHOLD
-        if minimum_pixels is None:
-            minimum_pixels = DEFAULT_MINIMUM_PIXELS
         (
             self._optimization_excluded_gene_ids,
             excluded_codeword_indices,
@@ -758,77 +731,61 @@ class _IterativeDecoder(istDecode):
                 "assignments: " + ", ".join(blank_exclusions),
                 stacklevel=2,
             )
-        random_tiles = self._select_normalization_tiles(n_random_tiles, tile_indices)
 
         self._iterative_background_vector = None
         self._iterative_normalization_vector = None
-        run_chromatic_estimation = (
-            self._estimate_chromatic_affines
-            if estimate_chromatic_affines is None
-            else bool(estimate_chromatic_affines)
-        )
-        if run_chromatic_estimation and not optimizer_calibration_is_applicable(
-            self._datastore.load_chromatic_affine_transforms_zyx_um()
-        ):
-            self._update_chromatic_affines({})
         self._global_normalization_loaded = False
         self._iterative_normalization_loaded = False
-        cache = {}
         previous_exclusions = self._excluded_codeword_indices
         self._excluded_codeword_indices = excluded_codeword_indices
         self._optimize_normalization_weights = True
         try:
-            with _gpu_memory_budget(0):
-                self._global_normalization_vectors(
-                    tile_indices=random_tiles,
-                    cache=cache if self._num_gpus == 1 else None,
+            self._global_normalization_vectors(
+                tile_indices=tiles,
+                cache=cache if self._num_gpus == 1 else None,
+            )
+            for iteration in trange(
+                n_iterations,
+                desc="Iterative normalization",
+                disable=self._verbose < 1,
+            ):
+                barcodes = self._training_barcodes(
+                    tiles,
+                    cache,
+                    iteration,
+                    options,
                 )
-                for iteration in trange(
-                    n_iterations,
-                    desc="Iterative normalization",
-                    disable=self._verbose < 1,
-                ):
-                    barcodes = self._training_barcodes(
-                        random_tiles,
-                        cache,
-                        iteration,
-                        magnitude_threshold,
-                        minimum_pixels,
+                self._barcodes_filtered = False
+                self._df_barcodes_loaded = self._restrict_barcodes_to_segmented_cells(
+                    barcodes
+                )
+                if not self._is_3D:
+                    self._remove_duplicates_within_tile(
+                        radius_xy=self._datastore.voxel_size_zyx_um[-1]
                     )
-                    self._barcodes_filtered = False
-                    self._df_barcodes_loaded = (
-                        self._restrict_barcodes_to_segmented_cells(barcodes)
-                    )
-                    if not self._is_3D:
-                        self._remove_duplicates_within_tile(
-                            radius_xy=self._datastore.voxel_size_zyx_um[-1]
+                if estimate_chromatic:
+                    correspondences = {}
+                    for tile, table in self._df_barcodes_loaded.groupby(
+                        "tile_idx", sort=False
+                    ):
+                        matches = self._chromatic_pairs_from_barcodes(
+                            cast("int", tile), table
                         )
-                    if run_chromatic_estimation:
-                        correspondences = {}
-                        for tile, table in self._df_barcodes_loaded.groupby(
-                            "tile_idx", sort=False
-                        ):
-                            matches = self._chromatic_pairs_from_barcodes(
-                                cast("int", tile), table
-                            )
-                            for wavelength, pairs in matches.items():
-                                correspondences.setdefault(wavelength, []).append(pairs)
-                        if self._update_chromatic_affines(correspondences):
-                            cache.clear()
-                    self._iterative_normalization_vectors()
+                        for wavelength, pairs in matches.items():
+                            correspondences.setdefault(wavelength, []).append(pairs)
+                    if self._update_chromatic_affines(correspondences):
+                        cache.clear()
+                self._iterative_normalization_vectors()
         finally:
             self._optimize_normalization_weights = False
             self._excluded_codeword_indices = previous_exclusions
-            cache.clear()
-            self._cleanup()
 
     def _training_barcodes(
         self,
         tiles: Sequence[int],
         cache: _FieldCache,
         iteration: int,
-        magnitude_threshold: Sequence[float],
-        minimum_pixels: int,
+        options: dict,
     ) -> pd.DataFrame:
         """Measure training transcripts in tile order.
 
@@ -840,10 +797,8 @@ class _IterativeDecoder(istDecode):
             Registered fields retained on one GPU between iterations.
         iteration : int
             Zero uses global scaling. Later iterations use the latest fit.
-        magnitude_threshold : sequence of float
-            Lower and upper L2 magnitude limits.
-        minimum_pixels : int
-            Minimum component size in pixels or voxels.
+        options : dict
+            Training pixel and connected-component limits.
         """
         if self._num_gpus > 1:
             with tempfile.TemporaryDirectory() as temp_dir:
@@ -856,11 +811,10 @@ class _IterativeDecoder(istDecode):
                         self._worker_settings(),
                         excluded_gene_ids=self._optimization_excluded_gene_ids,
                     ),
-                    {
-                        "normalization_method": "iterative" if iteration else "global",
-                        "magnitude_threshold": magnitude_threshold,
-                        "minimum_pixels": minimum_pixels,
-                    },
+                    dict(
+                        options,
+                        normalization_method="iterative" if iteration else "global",
+                    ),
                     0,
                     Path(temp_dir),
                 )
@@ -870,9 +824,7 @@ class _IterativeDecoder(istDecode):
         tables = []
         for tile in sorted(tiles):
             self._load_fit_tile(tile, len(tiles), cache)
-            self._decode_loaded_tile(
-                magnitude_threshold, DEFAULT_DECODE_DISTANCE_THRESHOLD, minimum_pixels
-            )
+            self._decode_loaded_tile(**options)
             tables.append(self._df_barcodes)
             self._release_tile_arrays()
         return pd.concat(tables, ignore_index=True)

@@ -78,6 +78,7 @@ def test_named_run_workers_share_one_normalization_cache(
             n_random_tiles=2,
             n_iterations=2,
             minimum_pixels=1,
+            maximum_pixels=50,
             magnitude_threshold=(0.1, 20),
         )
     expected_norm, expected_background, expected_metadata = (

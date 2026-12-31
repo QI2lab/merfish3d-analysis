@@ -6,7 +6,7 @@ import gc
 import itertools
 import os
 import warnings
-from random import sample
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 import numpy as np
@@ -37,6 +37,7 @@ from ist3d.utils.decode_warping import (
     load_optimizer_chromatic_affine,
     map_reference_points_to_round,
     map_round_points_to_reference,
+    optimizer_calibration_is_applicable,
     validate_chromatic_affine,
     warp_bit_image_to_reference,
 )
@@ -333,9 +334,12 @@ class istDecode:
         self,
         n_random_tiles: int = 5,
         n_iterations: int = 10,
-        minimum_pixels: float | None = None,
+        minimum_pixels: int | None = None,
         *,
-        magnitude_threshold: Sequence[float] | None = None,
+        maximum_pixels: int | None = None,
+        magnitude_threshold: float | Sequence[float] | None = None,
+        distance_threshold: float | None = None,
+        random_seed: int | None = None,
         tile_indices: Sequence[int] | None = None,
         estimate_chromatic_affines: bool | None = None,
         excluded_gene_ids: Sequence[str] | None = None,
@@ -348,34 +352,92 @@ class istDecode:
             Number of signal-containing training tiles.
         n_iterations : int, default 10
             Iterative refinement rounds or maximum CoSiD fit iterations.
-        minimum_pixels : float or None, default None
-            ist3d-iterative training component size; CoSiD uses its own configuration.
-        magnitude_threshold : Sequence[float] or None, default None
-            ist3d-iterative training magnitude limits.
+        minimum_pixels : int or None, default None
+            Minimum training component size, in pixels or voxels. Defaults to 5.
+        maximum_pixels : int or None, default None
+            Maximum training component size, in pixels or voxels. Defaults to 12.
+        magnitude_threshold : float or sequence of float or None, default None
+            Minimum training magnitude or inclusive interval. Defaults to 1.0.
+        distance_threshold : float or None, default None
+            Maximum training distance to a unit codeword. Defaults to 0.5177.
+        random_seed : int or None, default None
+            Seed for tile selection and CoSiD pixel sampling. Defaults to 0.
         tile_indices : Sequence[int] or None, default None
             Explicit training tile candidates.
         estimate_chromatic_affines : bool or None, default None
             Override the instance's chromatic estimation setting.
         excluded_gene_ids : Sequence[str] or None, default None
             ist3d-iterative codeword exclusions during fitting.
+
+        Notes
+        -----
+        Explicit limits override the CoSiD configuration for this fit. CoSiD
+        selects XY components. Iterative fitting uses the extraction mode.
         """
-        options = {
-            "tile_indices": tile_indices,
-            "estimate_chromatic_affines": estimate_chromatic_affines,
-        }
-        if self._decoder == "iterative":
-            options.update(
-                minimum_pixels=minimum_pixels,
-                magnitude_threshold=magnitude_threshold,
-                excluded_gene_ids=excluded_gene_ids,
+        if self._num_gpus < 1:
+            raise RuntimeError("No GPUs allocated.")
+        if n_iterations < 1:
+            raise ValueError("Normalization requires at least one iteration.")
+        if excluded_gene_ids and self._decoder != "iterative":
+            raise ValueError("Codeword exclusions require ist3d-iterative.")
+
+        defaults = getattr(self, "_cosine_config", CosineOptimizationConfig)
+        options = self._decode_options(
+            defaults.magnitude_threshold
+            if magnitude_threshold is None
+            else magnitude_threshold,
+            defaults.distance_threshold
+            if distance_threshold is None
+            else distance_threshold,
+            defaults.min_area if minimum_pixels is None else minimum_pixels,
+            defaults.max_area if maximum_pixels is None else maximum_pixels,
+        )
+        if random_seed is None:
+            random_seed = defaults.random_seed
+        if estimate_chromatic_affines is None:
+            estimate_chromatic_affines = self._estimate_chromatic_affines
+        with _gpu_memory_budget(0):
+            tiles = self._select_normalization_tiles(
+                n_random_tiles, tile_indices, random_seed
             )
-        elif (
-            minimum_pixels is not None
-            or magnitude_threshold is not None
-            or excluded_gene_ids
-        ):
-            raise ValueError("Specify CoSiD training settings in cosine_config.")
-        self._fit_normalization(n_random_tiles, n_iterations, **options)
+            previous = self._datastore.load_chromatic_affine_transforms_zyx_um()
+            cache = {}
+            try:
+                if (
+                    estimate_chromatic_affines
+                    and not optimizer_calibration_is_applicable(previous)
+                ):
+                    self._update_chromatic_affines({})
+                if self._decoder == "cosid":
+                    self._cosine_config = replace(
+                        defaults,
+                        magnitude_threshold=options["magnitude_threshold"],
+                        distance_threshold=options["distance_threshold"],
+                        min_area=options["minimum_pixels"],
+                        max_area=options["maximum_pixels"],
+                        random_seed=random_seed,
+                    )
+                    self._fit_normalization(
+                        tiles, n_iterations, estimate_chromatic_affines, cache
+                    )
+                else:
+                    self._fit_normalization(
+                        tiles,
+                        n_iterations,
+                        estimate_chromatic_affines,
+                        cache,
+                        options,
+                        excluded_gene_ids,
+                    )
+            except BaseException:
+                if estimate_chromatic_affines:
+                    self._datastore.save_chromatic_affine_transforms_zyx_um(previous)
+                raise
+            finally:
+                if self._decoder == "cosid":
+                    self._cosine_config = defaults
+                cache.clear()
+                self._cleanup()
 
     def decode_one_tile(
         self,
@@ -528,7 +590,10 @@ class istDecode:
         }
 
     def _select_normalization_tiles(
-        self, count: int, tile_indices: Sequence[int] | None = None
+        self,
+        count: int,
+        tile_indices: Sequence[int] | None = None,
+        random_seed: int = 0,
     ) -> list[int]:
         """Select tiles with first-round fiducial signal without replacement.
 
@@ -538,16 +603,16 @@ class istDecode:
             Requested number of training tiles.
         tile_indices : Sequence[int] or None, default None
             Explicit zero-based candidates. Inspect all unique candidates.
+        random_seed : int, default 0
+            Seed for sampling without replacement when no tiles are specified.
         """
         if count < 1:
             raise ValueError("The normalization tile count must be at least one.")
         all_tiles = list(range(len(self._datastore.tile_ids)))
         if tile_indices is not None:
             candidates = list(dict.fromkeys(tile_indices))
-        elif self._decoder == "iterative":
-            candidates = sample(all_tiles, len(all_tiles))
         else:
-            rng = np.random.default_rng(self._cosine_config.random_seed)
+            rng = np.random.default_rng(random_seed)
             candidates = rng.permutation(all_tiles).tolist()
         if any(tile < 0 or tile >= len(all_tiles) for tile in candidates):
             raise ValueError("Normalization tile index is outside the datastore.")

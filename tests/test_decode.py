@@ -1050,8 +1050,8 @@ def test_invalid_decode_options(image_datastore):
     cosid = istDecode(image_datastore, merfish_bits=6, decoder="cosid")
     with pytest.raises(ValueError, match="iterative"):
         cosid.decode_all_tiles(normalization_method="global")
-    with pytest.raises(ValueError, match="cosine_config"):
-        cosid.optimize_normalization_by_decoding(minimum_pixels=2)
+    with pytest.raises(ValueError, match="exclusions"):
+        cosid.optimize_normalization_by_decoding(excluded_gene_ids=["B"])
     with pytest.raises(RuntimeError, match="GPU"):
         istDecode(image_datastore, merfish_bits=6, num_gpus=0).decode_all_tiles()
 
