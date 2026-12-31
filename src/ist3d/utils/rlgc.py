@@ -22,21 +22,9 @@ from pathlib import Path
 
 import cupy as cp
 import numpy as np
-from cupy import ElementwiseKernel
 from cupyx.scipy.fft import irfftn
 from cupyx.scipy.fft import next_fast_len as next_gpu_fft_size
 from tqdm import tqdm
-
-filter_update = ElementwiseKernel(
-    "float32 recon, float32 HTratio, float32 consensus_map",
-    "float32 out",
-    "out = consensus_map > 0 ? recon * HTratio : recon",
-    "filter_update",
-)
-
-GC_UPDATED_FRACTION_LIMIT = 0.001
-GC_RELATIVE_CHANGE_LIMIT = 0.001
-_IterationObserver = Callable[[int, cp.ndarray], None]
 
 
 def clear_rlgc_caches(clear_memory_pool: bool = False) -> None:
@@ -219,7 +207,7 @@ def pad_for_linear_fft(
     ----------
     image : numpy.ndarray
         3D input image in Z, Y, X order.
-    psf_shape : tuple[int, ...]
+    psf_shape : tuple[int, int, int]
         PSF shape in Z, Y, X order.
     pad_yx : bool, default=True
         If True, pad and FFT-expand Y/X. If False, only pad Z.
@@ -338,6 +326,61 @@ def _split_counts(
     if cp.any(remainder):
         first += remainder * (rng.random(remainder.shape, dtype=cp.float32) < 0.5)
     return first, shifted - first
+
+
+def _is_gpu_memory_error(exc: BaseException) -> bool:
+    """Identify CUDA allocation failures eligible for crop fallback.
+
+    Parameters
+    ----------
+    exc : BaseException
+        Exception raised by an attempted reconstruction.
+    """
+    return isinstance(exc, cp.cuda.memory.OutOfMemoryError) or any(
+        code in str(exc).lower()
+        for code in ("out of memory", "out_of_memory", "alloc_failed")
+    )
+
+
+def _prepare_inputs(
+    image: np.ndarray, psf: np.ndarray, detector_response: np.ndarray | None
+) -> tuple[np.ndarray, np.ndarray, np.ndarray | None]:
+    """Prepare calibrated data and the native optical kernel.
+
+    Parameters
+    ----------
+    image : numpy.ndarray
+        Camera-calibrated YX or ZYX image.
+    psf : numpy.ndarray
+        Centered kernel on the same grid as the image.
+    detector_response : numpy.ndarray or None
+        Optional positive response broadcastable to YX.
+    """
+    measured = np.asarray(image, dtype=np.float32)
+    psf = np.asarray(psf, dtype=np.float32)
+    for name, array in (("image", measured), ("psf", psf)):
+        if array.ndim not in (2, 3) or not array.size or not np.isfinite(array).all():
+            raise ValueError(f"{name} must be a nonempty finite 2D or 3D array")
+    measured = np.maximum(measured, 0)
+    if measured.ndim == 2:
+        measured = measured[None]
+    if psf.ndim == 2:
+        psf = psf[None]
+    elif measured.shape[0] == 1:
+        psf = psf[psf.shape[0] // 2 : psf.shape[0] // 2 + 1]
+    if np.any(psf < 0) or psf.sum(dtype=np.float64) <= 0:
+        raise ValueError("psf must be nonnegative with positive sum")
+    field = None
+    if detector_response is not None:
+        field = np.asarray(detector_response, dtype=np.float32)
+        if field.ndim == 3 and field.shape[0] == 1:
+            field = field[0]
+        field = np.broadcast_to(field, measured.shape[1:])
+        if not np.isfinite(field).all() or np.any(field <= 0):
+            raise ValueError("Detector response must be finite and strictly positive")
+        if np.all(field == 1):
+            field = None
+    return measured, psf, field
 
 
 class _Optics:
@@ -560,7 +603,7 @@ def _iterate(
     use_kl: bool,
     variance: np.float32,
     checkpoint: _RlgcCheckpoint | None,
-    callback: _IterationObserver | None,
+    reconstruction: "_Reconstruction",
     logger: logging.Logger | None,
     log_prefix: str,
 ) -> np.ndarray | None:
@@ -596,8 +639,8 @@ def _iterate(
         Read-noise variance in squared observation units.
     checkpoint : _RlgcCheckpoint or None
         Initial state to park or previously parked state to continue.
-    callback : callable or None
-        Observer of temporary device iterates and their iteration numbers.
+    reconstruction : _Reconstruction
+        CUDA update and iteration observer for this image.
     logger : logging.Logger or None
         Optional diagnostic logger.
     log_prefix : str
@@ -710,7 +753,7 @@ def _iterate(
         del measured_ratio
         ratio /= sensitivity
         cp.maximum(ratio, 0, out=ratio)
-        updated = filter_update(recon, ratio, consensus)
+        updated = reconstruction.update(recon, ratio, consensus)
         del ratio
 
         reason = None
@@ -728,8 +771,9 @@ def _iterate(
         completed += 1
         if rollback_reserve is not None:
             rollback_reserve = None
-        if callback is not None:
-            callback(completed, recon)
+        reconstruction.started = True
+        if reconstruction.callback is not None:
+            reconstruction.callback(completed, recon)
         if pause_after_update or reason is not None:
             break
     else:
@@ -809,376 +853,276 @@ def _solve_chunk(
     )
 
 
-def _run_chunks(
-    image: np.ndarray,
-    psf: np.ndarray,
-    layouts: list[_Chunk],
-    *,
-    use_kl: bool,
-    max_iterations: int | None,
-    rng_seed: int | None,
-    detector_response: np.ndarray | None,
-    callback: _IterationObserver | None,
-    logger: logging.Logger | None,
-    log_prefix: str,
-    verbose: int,
-    **solver_options: object,
-) -> np.ndarray:
-    """Solve one crop geometry with a shared KL budget across nonempty chunks.
+@dataclass
+class _Reconstruction:
+    """Share settings across the chunks and retries of one image.
 
     Parameters
     ----------
-    image : numpy.ndarray
-        Nonnegative calibrated observation volume in ZYX order.
-    psf : numpy.ndarray
-        Centered ZYX point-spread function.
-    layouts : list of _Chunk
-        Disjoint output windows with haloed input windows.
-    use_kl : bool
-        Choose the shared iteration budget through split KL.
-    max_iterations : int or None
-        Optional safety cap on the accepted iteration budget.
+    image, psf : numpy.ndarray
+        Native counts and centered PSF in YX or ZYX order.
+    limit, max_delta : float
+        Updated fraction and relative change thresholds without KL stopping.
     rng_seed : int or None
-        Base seed, offset by the spatial chunk index.
-    detector_response : numpy.ndarray or None
-        Optional positive response in YX order.
-    callback : callable or None
-        Observer called after each completed update.
-    logger : logging.Logger or None
-        Destination for reconstruction diagnostics.
-    log_prefix : str
-        Context prepended to chunk diagnostics.
-    verbose : int
-        Display progress when positive.
-    solver_options : keyword arguments
-        Optical normalization, variance and optional convergence thresholds.
-    """
-    optics = _Optics()
-    shared = use_kl and len(layouts) > 1
-    if shared:
-        _check_staging(layouts, image.size)
-    order = range(len(layouts))
-    output = np.zeros(image.shape, dtype=np.float32)
-    checkpoints: dict[int, _RlgcCheckpoint] = {}
-    common_stop = 0
-
-    def solve(
-        index: int, state: _RlgcCheckpoint | None, budget: int | None
-    ) -> np.ndarray | None:
-        """Visit one chunk with its spatially assigned seed and response.
-
-        Parameters
-        ----------
-        index : int
-            Chunk index in spatial order.
-        state : _RlgcCheckpoint or None
-            State to park or resume for this chunk.
-        budget : int or None
-            Maximum number of updates in the call.
-        """
-        chunk = layouts[index]
-        crop = image[chunk.source]
-        response = (
-            None if detector_response is None else detector_response[chunk.source[-2:]]
-        )
-        return _solve_chunk(
-            crop,
-            psf,
-            chunk.pads,
-            chunk.retained,
-            optics,
-            detector_response=response,
-            logger=logger,
-            log_prefix=f"{log_prefix}chunk={chunk.index + 1}/{len(layouts)} ",
-            max_iterations=budget,
-            use_kl=use_kl,
-            checkpoint=state,
-            callback=callback,
-            rng_seed=None if rng_seed is None else rng_seed + chunk.index,
-            **solver_options,
-        )
-
-    for index in tqdm(
-        order, desc="decon", unit="chunk", disable=verbose < 1, leave=False
-    ):
-        chunk = layouts[index]
-        if not np.any(image[chunk.source]):
-            continue
-        if logger is not None:
-            logger.info(
-                "%schunk=%d/%d shape=%s",
-                log_prefix,
-                chunk.index + 1,
-                len(layouts),
-                chunk.shape,
-            )
-        if not shared:
-            output[chunk.destination] = solve(index, None, max_iterations)
-            continue
-        state = _RlgcCheckpoint()
-        solve(index, state, max_iterations)
-        checkpoints[index] = state
-        accepted = (
-            state.iterations if state.first_kl_stop is None else state.first_kl_stop
-        )
-        common_stop = max(common_stop, accepted)
-        if logger is not None:
-            logger.info(
-                "%schunk=%d first_kl_stop=%s",
-                log_prefix,
-                chunk.index + 1,
-                state.first_kl_stop,
-            )
-
-    if not checkpoints:
-        finish_reason = "empty_observation"
-    elif any(state.first_kl_stop is None for state in checkpoints.values()):
-        finish_reason = "max_iterations"
-    else:
-        finish_reason = "shared_split_kl"
-    for index in order:
-        state = checkpoints.pop(index, None)
-        if state is None:
-            continue
-        chunk = layouts[index]
-        if state.first_kl_stop == common_stop:
-            result = state.accepted
-        elif state.first_kl_stop == common_stop - 1:
-            result = state.provisional
-        elif state.iterations < common_stop:
-            state.accepted = state.provisional = None
-            result = solve(index, state, common_stop)
-        else:
-            result = state.estimate[chunk.retained]
-        output[chunk.destination] = result
-    if shared and logger is not None:
-        logger.info("%sstop=%s iterations=%d", log_prefix, finish_reason, common_stop)
-    return output
-
-
-def _is_gpu_memory_error(exc: BaseException) -> bool:
-    """Identify CUDA allocation failures eligible for crop fallback.
-
-    Parameters
-    ----------
-    exc : BaseException
-        Exception raised by an attempted reconstruction.
-    """
-    return isinstance(exc, cp.cuda.memory.OutOfMemoryError) or any(
-        code in str(exc).lower()
-        for code in ("out of memory", "out_of_memory", "alloc_failed")
-    )
-
-
-def _prepare_inputs(
-    image: np.ndarray, psf: np.ndarray, detector_response: np.ndarray | None
-) -> tuple[np.ndarray, np.ndarray, np.ndarray | None]:
-    """Prepare calibrated data and the native optical kernel.
-
-    Parameters
-    ----------
-    image : numpy.ndarray
-        Camera-calibrated YX or ZYX image.
-    psf : numpy.ndarray
-        Centered kernel on the same grid as the image.
-    detector_response : numpy.ndarray or None
-        Optional positive response broadcastable to YX.
-    """
-    measured = np.asarray(image, dtype=np.float32)
-    psf = np.asarray(psf, dtype=np.float32)
-    for name, array in (("image", measured), ("psf", psf)):
-        if array.ndim not in (2, 3) or not array.size or not np.isfinite(array).all():
-            raise ValueError(f"{name} must be a nonempty finite 2D or 3D array")
-    measured = np.maximum(measured, 0)
-    if measured.ndim == 2:
-        measured = measured[None]
-    if psf.ndim == 2:
-        psf = psf[None]
-    elif measured.shape[0] == 1:
-        psf = psf[psf.shape[0] // 2 : psf.shape[0] // 2 + 1]
-    if np.any(psf < 0) or psf.sum(dtype=np.float64) <= 0:
-        raise ValueError("psf must be nonnegative with positive sum")
-    field = None
-    if detector_response is not None:
-        field = np.asarray(detector_response, dtype=np.float32)
-        if field.ndim == 3 and field.shape[0] == 1:
-            field = field[0]
-        field = np.broadcast_to(field, measured.shape[1:])
-        if not np.isfinite(field).all() or np.any(field <= 0):
-            raise ValueError("Detector response must be finite and strictly positive")
-        if np.all(field == 1):
-            field = None
-    return measured, psf, field
-
-
-def _deconvolve(
-    image: np.ndarray,
-    psf: np.ndarray,
-    gpu_id: int,
-    *,
-    crop_yx: int | None,
-    pad_yx: bool,
-    use_kl: bool,
-    max_iterations: int | None,
-    limit: float,
-    max_delta: float,
-    read_noise: float,
-    detector_response: np.ndarray | None,
-    release_memory: bool,
-    callback: _IterationObserver | None,
-    on_successful_crop_yx: Callable[[int], None] | None,
-    logger: logging.Logger | None,
-    log_prefix: str,
-    **solver_options: object,
-) -> np.ndarray:
-    """Run the calibrated solver, reducing lateral crop on startup allocation errors.
-
-    Parameters
-    ----------
-    image : numpy.ndarray
-        Calibrated observations in YX or ZYX order.
-    psf : numpy.ndarray
-        Optical kernel sampled on the image grid.
-    gpu_id : int
-        CUDA device index.
-    crop_yx : int or None
-        Requested retained YX size. None is full-frame without fallback.
-    pad_yx : bool
-        Include reflected lateral halos in FFT padding.
+        Base seed for per-chunk random streams.
+    normalize_psf : bool
+        Normalize the optical kernel to unit mass.
     use_kl : bool
-        Use split KL rollback to select the iteration budget.
+        Roll back when both split-exposure KL scores increase.
     max_iterations : int or None
-        Optional absolute iteration cap.
-    limit : float
-        Minimum accepted fraction when KL is disabled.
-    max_delta : float
-        Minimum relative update when KL is disabled.
+        Optional cap on the number of updates.
     read_noise : float
-        RMS noise in the calibrated units of the image.
+        RMS read noise in calibrated detector units.
     detector_response : numpy.ndarray or None
-        Optional YX sensitivity for input without flat-field division.
-    release_memory : bool
-        Release cached FFT plans and GPU memory pools at completion.
+        Lateral sensitivity of a detector without flat-field correction.
     callback : callable or None
-        Observer receiving the iteration number and temporary device estimate.
-    on_successful_crop_yx : callable or None
-        Receive the crop size that completed successfully.
+        Observer receiving the iteration number and temporary CUDA estimate.
     logger : logging.Logger or None
-        Optional processing diagnostics.
+        Destination for chunk progress and convergence diagnostics.
     log_prefix : str
         Context prepended to diagnostics.
-    solver_options : keyword arguments
-        Chunk progress, PSF normalization and random seed.
     """
-    measured, kernel, field = _prepare_inputs(image, psf, detector_response)
-    variance = _read_noise_variance(read_noise)
-    if (
-        not np.isfinite(limit)
-        or not np.isfinite(max_delta)
-        or min(limit, max_delta) < 0
-    ):
-        raise ValueError("Convergence thresholds must be finite and nonnegative")
-    for name, value in (("crop_yx", crop_yx), ("max_iterations", max_iterations)):
-        if value is not None and (
-            isinstance(value, bool)
-            or not isinstance(value, (int, np.integer))
-            or value < 1
+
+    image: np.ndarray
+    psf: np.ndarray
+    limit: float
+    max_delta: float
+    rng_seed: int | None
+    normalize_psf: bool
+    use_kl: bool
+    max_iterations: int | None
+    read_noise: float
+    detector_response: np.ndarray | None
+    callback: Callable[[int, cp.ndarray], None] | None
+    logger: logging.Logger | None
+    log_prefix: str
+
+    def __post_init__(self) -> None:
+        """Prepare the calibrated inputs and the fused CUDA update once."""
+        self.image, self.psf, self.detector_response = _prepare_inputs(
+            self.image, self.psf, self.detector_response
+        )
+        self.started = False
+        self.variance = _read_noise_variance(self.read_noise)
+        if (
+            not np.isfinite((self.limit, self.max_delta)).all()
+            or min(self.limit, self.max_delta) < 0
         ):
-            raise ValueError(f"{name} must be a positive integer")
-    if not use_kl and max_iterations is None and limit == max_delta == 0:
-        raise ValueError("RLGC requires a stopping threshold or iteration cap")
-    if not pad_yx and any(
-        k > n for k, n in zip(kernel.shape[-2:], measured.shape[-2:], strict=True)
-    ):
-        raise ValueError("The PSF must fit the image laterally when pad_yx is False")
+            raise ValueError("Convergence thresholds must be finite and nonnegative")
+        if self.max_iterations is not None and self.max_iterations < 1:
+            raise ValueError("max_iterations must be positive")
+        # A single sample cannot increase the normalized KL score.
+        if self.image.size == 1 and self.max_iterations is None:
+            self.max_iterations = 1
+        self.update = cp.ElementwiseKernel(
+            "float32 recon, float32 ratio, float32 consensus",
+            "float32 out",
+            "out = consensus > 0 ? recon * ratio : recon",
+            "filter_update",
+        )
 
-    # A one-pixel acquisition has zero normalized KL at every iteration.
-    if measured.size == 1 and max_iterations is None:
-        use_kl = False
-        max_iterations = 1
-    full_yx = max(measured.shape[-2:])
-    attempted_crop = full_yx if crop_yx is None else min(crop_yx, full_yx)
-    minimum_crop = min(attempted_crop, max(kernel.shape[-2:]))
-    completed = False
-
-    def observe(iteration: int, estimate: cp.ndarray) -> None:
-        """Record that updates have begun before forwarding diagnostics.
+    def _run_chunks(self, chunks: list[_Chunk], verbose: int) -> np.ndarray:
+        """Resume early stops up to the largest accepted chunk iteration.
 
         Parameters
         ----------
-        iteration : int
-            Completed iteration number within the active chunk.
-        estimate : cupy.ndarray
-            Temporary padded reconstruction on the GPU.
+        chunks : list of _Chunk
+            Native image windows in decreasing FFT size.
+        verbose : int
+            Show a chunk progress bar when positive.
         """
-        nonlocal completed
-        completed = True
-        if callback is not None:
-            callback(iteration, estimate)
+        optics = _Optics()
+        shared = self.use_kl and len(chunks) > 1
+        if shared:
+            _check_staging(chunks, self.image.size)
+        output = np.zeros(self.image.shape, dtype=np.float32)
+        checkpoints: dict[int, _RlgcCheckpoint] = {}
+        common_stop = 0
 
-    with cp.cuda.Device(gpu_id):
-        while True:
-            layouts = _chunk_layouts(
-                measured.shape, kernel.shape, attempted_crop, pad_yx
+        def solve(
+            chunk: _Chunk, state: _RlgcCheckpoint | None, budget: int | None
+        ) -> np.ndarray | None:
+            """Visit one chunk with its spatially assigned seed and response.
+
+            Parameters
+            ----------
+            chunk : _Chunk
+                Native image and FFT windows.
+            state : _RlgcCheckpoint or None
+                State to park or resume for this chunk.
+            budget : int or None
+                Maximum number of updates in the call.
+            """
+            crop = self.image[chunk.source]
+            response = (
+                None
+                if self.detector_response is None
+                else self.detector_response[chunk.source[-2:]]
             )
-            try:
-                with _gpu_memory_budget(gpu_id):
-                    result = _run_chunks(
-                        measured,
-                        kernel,
-                        layouts,
-                        use_kl=use_kl,
-                        max_iterations=max_iterations,
-                        detector_response=field,
-                        variance=variance,
-                        callback=observe,
-                        logger=logger,
-                        limit=limit,
-                        max_delta=max_delta,
-                        log_prefix=log_prefix,
-                        **solver_options,
-                    )
-                break
-            except Exception as exc:
-                if not _is_gpu_memory_error(exc):
-                    if release_memory:
-                        clear_rlgc_caches(clear_memory_pool=True)
-                    raise
-                if completed and use_kl:
-                    if release_memory:
-                        clear_rlgc_caches(clear_memory_pool=True)
-                    raise RuntimeError(
-                        "RLGC exhausted GPU memory after reconstruction updates. "
-                        "Use a smaller initial lateral crop."
-                    ) from exc
-                if crop_yx is None or attempted_crop == minimum_crop:
-                    if release_memory:
-                        clear_rlgc_caches(clear_memory_pool=True)
-                    if crop_yx is None:
-                        raise
-                    raise RuntimeError(
-                        f"RLGC exhausted GPU memory at the minimum lateral "
-                        f"crop size of {minimum_crop} pixels."
-                    ) from exc
-                # Failed frames still own the arrays that exhausted memory.
-                exc.__traceback__ = None
-                clear_rlgc_caches(clear_memory_pool=True)
-                next_crop = max(
-                    minimum_crop, attempted_crop - max(1, attempted_crop // 4)
+            return _solve_chunk(
+                crop,
+                self.psf,
+                chunk.pads,
+                chunk.retained,
+                optics,
+                detector_response=response,
+                logger=self.logger,
+                log_prefix=f"{self.log_prefix}chunk={chunk.index + 1}/{len(chunks)} ",
+                max_iterations=budget,
+                use_kl=self.use_kl,
+                checkpoint=state,
+                reconstruction=self,
+                rng_seed=None if self.rng_seed is None else self.rng_seed + chunk.index,
+                normalize_psf=self.normalize_psf,
+                variance=self.variance,
+                limit=self.limit,
+                max_delta=self.max_delta,
+            )
+
+        for chunk in tqdm(
+            chunks, desc="decon", unit="chunk", disable=verbose < 1, leave=False
+        ):
+            if not np.any(self.image[chunk.source]):
+                continue
+            if self.logger is not None:
+                self.logger.info(
+                    "%schunk=%d/%d shape=%s",
+                    self.log_prefix,
+                    chunk.index + 1,
+                    len(chunks),
+                    chunk.shape,
                 )
-                if logger is not None:
-                    logger.warning(
-                        "%sretry_after_gpu_oom previous_crop_yx=%d next_crop_yx=%d",
-                        log_prefix,
-                        attempted_crop,
-                        next_crop,
+            if not shared:
+                output[chunk.destination] = solve(chunk, None, self.max_iterations)
+                continue
+            state = _RlgcCheckpoint()
+            solve(chunk, state, self.max_iterations)
+            checkpoints[chunk.index] = state
+            accepted = (
+                state.iterations if state.first_kl_stop is None else state.first_kl_stop
+            )
+            common_stop = max(common_stop, accepted)
+            if self.logger is not None:
+                self.logger.info(
+                    "%schunk=%d first_kl_stop=%s",
+                    self.log_prefix,
+                    chunk.index + 1,
+                    state.first_kl_stop,
+                )
+
+        if not checkpoints:
+            finish_reason = "empty_observation"
+        elif any(state.first_kl_stop is None for state in checkpoints.values()):
+            finish_reason = "max_iterations"
+        else:
+            finish_reason = "shared_split_kl"
+        for chunk in chunks:
+            state = checkpoints.pop(chunk.index, None)
+            if state is None:
+                continue
+            if state.first_kl_stop == common_stop:
+                result = state.accepted
+            elif state.first_kl_stop == common_stop - 1:
+                result = state.provisional
+            elif state.iterations < common_stop:
+                state.accepted = state.provisional = None
+                result = solve(chunk, state, common_stop)
+            else:
+                result = state.estimate[chunk.retained]
+            output[chunk.destination] = result
+        if shared and self.logger is not None:
+            self.logger.info(
+                "%sstop=%s iterations=%d", self.log_prefix, finish_reason, common_stop
+            )
+        return output
+
+    def run(
+        self,
+        gpu_id: int,
+        release_memory: bool,
+        *,
+        crop_yx: int | None = None,
+        pad_yx: bool = True,
+        verbose: int = 0,
+        on_successful_crop_yx: Callable[[int], None] | None = None,
+    ) -> np.ndarray:
+        """Run on the selected device, retrying smaller crops on allocation failure.
+
+        Parameters
+        ----------
+        gpu_id : int
+            CUDA device index.
+        release_memory : bool
+            Clear FFT plans and release CuPy memory pools after reconstruction.
+        crop_yx : int or None
+            Retained lateral chunk extent, or None for an untiled solve.
+        pad_yx : bool
+            Pad YX for linear convolution.
+        verbose : int
+            Show chunk progress when positive.
+        on_successful_crop_yx : callable or None
+            Receive the retained lateral extent that succeeded.
+        """
+        if (
+            not self.use_kl
+            and self.max_iterations is None
+            and self.limit == self.max_delta == 0
+        ):
+            raise ValueError("RLGC requires a stopping threshold or iteration cap")
+        if not pad_yx and any(
+            k > n
+            for k, n in zip(self.psf.shape[-2:], self.image.shape[-2:], strict=True)
+        ):
+            raise ValueError(
+                "The PSF must fit the image laterally when pad_yx is False"
+            )
+        if crop_yx is not None and crop_yx < 1:
+            raise ValueError("crop_yx must be positive")
+        full_yx = max(self.image.shape[-2:])
+        crop = full_yx if crop_yx is None else min(crop_yx, full_yx)
+        minimum = min(crop, max(self.psf.shape[-2:]))
+        with cp.cuda.Device(gpu_id):
+            try:
+                while True:
+                    chunks = _chunk_layouts(
+                        self.image.shape, self.psf.shape, crop, pad_yx
                     )
-                attempted_crop = next_crop
-        if release_memory:
-            clear_rlgc_caches(clear_memory_pool=True)
-    if on_successful_crop_yx is not None:
-        on_successful_crop_yx(attempted_crop)
-    return result
+                    try:
+                        with _gpu_memory_budget(gpu_id):
+                            result = self._run_chunks(chunks, verbose)
+                        break
+                    except Exception as exc:
+                        if not _is_gpu_memory_error(exc):
+                            raise
+                        if self.started and self.use_kl:
+                            raise RuntimeError(
+                                "RLGC exhausted GPU memory after reconstruction updates. "
+                                "Use a smaller initial lateral crop."
+                            ) from exc
+                        if crop_yx is None:
+                            raise
+                        if crop == minimum:
+                            raise RuntimeError(
+                                f"RLGC exhausted GPU memory at the minimum lateral crop size of {minimum} pixels."
+                            ) from exc
+                        # The failed frames retain the arrays that exhausted memory.
+                        exc.__traceback__ = None
+                        clear_rlgc_caches(clear_memory_pool=True)
+                        next_crop = max(minimum, crop - max(1, crop // 4))
+                        if self.logger is not None:
+                            self.logger.warning(
+                                "%sretry_after_gpu_oom previous_crop_yx=%d next_crop_yx=%d",
+                                self.log_prefix,
+                                crop,
+                                next_crop,
+                            )
+                        crop = next_crop
+            finally:
+                if release_memory:
+                    clear_rlgc_caches(clear_memory_pool=True)
+        if on_successful_crop_yx is not None:
+            on_successful_crop_yx(crop)
+        return result
 
 
 def rlgc(
@@ -1186,8 +1130,8 @@ def rlgc(
     psf: np.ndarray,
     gpu_id: int = 0,
     *,
-    limit: float = GC_UPDATED_FRACTION_LIMIT,
-    max_delta: float = GC_RELATIVE_CHANGE_LIMIT,
+    limit: float = 0.001,
+    max_delta: float = 0.001,
     pad_yx: bool = True,
     rng_seed: int | None = 42,
     normalize_psf: bool = True,
@@ -1198,7 +1142,7 @@ def rlgc(
     max_iterations: int | None = None,
     read_noise: float = 0.0,
     detector_response: np.ndarray | None = None,
-    callback: _IterationObserver | None = None,
+    callback: Callable[[int, cp.ndarray], None] | None = None,
 ) -> np.ndarray:
     """Deconvolve one native image using Richardson-Lucy gradient consensus.
 
@@ -1242,27 +1186,21 @@ def rlgc(
     numpy.ndarray
         Float32 ZYX reconstruction. A planar input retains a singleton Z axis.
     """
-    return _deconvolve(
+    return _Reconstruction(
         image,
         psf,
-        gpu_id,
-        crop_yx=None,
-        pad_yx=pad_yx,
-        use_kl=use_kl,
-        max_iterations=max_iterations,
         limit=limit,
         max_delta=max_delta,
         rng_seed=rng_seed,
         normalize_psf=normalize_psf,
+        use_kl=use_kl,
+        max_iterations=max_iterations,
         read_noise=read_noise,
         detector_response=detector_response,
-        release_memory=release_memory,
         callback=callback,
         logger=logger,
         log_prefix=log_prefix,
-        verbose=0,
-        on_successful_crop_yx=None,
-    )
+    ).run(gpu_id, release_memory, pad_yx=pad_yx)
 
 
 def chunked_rlgc(
@@ -1271,8 +1209,8 @@ def chunked_rlgc(
     gpu_id: int = 0,
     crop_yx: int = 2048,
     *,
-    limit: float = GC_UPDATED_FRACTION_LIMIT,
-    max_delta: float = GC_RELATIVE_CHANGE_LIMIT,
+    limit: float = 0.001,
+    max_delta: float = 0.001,
     rng_seed: int | None = 42,
     normalize_psf: bool = True,
     verbose: int = 0,
@@ -1284,7 +1222,7 @@ def chunked_rlgc(
     max_iterations: int | None = None,
     read_noise: float = 0.0,
     detector_response: np.ndarray | None = None,
-    callback: _IterationObserver | None = None,
+    callback: Callable[[int, cp.ndarray], None] | None = None,
 ) -> np.ndarray:
     """Deconvolve lateral chunks with one KL-selected iteration budget.
 
@@ -1336,24 +1274,24 @@ def chunked_rlgc(
     numpy.ndarray
         Float32 reconstruction with the input rank and shape.
     """
-    result = _deconvolve(
+    result = _Reconstruction(
         image,
         psf,
-        gpu_id,
-        crop_yx=crop_yx,
-        pad_yx=True,
-        use_kl=use_kl,
-        max_iterations=max_iterations,
         limit=limit,
         max_delta=max_delta,
         rng_seed=rng_seed,
         normalize_psf=normalize_psf,
+        use_kl=use_kl,
+        max_iterations=max_iterations,
         read_noise=read_noise,
         detector_response=detector_response,
-        release_memory=release_memory,
         callback=callback,
         logger=logger,
         log_prefix=log_prefix,
+    ).run(
+        gpu_id,
+        release_memory,
+        crop_yx=crop_yx,
         verbose=verbose,
         on_successful_crop_yx=on_successful_crop_yx,
     )
