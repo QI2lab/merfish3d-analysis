@@ -107,11 +107,10 @@ def test_simulation_f1_uses_voxel_centers_axis_order_and_physical_radius(
     world_mapping : bool
         Apply stage translation, camera reflection, and global rotation.
     """
-    import importlib
-
     import pandas as pd
 
-    command = importlib.import_module("ist3d.cli.statphysbio_simulation.calculate_F1")
+    from ist3d.cli.statphysbio_simulation.calculate_F1 import calculate_F1
+
     # The 3x8x10 image has Z centers 1, 3, 5 um and voxel support [0, 6] um.
     # Centered ground-truth X,Y columns correspond to image Y,X, with offsets
     # 1.75 and 2.25 um.
@@ -171,7 +170,7 @@ def test_simulation_f1_uses_voxel_centers_axis_order_and_physical_radius(
     (acquisition / "istdatastore").symlink_to(
         datastore.datastore_path, target_is_directory=True
     )
-    result = command.calculate_F1(tmp_path, search_radius=0.01)
+    result = calculate_F1(tmp_path, search_radius=0.01)
     pd.testing.assert_frame_equal(datastore.load_global_filtered_decoded_spots(), spots)
     # Include missed truth inside the first and last voxels. Only the two
     # truth points outside the full [0, 6] um support are excluded.
@@ -186,9 +185,7 @@ def test_simulation_f1_uses_voxel_centers_axis_order_and_physical_radius(
     # wrong-gene and spatially distant calls remain false positives.
     edge_truth_path = tmp_path / "edge_ground_truth.csv"
     truth.iloc[[3, 4]].to_csv(edge_truth_path, index=False)
-    edge_result = command.calculate_F1(
-        tmp_path, search_radius=0.51, gt_path=edge_truth_path
-    )
+    edge_result = calculate_F1(tmp_path, search_radius=0.51, gt_path=edge_truth_path)
     assert edge_result["True Positives"] == 2
     assert edge_result["False Positives"] == 2
     assert edge_result["False Negatives"] == 0
@@ -201,7 +198,4 @@ def test_simulation_f1_uses_voxel_centers_axis_order_and_physical_radius(
     alternate_truth = tmp_path / "alternate_ground_truth.csv"
     truth.to_csv(alternate_truth, index=False)
     truth.iloc[0:0].to_csv(tmp_path / "GT_spots.csv", index=False)
-    assert (
-        command.calculate_F1(tmp_path, search_radius=0.01, gt_path=alternate_truth)
-        == result
-    )
+    assert calculate_F1(tmp_path, search_radius=0.01, gt_path=alternate_truth) == result
