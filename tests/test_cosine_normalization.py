@@ -184,7 +184,7 @@ def test_training_pixel_selection_uses_area_magnitude_and_blank_codewords(
     image_datastore.save_decode_normalization_vectors(
         None, "cosid", np.ones(6), np.ones(6)
     )
-    decoder._load_cosine_normalization_vectors()
+    decoder._prepare_normalization_state("iterative")
     decoder._image_data = image
     decoder._tile_idx = 0
     traces, assignments, _ = decoder._collect_cosine_training_pixels(iteration=0)

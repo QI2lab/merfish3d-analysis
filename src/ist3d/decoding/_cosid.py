@@ -124,8 +124,20 @@ class _CoSiDDecoder(istDecode):
         self._normalization_loaded = False
         self._cosine_config = cosine_config or CosineOptimizationConfig()
 
-    def _load_cosine_normalization_vectors(self) -> None:
-        """Load the learned histogram and cosine divisors."""
+    def _prepare_normalization_state(
+        self, normalization_method: str, *, gpu_id: int = 0
+    ) -> None:
+        """Load CoSiD divisors for pixel assignment.
+
+        Parameters
+        ----------
+        normalization_method : str
+            Only the fitted profile is available for CoSiD.
+        gpu_id : int, default 0
+            Device for decoding. Divisors remain on the host until scaling.
+        """
+        if normalization_method != "iterative":
+            raise ValueError("normalization_method requires ist3d-iterative.")
         if self._normalization_loaded:
             return
         prescaling, divisors, metadata = (

@@ -26,12 +26,10 @@ from ist3d.utils.chromatic import (
 )
 from ist3d.utils.cosine import (
     DEFAULT_DECODE_DISTANCE_THRESHOLD,
+    DEFAULT_DECODE_MAGNITUDE_THRESHOLD,
     DEFAULT_UFISH_THRESHOLD,
     CosineOptimizationConfig,
     validate_decode_thresholds,
-)
-from ist3d.utils.cosine import (
-    DEFAULT_DECODE_MAGNITUDE_THRESHOLD as COSID_DECODE_MAGNITUDE_THRESHOLD,
 )
 from ist3d.utils.dataio import time_stamp
 from ist3d.utils.decode_warping import (
@@ -54,9 +52,7 @@ if TYPE_CHECKING:
 
     _FieldCache = dict[int, cp.ndarray | tuple[tuple[int, ...], csr_matrix]]
 
-DEFAULT_DECODE_MAGNITUDE_THRESHOLD = (1.5, 10.0)
-DEFAULT_2D_MINIMUM_PIXELS = 7
-DEFAULT_3D_MINIMUM_PIXELS = 16
+DEFAULT_MINIMUM_PIXELS = 5
 DecoderMethod = Literal["iterative", "cosid"]
 
 
@@ -295,49 +291,42 @@ class istDecode:
         """Selected decoding strategy."""
         return self._decoder
 
+    @staticmethod
     def _decode_options(
-        self,
         magnitude_threshold: float | Sequence[float] | None,
-        normalization_method: Literal["iterative", "global", "none"],
         distance_threshold: float,
+        minimum_pixels: int | None,
+        maximum_pixels: int | None,
     ) -> dict:
-        """Select the native decoder's pixel-calling arguments.
+        """Resolve and validate inclusive pixel and component cutoffs.
 
         Parameters
         ----------
-        magnitude_threshold : float or Sequence[float] or None
-            CoSiD lower limit or ist3d-iterative lower and upper magnitude limits.
-        normalization_method : {'iterative', 'global', 'none'}
-            ist3d-iterative normalization source.
+        magnitude_threshold : float or sequence of float or None
+            Minimum L2 magnitude or lower and upper limits. None uses 0.75.
         distance_threshold : float
-            Unit-codeword distance cutoff.
+            Maximum unit-codeword distance.
+        minimum_pixels : int or None
+            Minimum component size. None uses five pixels or voxels.
+        maximum_pixels : int or None
+            Maximum component size, or None for no upper bound.
         """
-        if self._decoder == "iterative":
-            if distance_threshold != DEFAULT_DECODE_DISTANCE_THRESHOLD:
-                raise ValueError(
-                    "ist3d-iterative uses the fixed HW4/HD4 distance cutoff."
-                )
-            if magnitude_threshold is not None and np.shape(magnitude_threshold) != (
-                2,
-            ):
-                raise ValueError(
-                    "ist3d-iterative requires lower and upper magnitude limits."
-                )
-            return {
-                "magnitude_threshold": DEFAULT_DECODE_MAGNITUDE_THRESHOLD
-                if magnitude_threshold is None
-                else magnitude_threshold,
-                "normalization_method": normalization_method,
-            }
-        if normalization_method != "iterative":
-            raise ValueError("normalization_method requires ist3d-iterative.")
-        if magnitude_threshold is not None and np.ndim(magnitude_threshold) != 0:
-            raise ValueError("CoSiD requires a scalar minimum magnitude.")
+        if magnitude_threshold is None:
+            magnitude_threshold = DEFAULT_DECODE_MAGNITUDE_THRESHOLD
+        if minimum_pixels is None:
+            minimum_pixels = DEFAULT_MINIMUM_PIXELS
+        validate_decode_thresholds(magnitude_threshold, distance_threshold)
+        if minimum_pixels < 1 or int(minimum_pixels) != minimum_pixels:
+            raise ValueError("minimum_pixels must be a positive integer.")
+        if maximum_pixels is not None and (
+            maximum_pixels < minimum_pixels or int(maximum_pixels) != maximum_pixels
+        ):
+            raise ValueError("maximum_pixels must be an integer >= minimum_pixels.")
         return {
-            "magnitude_threshold": COSID_DECODE_MAGNITUDE_THRESHOLD
-            if magnitude_threshold is None
-            else float(cast("float", magnitude_threshold)),
+            "magnitude_threshold": magnitude_threshold,
             "distance_threshold": distance_threshold,
+            "minimum_pixels": minimum_pixels,
+            "maximum_pixels": maximum_pixels,
         }
 
     def optimize_normalization_by_decoding(
@@ -395,8 +384,9 @@ class istDecode:
         display_results: bool = False,
         return_results: bool = False,
         magnitude_threshold: float | Sequence[float] | None = None,
-        minimum_pixels: float | None = None,
+        minimum_pixels: int | None = None,
         *,
+        maximum_pixels: int | None = None,
         normalization_method: Literal["iterative", "global", "none"] = "iterative",
         distance_threshold: float = DEFAULT_DECODE_DISTANCE_THRESHOLD,
     ) -> tuple[np.ndarray, ...] | None:
@@ -413,52 +403,40 @@ class istDecode:
         return_results : bool, default False
             Return diagnostic arrays.
         magnitude_threshold : float or Sequence[float] or None, default None
-            CoSiD minimum magnitude (0.75) or ist3d-iterative magnitude range (1.5, 10).
-        minimum_pixels : float or None, default None
-            Minimum component size; defaults to 7 pixels or 16 voxels.
+            Minimum L2 magnitude or lower and upper limits. None uses 0.75.
+        minimum_pixels : int or None, default None
+            Inclusive minimum size. None uses five pixels in XY or five voxels in 3D.
+        maximum_pixels : int or None, default None
+            Inclusive maximum component size. None imposes no upper bound.
         normalization_method : {'iterative', 'global', 'none'}, default 'iterative'
             ist3d-iterative normalization source.
-        distance_threshold : float, default 0.5176
-            CoSiD maximum distance to a unit codeword. ist3d-iterative uses the fixed cutoff.
+        distance_threshold : float, default 0.5177
+            Maximum Euclidean distance to a unit codeword.
 
         Returns
         -------
         tuple of numpy.ndarray or None
             Registered and scaled BZYX readouts, then ZYX magnitude, distance
-            and codeword index. Rejected CoSiD distances are NaN.
+            and codeword index. Rejected distances are NaN.
         """
         import cupy as cp
 
         options = self._decode_options(
-            magnitude_threshold, normalization_method, distance_threshold
+            magnitude_threshold, distance_threshold, minimum_pixels, maximum_pixels
         )
         self._tile_idx = tile_idx
         self._barcodes_filtered = False
-        if minimum_pixels is None:
-            minimum_pixels = self._default_minimum_pixels()
         with _gpu_memory_budget(gpu_id):
-            if self._decoder == "cosid":
-                self._load_cosine_normalization_vectors()
-            else:
-                self._prepare_normalization_state(normalization_method, gpu_id=gpu_id)
+            self._prepare_normalization_state(normalization_method, gpu_id=gpu_id)
             self._load_bit_data(gpu_id=gpu_id)
-            self._decode_loaded_tile(
-                options["magnitude_threshold"],
-                distance_threshold,
-                minimum_pixels,
-                gpu_id,
-            )
+            self._decode_loaded_tile(**options, gpu_id=gpu_id)
 
         if not (display_results or return_results):
             return None
         decoded = cp.asnumpy(self._decoded_image)
         distances = cp.asnumpy(self._distance_image)
         magnitude = cp.asnumpy(self._magnitude_image)
-        if self._decoder == "cosid":
-            distances = np.where(decoded >= 0, distances, np.nan)
-        else:
-            distances = np.round(distances, 5).astype(np.float16)
-            magnitude = np.round(magnitude, 5).astype(np.float16)
+        distances[decoded < 0] = np.nan
         images = {
             "image": cp.asnumpy(self._image_data),
             "scaled pixels": cp.asnumpy(self._scaled_pixel_images),
@@ -476,8 +454,9 @@ class istDecode:
         self,
         assign_to_cells: bool = True,
         magnitude_threshold: float | Sequence[float] | None = None,
-        minimum_pixels: float | None = None,
+        minimum_pixels: int | None = None,
         *,
+        maximum_pixels: int | None = None,
         normalization_method: Literal["iterative", "global", "none"] = "iterative",
         distance_threshold: float = DEFAULT_DECODE_DISTANCE_THRESHOLD,
         duplicate_radius_xy: float | None = None,
@@ -491,13 +470,15 @@ class istDecode:
         assign_to_cells : bool, default True
             Assign transcripts to segmented cells.
         magnitude_threshold : float or Sequence[float] or None, default None
-            CoSiD minimum magnitude or ist3d-iterative magnitude range.
-        minimum_pixels : float or None, default None
-            Minimum component size; defaults to 7 pixels or 16 voxels.
+            Minimum L2 magnitude or lower and upper limits. None uses 0.75.
+        minimum_pixels : int or None, default None
+            Inclusive minimum size. None uses five pixels in XY or five voxels in 3D.
+        maximum_pixels : int or None, default None
+            Inclusive maximum component size. None imposes no upper bound.
         normalization_method : {'iterative', 'global', 'none'}, default 'iterative'
             ist3d-iterative normalization source.
-        distance_threshold : float, default 0.5176
-            CoSiD distance cutoff. ist3d-iterative uses the fixed cutoff.
+        distance_threshold : float, default 0.5177
+            Maximum Euclidean distance to a unit codeword.
         duplicate_radius_xy : float or None, default None
             Within-tile XY collapse radius in microns. None uses three X pixels.
         duplicate_radius_z : float or None, default None
@@ -508,19 +489,12 @@ class istDecode:
         if self._num_gpus < 1:
             raise RuntimeError("Decoding requires at least one GPU.")
         options = self._decode_options(
-            magnitude_threshold, normalization_method, distance_threshold
+            magnitude_threshold, distance_threshold, minimum_pixels, maximum_pixels
         )
-        if self._decoder == "cosid":
-            validate_decode_thresholds(
-                options["magnitude_threshold"], distance_threshold
-            )
-            self._load_cosine_normalization_vectors()
-        else:
-            # Initialize the shared cache once before any workers read it.
-            if normalization_method != "none":
-                self._load_global_normalization_vectors()
-            if normalization_method == "iterative":
-                self._load_iterative_normalization_vectors()
+        # Initialize the shared cache once before any workers read it.
+        if self._decoder == "iterative" and normalization_method == "iterative":
+            self._load_global_normalization_vectors()
+        self._prepare_normalization_state(normalization_method)
         self._cleanup()
         run_gpu_workers(
             _decode_tiles,
@@ -528,7 +502,7 @@ class istDecode:
             self._num_gpus,
             self._datastore.datastore_path,
             self._worker_settings(),
-            dict(options, minimum_pixels=minimum_pixels),
+            dict(options, normalization_method=normalization_method),
             self._verbose,
         )
         self.optimize_filtering(
@@ -958,6 +932,7 @@ class istDecode:
         magnitude_threshold: float | Sequence[float],
         distance_threshold: float,
         minimum_pixels: int,
+        maximum_pixels: int | None = None,
         gpu_id: int = 0,
     ) -> None:
         """Decode the loaded FOV without retaining another FOV.
@@ -965,18 +940,20 @@ class istDecode:
         Parameters
         ----------
         magnitude_threshold : float or sequence of float
-            CoSiD lower limit or iterative lower and upper L2 limits.
+            Minimum L2 magnitude or lower and upper limits.
         distance_threshold : float
             Maximum unit-vector distance.
         minimum_pixels : int
             Minimum connected-component size.
+        maximum_pixels : int or None, default None
+            Largest accepted component, or None for no upper bound.
         gpu_id : int, default 0
             Local CUDA device index.
         """
         self._barcodes_filtered = False
         self._release_tile_arrays(keep_image=True)
         self._decode_pixels(magnitude_threshold, distance_threshold, gpu_id)
-        self._extract_barcodes(minimum_pixels, gpu_id)
+        self._extract_barcodes(minimum_pixels, gpu_id, maximum_pixels=maximum_pixels)
 
     def _label_components(
         self, decoded: cp.ndarray, minimum: int, maximum: int | None = None
@@ -1030,14 +1007,11 @@ class istDecode:
             Inclusive minimum component size, in pixels or voxels.
         gpu_id : int, default 0
             CUDA device index.
+        maximum_pixels : int or None, default None
+            Inclusive maximum component size. None imposes no upper bound.
         """
         import cupy as cp
 
-        if minimum_pixels < 1 or int(minimum_pixels) != minimum_pixels:
-            raise ValueError("minimum_pixels must be a positive integer.")
-        iterative = self._decoder == "iterative"
-        if iterative and maximum_pixels is None:
-            maximum_pixels = 500
         intensities = (
             self._image_data
             if self._optimize_normalization_weights
@@ -1586,10 +1560,6 @@ class istDecode:
             )
         transform = xp.asarray(affine)
         return physical_space_point @ transform[:3, :3].T + transform[:3, 3]
-
-    def _default_minimum_pixels(self) -> int:
-        """Return the default final component size."""
-        return DEFAULT_3D_MINIMUM_PIXELS if self._is_3D else DEFAULT_2D_MINIMUM_PIXELS
 
     @property
     def decoded_barcodes(self) -> pd.DataFrame:

@@ -51,7 +51,7 @@ def test_cosine_pixel_decoding_uses_distance_and_minimum_magnitude(
     histogram = np.array([8, 16, 32, 64, 128, 256], dtype=float)
     cosine = np.array([0.5, 2, 0.5, 2, 0.5, 2], dtype=float)
     image_datastore.save_decode_normalization_vectors(None, "cosid", histogram, cosine)
-    decoder._load_cosine_normalization_vectors()
+    decoder._prepare_normalization_state("iterative")
     image = (traces * (histogram * cosine)[:, None]).reshape(6, 2, 2, 3)
     decoder._image_data = cuda.asarray(image) if resident else image
     decoder._decode_pixels(magnitude_threshold=minimum)
@@ -397,14 +397,11 @@ def test_decode_and_extract_generated_transcripts_with_physical_coordinates(
         decoder._image_data[:, 2:, 5:7, 6:8] = (
             decoder._codebook_matrix[1, :, None, None, None] * 0.5
         )
-    if decoder_method == "iterative":
-        decoder._pixel_assignment_threshold = 0.5
-        decoder._transcript_distance_threshold = 0.5
-    else:
+    if decoder_method == "cosid":
         image_datastore.save_decode_normalization_vectors(
             None, "cosid", np.ones(6), np.ones(6)
         )
-        decoder._load_cosine_normalization_vectors()
+        decoder._prepare_normalization_state("iterative")
     decoder._tile_idx = 0
     decoder._spacing = np.array([0.5, 0.2, 0.2])
     decoder._origin = np.array([10, 20, 30])
@@ -1034,7 +1031,7 @@ def test_cosine_codebook_and_calibration(image_datastore):
 
 @pytest.mark.unit
 @pytest.mark.parametrize("image_datastore", ["six_bits_one_tile"], indirect=True)
-def test_method_specific_thresholds(image_datastore):
+def test_invalid_decode_options(image_datastore):
     """Reject thresholds that would be ignored or misapplied.
 
     Parameters
@@ -1042,14 +1039,15 @@ def test_method_specific_thresholds(image_datastore):
     image_datastore : istDatastore
         Six-bit acquisition for both decoders.
     """
-    iterative = istDecode(image_datastore, merfish_bits=6)
-    with pytest.raises(ValueError, match="fixed"):
-        iterative.decode_all_tiles(distance_threshold=0.3)
-    with pytest.raises(ValueError, match="lower and upper"):
-        iterative.decode_all_tiles(magnitude_threshold=1)
+    for method in ("iterative", "cosid"):
+        decoder = istDecode(image_datastore, merfish_bits=6, decoder=method)
+        with pytest.raises(ValueError, match="distance"):
+            decoder.decode_all_tiles(distance_threshold=2.1)
+        with pytest.raises(ValueError, match="magnitude"):
+            decoder.decode_all_tiles(magnitude_threshold=(2, 1))
+        with pytest.raises(ValueError, match="maximum_pixels"):
+            decoder.decode_all_tiles(minimum_pixels=5, maximum_pixels=4)
     cosid = istDecode(image_datastore, merfish_bits=6, decoder="cosid")
-    with pytest.raises(ValueError, match="scalar"):
-        cosid.decode_all_tiles(magnitude_threshold=(1, 2))
     with pytest.raises(ValueError, match="iterative"):
         cosid.decode_all_tiles(normalization_method="global")
     with pytest.raises(ValueError, match="cosine_config"):

@@ -21,6 +21,7 @@ from ist3d._gpu import _available_gpu_bytes, _gpu_memory_budget, run_gpu_workers
 from ist3d.decode import (
     DEFAULT_DECODE_DISTANCE_THRESHOLD,
     DEFAULT_DECODE_MAGNITUDE_THRESHOLD,
+    DEFAULT_MINIMUM_PIXELS,
     _decode_tiles,
 )
 from ist3d.utils.dataio import time_stamp
@@ -69,8 +70,6 @@ class _IterativeDecoder(istDecode):
             self._optimization_excluded_gene_ids,
             self._excluded_codeword_indices,
         ) = self._resolve_excluded_gene_ids(excluded_gene_ids)
-        self._pixel_assignment_threshold = DEFAULT_DECODE_DISTANCE_THRESHOLD
-        self._transcript_distance_threshold = DEFAULT_DECODE_DISTANCE_THRESHOLD
         self._global_normalization_loaded = False
         self._iterative_normalization_loaded = False
         self._normalization_cell_mask_cache: dict[
@@ -737,7 +736,7 @@ class _IterativeDecoder(istDecode):
         if magnitude_threshold is None:
             magnitude_threshold = DEFAULT_DECODE_MAGNITUDE_THRESHOLD
         if minimum_pixels is None:
-            minimum_pixels = self._default_minimum_pixels()
+            minimum_pixels = DEFAULT_MINIMUM_PIXELS
         (
             self._optimization_excluded_gene_ids,
             excluded_codeword_indices,
@@ -872,7 +871,7 @@ class _IterativeDecoder(istDecode):
         for tile in sorted(tiles):
             self._load_fit_tile(tile, len(tiles), cache)
             self._decode_loaded_tile(
-                magnitude_threshold, self._pixel_assignment_threshold, minimum_pixels
+                magnitude_threshold, DEFAULT_DECODE_DISTANCE_THRESHOLD, minimum_pixels
             )
             tables.append(self._df_barcodes)
             self._release_tile_arrays()
