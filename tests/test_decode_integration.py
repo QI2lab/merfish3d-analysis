@@ -45,7 +45,9 @@ def test_filter_and_assign_world_coordinates(image_datastore):
             ImagejRoi.frompoints([[2, 11], [7, 11], [7, 13], [2, 13]]),
         ],
     )
-    decoder = istDecode(ds, merfish_bits=6, decoder="cosid", decode_run_key="cells")
+    decoder = istDecode(
+        ds, merfish_bits=6, decoder="cosid", decode_run_key="cells", verbose=2
+    )
     decoder.optimize_filtering()
     reopened = istDatastore(ds.datastore_path)
     calls = reopened.load_global_filtered_decoded_spots(decode_run_key="cells")
@@ -464,3 +466,82 @@ def test_cosine_training_memory_budget(image_datastore):
     finally:
         pool.set_limit(size=limit)
         decoder._cleanup()
+
+
+@pytest.mark.integration
+@pytest.mark.gpu
+@pytest.mark.parametrize("image_datastore", ["one_tile_with_blank"], indirect=True)
+def test_iterative_fit_in_cells_with_sparse_chromatic_support(image_datastore):
+    """Use coding calls inside an outline and retain the underdetermined affine.
+
+    Parameters
+    ----------
+    image_datastore : istDatastore
+        Field containing two coding transcripts and one blank.
+    """
+    ds = image_datastore
+    gains, _ = _populate_masked_acquisition(ds)
+    outlines = ds.cellpose_global_rois_path
+    outlines.parent.mkdir(parents=True, exist_ok=True)
+    roiwrite(outlines, [ImagejRoi.frompoints([[-1, -1], [14, -1], [14, 14], [-1, 14]])])
+    for bit, active in enumerate(ds.codebook.iloc[0, 1:]):
+        if active:
+            spots = pd.DataFrame([[0, 6, 6], [1, 21, 21]], columns=["z", "y", "x"])
+            spots["sum_decon_pixels"] = 9 * gains[bit]
+            ds.save_local_feature_predictor_spots(spots, tile=0, bit=bit)
+    decoder = istDecode(ds, merfish_bits=6, estimate_chromatic_affines=True, verbose=2)
+    with pytest.warns(UserWarning, match="Blank codewords"):
+        decoder.optimize_normalization_by_decoding(
+            n_iterations=2,
+            tile_indices=[0],
+            lowpass_sigma=None,
+            excluded_gene_ids=["Blank1"],
+        )
+    reopened = istDatastore(ds.datastore_path)
+    scales, _, metadata = reopened.load_decode_normalization_vectors(None, "iterative")
+    assert metadata["normalization_features"] == "cells"
+    assert metadata["excluded_gene_ids"] == ["Blank1"]
+    np.testing.assert_allclose(scales[:4], gains[:4] * 0.2)
+    channel = reopened.load_chromatic_affine_transforms_zyx_um()["channels"][
+        "wavelength_0.670000"
+    ]
+    assert channel["status"] == "retained"
+    np.testing.assert_array_equal(channel["affine_zyx_um"], np.eye(4))
+
+
+@pytest.mark.integration
+@pytest.mark.gpu
+@pytest.mark.parametrize("image_datastore", ["six_bits_one_tile"], indirect=True)
+def test_cosine_fit_without_positive_pixels(image_datastore):
+    """Keep the acquisition calibration intact if masking rejects every pixel.
+
+    Parameters
+    ----------
+    image_datastore : istDatastore
+        Acquisition with U-FISH scores below the chosen threshold.
+    """
+    ds = image_datastore
+    _populate_masked_acquisition(ds)
+    calibration = {
+        "estimator": "bead_calibration",
+        "channels": {
+            "red": {"wavelength_um": 0.67, "affine_zyx_um": np.eye(4).tolist()}
+        },
+    }
+    ds.save_chromatic_affine_transforms_zyx_um(calibration)
+    decoder = istDecode(
+        ds,
+        merfish_bits=6,
+        decoder="cosid",
+        ufish_threshold=1,
+        estimate_chromatic_affines=True,
+    )
+    with pytest.raises(ValueError, match="positive histogram bins"):
+        decoder.optimize_normalization_by_decoding(n_iterations=1)
+    reopened = istDatastore(ds.datastore_path)
+    assert reopened.load_chromatic_affine_transforms_zyx_um() == calibration
+    assert reopened.load_decode_normalization_vectors(None, "cosid") == (
+        None,
+        None,
+        None,
+    )
