@@ -250,15 +250,8 @@ class _IterativeDecoder(istDecode):
         if not excluded_gene_ids:
             return (), ()
 
-        requested = []
-        seen = set()
-        for value in excluded_gene_ids:
-            gene_id = str(value).strip()
-            if not gene_id or gene_id in seen:
-                continue
-            requested.append(gene_id)
-            seen.add(gene_id)
-
+        requested = dict.fromkeys(str(value).strip() for value in excluded_gene_ids)
+        requested.pop("", None)
         index_by_gene: dict[str, list[int]] = {}
         for index, value in enumerate(self._gene_ids):
             index_by_gene.setdefault(str(value), []).append(index)
@@ -276,12 +269,8 @@ class _IterativeDecoder(istDecode):
         if len(excluded_indices) >= len(self._gene_ids):
             raise ValueError("Optimization exclusions cannot remove every codeword.")
 
-        resolved_set = set(requested)
-        resolved_gene_ids = tuple(
-            str(gene_id) for gene_id in self._gene_ids if str(gene_id) in resolved_set
-        )
-        resolved_gene_ids = tuple(dict.fromkeys(resolved_gene_ids))
-        return resolved_gene_ids, excluded_indices
+        resolved = tuple(gene for gene in index_by_gene if gene in requested)
+        return resolved, excluded_indices
 
     def _iterative_normalization_metadata(self) -> dict[str, object]:
         """Return provenance for the current iterative-normalization fit."""
@@ -372,7 +361,6 @@ class _IterativeDecoder(istDecode):
     def _load_global_normalization_vectors(
         self,
         gpu_id: int = 0,
-        recalculate: bool = False,
         tile_indices: Sequence[int] | None = None,
         lowpass_sigma: Sequence[float] | None = DEFAULT_DECODE_LOWPASS_SIGMA,
     ) -> None:
@@ -382,9 +370,6 @@ class _IterativeDecoder(istDecode):
         ----------
         gpu_id : int, default = 0
             CUDA device index used for this operation.
-        recalculate : bool, default False
-            Recompute global normalization/background vectors instead of
-            reusing cached datastore values.
         tile_indices : Sequence[int], optional
             Explicit tile indices to use when recalculating.
         lowpass_sigma : Sequence[float], default = (3, 1, 1)
@@ -401,8 +386,7 @@ class _IterativeDecoder(istDecode):
                 )
             )
             if (
-                not recalculate
-                and normalization_vector is not None
+                normalization_vector is not None
                 and background_vector is not None
                 and self._normalization_features_match_metadata(metadata)
             ):
@@ -425,7 +409,7 @@ class _IterativeDecoder(istDecode):
 
     def _normalization_tail_median(
         self,
-        images: np.ndarray,
+        images: Sequence[np.ndarray],
         cell_masks: Sequence[np.ndarray | None],
         percentile: float,
         *,
@@ -435,8 +419,8 @@ class _IterativeDecoder(istDecode):
 
         Parameters
         ----------
-        images : numpy.ndarray
-            Filtered intensities for one bit in tile, Z, Y, X order.
+        images : sequence of numpy.ndarray
+            Filtered ZYX intensities for one bit per tile.
         cell_masks : sequence of numpy.ndarray or None
             Boolean YX mask for each tile, or None to use every voxel.
         percentile : float
@@ -469,7 +453,7 @@ class _IterativeDecoder(istDecode):
                 continue
             cutoff = cp.percentile(pixels, percentile)
             tail = pixels[pixels < cutoff] if lower else pixels[pixels > cutoff]
-            tails.append(tail.astype(cp.float32))
+            tails.append(tail)
             del image, pixels, tail
             cp.get_default_memory_pool().free_all_blocks()
             gc.collect()
@@ -529,26 +513,21 @@ class _IterativeDecoder(istDecode):
             )
             background_vector = cp.zeros(len(self._datastore.bit_ids), dtype=cp.float32)
 
-            if self._verbose >= 1:
-                print("calculate normalizations")
-                iterable_bits = enumerate(
-                    tqdm(self._datastore.bit_ids, desc="bit", leave=False)
-                )
-            else:
-                iterable_bits = enumerate(self._datastore.bit_ids)
-
-            for bit_idx, bit_id in iterable_bits:
+            bits = tqdm(
+                self._datastore.bit_ids,
+                desc="bit",
+                leave=False,
+                disable=self._verbose < 1,
+            )
+            for bit_idx, bit_id in enumerate(bits):
                 all_images = []
                 all_cell_masks = []
-
-                if self._verbose >= 1:
-                    iterable_tiles = tqdm(
-                        random_tiles, desc="loading tiles", leave=False
-                    )
-                else:
-                    iterable_tiles = random_tiles
-
-                for tile_id in iterable_tiles:
+                for tile_id in tqdm(
+                    random_tiles,
+                    desc="loading tiles",
+                    leave=False,
+                    disable=self._verbose < 1,
+                ):
                     current_image = self._load_registered_bit(
                         tile_id, bit_id, gpu_id, synchronous=True
                     )
@@ -567,12 +546,10 @@ class _IterativeDecoder(istDecode):
                             image_shape_zyx=current_image.shape,
                         )
                     )
-                    all_images.append(cp.asnumpy(current_image).astype(np.float32))
+                    all_images.append(cp.asnumpy(current_image))
                     del current_image
                     cp.get_default_memory_pool().free_all_blocks()
                     gc.collect()
-
-                all_images = np.array(all_images)
 
                 background_vector[bit_idx] = self._normalization_tail_median(
                     all_images, all_cell_masks, low_percentile_cut
@@ -1071,19 +1048,16 @@ class _IterativeDecoder(istDecode):
             self._datastore.load_chromatic_affine_transforms_zyx_um()
         ):
             self._update_chromatic_affines({})
-        self._load_global_normalization_vectors(
+        self._global_normalization_loaded = False
+        self._global_normalization_vectors(
             gpu_id=0,
-            recalculate=True,
             tile_indices=random_tiles,
             lowpass_sigma=lowpass_sigma,
         )
 
-        if self._verbose >= 1:
-            iterator = trange(n_iterations, desc="Iterative normalization")
-        else:
-            iterator = range(n_iterations)
-
-        for iteration in iterator:
+        for iteration in trange(
+            n_iterations, desc="Iterative normalization", disable=self._verbose < 1
+        ):
             # Each GPU writes its tiles for this fit only.
             with tempfile.TemporaryDirectory() as temp_dir:
                 run_gpu_workers(
@@ -1132,12 +1106,7 @@ class _IterativeDecoder(istDecode):
                                     )
                         self._update_chromatic_affines(correspondences)
                         del correspondences
-                self._load_global_normalization_vectors(
-                    gpu_id=0,
-                    lowpass_sigma=lowpass_sigma,
-                )
                 self._iterative_normalization_vectors(gpu_id=0)
-                del self._global_background_vector, self._global_normalization_vector
                 gc.collect()
                 cp.cuda.Stream.null.synchronize()
                 cp.get_default_memory_pool().free_all_blocks()
