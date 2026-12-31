@@ -52,9 +52,9 @@ nav:
   - Reference:
     - Overview: reference/index.md
     - Classes:
+      - istDatastore: reference/classes/istDatastore.md
       - istPreprocess: reference/classes/istPreprocess.md
       - PixelDecoder: reference/classes/PixelDecoder.md
-      - istDatastore: reference/classes/istDatastore.md
     - Modules:
       - dataio: reference/modules/dataio.md
       - imageprocessing: reference/modules/imageprocessing.md

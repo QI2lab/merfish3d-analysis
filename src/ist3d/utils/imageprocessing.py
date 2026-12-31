@@ -1,9 +1,4 @@
-"""
-Image processing functions for qi2lab 3D MERFISH.
-
-This module provides hot-pixel correction, signal screening, and shading estimation.
-
-"""
+"""Correct hot pixels, screen fiducials and estimate illumination for ist3d."""
 
 import gc
 import io
