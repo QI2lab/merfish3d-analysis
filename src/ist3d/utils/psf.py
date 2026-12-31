@@ -20,7 +20,7 @@ def generate_qi2lab_psf(
 ) -> np.ndarray:
     """Generate a normalized vectorial PSF with qi2lab microscope parameters.
 
-    The lateral grid is 51 × 51 pixels and the sample refractive index is 1.47.
+    The lateral grid is 51 by 51 pixels and the sample refractive index is 1.47.
 
     Parameters
     ----------
