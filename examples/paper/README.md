@@ -17,7 +17,7 @@ uv sync --group examples
 The group includes ist3d, [Serval](https://github.com/Roth-Lab/serval/tree/6a41b1f1bfac7ce5ddd188e18afe8915b1c796a3),
 [FISHsim](https://github.com/Roth-Lab/FISHsim/tree/c0d2096e40cc57acc3223d66cd9f65ff1c49a050)
 and [Laminar](https://github.com/gerstung-lab/laminar). Model weights for
-[U-FISH](https://huggingface.co/GangCaoLab/U-FISH), Cellpose and
+[U-FISH](https://huggingface.co/GangCaoLab/U-FISH) and
 [Laminar-B](https://huggingface.co/Elihei/laminar-b) may require network
 access on first use.
 
@@ -162,7 +162,7 @@ uv run --group examples python examples/paper/run.py /data /results --only statp
 | `fishsim` | Paired simulations, preprocessed datastores, decoder settings and `recovery.csv` |
 | `4t1_cell_culture` | Culture datastore, decoder comparison, penalty search and Laminar maps |
 | `4t1_tissue` | Tissue datastore, decoder comparison, penalty search, Laminar maps and nuclear insets |
-| `zhuang_lab` | Motor cortex datastore, segmentation, two- and three-pixel comparisons, penalty searches, Laminar maps and DAPI insets |
+| `zhuang_lab` | Motor cortex datastore, two- and three-pixel comparisons, penalty searches, Laminar maps and DAPI insets |
 
 Each selected example requires a new results subdirectory. For a repeat,
 choose a different results root. The workflows share the serial Serval

@@ -84,11 +84,9 @@ def make_decoder(
     penalties : tuple of float
         CoSiD L2 and entropy coefficients.
     """
-    options = {}
-    if method == "iterative":
-        options["normalization_features"] = "cells" if sample == "zhuang" else "all"
-    else:
-        options["cosine_config"] = CosineOptimizationConfig(
+    cosine_config = None
+    if method == "cosid":
+        cosine_config = CosineOptimizationConfig(
             penalty_l2=penalties[0],
             penalty_entropy=penalties[1],
             magnitude_threshold=0.25 if sample == "zhuang" else 1.0,
@@ -100,7 +98,7 @@ def make_decoder(
         decode_run_key=key,
         decode_mode="2d",
         estimate_chromatic_affines=True,
-        **options,
+        cosine_config=cosine_config,
     )
 
 
@@ -169,8 +167,6 @@ def check_fields(ds: istDatastore, sample: str) -> list[int]:
         raise ValueError(
             "The comparison fields did not pass the fiducial signal screen."
         )
-    if sample == "zhuang" and not ds.datastore_state["SegmentedCells"]:
-        raise ValueError("Run Zhuang Cellpose segmentation before normalization.")
     return eligible
 
 
