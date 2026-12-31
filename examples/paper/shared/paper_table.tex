@@ -1,0 +1,21 @@
+\documentclass[11pt]{article}
+\usepackage{siunitx}
+\usepackage{graphicx}
+\pdfminorversion=7
+\pagestyle{empty}
+\setlength{\parindent}{0pt}
+\newsavebox{\manuscriptpage}
+\makeatletter
+\renewenvironment{table*}[1][]{\begin{minipage}{500pt}\def\@captype{table}}{\end{minipage}}
+\long\def\@makecaption#1#2{\par\vskip 7pt\footnotesize\noindent #2\par}
+\makeatother
+\begin{document}
+\sbox{\manuscriptpage}{%
+%TABLE%
+\unskip}
+\pdfpagewidth=\dimexpr\wd\manuscriptpage+28pt\relax
+\pdfpageheight=\dimexpr\ht\manuscriptpage+\dp\manuscriptpage+28pt\relax
+\pdfhorigin=14pt
+\pdfvorigin=14pt
+\shipout\box\manuscriptpage
+\end{document}
