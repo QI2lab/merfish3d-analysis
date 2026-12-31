@@ -53,7 +53,7 @@ if TYPE_CHECKING:
 
     _FieldCache = dict[int, cp.ndarray | tuple[tuple[int, ...], csr_matrix]]
 
-DEFAULT_MINIMUM_PIXELS = 5
+DEFAULT_MINIMUM_PIXELS = 2
 DecoderMethod = Literal["iterative", "cosid"]
 
 
@@ -133,7 +133,7 @@ class istDecode:
         restricted to segmented cells.
     cosine_config : CosineOptimizationConfig or None, default None
         CoSiD histogram, training selection, and regularization parameters.
-    ufish_threshold : float, default 0.05
+    ufish_threshold : float
         Keep native intensities only where the U-FISH response exceeds this cutoff.
     decode_run_key : str or None, default None
         Optional run name for separate normalization and decoded output.
@@ -219,7 +219,7 @@ class istDecode:
             Use all features by default. Only iterative fitting supports cells.
         cosine_config : CosineOptimizationConfig or None, default None
             CoSiD normalization settings.
-        ufish_threshold : float, default 0.05
+        ufish_threshold : float
             Strict U-FISH cutoff for normalization, decoding and chromatic localization.
         decode_run_key : str or None, default None
             Optional normalization and decoded-output run name.
@@ -353,7 +353,7 @@ class istDecode:
         maximum_pixels : int or None, default None
             Maximum training component area in XY pixels. Defaults to 12.
         magnitude_threshold : float or sequence of float or None, default None
-            Minimum training magnitude or inclusive interval. Defaults to 1.0.
+            Minimum training magnitude or inclusive interval. None uses the fit configuration.
         distance_threshold : float or None, default None
             Maximum training distance to a unit codeword. Defaults to 0.5177.
         random_seed : int or None, default None

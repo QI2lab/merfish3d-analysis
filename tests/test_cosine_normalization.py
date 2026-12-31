@@ -167,7 +167,9 @@ def test_training_pixel_selection_uses_area_magnitude_and_blank_codewords(
         image_datastore,
         merfish_bits=6,
         verbose=0,
-        cosine_config=CosineOptimizationConfig(max_pixels_per_plane=cap),
+        cosine_config=CosineOptimizationConfig(
+            magnitude_threshold=1.0, max_pixels_per_plane=cap
+        ),
         decoder="cosid",
     )
     # Four-, five-, twelve-, and thirteen-pixel components, plus an otherwise

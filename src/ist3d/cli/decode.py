@@ -128,7 +128,7 @@ def _decode_command(*, simulation: bool) -> Callable:
             Number of refinement rounds. CoSiD may converge earlier.
         histogram_quantile : float, default 0.9
             Quantile of positive integer intensity bins for prescaling.
-        fit_magnitude_threshold : float, default 1.0
+        fit_magnitude_threshold : float
             Minimum magnitude of a training pixel.
         fit_distance_threshold : float, default 0.5177
             Maximum distance of a training pixel.
