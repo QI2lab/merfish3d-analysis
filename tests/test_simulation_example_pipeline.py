@@ -1171,30 +1171,31 @@ def test_ist3d_commands_decode_simulation_ground_truth(
                 "--decoder",
                 decoder_method,
                 "--mag-threshold-range",
-                "0.9",
-                "1.0",
-                "--mag-threshold-step",
-                "0.2",
+                "0.75",
+                "0.8",
                 "--minimum-pixels-range",
-                "16",
-                "17",
+                "0",
+                "9",
                 "--minimum-pixels-step",
-                "2",
+                "4",
             ],
         )
         assert result.exit_code == 0, (result.output, result.exception)
         records = json.loads((case_root / "decode_params_results.json").read_text())
-        parameters = {
-            "target_gross_misid_rate": 0.05,
-            "min_pixels": 16.0,
-            "mag_lower_thresh": 0.9,
-        }
-        assert list(records) == [str(parameters)]
-        # Sweep candidates deliberately vary decoding cutoffs. Their saved
-        # scores must describe the resulting codewords, including poor fits.
-        scores = calculate_F1(case_root, search_radius=1.0)
-        assert scores["True Positives"] > 0
-        assert records[str(parameters)] == scores
+        # Record the invalid cutoff and continue with two sizes sharing one fit.
+        parameters = [
+            {
+                "target_gross_misid_rate": 0.05,
+                "min_pixels": minimum,
+                "mag_lower_thresh": 0.75,
+            }
+            for minimum in (0.0, 4.0, 8.0)
+        ]
+        assert list(records) == [str(params) for params in parameters]
+        invalid, small, large = records.values()
+        assert "minimum_pixels" in invalid["error"]
+        assert small["True Positives"] > 0 and large["True Positives"] > 0
+        assert large == calculate_F1(case_root, search_radius=1.0)
 
     if check_exclusions:
         import shapely
