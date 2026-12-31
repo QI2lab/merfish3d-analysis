@@ -12,23 +12,20 @@ def calculate_F1_with_radius(
     gt_gene_ids: ArrayLike,
     radius: float,
 ) -> tuple[dict, np.ndarray, np.ndarray, np.ndarray]:
-    """
-    Greedy closest-first matching within `radius`, with strict same-gene and one-to-one constraints.
-
-    Returns F1 metrics and (TP coords, FP coords, FN coords).
+    """Match same-gene transcripts one-to-one, closest pairs first.
 
     Parameters
     ----------
     ist3d_coords : ArrayLike
-        Decoded transcript coordinates.
+        Decoded positions, one 2D or 3D point per row.
     ist3d_gene_ids : ArrayLike
         Decoded transcript gene identifiers.
     gt_coords : ArrayLike
-        Ground-truth transcript coordinates.
+        Ground-truth positions in the same axis order and units.
     gt_gene_ids : ArrayLike
         Ground-truth gene identifiers.
     radius : float
-        Maximum match distance.
+        Inclusive Euclidean distance in the input coordinate units.
 
     Returns
     -------
@@ -36,129 +33,53 @@ def calculate_F1_with_radius(
         Metrics, true-positive coordinates, false-positive coordinates, and
         false-negative coordinates.
     """
-    # Canonicalize inputs
     ist3d_coords = np.asarray(ist3d_coords, float)
     gt_coords = np.asarray(gt_coords, float)
-    # Force gene IDs to a common comparable dtype (strings) to avoid category/int/object mismatches
+    # Categorical and numeric IDs must compare to the same labels in text files.
     ist3d_gene_ids = np.asarray(ist3d_gene_ids).astype(str)
     gt_gene_ids = np.asarray(gt_gene_ids).astype(str)
 
-    Nq = ist3d_coords.shape[0]
-    Ng = gt_coords.shape[0]
-
-    # Trivial cases
-    if Nq == 0 and Ng == 0:
-        return (
-            {
-                "F1 Score": 1.0,
-                "Precision": 1.0,
-                "Recall": 1.0,
-                "True Positives": 0,
-                "False Positives": 0,
-                "False Negatives": 0,
-            },
-            np.empty((0, 3), float),
-            np.empty((0, 3), float),
-            np.empty((0, 3), float),
-        )
-    if Nq == 0:
-        return (
-            {
-                "F1 Score": 0.0,
-                "Precision": 0.0,
-                "Recall": 0.0 if Ng > 0 else 1.0,
-                "True Positives": 0,
-                "False Positives": 0,
-                "False Negatives": int(Ng),
-            },
-            np.empty((0, 3), float),
-            np.empty((0, 3), float),
-            gt_coords.copy(),
-        )
-    if Ng == 0:
-        return (
-            {
-                "F1 Score": 0.0,
-                "Precision": 0.0,
-                "Recall": 0.0,
-                "True Positives": 0,
-                "False Positives": int(Nq),
-                "False Negatives": 0,
-            },
-            np.empty((0, 3), float),
-            ist3d_coords.copy(),
-            np.empty((0, 3), float),
-        )
-
-    # Build candidate pairs within radius, per shared gene (strict same-gene pooling)
     pair_q_idx_all: list[np.ndarray] = []
     pair_g_idx_all: list[np.ndarray] = []
     pair_dist_all: list[np.ndarray] = []
 
-    common_genes = np.intersect1d(np.unique(ist3d_gene_ids), np.unique(gt_gene_ids))
-    for gene in common_genes:
+    for gene in np.intersect1d(ist3d_gene_ids, gt_gene_ids):
         q_idx = np.flatnonzero(ist3d_gene_ids == gene)
         g_idx = np.flatnonzero(gt_gene_ids == gene)
 
-        q_pts = ist3d_coords[q_idx]
-        g_pts = gt_coords[g_idx]
-
-        q_tree = cKDTree(q_pts)
-        g_tree = cKDTree(g_pts)
-        dist_coo = q_tree.sparse_distance_matrix(
-            g_tree, max_distance=radius, output_type="coo_matrix"
+        dist_coo = cKDTree(ist3d_coords[q_idx]).sparse_distance_matrix(
+            cKDTree(gt_coords[g_idx]), max_distance=radius, output_type="coo_matrix"
         )
 
         if dist_coo.nnz == 0:
             continue
 
-        # Local (per-gene) -> global indices
         pair_q_idx_all.append(q_idx[dist_coo.row])
         pair_g_idx_all.append(g_idx[dist_coo.col])
         pair_dist_all.append(dist_coo.data)
 
-    if not pair_q_idx_all:
-        q_used = np.zeros(Nq, dtype=bool)
-        g_used = np.zeros(Ng, dtype=bool)
-        tp_coords = np.empty((0, 3), float)
-        fp_coords = ist3d_coords.copy()
-        fn_coords = gt_coords.copy()
-        tp = 0
+    q_used = np.zeros(len(ist3d_coords), dtype=bool)
+    g_used = np.zeros(len(gt_coords), dtype=bool)
+    matched_q = []
+    if pair_dist_all:
+        # Stable ordering preserves the candidate order at equal distances.
+        order = np.argsort(np.concatenate(pair_dist_all), kind="stable")
+        queries = np.concatenate(pair_q_idx_all)[order]
+        targets = np.concatenate(pair_g_idx_all)[order]
+        for qi, gi in zip(queries, targets, strict=True):
+            if not q_used[qi] and not g_used[gi]:
+                q_used[qi] = g_used[gi] = True
+                matched_q.append(qi)
+
+    tp = len(matched_q)
+    fp = len(ist3d_coords) - tp
+    fn = len(gt_coords) - tp
+    if tp:
+        precision = tp / len(ist3d_coords)
+        recall = tp / len(gt_coords)
+        f1 = 2 * precision * recall / (precision + recall)
     else:
-        pair_q_idx = np.concatenate(pair_q_idx_all)
-        pair_g_idx = np.concatenate(pair_g_idx_all)
-        pair_dist = np.concatenate(pair_dist_all)
-
-        # Sort by distance ascending; stable for deterministic ties
-        order = np.argsort(pair_dist, kind="stable")
-        pair_q_idx = pair_q_idx[order]
-        pair_g_idx = pair_g_idx[order]
-
-        # Greedy one-to-one matching of the same-gene candidate pairs.
-        q_used = np.zeros(Nq, dtype=bool)
-        g_used = np.zeros(Ng, dtype=bool)
-        matched_q = []
-
-        for qi, gi in zip(pair_q_idx, pair_g_idx, strict=False):
-            if q_used[qi] or g_used[gi]:
-                continue
-            q_used[qi] = True
-            g_used[gi] = True
-            matched_q.append(qi)
-
-        matched_q = np.asarray(matched_q, dtype=int)
-
-        tp = int(matched_q.size)
-        tp_coords = ist3d_coords[matched_q]
-        fp_coords = ist3d_coords[~q_used]
-        fn_coords = gt_coords[~g_used]
-
-    # Counts & metrics
-    fp = int((~q_used).sum())
-    fn = int((~g_used).sum())
-    precision = tp / (tp + fp) if (tp + fp) else 0.0
-    recall = tp / (tp + fn) if (tp + fn) else 0.0
-    f1 = 2 * precision * recall / (precision + recall) if (precision + recall) else 0.0
+        precision = recall = f1 = 0.0 if fp or fn else 1.0
 
     results = {
         "F1 Score": f1,
@@ -168,4 +89,9 @@ def calculate_F1_with_radius(
         "False Positives": fp,
         "False Negatives": fn,
     }
-    return results, tp_coords, fp_coords, fn_coords
+    return (
+        results,
+        ist3d_coords[matched_q] if tp else np.empty((0, 3)),
+        ist3d_coords[~q_used] if len(ist3d_coords) else np.empty((0, 3)),
+        gt_coords[~g_used] if len(gt_coords) else np.empty((0, 3)),
+    )
