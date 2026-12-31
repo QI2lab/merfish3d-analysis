@@ -7,7 +7,8 @@ specimen and plot type.
 
 ## Environment
 
-Use Linux, Git and uv. The raw analyses also require an NVIDIA GPU with a
+Use Linux, Git, uv and pdfLaTeX with `siunitx` and `graphicx`. The raw
+analyses also require an NVIDIA GPU with a
 CUDA 12.9 compatible driver. Install the shared environment from the repository
 root.
 
@@ -77,10 +78,10 @@ Plane indices start at zero. The runner simulates ten scenarios per window
 with seed 0. It uses the bundled U-FISH model and saves one datastore per
 scenario under each window's `ufish/` directory.
 
-Only focused fields determine the decoder settings. Both ist3d methods use
-the selected U-FISH cutoff and normalization magnitude for both windows,
-with a final magnitude minimum of 0.20. All three decoders use a three-pixel
-minimum. Transcript scores use one-to-one same-gene matches within one XY pixel.
+Transcript scores use one-to-one same-gene matches within one XY pixel.
+The defocused fields are scored independently and excluded from tuning.
+If there is insufficient signal to fit normalization, the table reports
+`N/A`. A successful decode with no matches scores zero.
 
 The camera patch limits collected charge to 80,000 electrons per pixel
 and clips the digital signal before conversion to `uint16`. The converter subtracts 100 ADU
@@ -130,8 +131,8 @@ uv run --group examples python examples/paper/run.py /data /results --only statp
 
 | Example and results directory | Outputs |
 | --- | --- |
-| `statphysbio` | Six datastores, decoder scores, `recovery.csv` and `recovery.png` |
-| `fishsim` | Paired simulations, preprocessed datastores, decoder settings and `recovery.csv` |
+| `statphysbio` | StatPhysBio F₁, full scores with processing times, and ist3d tuning |
+| `fishsim` | Paired defocused and focused F₁ and full scores, and focused ist3d tuning |
 | `4t1_cell_culture` | Culture datastore, decoder comparison, penalty search and Laminar maps |
 | `4t1_tissue` | Tissue datastore, decoder comparison, penalty search, Laminar maps and nuclear insets |
 | `zhuang_lab` | Motor cortex datastore, two-pixel comparison, penalty search, Laminar maps and DAPI insets |
@@ -142,6 +143,22 @@ pipeline with the corrected implementation of the CoSiD objective published
 by [Tsui et al. (2026)](https://doi.org/10.1093/bioinformatics/btag707).
 The experimental workflows also save gene counts, component sizes, distance
 sweeps and pairwise correlations.
+
+### Simulation tables
+
+The main tables report F₁ for the installed ist3d defaults and corrected
+Serval-CoSiD. Both ist3d methods use their own normalization fit with the
+same U-FISH gate and cutoffs. The minimum final component size is two
+pixels in XY or two voxels in 3D. Serval retains its published fitting
+profile and uses the same two-pixel final area. StatPhysBio matches
+within the larger of 1 µm and one axial step. Processing times include
+shared preprocessing for each ist3d method and exclude conversion and scoring.
+
+The tuning supplements vary one parameter at a time around the defaults
+and evaluate the two CoSiD penalties jointly. Every simulation contributes
+equally to its family's mean F₁. The main results are independent of the
+best settings in these tables. Each table has LaTeX, PDF, Markdown and CSV
+outputs. The tuning CSV includes every parameter value and field score.
 
 ### Laminar maps
 
