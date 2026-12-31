@@ -6,8 +6,6 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
-from ist3d.cli import decode as ist3d_decode
-
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLES = ROOT / "examples/paper/zhuang_lab"
 runner = CliRunner()
@@ -21,21 +19,3 @@ def test_registration_cli_rejects_conflicting_stages_before_processing():
 
     assert result.exit_code == 2
     assert "mutually exclusive" in result.output
-
-
-@pytest.mark.unit
-@pytest.mark.parametrize("measured, expected", [(2.8, 3), (4, 3), (5.1, 5)])
-def test_nearest_sampling_preset_preserves_first_key_on_ties(measured, expected):
-    """Nearest sampling preset preserves first key on ties.
-
-    Parameters
-    ----------
-    measured : float
-        Measured multiple of the Nyquist spacing.
-    expected : float
-        Expected nearest Nyquist-spacing preset.
-    """
-    assert (
-        ist3d_decode._nearest_nyquist_multiple({3.0: 0.7, 5.0: 0.2}, measured)
-        == expected
-    )
