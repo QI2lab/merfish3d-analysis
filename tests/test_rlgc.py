@@ -7,23 +7,9 @@ from scipy.ndimage import convolve
 from ist3d.utils.chromatic import generate_channel_psfs
 
 
-@pytest.mark.unit
-@pytest.mark.gpu
-@pytest.mark.parametrize("cap", [10, 100], ids=["capped", "rollback"])
-def test_lateral_chunks_resume_to_shared_kl_budget(cuda, caplog, cap):
-    """Match an uninterrupted solve at the shared split-KL iteration.
-
-    Parameters
-    ----------
-    cuda : module
-        CuPy with an available CUDA device.
-    caplog : pytest.LogCaptureFixture
-        Captured messages from RLGC.
-    cap : int
-        Update limit reached by some chunks or by none.
-    """
-    from ist3d.utils.rlgc import chunked_rlgc
-
+@pytest.fixture
+def measured_volume():
+    """Image three point sources through a calibrated PSF with shot noise."""
     truth = np.full((9, 47, 63), 3.5, dtype=np.float32)
     truth[3, 7, 8] = 5000
     truth[5, 38, 52] = 8000
@@ -35,7 +21,165 @@ def test_lateral_chunks_resume_to_shared_kl_budget(cuda, caplog, cap):
         psf_nx=7,
     )
     measured = np.random.default_rng(112).poisson(convolve(truth, psf, mode="reflect"))
+    return measured.astype(np.float32), psf
 
+
+@pytest.mark.unit
+@pytest.mark.gpu
+def test_fft_convolution_matches_reflected_image_edges(cuda, measured_volume):
+    """Compare GPU convolution at all six boundaries with spatial convolution.
+
+    Parameters
+    ----------
+    cuda : module
+        CuPy with an available CUDA device.
+    measured_volume : tuple of numpy.ndarray
+        Detector counts and the centered optical PSF.
+    """
+    from ist3d.utils.rlgc import (
+        enforce_symmetric_boundary,
+        fft_conv,
+        pad_for_linear_fft,
+        pad_psf,
+        remove_padding_zyx,
+    )
+
+    image, psf = measured_volume
+    padded, widths = pad_for_linear_fft(image, psf.shape)
+    buffer = cuda.zeros(padded.shape, dtype=image.dtype)
+    remove_padding_zyx(buffer, widths)[...] = cuda.asarray(image)
+    enforce_symmetric_boundary(buffer, widths)
+    np.testing.assert_array_equal(cuda.asnumpy(buffer), padded)
+
+    otf = cuda.fft.rfftn(pad_psf(cuda.asarray(psf), buffer.shape))
+    blurred = fft_conv(buffer, otf, buffer.shape)
+    np.testing.assert_allclose(
+        cuda.asnumpy(remove_padding_zyx(blurred, widths)),
+        convolve(image, psf, mode="reflect"),
+        atol=1e-4,
+    )
+
+
+@pytest.mark.unit
+@pytest.mark.gpu
+def test_split_exposures_preserve_fractional_detector_counts(cuda, measured_volume):
+    """Keep each photon and fraction of read-noise variance in one exposure.
+
+    Parameters
+    ----------
+    cuda : module
+        CuPy with an available CUDA device.
+    measured_volume : tuple of numpy.ndarray
+        Detector counts and the centered optical PSF.
+    """
+    from ist3d.utils.rlgc import _split_counts
+
+    observed = cuda.asarray(measured_volume[0])
+    variance = np.float32(1.5**2)
+    first, second = _split_counts(observed, cuda.random.default_rng(42), variance)
+    np.testing.assert_array_equal(
+        cuda.asnumpy(first + second), observed.get() + variance
+    )
+    # The quarter count should go to either exposure with equal probability.
+    assert float((first % 1 == 0.25).mean()) == pytest.approx(0.5, abs=0.02)
+
+
+@pytest.mark.unit
+@pytest.mark.gpu
+def test_masked_kl_normalizes_only_observed_pixels(cuda, measured_volume):
+    """Exclude padding from both the total intensity and KL score.
+
+    Parameters
+    ----------
+    cuda : module
+        CuPy with an available CUDA device.
+    measured_volume : tuple of numpy.ndarray
+        Detector counts and the centered optical PSF.
+    """
+    from scipy.stats import entropy
+
+    from ist3d.utils.rlgc import kl_div, pad_for_linear_fft, remove_padding_zyx
+
+    image, psf = measured_volume
+    counts, widths = pad_for_linear_fft(image, psf.shape)
+    prediction = convolve(counts, psf, mode="reflect")
+    observed = np.zeros_like(counts, dtype=bool)
+    remove_padding_zyx(observed, widths)[...] = True
+    score = kl_div(
+        cuda.asarray(prediction), cuda.asarray(counts), cuda.asarray(observed)
+    )
+    expected = entropy(prediction[observed] + 1e-4, image.ravel() + 1e-4)
+    assert score == pytest.approx(expected, abs=1e-6)
+
+
+@pytest.mark.unit
+@pytest.mark.gpu
+@pytest.mark.parametrize("use_kl", [True, False], ids=["split-kl", "max-delta"])
+def test_rlgc_returns_last_accepted_estimate(cuda, measured_volume, use_kl):
+    """Roll back the rejected KL update and retain the converged delta update.
+
+    Parameters
+    ----------
+    cuda : module
+        CuPy with an available CUDA device.
+    measured_volume : tuple of numpy.ndarray
+        Detector counts and the centered optical PSF.
+    use_kl : bool
+        Stop on rising split KL scores or on a small relative change.
+    """
+    from ist3d.utils.rlgc import pad_for_linear_fft, remove_padding_zyx, rlgc
+
+    image, psf = measured_volume
+    _, widths = pad_for_linear_fft(image, psf.shape)
+    frames = []
+
+    def observe(iteration, estimate):
+        """Record provisional estimates on the observed grid.
+
+        Parameters
+        ----------
+        iteration : int
+            One-based update number.
+        estimate : cupy.ndarray
+            Padded ZYX reconstruction after the update.
+        """
+        assert iteration == len(frames) + 1
+        frames.append(cuda.asnumpy(remove_padding_zyx(estimate, widths)))
+
+    recovered = rlgc(
+        image,
+        psf,
+        use_kl=use_kl,
+        limit=0,
+        max_delta=0.1,
+        max_iterations=60,
+        callback=observe,
+    )
+    assert 1 < len(frames) < 60
+    assert not np.array_equal(frames[-2], frames[-1])
+    np.testing.assert_array_equal(recovered, frames[-2] if use_kl else frames[-1])
+
+
+@pytest.mark.unit
+@pytest.mark.gpu
+@pytest.mark.parametrize("cap", [10, 100], ids=["capped", "rollback"])
+def test_lateral_chunks_resume_to_shared_kl_budget(cuda, measured_volume, caplog, cap):
+    """Match an uninterrupted solve at the shared split-KL iteration.
+
+    Parameters
+    ----------
+    cuda : module
+        CuPy with an available CUDA device.
+    measured_volume : tuple of numpy.ndarray
+        Detector counts and the centered optical PSF.
+    caplog : pytest.LogCaptureFixture
+        Captured messages from RLGC.
+    cap : int
+        Update limit reached by some chunks or by none.
+    """
+    from ist3d.utils.rlgc import chunked_rlgc
+
+    measured, psf = measured_volume
     logger = logging.getLogger(__name__)
     with caplog.at_level(logging.INFO, logger=logger.name):
         tiled = chunked_rlgc(
