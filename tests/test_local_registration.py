@@ -8,7 +8,6 @@ from ist3d.utils.local_registration import (
     _overlap_slices,
     _select_phase_correlation_pull_shift_px,
     register_pair_to_fixed,
-    warp_array_to_reference_gpu,
 )
 
 SPACING_ZYX_UM = (0.32, 0.098, 0.098)
@@ -49,19 +48,6 @@ def _cucim_tiny_overlap_alias_images() -> tuple[np.ndarray, np.ndarray]:
         size=fixed[:-1].shape,
     ).astype(np.float32)
     return fixed, moving
-
-
-@pytest.fixture
-def fiducials() -> np.ndarray:
-    """Generate three fluorescent beads in a ZYX volume."""
-    shape = (24, 48, 48)
-    z, y, x = np.indices(shape)
-    fixed = np.zeros(shape, dtype=np.float32)
-    for z0, y0, x0 in [(7, 12, 14), (12, 30, 27), (18, 22, 38)]:
-        fixed += np.exp(
-            -(((z - z0) / 1.8) ** 2 + ((y - y0) / 3.2) ** 2 + ((x - x0) / 3.2) ** 2)
-        )
-    return fixed
 
 
 @pytest.mark.unit
@@ -153,56 +139,17 @@ def test_register_pair_to_fixed_rejects_known_one_plane_alias(cuda) -> None:
 
 @pytest.mark.unit
 @pytest.mark.gpu
-def test_stored_round_transform_restores_axially_shifted_fiducials(
-    cuda,
-    image_datastore,
-    fiducials: np.ndarray,
-) -> None:
-    """Warp fiducials back to the reference using the saved physical transform.
-
-    Parameters
-    ----------
-    cuda : module
-        CuPy with an available CUDA device.
-    image_datastore : istDatastore
-        Synthetic acquisition datastore.
-    fiducials : numpy.ndarray
-        Reference volume with three fluorescent beads.
-    """
-    pytest.importorskip("cucim")
-
-    fixed = fiducials
-    true_shift_zyx_px = (2.0, 0.0, 0.0)
-    moving = shift(fixed, true_shift_zyx_px, order=1)
-    transform = register_pair_to_fixed(
-        fixed,
-        moving,
-        spacing_zyx_um=SPACING_ZYX_UM,
-    )
-    recovered_shift_zyx_px = np.asarray(transform[:3, 3]) / SPACING_ZYX_UM
-    np.testing.assert_allclose(
-        recovered_shift_zyx_px,
-        true_shift_zyx_px,
-        atol=0.25,
-    )
-
-    image_datastore.save_local_round_transform_zyx_um(transform, tile=0, round=1)
-    warped = warp_array_to_reference_gpu(
-        moving,
-        transform_zyx_um=image_datastore.load_local_round_transform_zyx_um(0, 1),
-        spacing_zyx_um=SPACING_ZYX_UM,
-        reference_shape=fixed.shape,
-        gpu_id=0,
-    )
-    assert np.sqrt(np.mean((warped - fixed) ** 2)) < 1e-3
-
-
-@pytest.mark.unit
-@pytest.mark.gpu
-def test_register_pair_to_fixed_residual_uses_valid_lateral_overlap(
-    cuda, fiducials: np.ndarray
-) -> None:
-    """Estimate axial motion from the overlapping region after lateral alignment.
+@pytest.mark.parametrize(
+    "shift_zyx, tolerance",
+    [
+        pytest.param((2, 0, 0), 0.25, id="axial"),
+        pytest.param((1, 8, -7), 0.35, id="lateral-overlap"),
+    ],
+)
+def test_register_pair_to_fixed_recovers_axial_motion(
+    cuda, fiducials, shift_zyx, tolerance
+):
+    """Estimate axial motion in the overlap after lateral alignment.
 
     Parameters
     ----------
@@ -210,24 +157,17 @@ def test_register_pair_to_fixed_residual_uses_valid_lateral_overlap(
         CuPy with an available CUDA device.
     fiducials : numpy.ndarray
         Reference volume with three fluorescent beads.
+    shift_zyx : tuple of int
+        Applied displacement in ZYX pixels.
+    tolerance : float
+        Maximum shift error per axis in pixels.
     """
-    pytest.importorskip("cucim")
-
-    fixed = fiducials
-    true_shift_zyx_px = (1.0, 8.0, -7.0)
-    moving = shift(fixed, true_shift_zyx_px, order=1)
-
+    moving = shift(fiducials, shift_zyx, order=1)
     with warnings.catch_warnings():
         warnings.simplefilter("error", UserWarning)
         transform = register_pair_to_fixed(
-            fixed,
-            moving,
-            spacing_zyx_um=SPACING_ZYX_UM,
+            fiducials, moving, spacing_zyx_um=SPACING_ZYX_UM
         )
-
-    recovered_shift_zyx_px = np.asarray(transform[:3, 3]) / SPACING_ZYX_UM
     np.testing.assert_allclose(
-        recovered_shift_zyx_px,
-        true_shift_zyx_px,
-        atol=0.35,
+        transform[:3, 3] / SPACING_ZYX_UM, shift_zyx, atol=tolerance
     )

@@ -180,7 +180,7 @@ def test_readout_predictions_follow_the_selected_source(cuda, single_round_acqui
 @pytest.mark.parametrize("image_datastore", ["six_bits_one_tile"], indirect=True)
 @pytest.mark.parametrize("deformable", [False, True], ids=["affine", "sofima"])
 def test_fiducial_only_saves_round_pulls_in_micrometers(
-    cuda, image_datastore, deformable
+    cuda, image_datastore, fiducials, deformable
 ):
     """Fit opposite shifts without predicting readout spots or fusing tiles.
 
@@ -190,25 +190,26 @@ def test_fiducial_only_saves_round_pulls_in_micrometers(
         CuPy with an available CUDA device.
     image_datastore : istDatastore
         Single-tile, three-round acquisition.
+    fiducials : numpy.ndarray
+        Reference volume with three fluorescent beads.
     deformable : bool
         Estimate residual flow after the rigid shift.
     """
-    from scipy.ndimage import gaussian_filter, shift
+    from scipy.ndimage import shift
 
-    fixed = np.zeros((31, 64, 64), dtype=np.float32)
-    fixed[8, 18, 20] = 1
-    fixed[16, 42, 35] = 2
-    fixed[23, 30, 50] = 3
-    fixed = np.rint(gaussian_filter(fixed, sigma=(1, 2, 2)) * 10000).astype(np.uint16)
+    from ist3d.utils.local_registration import (
+        _overlap_slices,
+        warp_array_to_reference_gpu,
+    )
+
+    fixed = np.rint(fiducials * 1000).astype(np.uint16)
     translations = [(0, 0, 0), (2, 3, -4), (-2, -3, 4)]
     store = image_datastore
     store.voxel_size_zyx_um = [0.315, 0.081, 0.081]
     for r, translation in enumerate(translations):
         image = shift(fixed, translation, order=0)
         store.save_local_stage_position_zyx_um([0, 0, 0], np.eye(4), 0, r)
-        for c in range(len(store.channels_in_data)):
-            store.save_local_corrected_image(image, 0, round=r, channel=c, psf_idx=c)
-    store.datastore_state = {"Corrected": True}
+        store.save_local_corrected_image(image, 0, round=r)
     processor = istPreprocess(
         store,
         decon_fiducial=False,
@@ -220,9 +221,17 @@ def test_fiducial_only_saves_round_pulls_in_micrometers(
     for r, translation in enumerate(translations):
         expected = np.eye(4)
         expected[:3, 3] = np.multiply(translation, store.voxel_size_zyx_um)
-        np.testing.assert_allclose(
-            store.load_local_round_transform_zyx_um(0, r), expected, atol=0.01
-        )
+        transform = store.load_local_round_transform_zyx_um(0, r)
+        np.testing.assert_allclose(transform, expected, atol=0.01)
+        if r:
+            warped = warp_array_to_reference_gpu(
+                store.load_local_corrected_image(0, round=r, return_future=False),
+                transform_zyx_um=transform,
+                spacing_zyx_um=store.voxel_size_zyx_um,
+                reference_shape=fixed.shape,
+            )
+            overlap = _overlap_slices(fixed.shape, translation)
+            np.testing.assert_array_equal(warped[overlap], fixed[overlap])
     field = store.load_local_sofima_flow_field(tile=0, round=1, return_future=False)
     if deformable:
         flow, metadata = field

@@ -189,6 +189,19 @@ def image_datastore(tmp_path, request, six_bit_codewords):
 
 
 @pytest.fixture
+def fiducials() -> np.ndarray:
+    """Generate three fluorescent beads in a ZYX volume."""
+    shape = (24, 48, 48)
+    z, y, x = np.indices(shape)
+    fixed = np.zeros(shape, dtype=np.float32)
+    for z0, y0, x0 in [(7, 12, 14), (12, 30, 27), (18, 22, 38)]:
+        fixed += np.exp(
+            -(((z - z0) / 1.8) ** 2 + ((y - y0) / 3.2) ** 2 + ((x - x0) / 3.2) ** 2)
+        )
+    return fixed
+
+
+@pytest.fixture
 def single_round_acquisition(image_datastore):
     """Record one fiducial and one barcode with their optical calibrations.
 
