@@ -33,6 +33,7 @@ class Analysis:
         self.data = data
         self.output = output
         self.figures = output.parent / "figures"
+        self.laminar: Path | None = None
         self.jobs = jobs
         self.inputs: list[Path] = []
         self.links: dict[Path, Path] = {}
@@ -117,11 +118,9 @@ def experiment(
             *trained,
         )
     job.add(SHARED / "prepare_laminar.py", sample, source, output)
-    for script in (
-        "embed_laminar",
-        "cluster_laminar",
-        "plot_laminar",
-        "laminar_spatial",
-        "plot_laminar_spatial",
-    ):
-        job.add(SHARED / f"{script}.py", output / "laminar" / laminar_name)
+    job.laminar = output / "laminar" / laminar_name
+    job.add(SHARED / "embed_laminar.py", job.laminar)
+    job.add(SHARED / "cluster_laminar.py", job.laminar)
+    job.add(SHARED / "plot_laminar.py", job.laminar, "--output", job.figures)
+    job.add(SHARED / "laminar_spatial.py", job.laminar)
+    job.add(SHARED / "plot_laminar_spatial.py", job.laminar)
