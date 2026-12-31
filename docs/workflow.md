@@ -138,6 +138,22 @@ for the corresponding `istDecode` parameters.
 uv run ist3d-decode /path/to/experiment --decoder iterative
 ```
 
+Both decoders keep the original intensity where the U-FISH probability exceeds
+0.125 and set it to zero elsewhere. They fit normalization without probability
+weighting or smoothing. Both use 10 fitting rounds by default, with early
+stopping for CoSiD.
+
+| Stage | Minimum L2 magnitude | Maximum unit-vector distance | Component size |
+| --- | ---: | ---: | --- |
+| Normalization | 0.75 | 0.5177 | 5–12 pixels per XY plane |
+| Decoding | 0.35 | 0.5177 | At least 2 pixels in 2D or 2 voxels in 3D |
+
+On one GPU, both methods reserve working memory and use the remaining VRAM
+to cache registered fields as dense or sparse arrays. They clear the cache
+when chromatic transforms change. When a field exceeds the available VRAM,
+both stage it in host memory and decode one XY plane at a time. CoSiD also
+reuses training batches in VRAM when they fit.
+
 ```mermaid
 flowchart TD
     native["Readouts and U-FISH predictions"] --> mask["Keep intensity where U-FISH exceeds the threshold"]
