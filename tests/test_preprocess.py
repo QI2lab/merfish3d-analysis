@@ -244,19 +244,20 @@ def test_fiducial_only_saves_round_pulls_in_micrometers(
 @pytest.mark.unit
 def test_spot_roi_sums_clip_at_image_boundaries():
     """Check exact native ROI sums at the center and two volume corners."""
+    from ufish.utils.spot_calling import call_spots_local_maxima
 
     z, y, x = np.indices((9, 9, 9))
     native = (100 * z + 10 * y + x + 1).astype(np.uint16)
     probabilities = np.full(native.shape, 0.25, dtype=np.float32)
-    coords = [(4, 3, 5), (0, 0, 0), (8, 8, 8)]
-    probabilities[tuple(zip(*coords, strict=True))] = 0.75
-    spots = pd.DataFrame(coords, columns=["axis-0", "axis-1", "axis-2"])
+    coords = np.array([(0, 0, 0), (4, 3, 5), (8, 8, 8)])
+    probabilities[tuple(coords.T)] = 0.75
+    spots = call_spots_local_maxima(probabilities)
     table = readout_spots(spots, native, probabilities, tile=2, bit=3)
     np.testing.assert_array_equal(table[["z", "y", "x"]], coords)
     np.testing.assert_array_equal(
         table[["tile_z_px", "tile_y_px", "tile_x_px"]], coords
     )
-    np.testing.assert_array_equal(table["sum_decon_pixels"], [76300, 5832, 26208])
-    np.testing.assert_array_equal(table["sum_prob_pixels"], [44.25, 9.5, 9.5])
+    np.testing.assert_array_equal(table["sum_decon_pixels"], [5832, 76300, 26208])
+    np.testing.assert_array_equal(table["sum_prob_pixels"], [9.5, 44.25, 9.5])
     np.testing.assert_array_equal(table["tile_idx"], 2)
     np.testing.assert_array_equal(table["bit_idx"], 4)
