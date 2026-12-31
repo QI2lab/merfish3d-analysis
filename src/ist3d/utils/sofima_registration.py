@@ -330,159 +330,74 @@ def _refine_flow_vectors_subpixel(
     import jax.numpy as jnp
     from jax.scipy.ndimage import map_coordinates
 
-    offsets = np.asarray(config.subpixel_offsets, dtype=np.float32)
-
-    valid_indices = np.argwhere(np.isfinite(flow_xyz[0]))
-    if valid_indices.size == 0:
-        return flow_xyz.copy(), 0
-
-    patch_grid_zyx = jnp.asarray(np.indices(patch_size_zyx, dtype=np.float32))
-    image_shape = np.asarray(pre_image_zyx.shape, dtype=np.float32)
-    patch_size_array = np.asarray(patch_size_zyx, dtype=np.float32)
-    step_array = np.asarray(step_zyx, dtype=np.float32)
-    vector_xyz = np.stack(
-        [
-            flow_xyz[0][tuple(valid_indices.T)],
-            flow_xyz[1][tuple(valid_indices.T)],
-            flow_xyz[2][tuple(valid_indices.T)],
-        ],
-        axis=1,
-    ).astype(np.float32, copy=False)
-    vector_zyx = vector_xyz[:, [2, 1, 0]]
-    post_starts_zyx = valid_indices.astype(np.float32) * step_array
-    base_pre_starts_zyx = post_starts_zyx + vector_zyx
-    interior_mask = np.all(base_pre_starts_zyx >= 1.0, axis=1) & np.all(
-        base_pre_starts_zyx + patch_size_array <= image_shape - 2.0,
+    indices = np.argwhere(np.isfinite(flow_xyz[0]))
+    vectors = flow_xyz[:, *indices.T].T
+    fixed_starts = indices.astype(np.float32) * np.asarray(step_zyx, dtype=np.float32)
+    moving_starts = fixed_starts + vectors[:, ::-1]
+    # Keep all candidate patches inside the moving image.
+    interior = np.all(
+        (moving_starts >= 1)
+        & (moving_starts + patch_size_zyx <= np.asarray(pre_image_zyx.shape) - 2),
         axis=1,
     )
-    if not np.any(interior_mask):
+    indices = indices[interior]
+    if not len(indices):
         return flow_xyz.copy(), 0
 
-    valid_indices = valid_indices[interior_mask]
-    vector_xyz = vector_xyz[interior_mask]
-    offset_grid_zyx = np.asarray(
-        list(itertools.product(offsets, offsets, offsets)),
-        dtype=np.float32,
+    fixed_starts = fixed_starts[interior]
+    moving_starts = moving_starts[interior]
+    grid = jnp.indices(patch_size_zyx, dtype=jnp.float32)[:, None, None]
+    offsets = jnp.asarray(
+        list(itertools.product(config.subpixel_offsets, repeat=3)), dtype=jnp.float32
     )
-    batch_size = int(config.subpixel_batch_size)
-    normalization_epsilon = jnp.float32(config.normalization_epsilon)
-    pre_image = jnp.asarray(pre_image_zyx, dtype=jnp.float32)
-    post_image = jnp.asarray(post_image_zyx, dtype=jnp.float32)
-    candidate_offsets = jnp.asarray(offset_grid_zyx, dtype=jnp.float32)
-    step = jnp.asarray(step_zyx, dtype=jnp.float32)
+    axes = (-3, -2, -1)
 
-    @jax.jit
-    def _refine_batch(
-        pre_image: jnp.ndarray,
-        post_image: jnp.ndarray,
-        patch_grid_zyx: jnp.ndarray,
-        candidate_offsets: jnp.ndarray,
-        step: jnp.ndarray,
-        batch_indices_zyx: jnp.ndarray,
-        batch_vectors_xyz: jnp.ndarray,
-    ) -> jnp.ndarray:
-        """Select subpixel flow offsets with normalized patch matching.
+    def normalized_patches(image: jax.Array, starts: jax.Array) -> jax.Array:
+        """Sample and normalize each patch over its spatial axes.
 
         Parameters
         ----------
-        pre_image, post_image : jax.Array
-            Moving and fixed image data in ZYX order, respectively.
-        patch_grid_zyx : jax.Array
-            Coordinates within each ZYX patch.
-        candidate_offsets : jax.Array
-            Candidate subpixel offsets in ZYX order.
-        step : jax.Array
-            Flow lattice stride in ZYX order.
-        batch_indices_zyx : jax.Array
-            Lattice indices for the flow vectors in this batch.
-        batch_vectors_xyz : jax.Array
-            Initial XYZ displacement vectors in pixels.
-
-        Returns
-        -------
-        jax.Array
-            Refined XYZ displacement vectors in pixels.
+        image : jax.Array
+            Fixed or moving ZYX image.
+        starts : jax.Array
+            ZYX origins in pixels for each vector and candidate offset.
         """
-        post_starts = batch_indices_zyx.astype(jnp.float32) * step
-        batch_vectors_zyx = batch_vectors_xyz[:, [2, 1, 0]]
-        base_pre_starts = post_starts + batch_vectors_zyx
+        coords = grid + jnp.moveaxis(starts, -1, 0)[..., None, None, None]
+        patches = map_coordinates(image, tuple(coords), order=1, mode="constant")
+        patches -= jnp.mean(patches, axis=axes, keepdims=True)
+        rms = jnp.sqrt(jnp.mean(patches**2, axis=axes, keepdims=True))
+        return patches / jnp.maximum(rms, config.normalization_epsilon)
 
-        post_coords = (
-            patch_grid_zyx[:, jnp.newaxis, ...]
-            + post_starts.T[:, :, jnp.newaxis, jnp.newaxis, jnp.newaxis]
-        )
-        post_patch = map_coordinates(
-            post_image,
-            tuple(post_coords),
-            order=1,
-            mode="constant",
-            cval=0.0,
-        )
-        post_patch = post_patch - jnp.mean(post_patch, axis=(1, 2, 3), keepdims=True)
-        post_patch = post_patch / jnp.maximum(
-            jnp.sqrt(jnp.mean(post_patch**2, axis=(1, 2, 3), keepdims=True)),
-            normalization_epsilon,
-        )
+    @jax.jit
+    def refine_batch(
+        fixed: jax.Array,
+        moving: jax.Array,
+        fixed_origins: jax.Array,
+        moving_origins: jax.Array,
+    ) -> jax.Array:
+        """Select the XYZ offset with the lowest normalized patch error.
 
-        pre_starts = (
-            base_pre_starts[:, jnp.newaxis, :] + candidate_offsets[jnp.newaxis, :, :]
-        )
-        pre_coords = (
-            patch_grid_zyx[:, jnp.newaxis, jnp.newaxis, ...]
-            + jnp.moveaxis(pre_starts, -1, 0)[
-                :, :, :, jnp.newaxis, jnp.newaxis, jnp.newaxis
-            ]
-        )
-        pre_patch = map_coordinates(
-            pre_image,
-            tuple(pre_coords),
-            order=1,
-            mode="constant",
-            cval=0.0,
-        )
-        pre_patch = pre_patch - jnp.mean(
-            pre_patch,
-            axis=(2, 3, 4),
-            keepdims=True,
-        )
-        pre_patch = pre_patch / jnp.maximum(
-            jnp.sqrt(jnp.mean(pre_patch**2, axis=(2, 3, 4), keepdims=True)),
-            normalization_epsilon,
-        )
-        scores = jnp.mean(
-            (pre_patch - post_patch[:, jnp.newaxis, ...]) ** 2,
-            axis=(2, 3, 4),
-        )
-        best_indices = jnp.argmin(scores, axis=1)
-        best_offsets_zyx = candidate_offsets[best_indices]
-        return batch_vectors_xyz + best_offsets_zyx[:, [2, 1, 0]]
+        Parameters
+        ----------
+        fixed, moving : jax.Array
+            Reference and affine-aligned ZYX images.
+        fixed_origins, moving_origins : jax.Array
+            Corresponding ZYX patch origins in pixels before refinement.
+        """
+        reference = normalized_patches(fixed, fixed_origins[:, None])
+        candidates = normalized_patches(moving, moving_origins[:, None] + offsets)
+        scores = jnp.mean((candidates - reference) ** 2, axis=axes)
+        return offsets[jnp.argmin(scores, axis=1), ::-1]
 
+    fixed = jnp.asarray(post_image_zyx, dtype=jnp.float32)
+    moving = jnp.asarray(pre_image_zyx, dtype=jnp.float32)
+    batch_size = config.subpixel_batch_size
     refined = flow_xyz.copy()
-    refined_vectors = 0
-    for start in range(0, valid_indices.shape[0], batch_size):
-        stop = min(start + batch_size, valid_indices.shape[0])
-        batch_indices = valid_indices[start:stop]
-        batch_vectors = vector_xyz[start:stop]
-        refined_batch = np.asarray(
-            jax.device_get(
-                _refine_batch(
-                    pre_image,
-                    post_image,
-                    patch_grid_zyx,
-                    candidate_offsets,
-                    step,
-                    jnp.asarray(batch_indices, dtype=jnp.int32),
-                    jnp.asarray(batch_vectors, dtype=jnp.float32),
-                )
-            ),
-            dtype=np.float32,
-        )
-        refined[0][tuple(batch_indices.T)] = refined_batch[:, 0]
-        refined[1][tuple(batch_indices.T)] = refined_batch[:, 1]
-        refined[2][tuple(batch_indices.T)] = refined_batch[:, 2]
-        refined_vectors += batch_indices.shape[0]
-
-    return refined.astype(np.float32, copy=False), int(refined_vectors)
+    for start in range(0, len(indices), batch_size):
+        batch = slice(start, start + batch_size)
+        shifts = refine_batch(fixed, moving, fixed_starts[batch], moving_starts[batch])
+        refined[:, *indices[batch].T] += np.asarray(shifts).T
+    return refined, len(indices)
 
 
 def _median_initial_flow_field(cleaned_flow_xyz: np.ndarray) -> np.ndarray:
