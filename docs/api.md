@@ -416,6 +416,24 @@ cutoffs. Both methods had zero false positives at a 1 µm matching radius.
 The tissue field has no ground truth. One-to-one matching by gene within
 1 µm found 16,779 shared filtered calls. The two methods called similar
 numbers of transcripts but differed in which transcripts they retained.
+Reducing the matching radius to 0.2 µm still gave 16,682 matches.
+
+### Five-field normalization on one GPU
+
+On the same GPU, both methods fitted the same five 4T1 tissue fields
+(`45, 11, 18, 10, 23`) for three rounds. Each field contained 16 readouts
+of 28 × 1,608 × 1,608 voxels in ZYX order. These are single runs including
+loading and registration of the readouts. Peak device use was sampled every
+50 ms and includes 684 MiB in use before fitting.
+
+| Method | Fit time | Peak device use |
+| --- | ---: | ---: |
+| Iterative | 83.02 s | 23.88 GiB |
+| CoSiD | 68.38 s | 20.26 GiB |
+
+Both fits completed without allocation retries. CoSiD had yet to converge
+after three rounds. These measurements compare a fixed number of rounds
+and exclude final decoding.
 
 ### Published 4T1 tissue settings
 
