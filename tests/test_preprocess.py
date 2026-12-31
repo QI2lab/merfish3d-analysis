@@ -55,7 +55,7 @@ def test_fiducial_deconvolution_restores_generated_point_source(
     registration = istPreprocess(datastore, decon_fiducial=True, verbose=0)
     registration.tile_id = 0
 
-    recovered = registration._load_registration_image(0, round="round001")
+    recovered = registration._load_image(round=0)
 
     if psf_depth == 1:
         expected = np.stack([chunked_rlgc(plane, psf) for plane in native])
@@ -80,7 +80,7 @@ def test_fiducial_deconvolution_restores_generated_point_source(
         native,
     )
     decon_path = datastore.local_image_path(0, "decon_data", round=0)
-    resumed = registration._load_registration_image(0, round="round001")
+    resumed = registration._load_image(round=0)
     np.testing.assert_array_equal(resumed, recovered)
     assert datastore.local_image_path(0, "decon_data", round=0) == decon_path
 

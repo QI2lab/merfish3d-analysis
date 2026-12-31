@@ -10,6 +10,7 @@ from concurrent.futures import ProcessPoolExecutor
 from dataclasses import KW_ONLY, dataclass, field
 from itertools import batched
 from math import ceil
+from time import perf_counter
 from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
@@ -29,7 +30,7 @@ from ist3d.utils.spacing import round_pixel_size_um
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
-    from typing import TypedDict
+    from typing import TypedDict, Unpack
 
     import pandas as pd
     from tensorstore import TensorStore
@@ -136,7 +137,7 @@ def _process_fiducial_rounds_on_gpu(
     spacing_zyx_um = dr.datastore.voxel_size_zyx_um
     reference_float = reference_image.astype(np.float32, copy=False)
     for round_id in round_list:
-        decon = dr._load_registration_image(local_gpu_id, round=round_id)
+        decon = dr._load_image(round=round_id)
         _release_worker_gpu_memory()
 
         _registration_diag(
@@ -363,7 +364,7 @@ def _apply_bits_on_gpu(
     datastore = dr.datastore
     tile_id = cast("str", dr._tile_id)
     for bit_id in bit_list:
-        image = dr._load_registration_image(local_gpu_id, bit=bit_id)
+        image = dr._load_image(bit=bit_id)
         # Each worker sees only its assigned GPU as cuda:0.
         ufish = UFish(device="cuda").load_weights()
         start_time = timeit.default_timer()
@@ -408,7 +409,7 @@ def _apply_bits_on_gpu(
 
     if dr.decon_readout:
         for r, channel in auxiliary_channels:
-            dr._load_registration_image(local_gpu_id, round=r, channel=channel)
+            dr._load_image(round=r, channel=channel)
 
     clear_rlgc_caches(clear_memory_pool=True)
     return True
@@ -494,101 +495,72 @@ class istPreprocess:
         if self.verbose >= 1:
             print(time_stamp(), message)
 
-    def _load_registration_image(
-        self,
-        gpu_id: int,
-        *,
-        round: int | str | None = None,
-        bit: str | None = None,
-        channel: int | None = None,
-    ) -> np.ndarray:
-        """Load a native image, running RLGC when requested.
+    def _load_image(self, **selection: Unpack[_ImageSelection]) -> np.ndarray:
+        """Read native pixels and run RLGC when requested.
 
         Parameters
         ----------
-        gpu_id : int
-            Local CUDA device index.
-        round : int or str or None
-            Zero-based round index or stored fiducial round identifier.
-        bit : str or None
-            Readout identifier in place of a round.
-        channel : int or None
-            Optical channel of a nonbarcoded stain in the selected round.
+        **selection : int
+            Zero-based datastore indices. Use round for a fiducial, bit for
+            a barcode, or round and channel for a dedicated stain.
         """
-        tile = cast("str", self._tile_id)
+        tile = cast("str", self.tile_id)
         store = self.datastore
-        fiducial = bit is None and channel is None
+        fiducial = "bit" not in selection and "channel" not in selection
         deconvolve = self.decon_fiducial if fiducial else self.decon_readout
         if deconvolve and not self.overwrite_outputs:
             saved = store.load_local_deconvolved_image(
-                tile, round=round, bit=bit, channel=channel, return_future=False
+                tile, return_future=False, **selection
             )
             if saved is not None:
-                return np.asarray(saved)
+                return cast("np.ndarray", saved)
 
-        image = np.asarray(
-            store.load_local_corrected_image(
-                tile, round=round, bit=bit, channel=channel, return_future=False
-            )
+        image = cast(
+            "np.ndarray",
+            store.load_local_corrected_image(tile, return_future=False, **selection),
         )
         if not deconvolve:
-            return image.astype(np.uint16) if fiducial else image
+            return image.astype(np.uint16, copy=False) if fiducial else image
 
         from ist3d.utils.rlgc import chunked_rlgc, chunked_rlgc_2d
 
-        metadata = store.load_local_image_metadata(
-            tile, round=round, bit=bit, channel=channel
-        )
-        psfs = cast("list[np.ndarray]", store.channel_psfs)
-        psf = psfs[metadata["psf_idx"]]
-        start_time = timeit.default_timer()
-        _release_worker_gpu_memory()
+        metadata = store.load_local_image_metadata(tile, **selection)
+        psf = cast("list[np.ndarray]", store.channel_psfs)[metadata["psf_idx"]]
+        start = perf_counter()
 
-        def remember_crop(successful_crop_yx: int) -> None:
+        def remember_crop(crop: int) -> None:
             """Reuse a smaller crop after a GPU memory fallback.
 
             Parameters
             ----------
-            successful_crop_yx : int
-                Lateral crop size in pixels that fit on the GPU.
+            crop : int
+                Successful lateral chunk size in pixels.
             """
-            if successful_crop_yx < min(self.crop_yx_decon, max(image.shape[-2:])):
-                if self.verbose >= 1:
-                    print(
-                        time_stamp(),
-                        f"RLGC reduced crop_yx after GPU memory fallback: {self.crop_yx_decon} -> {successful_crop_yx}.",
-                    )
-                self.crop_yx_decon = successful_crop_yx
+            if crop < min(self.crop_yx_decon, max(image.shape[-2:])):
+                self._progress(
+                    f"RLGC reduced crop_yx from {self.crop_yx_decon} to {crop}."
+                )
+                self.crop_yx_decon = crop
 
-        # A single-plane PSF reconstructs each plane of a Z stack independently.
+        # A single-plane PSF reconstructs each XY plane independently.
         if (
             image.ndim == 3
             and image.shape[0] > 1
-            and (psf.ndim == 2 or (psf.ndim == 3 and psf.shape[0] == 1))
+            and (psf.ndim == 2 or psf.shape[0] == 1)
         ):
-            result = chunked_rlgc_2d(
-                image[None],
-                (psf,),
-                gpu_id=gpu_id,
-                crop_yx=self.crop_yx_decon,
-                release_memory=True,
-            )[0]
+            result = chunked_rlgc_2d(image[None], (psf,), crop_yx=self.crop_yx_decon)[0]
         else:
             result = chunked_rlgc(
-                image=image,
-                psf=psf,
-                gpu_id=gpu_id,
+                image,
+                psf,
                 crop_yx=self.crop_yx_decon,
-                release_memory=True,
                 on_successful_crop_yx=remember_crop,
             )
         decon = result.clip(0, 65535).astype(np.uint16)
-        store.save_local_deconvolved_image(
-            decon, tile, round=round, bit=bit, channel=channel
-        )
+        store.save_local_deconvolved_image(decon, tile, **selection)
         _registration_diag(
-            f"decon tile={tile} round={round} bit={bit} channel={channel} "
-            f"image_shape={image.shape} elapsed_s={timeit.default_timer() - start_time:.2f}",
+            f"decon tile={tile} {selection} "
+            f"image_shape={image.shape} elapsed_s={perf_counter() - start:.2f}",
             enabled=self.registration_diagnostics,
         )
         return decon
@@ -925,7 +897,7 @@ class istPreprocess:
         from ist3d.utils.rlgc import clear_rlgc_caches
 
         cp.cuda.Device(0).use()
-        reference_image = self._load_registration_image(0, round=reference_round_id)
+        reference_image = self._load_image(round=0)
         self.datastore.save_local_round_transform_zyx_um(
             np.eye(4, dtype=np.float32),
             tile=self._tile_id,
