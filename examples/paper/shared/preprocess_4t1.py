@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 
 from ist3d import istDatastore
-from ist3d.DataRegistration import DataRegistration, GlobalRegistrationConfig
+from ist3d.preprocess import GlobalRegistrationConfig, istPreprocess
 from ist3d.storage.ome import edit_scene
 from ist3d.utils.dataio import resolve_datastore_path
 
@@ -20,7 +20,7 @@ def preprocess(output: Path) -> None:
         Working directory containing the converted datastore.
     """
     ds = istDatastore(resolve_datastore_path(output))
-    registration = DataRegistration(
+    registration = istPreprocess(
         ds,
         decon_fiducial=True,
         decon_readout=True,

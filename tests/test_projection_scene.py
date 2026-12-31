@@ -117,9 +117,9 @@ def test_real_cellpose_segments_fused_projection_scene(
     from skimage import data
 
     from ist3d.cli.qi2lab_microscopes.segment_fiducial import run_cellpose
-    from ist3d.DataRegistration import (
-        DataRegistration,
+    from ist3d.preprocess import (
         GlobalRegistrationConfig,
+        istPreprocess,
     )
 
     if not torch.cuda.is_available():
@@ -142,7 +142,7 @@ def test_real_cellpose_segments_fused_projection_scene(
         datastore.save_local_stage_position_zyx_um(
             [10, 20, 30 + stage_x_px * 0.107], np.eye(4), tile=tile, round=0
         )
-    registration = DataRegistration(
+    registration = istPreprocess(
         datastore,
         decon_fiducial=False,
         verbose=0,

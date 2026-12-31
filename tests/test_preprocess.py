@@ -5,9 +5,9 @@ import numpy as np
 import pytest
 
 from ist3d import istDatastore
-from ist3d.DataRegistration import (
-    DataRegistration,
+from ist3d.preprocess import (
     GlobalRegistrationConfig,
+    istPreprocess,
 )
 
 
@@ -15,7 +15,7 @@ from ist3d.DataRegistration import (
 @pytest.mark.parametrize(
     "module",
     [
-        "ist3d.DataRegistration",
+        "ist3d.preprocess",
         pytest.param("ist3d.PixelDecoder", marks=pytest.mark.gpu),
         "ist3d.cli.statphysbio_simulation.convert_to_datastore",
     ],
@@ -88,7 +88,7 @@ def test_fiducial_deconvolution_restores_generated_point_source(
     psfs[psf_idx] = psf
     datastore.channel_psfs = psfs
     datastore.save_local_corrected_image(native, tile=0, round=0, psf_idx=psf_idx)
-    registration = DataRegistration(datastore, decon_fiducial=True, verbose=0)
+    registration = istPreprocess(datastore, decon_fiducial=True, verbose=0)
     registration.tile_id = 0
 
     recovered = registration._load_registration_image(0, round="round001")
@@ -142,7 +142,7 @@ def test_readout_processing_switches_from_deconvolved_to_corrected_images(
     from ufish.api import UFish
 
     from ist3d.cli.qi2lab_microscopes import preprocess
-    from ist3d.DataRegistration import _sum_pixels_in_roi
+    from ist3d.preprocess import _sum_pixels_in_roi
     from ist3d.utils.psf import generate_qi2lab_psf
 
     datastore = image_datastore
@@ -175,7 +175,7 @@ def test_readout_processing_switches_from_deconvolved_to_corrected_images(
         )
         datastore.save_local_wavelengths_um((0.53, 0.58), tile=0, round=r, channel=c)
 
-    registration = DataRegistration(
+    registration = istPreprocess(
         datastore,
         decon_fiducial=False,
         decon_readout=True,
@@ -300,7 +300,7 @@ def registration(image_datastore):
     image_datastore : istDatastore
         Synthetic acquisition to register.
     """
-    return DataRegistration(
+    return istPreprocess(
         datastore=image_datastore,
         verbose=0,
         global_registration_config=GlobalRegistrationConfig(fusion_workers=1),
@@ -314,7 +314,7 @@ def test_tile_selection_uses_datastore_identifiers(registration, value):
 
     Parameters
     ----------
-    registration : DataRegistration
+    registration : istPreprocess
         Registration of the synthetic acquisition.
     value : int or str
         Valid tile index or identifier.
@@ -363,7 +363,7 @@ def test_reuse_local_registration_with_optional_global_fusion(
             datastore.save_local_feature_predictor_spots(
                 pd.DataFrame({"z": [0], "y": [0], "x": [0]}), 0, bit
             )
-    registration = DataRegistration(
+    registration = istPreprocess(
         datastore,
         decon_fiducial=True,
         decon_readout=True,
@@ -425,7 +425,7 @@ def test_fiducial_worker_saves_physical_transform_that_restores_generated_image(
     for r, image in enumerate(images):
         image_datastore.save_local_stage_position_zyx_um([0, 0, 0], np.eye(4), 0, r)
         image_datastore.save_local_corrected_image(image, 0, round=r)
-    registration = DataRegistration(
+    registration = istPreprocess(
         image_datastore,
         decon_fiducial=False,
         perform_deformable_registration=False,
@@ -460,7 +460,7 @@ def test_spot_roi_sums_clip_at_image_boundaries():
     """Check exact native ROI sums at the center and two volume corners."""
     import pandas as pd
 
-    from ist3d.DataRegistration import _sum_pixels_in_roi
+    from ist3d.preprocess import _sum_pixels_in_roi
 
     z, y, x = np.indices((9, 9, 9))
     native = (100 * z + 10 * y + x + 1).astype(np.uint16)
@@ -483,7 +483,7 @@ def test_single_tile_global_metadata_preserves_origin_without_baking_in_camera(
 
     Parameters
     ----------
-    registration : DataRegistration
+    registration : istPreprocess
         Registration of the synthetic acquisition.
     """
     camera = np.diag([1, -1, 1, 1])
@@ -509,7 +509,7 @@ def test_global_registration_recovers_known_axial_and_lateral_tile_displacements
 
     Parameters
     ----------
-    registration : DataRegistration
+    registration : istPreprocess
         Registration of the synthetic acquisition.
     axial_spacing : float
         Native axial spacing in micrometers.

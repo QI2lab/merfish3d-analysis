@@ -10,7 +10,7 @@ import numpy as np
 import typer
 
 from ist3d import istDatastore
-from ist3d.DataRegistration import DataRegistration
+from ist3d.preprocess import istPreprocess
 from ist3d.utils.dataio import resolve_datastore_path
 
 app = typer.Typer()
@@ -44,7 +44,7 @@ def local_register_data(root_path: Path) -> None:
     datastore = istDatastore(datastore_path)
 
     # initialize registration class
-    registration_factory = DataRegistration(
+    registration_factory = istPreprocess(
         datastore=datastore,
         perform_deformable_registration=False,
         overwrite_outputs=True,

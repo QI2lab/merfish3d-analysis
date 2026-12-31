@@ -15,7 +15,7 @@ from cellpose import models
 from roifile import ImagejRoi, roiread, roiwrite
 
 from ist3d import istDatastore
-from ist3d.DataRegistration import max_projection_from_fused_array
+from ist3d.preprocess import max_projection_from_fused_array
 from ist3d.utils.cellpose_rois import extract_pixel_rois, global_rois
 from ist3d.utils.dataio import resolve_datastore_path
 

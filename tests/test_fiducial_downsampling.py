@@ -7,7 +7,7 @@ from tifffile import TiffFile, xml2dict
 from yaozarrs import open_group, v06
 from yaozarrs._zarr import ZarrArray
 
-import ist3d.DataRegistration as registration_module
+import ist3d.preprocess as registration_module
 from ist3d import istDatastore
 from ist3d.cli.qi2lab_microscopes import segment_fiducial
 from ist3d.storage._scene_update import read_scene
@@ -35,7 +35,7 @@ def test_fiducial_fusion_tiff_and_rois_share_downsampled_grid(
         [12, 100, 200], np.eye(4), tile=0, round=0
     )
     datastore.save_local_corrected_image(data, tile=0, round=0)
-    registration = registration_module.DataRegistration(
+    registration = registration_module.istPreprocess(
         datastore,
         decon_fiducial=False,
         verbose=0,
@@ -139,7 +139,7 @@ def test_single_tile_fusion_reopens_with_reflected_pixels_and_stage_origin(
     native = np.zeros((3, 10, 12), dtype=np.uint16)
     native[:, 2:-2, 2:-2] = np.arange(144).reshape(3, 6, 8) + 1
     datastore.save_local_corrected_image(native, tile=0, round=0)
-    registration = registration_module.DataRegistration(
+    registration = registration_module.istPreprocess(
         datastore,
         decon_fiducial=False,
         verbose=0,
@@ -316,7 +316,7 @@ def test_two_tile_registration_fuses_directly_to_zarr(
         link = scene.transforms[f"{tile}/round001/{image_name}"]
         assert link.output == v06.CoordinateSystemRef(name=f"{tile}/reference")
 
-    registration = registration_module.DataRegistration(
+    registration = registration_module.istPreprocess(
         image_datastore,
         decon_fiducial=False,
         verbose=0,

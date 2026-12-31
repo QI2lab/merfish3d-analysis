@@ -23,9 +23,9 @@ def test_fuseall_writes_tiffs_in_fused_directory_after_fiducial_fusion(
     """
     from yaozarrs import open_group, v06
 
-    from ist3d.DataRegistration import (
-        DataRegistration,
+    from ist3d.preprocess import (
         GlobalRegistrationConfig,
+        istPreprocess,
     )
     from ist3d.viewer.fused import load_fused_channels
 
@@ -82,7 +82,7 @@ def test_fuseall_writes_tiffs_in_fused_directory_after_fiducial_fusion(
                 sim.isel(t=0, c=channel, z=roi[0], y=roi[1], x=roi[2]).values,
                 source[roi].read().result(),
             )
-    registration = DataRegistration(
+    registration = istPreprocess(
         datastore,
         decon_fiducial=False,
         verbose=0,

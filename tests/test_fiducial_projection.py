@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 from tifffile import TiffFile, imread
 
-from ist3d.DataRegistration import (
+from ist3d.preprocess import (
     _read_fiducial_sim,
     max_projection_from_fused_array,
 )

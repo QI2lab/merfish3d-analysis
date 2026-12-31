@@ -2,7 +2,7 @@
 
 The BIL data are already locally registered and warped. Optionally deconvolve
 readouts plane by plane before U-FISH. SOFIMA stays off. Global registration uses
-the shared DataRegistration workflow and writes downsampled fiducial fusion
+the shared istPreprocess workflow and writes downsampled fiducial fusion
 for segmentation.
 
 Contributor: Shepherd.
@@ -28,14 +28,14 @@ def local_register_data(root_path: Path, decon_readouts: bool = False) -> None:
     decon_readouts : bool, default False
         Run independent XY RLGC on each readout plane before U-FISH.
     """
-    from ist3d.DataRegistration import DataRegistration
+    from ist3d.preprocess import istPreprocess
 
     # initialize datastore
     datastore_path = resolve_datastore_path(root_path)
     datastore = istDatastore(datastore_path)
 
     # initialize registration class
-    registration_factory = DataRegistration(
+    registration_factory = istPreprocess(
         datastore=datastore,
         decon_fiducial=False,
         decon_readout=decon_readouts,
@@ -66,14 +66,14 @@ def global_register_data(
         directory when fusion runs. Fusion also creates the projection Scene.
         Default = True.
     """
-    from ist3d.DataRegistration import (
-        DataRegistration,
+    from ist3d.preprocess import (
         GlobalRegistrationConfig,
+        istPreprocess,
     )
 
     datastore_path = resolve_datastore_path(root_path)
     datastore = istDatastore(datastore_path)
-    registration_factory = DataRegistration(
+    registration_factory = istPreprocess(
         datastore=datastore,
         perform_deformable_registration=False,
         global_registration=True,

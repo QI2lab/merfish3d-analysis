@@ -6,7 +6,7 @@ from tensorstore import TensorStore
 from yaozarrs import open_group, v06
 
 from ist3d import istDatastore
-from ist3d.DataRegistration import DataRegistration, GlobalRegistrationConfig
+from ist3d.preprocess import GlobalRegistrationConfig, istPreprocess
 from ist3d.storage._scene_update import read_scene
 
 
@@ -137,7 +137,7 @@ def test_segmentation_volumes_and_cellpose_use_registered_world_grid(
             (0.561, 0.59) if c == 1 else (0.647, 0.67), 0, round=r, channel=c
         )
     datastore.datastore_state = {"Corrected": True}
-    registration = DataRegistration(
+    registration = istPreprocess(
         datastore,
         decon_fiducial=False,
         decon_readout=False,
@@ -236,7 +236,7 @@ def test_auxiliary_rlgc_follows_readout_setting_without_ufish(
         datastore.save_local_corrected_image(native, 0, round=r, channel=c, psf_idx=c)
         datastore.save_local_wavelengths_um((0.561, 0.59), 0, round=r, channel=c)
     for decon in (False, True):
-        registration = DataRegistration(
+        registration = istPreprocess(
             datastore,
             decon_fiducial=False,
             decon_readout=decon,

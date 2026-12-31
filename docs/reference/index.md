@@ -3,7 +3,7 @@
 The `ist3d` Python API uses one [PixelDecoder](classes/PixelDecoder.md) for [iterative and CoSiD decoding](../api.md#pixel-decoding).
 
 ## Classes
-- [DataRegistration](classes/DataRegistration.md)
+- [istPreprocess](classes/istPreprocess.md)
 - [PixelDecoder](classes/PixelDecoder.md)
 - [istDatastore](classes/istDatastore.md)
 

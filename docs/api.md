@@ -9,7 +9,7 @@ Readout preprocessing and bead calibration use the default weights bundled
 with U-FISH. Both decoders use the same saved readout predictions. Regenerate
 predictions if a previous run used other weights.
 
-In `DataRegistration`, pass options after `crop_yx_decon` by keyword.
+In `istPreprocess`, pass options after `crop_yx_decon` by keyword.
 
 ## RLGC deconvolution and PSFs
 
@@ -39,7 +39,7 @@ from ist3d.utils.rlgc import chunked_rlgc_2d
 deconvolved = chunked_rlgc_2d(images=images_czyx, psfs=channel_psfs)
 ```
 
-For a multi-plane image, `DataRegistration` selects independent XY
+For a multi-plane image, `istPreprocess` selects independent XY
 reconstructions when the stored PSF is YX or a single Z plane. A volumetric
 PSF selects 3D deconvolution. The explicit `chunked_rlgc_2d` wrapper
 processes channels and XY planes serially and reuses the GPU caches.
@@ -58,7 +58,7 @@ generates a 3D PSF for each channel, including experiments decoded in 2D.
 `qi2lab-preprocess` deconvolves fiducial and readout images and enables
 SOFIMA registration by default. Use `--fiducial-decon-only` to deconvolve
 fiducials and process corrected readouts. Use `--no-decon` to disable
-deconvolution on both channels. When using `DataRegistration` directly,
+deconvolution on both channels. When using `istPreprocess` directly,
 `decon_readout=False` is the default.
 `sim-preprocess` disables SOFIMA and deconvolves both channels only at axial
 steps of 1 µm or less.

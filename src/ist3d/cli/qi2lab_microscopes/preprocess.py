@@ -62,7 +62,7 @@ def local_register_data(
     fiducial_decon_only : bool, default=False
         Deconvolve fiducials and use corrected readouts for feature prediction.
     """
-    from ist3d.DataRegistration import DataRegistration
+    from ist3d.preprocess import istPreprocess
 
     selected_modes = sum(
         (
@@ -84,7 +84,7 @@ def local_register_data(
     print(f"Using datastore at {datastore_path}")
 
     # initialize registration class
-    registration_factory = DataRegistration(
+    registration_factory = istPreprocess(
         datastore=datastore,
         decon_fiducial=decon,
         decon_readout=decon and not fiducial_decon_only,

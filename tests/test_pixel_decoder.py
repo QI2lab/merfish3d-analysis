@@ -862,15 +862,15 @@ def test_bits_decode_in_round_one_before_world_mapping(
     from roifile import roiwrite
 
     from ist3d.cli.qi2lab_microscopes.segment_fiducial import run_cellpose
-    from ist3d.DataRegistration import (
-        DataRegistration,
+    from ist3d.preprocess import (
         GlobalRegistrationConfig,
+        istPreprocess,
     )
     from ist3d.utils.cellpose_rois import extract_pixel_rois
 
     fiducial = (reference.max(axis=0) * 60000).astype(np.uint16)
     datastore.save_local_corrected_image(fiducial, tile=0, round=0)
-    registration = DataRegistration(
+    registration = istPreprocess(
         datastore,
         decon_fiducial=False,
         verbose=0,

@@ -8,7 +8,7 @@ import pandas as pd
 from spot_data import readouts
 
 from ist3d import istDatastore
-from ist3d.DataRegistration import DataRegistration, _sum_pixels_in_roi
+from ist3d.preprocess import _sum_pixels_in_roi, istPreprocess
 from ist3d.storage import DEFAULT_DATASTORE_DIR
 from ist3d.storage.ome import edit_scene
 from ist3d.utils.rlgc import chunked_rlgc
@@ -150,7 +150,7 @@ if __name__ == "__main__":
     if args.model == "ufish-fine-tuned":
         predict_fine_tuned(ds, weights)
     else:
-        registration = DataRegistration(
+        registration = istPreprocess(
             ds,
             decon_fiducial=False,
             decon_readout=True,

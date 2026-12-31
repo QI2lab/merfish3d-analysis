@@ -17,9 +17,9 @@ def test_viewer_loads_real_scene_owned_fusion(image_datastore):
     image_datastore : istDatastore
         Datastore fixture with two overlapping tiles.
     """
-    from ist3d.DataRegistration import (
-        DataRegistration,
+    from ist3d.preprocess import (
         GlobalRegistrationConfig,
+        istPreprocess,
     )
 
     datastore = image_datastore
@@ -31,7 +31,7 @@ def test_viewer_loads_real_scene_owned_fusion(image_datastore):
         datastore.save_global_coord_xforms_um(
             np.eye(4), stage, datastore.voxel_size_zyx_um, tile=tile
         )
-    registration = DataRegistration(
+    registration = istPreprocess(
         datastore,
         decon_fiducial=False,
         verbose=0,

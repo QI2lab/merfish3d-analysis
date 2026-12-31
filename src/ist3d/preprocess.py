@@ -125,7 +125,7 @@ def _release_worker_gpu_memory() -> None:
 
 
 def _process_fiducial_rounds_on_gpu(
-    dr: "DataRegistration",
+    dr: "istPreprocess",
     round_list: Sequence[str],
     reference_image: np.ndarray,
     gpu_id: int,
@@ -134,7 +134,7 @@ def _process_fiducial_rounds_on_gpu(
 
     Parameters
     ----------
-    dr : DataRegistration
+    dr : istPreprocess
         Registration object pickled into the worker process. The worker uses its
         datastore, PSF list, deconvolution settings, and current tile id.
     round_list : sequence of str
@@ -198,7 +198,7 @@ def _process_fiducial_rounds_on_gpu(
 
 
 def _process_sofima_rounds_on_gpu(
-    dr: "DataRegistration",
+    dr: "istPreprocess",
     round_list: Sequence[str],
     gpu_id: int,
 ) -> None:
@@ -206,7 +206,7 @@ def _process_sofima_rounds_on_gpu(
 
     Parameters
     ----------
-    dr : DataRegistration
+    dr : istPreprocess
         Registration object pickled into the worker process.
     round_list : sequence of str
         Moving fiducial round identifiers assigned to this worker.
@@ -389,7 +389,7 @@ def _sum_pixels_in_roi(
 
 
 def _apply_bits_on_gpu(
-    dr: "DataRegistration",
+    dr: "istPreprocess",
     bit_list: Sequence[str],
     gpu_id: int = 0,
     auxiliary_channels: Sequence[tuple[int, int]] = (),
@@ -401,8 +401,8 @@ def _apply_bits_on_gpu(
 
     Parameters
     ----------
-    dr : DataRegistration
-        DataRegistration instance pickled into this process.
+    dr : istPreprocess
+        istPreprocess instance pickled into this process.
     bit_list : sequence of str
         Bit identifiers to process on this GPU.
     gpu_id : int
@@ -480,7 +480,7 @@ def _apply_bits_on_gpu(
     return True
 
 
-class DataRegistration:
+class istPreprocess:
     """Register 2D or 3D MERFISH data across rounds.
 
     Parameters

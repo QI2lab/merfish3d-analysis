@@ -5,9 +5,9 @@ import json
 import numpy as np
 import pytest
 
-from ist3d.DataRegistration import (
-    DataRegistration,
+from ist3d.preprocess import (
     GlobalRegistrationConfig,
+    istPreprocess,
 )
 from ist3d.utils.spacing import round_pixel_size_um, round_spacing_um
 
@@ -53,7 +53,7 @@ def test_global_fusion_receives_rounded_downsampled_spacing(
         tile=0,
         round=0,
     )
-    registration = DataRegistration(
+    registration = istPreprocess(
         datastore,
         decon_fiducial=False,
         verbose=0,

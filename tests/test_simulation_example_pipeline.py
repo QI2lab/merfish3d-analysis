@@ -243,10 +243,10 @@ def simulation_api() -> dict[str, Any]:
     from ist3d.cli.statphysbio_simulation.pixeldecode import (
         decode_pixels,
     )
-    from ist3d.DataRegistration import DataRegistration
+    from ist3d.preprocess import istPreprocess
 
     return {
-        "DataRegistration": DataRegistration,
+        "istPreprocess": istPreprocess,
         "calculate_F1": calculate_F1,
         "convert_simulation": convert_simulation,
         "convert_data": convert_data,
@@ -375,7 +375,7 @@ def _run_simulation_preprocess(
         Estimate residual SOFIMA transforms when True.
     """
     datastore = simulation_api["istDatastore"](acquisition_root / "istdatastore")
-    registration_factory = simulation_api["DataRegistration"](
+    registration_factory = simulation_api["istPreprocess"](
         datastore=datastore,
         perform_deformable_registration=perform_deformable_registration,
         overwrite_outputs=True,
