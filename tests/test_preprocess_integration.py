@@ -10,7 +10,7 @@ from yaozarrs import open_group
 
 from ist3d import istDatastore, istPreprocess
 from ist3d.preprocess import GlobalRegistrationConfig
-from ist3d.utils.psf import generate_qi2lab_psf
+from ist3d.utils.chromatic import generate_channel_psfs
 
 SPACING = np.array([0.3, 0.1, 0.1])
 SHIFTS = [(0, 0, 0), (1, 2, -2), (-1, -2, 2)]
@@ -30,12 +30,11 @@ def acquisition(image_datastore):
     store.voxel_size_zyx_um = SPACING
     store.tile_overlap = 0.5
     wavelengths = [(0.488, 0.520), (0.635, 0.670), (0.561, 0.580)]
-    psfs = [
-        generate_qi2lab_psf(
-            z_depth=21, voxel_size_zyx_um=tuple(SPACING), emission_wavelength_um=em
-        )
-        for _, em in wavelengths
-    ]
+    psfs = generate_channel_psfs(
+        num_z=21,
+        voxel_size_zyx_um=tuple(SPACING),
+        wavelengths_um=[em for _, em in wavelengths],
+    )
     store.channel_psfs = psfs
     rng = np.random.default_rng(41)
     fiducial = np.zeros((21, 128, 192), dtype=np.float32)

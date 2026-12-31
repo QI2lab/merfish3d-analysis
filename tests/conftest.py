@@ -202,32 +202,40 @@ def fiducials() -> np.ndarray:
 
 
 @pytest.fixture
-def single_round_acquisition(image_datastore):
-    """Record one fiducial and one barcode with their optical calibrations.
+def calibrated_readout(image_datastore):
+    """Calibrate one fiducial and one barcode for a nine-plane acquisition.
 
     Parameters
     ----------
     image_datastore : istDatastore
         Single-round, two-channel acquisition.
     """
-    from scipy.signal import fftconvolve
-
-    from ist3d.utils.psf import generate_qi2lab_psf
+    from ist3d.utils.chromatic import generate_channel_psfs
 
     store = image_datastore
+    store.channel_psfs = generate_channel_psfs(
+        num_z=9, voxel_size_zyx_um=store.voxel_size_zyx_um, wavelengths_um=(0.52, 0.67)
+    )
+    store.save_local_wavelengths_um((0.488, 0.52), 0, round=0)
+    return store
+
+
+@pytest.fixture
+def single_round_acquisition(calibrated_readout):
+    """Acquire native fiducial and barcode images of the same point sources.
+
+    Parameters
+    ----------
+    calibrated_readout : istDatastore
+        Single-round acquisition with calibrated channel PSFs.
+    """
+    from scipy.signal import fftconvolve
+
+    store = calibrated_readout
     rng = np.random.default_rng(12)
     spots = np.zeros((9, 96, 96), dtype=np.float32)
     for point in rng.integers([1, 8, 8], [8, 88, 88], size=(24, 3)):
         spots[tuple(point)] = 12000
-    store.channel_psfs = [
-        generate_qi2lab_psf(
-            z_depth=9,
-            voxel_size_zyx_um=tuple(store.voxel_size_zyx_um),
-            emission_wavelength_um=emission,
-        )
-        for emission in (0.52, 0.67)
-    ]
-    store.save_local_wavelengths_um((0.488, 0.52), 0, round=0)
     store.save_local_stage_position_zyx_um([0, 0, 0], np.eye(4), 0, 0)
     for c, psf in enumerate(store.channel_psfs):
         blurred = fftconvolve(spots, psf, mode="same")

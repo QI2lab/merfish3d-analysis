@@ -40,13 +40,15 @@ def test_deconvolution_uses_the_acquired_channel_psf(
     """
     from scipy.ndimage import convolve
 
-    z, y, x = np.indices((depth, 5, 5))
-    radius = ((z - depth // 2) / 0.8) ** 2 + (y - 2) ** 2 + ((x - 2) / 1.2) ** 2
-    # Keep the measured point source fixed and scale the other PSFs by wavelength.
-    wavelengths = np.array([0.52, 0.67, 0.58])
-    kernels = [np.exp(-0.5 * radius / w**2) for w in wavelengths / wavelengths[channel]]
+    from ist3d.utils.chromatic import generate_channel_psfs
+
     image_datastore.voxel_size_zyx_um = [1.5 if depth == 1 else 0.315, 0.081, 0.081]
-    image_datastore.channel_psfs = [k / k.sum() for k in kernels]
+    image_datastore.channel_psfs = generate_channel_psfs(
+        num_z=depth,
+        voxel_size_zyx_um=image_datastore.voxel_size_zyx_um,
+        wavelengths_um=(0.52, 0.67, 0.58),
+        psf_nx=5,
+    )
     psf = image_datastore.channel_psfs[channel]
     truth = np.zeros((9, 21, 25), dtype=np.float32)
     center = (4, 10, 12)
@@ -76,8 +78,7 @@ def test_deconvolution_uses_the_acquired_channel_psf(
     assert recovered[center] > 1.5 * native[center]
     assert recovered.sum() == pytest.approx(truth.sum(), rel=0.05)
     assert np.abs(recovered.astype(float) - truth).sum() < np.abs(native - truth).sum()
-    # The recovered photons must still explain the acquired image through the
-    # independently specified forward optical model (5% relative L1 residual).
+    # Reproject the recovered photons through the acquired channel.
     forward = convolve(recovered.astype(float), psf, mode="constant")
     assert np.abs(forward - native).sum() / native.sum() < 0.05
 
@@ -85,25 +86,18 @@ def test_deconvolution_uses_the_acquired_channel_psf(
 @pytest.mark.unit
 @pytest.mark.gpu
 @pytest.mark.parametrize("image_datastore", ["single_readout"], indirect=True)
-def test_deconvolution_retains_the_crop_that_fits_gpu_memory(cuda, image_datastore):
+def test_deconvolution_retains_the_crop_that_fits_gpu_memory(cuda, calibrated_readout):
     """Preserve a point source when the full FFT workspace exceeds the GPU budget.
 
     Parameters
     ----------
     cuda : module
         CuPy with an available CUDA device.
-    image_datastore : istDatastore
+    calibrated_readout : istDatastore
         Acquisition with a calibrated fiducial channel.
     """
-    from ist3d.utils.psf import generate_qi2lab_psf
-
-    store = image_datastore
-    psf = generate_qi2lab_psf(
-        z_depth=9,
-        voxel_size_zyx_um=tuple(store.voxel_size_zyx_um),
-        emission_wavelength_um=0.52,
-    )
-    store.channel_psfs = [psf]
+    store = calibrated_readout
+    psf = store.channel_psfs[0]
     image = np.pad(
         np.rint(50000 * psf).astype(np.uint16), ((0, 0), (230, 230), (230, 230))
     )
