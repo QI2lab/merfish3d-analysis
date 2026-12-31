@@ -587,272 +587,6 @@ class _RlgcCheckpoint:
         self.estimate = cp.asnumpy(recon)
 
 
-def _iterate(
-    observed: cp.ndarray,
-    region: tuple[slice, ...],
-    retained: tuple[slice, ...],
-    optics: _Optics,
-    field: cp.ndarray | None,
-    sensitivity: cp.ndarray,
-    *,
-    normalize_psf: bool,
-    max_iterations: int | None,
-    limit: float,
-    max_delta: float,
-    rng_seed: int | None,
-    use_kl: bool,
-    variance: np.float32,
-    checkpoint: _RlgcCheckpoint | None,
-    reconstruction: "_Reconstruction",
-    logger: logging.Logger | None,
-    log_prefix: str,
-) -> np.ndarray | None:
-    """Reconstruct one native-grid chunk, optionally parking at the KL trigger.
-
-    Parameters
-    ----------
-    observed : cupy.ndarray
-        Symmetrically padded nonnegative detector counts.
-    region : tuple of slice
-        Acquired pixels for scoring KL divergence.
-    retained : tuple of slice
-        Owned output window inside the padded grid.
-    optics : _Optics
-        Prepared forward, adjoint and consensus transfer functions.
-    field : cupy.ndarray or None
-        Optional padded detector YX response.
-    sensitivity : cupy.ndarray
-        Positive adjoint image of unit detector values.
-    normalize_psf : bool
-        Whether the optical kernel has unit mass.
-    max_iterations : int or None
-        Optional absolute iteration budget.
-    limit : float
-        Minimum updated-voxel fraction when KL is disabled.
-    max_delta : float
-        Minimum maximum-absolute relative update when KL is disabled.
-    rng_seed : int or None
-        Seed for independent half exposures in this chunk.
-    use_kl : bool
-        Evaluate the split KL rollback condition.
-    variance : numpy.float32
-        Read-noise variance in squared observation units.
-    checkpoint : _RlgcCheckpoint or None
-        Initial state to park or previously parked state to continue.
-    reconstruction : _Reconstruction
-        CUDA update and iteration observer for this image.
-    logger : logging.Logger or None
-        Optional diagnostic logger.
-    log_prefix : str
-        Context prepended to convergence diagnostics.
-    """
-
-    def forward(estimate: cp.ndarray) -> cp.ndarray:
-        """Project the object to measurement space.
-
-        Parameters
-        ----------
-        estimate : cupy.ndarray
-            Padded object estimate.
-        """
-        prediction = fft_conv(estimate, optics.otf, observed.shape)
-        if field is not None:
-            prediction *= field
-        return prediction
-
-    def adjoint(values: cp.ndarray) -> cp.ndarray:
-        """Backproject detector values to the object grid.
-
-        Parameters
-        ----------
-        values : cupy.ndarray
-            Measurement-space array consumed by the optical adjoint.
-        """
-        if field is not None:
-            values *= field
-        return fft_conv(values, optics.adjoint_otf, observed.shape)
-
-    resuming = checkpoint is not None and checkpoint.estimate is not None
-    if resuming:
-        recon, rng = checkpoint.restore()
-        completed = checkpoint.iterations
-        checkpoint.estimate = checkpoint.rng_buffers = None
-        use_kl = False
-        limit = max_delta = 0
-    else:
-        if field is None and normalize_psf:
-            level = observed[region].mean()
-        else:
-            mass = forward(cp.ones_like(observed)).sum(dtype=cp.float64)
-            level = observed.sum(dtype=cp.float64) / mass
-        recon = cp.full(observed.shape, level, dtype=cp.float32)
-        rng = cp.random.default_rng(rng_seed)
-        completed = 0
-
-    # Reserve the second iterate before starting so an allocation failure can
-    # select a smaller chunk before any completed work.
-    rollback_reserve = cp.empty_like(recon) if use_kl else None
-    previous_scores = (np.inf, np.inf)
-    previous_recon = None
-    pause_after_update = False
-    reason = "max_iterations"
-    while max_iterations is None or completed < max_iterations:
-        prediction = forward(recon)
-        split1, split2 = _split_counts(observed, rng, variance)
-        if use_kl:
-            clipped = cp.maximum(prediction[region], 0)
-            scores = tuple(
-                kl_div(clipped, cp.maximum(half[region] - 0.5 * variance, 0))
-                for half in (split1, split2)
-            )
-            del clipped
-            if scores[0] > previous_scores[0] and scores[1] > previous_scores[1]:
-                if checkpoint is None:
-                    recon = previous_recon
-                    completed -= 1
-                    reason = "split_kl"
-                    break
-                checkpoint.first_kl_stop = completed - 1
-                checkpoint.accepted = cp.asnumpy(previous_recon[retained])
-                checkpoint.provisional = cp.asnumpy(recon[retained])
-                # Complete this prepared update exactly once before parking.
-                pause_after_update = True
-            previous_scores = scores
-            previous_recon = recon
-
-        denominator = prediction
-        denominator += variance
-        cp.maximum(denominator, cp.float32(1e-12), out=denominator)
-        del prediction
-        split1 *= 2
-        split1 /= denominator
-        half1 = adjoint(split1)
-        del split1
-        half1 /= sensitivity
-        split2 *= 2
-        split2 /= denominator
-        half2 = adjoint(split2)
-        del split2
-        half2 /= sensitivity
-        half1 -= 1
-        half1 *= recon
-        half2 -= 1
-        half2 *= recon
-        half1 *= half2
-        del half2
-        if field is None:
-            consensus = fft_conv(half1, optics.interaction_otf, observed.shape)
-        else:
-            consensus = adjoint(forward(half1))
-            consensus /= sensitivity
-        del half1
-
-        measured_ratio = (observed + variance) / denominator
-        del denominator
-        ratio = adjoint(measured_ratio)
-        del measured_ratio
-        ratio /= sensitivity
-        cp.maximum(ratio, 0, out=ratio)
-        updated = reconstruction.update(recon, ratio, consensus)
-        del ratio
-
-        reason = None
-        if not use_kl and (limit > 0 or max_delta > 0):
-            fraction = float(cp.count_nonzero(consensus > 0)) / recon.size
-            delta = float(
-                cp.max(cp.abs(updated - recon)) / cp.maximum(updated.max(), 1e-12)
-            )
-            if fraction < limit:
-                reason = "limit"
-            elif delta < max_delta:
-                reason = "max_delta"
-        del consensus
-        recon = updated
-        completed += 1
-        if rollback_reserve is not None:
-            rollback_reserve = None
-        reconstruction.started = True
-        if reconstruction.callback is not None:
-            reconstruction.callback(completed, recon)
-        if pause_after_update or reason is not None:
-            break
-    else:
-        reason = "max_iterations"
-
-    if checkpoint is not None and not resuming:
-        checkpoint.park(recon, rng, completed)
-        return None
-
-    if logger is not None:
-        logger.info("%sstop=%s iterations=%d", log_prefix, reason, completed)
-    return cp.asnumpy(recon[retained])
-
-
-def _solve_chunk(
-    image: np.ndarray,
-    psf: np.ndarray,
-    pads: tuple[tuple[int, int], ...],
-    retained: tuple[slice, ...],
-    optics: _Optics,
-    *,
-    detector_response: np.ndarray | None,
-    normalize_psf: bool,
-    logger: logging.Logger | None,
-    **iteration_options: object,
-) -> np.ndarray | None:
-    """Prepare the optical model for a native ZYX window.
-
-    Parameters
-    ----------
-    image : numpy.ndarray
-        Calibrated input window before FFT padding.
-    psf : numpy.ndarray
-        Centered kernel in native ZYX coordinates.
-    pads : tuple of tuple
-        FFT padding widths before and after each axis.
-    retained : tuple of slice
-        Owned window on the padded grid.
-    optics : _Optics
-        Reusable optical buffers for the active FFT shape.
-    detector_response : numpy.ndarray or None
-        Optional response for this window in YX order.
-    normalize_psf : bool
-        Normalize the optical kernel to unit sum.
-    logger : logging.Logger or None
-        Diagnostic logger for the active solve.
-    iteration_options : keyword arguments
-        Iteration, convergence and checkpoint options for the reconstruction.
-    """
-    shape = tuple(size + sum(pad) for size, pad in zip(image.shape, pads, strict=True))
-    region = _observed_region_slices(pads)
-    optics.prepare(psf, shape, normalize_psf)
-    observed = cp.asarray(np.pad(image, pads, mode="symmetric"), dtype=cp.float32)
-    field = None
-    if detector_response is None:
-        if optics.sensitivity is None:
-            optics.sensitivity = fft_conv(
-                cp.ones_like(observed), optics.adjoint_otf, shape
-            )
-            cp.maximum(optics.sensitivity, cp.float32(1e-12), out=optics.sensitivity)
-        sensitivity = optics.sensitivity
-    else:
-        field = cp.asarray(np.pad(detector_response, pads[-2:], mode="symmetric"))
-        sensitivity = fft_conv(cp.broadcast_to(field, shape), optics.adjoint_otf, shape)
-        cp.maximum(sensitivity, cp.float32(1e-12), out=sensitivity)
-
-    return _iterate(
-        observed,
-        region,
-        retained,
-        optics,
-        field,
-        sensitivity,
-        normalize_psf=normalize_psf,
-        logger=logger,
-        **iteration_options,
-    )
-
-
 @dataclass
 class _Reconstruction:
     """Share settings across the chunks and retries of one image.
@@ -921,6 +655,212 @@ class _Reconstruction:
             "filter_update",
         )
 
+    def _solve(
+        self,
+        chunk: _Chunk,
+        optics: _Optics,
+        output: np.ndarray,
+        *,
+        shared: bool,
+        budget: int | None,
+        checkpoint: _RlgcCheckpoint | None = None,
+    ) -> _RlgcCheckpoint | None:
+        """Reconstruct a chunk or park it for a shared KL decision.
+
+        Parameters
+        ----------
+        chunk : _Chunk
+            Input and output windows on the native and padded grids.
+        optics : _Optics
+            Transfer functions reused for equal FFT shapes.
+        output : numpy.ndarray
+            Full ZYX volume receiving the chunk's accepted pixels.
+        shared : bool
+            Save a rollback candidate for a multi-chunk KL run.
+        budget : int or None
+            Maximum total updates, including any completed before resuming.
+        checkpoint : _RlgcCheckpoint or None
+            Previous estimate and random stream when resuming.
+        """
+        optics.prepare(self.psf, chunk.fft_shape, self.normalize_psf)
+        observed = cp.asarray(
+            np.pad(self.image[chunk.source], chunk.pads, mode="symmetric")
+        )
+        region = _observed_region_slices(chunk.pads)
+        retained = chunk.retained
+        response = None
+        if self.detector_response is not None:
+            response = cp.asarray(
+                np.pad(
+                    self.detector_response[chunk.source[-2:]],
+                    chunk.pads[-2:],
+                    mode="symmetric",
+                )
+            )
+
+        def forward(estimate: cp.ndarray) -> cp.ndarray:
+            """Predict the detector signal.
+
+            Parameters
+            ----------
+            estimate : cupy.ndarray
+                Padded ZYX emitter intensities.
+            """
+            prediction = fft_conv(estimate, optics.otf, observed.shape)
+            if response is not None:
+                prediction *= response
+            return prediction
+
+        def backproject(values: cp.ndarray) -> cp.ndarray:
+            """Backproject a detector signal and divide by its sensitivity.
+
+            Parameters
+            ----------
+            values : cupy.ndarray
+                Temporary ZYX buffer consumed by the adjoint.
+            """
+            if response is not None:
+                values *= response
+            projected = fft_conv(values, optics.adjoint_otf, observed.shape)
+            projected /= sensitivity
+            return projected
+
+        sensitivity = optics.sensitivity
+        if sensitivity is None:
+            weights = (
+                cp.ones_like(observed)
+                if response is None
+                else cp.broadcast_to(response, observed.shape)
+            )
+            sensitivity = fft_conv(weights, optics.adjoint_otf, observed.shape)
+            del weights
+            cp.maximum(sensitivity, cp.float32(1e-12), out=sensitivity)
+            if response is None:
+                optics.sensitivity = sensitivity
+
+        if checkpoint is None:
+            if response is None and self.normalize_psf:
+                level = observed[region].mean()
+            else:
+                mass = forward(cp.ones_like(observed)).sum(dtype=cp.float64)
+                level = observed.sum(dtype=cp.float64) / mass
+            recon = cp.full(observed.shape, level, dtype=cp.float32)
+            rng = cp.random.default_rng(
+                None if self.rng_seed is None else self.rng_seed + chunk.index
+            )
+            completed = 0
+        else:
+            recon, rng = checkpoint.restore()
+            completed = checkpoint.iterations
+
+        use_kl = self.use_kl and checkpoint is None
+        # Allocate the rollback workspace before accepting any updates. Only
+        # startup allocation failures can safely retry a smaller KL crop.
+        if use_kl:
+            previous_recon = cp.empty_like(recon)
+            previous_scores = (np.inf, np.inf)
+        candidates = None
+        reason = "max_iterations"
+        while budget is None or completed < budget:
+            prediction = forward(recon)
+            split1, split2 = _split_counts(observed, rng, self.variance)
+            if use_kl:
+                clipped = cp.maximum(prediction[region], 0)
+                scores = tuple(
+                    kl_div(clipped, cp.maximum(half[region] - 0.5 * self.variance, 0))
+                    for half in (split1, split2)
+                )
+                del clipped
+                if scores[0] > previous_scores[0] and scores[1] > previous_scores[1]:
+                    if not shared:
+                        recon = previous_recon
+                        completed -= 1
+                        reason = "split_kl"
+                        break
+                    candidates = (
+                        cp.asnumpy(previous_recon[retained]),
+                        cp.asnumpy(recon[retained]),
+                    )
+                previous_scores = scores
+
+            prediction += self.variance
+            cp.maximum(prediction, cp.float32(1e-12), out=prediction)
+            split1 *= 2
+            split1 /= prediction
+            half1 = backproject(split1)
+            del split1
+            split2 *= 2
+            split2 /= prediction
+            half2 = backproject(split2)
+            del split2
+            half1 -= 1
+            half1 *= recon
+            half2 -= 1
+            half2 *= recon
+            half1 *= half2
+            del half2
+            if response is None:
+                consensus = fft_conv(half1, optics.interaction_otf, observed.shape)
+            else:
+                consensus = backproject(forward(half1))
+            del half1
+
+            measured_ratio = (observed + self.variance) / prediction
+            del prediction
+            ratio = backproject(measured_ratio)
+            del measured_ratio
+            cp.maximum(ratio, 0, out=ratio)
+            # The ratio has no further use. Reuse its buffer for the new estimate.
+            updated = self.update(recon, ratio, consensus, ratio)
+            del ratio
+            if not self.use_kl:
+                if (
+                    self.limit > 0
+                    and float(cp.count_nonzero(consensus > 0)) / recon.size < self.limit
+                ):
+                    reason = "limit"
+                elif (
+                    self.max_delta > 0
+                    and float(
+                        cp.max(cp.abs(updated - recon))
+                        / cp.maximum(updated.max(), 1e-12)
+                    )
+                    < self.max_delta
+                ):
+                    reason = "max_delta"
+            del consensus
+            if use_kl:
+                previous_recon = recon
+            recon = updated
+            completed += 1
+            self.started = True
+            if self.callback is not None:
+                self.callback(completed, recon)
+            if candidates is not None:
+                # The halves are already drawn. Finish their update before
+                # parking to preserve the random stream on resume.
+                state = _RlgcCheckpoint(first_kl_stop=completed - 2)
+                state.accepted, state.provisional = candidates
+                state.park(recon, rng, completed)
+                return state
+            if reason != "max_iterations":
+                break
+
+        if shared:
+            state = _RlgcCheckpoint()
+            state.park(recon, rng, completed)
+            return state
+        if self.logger is not None:
+            self.logger.info(
+                "%schunk=%d stop=%s iterations=%d",
+                self.log_prefix,
+                chunk.index + 1,
+                reason,
+                completed,
+            )
+        output[chunk.destination] = cp.asnumpy(recon[retained])
+        return None
+
     def _run_chunks(self, chunks: list[_Chunk], verbose: int) -> np.ndarray:
         """Resume early stops up to the largest accepted chunk iteration.
 
@@ -939,46 +879,6 @@ class _Reconstruction:
         checkpoints: dict[int, _RlgcCheckpoint] = {}
         common_stop = 0
 
-        def solve(
-            chunk: _Chunk, state: _RlgcCheckpoint | None, budget: int | None
-        ) -> np.ndarray | None:
-            """Visit one chunk with its spatially assigned seed and response.
-
-            Parameters
-            ----------
-            chunk : _Chunk
-                Native image and FFT windows.
-            state : _RlgcCheckpoint or None
-                State to park or resume for this chunk.
-            budget : int or None
-                Maximum number of updates in the call.
-            """
-            crop = self.image[chunk.source]
-            response = (
-                None
-                if self.detector_response is None
-                else self.detector_response[chunk.source[-2:]]
-            )
-            return _solve_chunk(
-                crop,
-                self.psf,
-                chunk.pads,
-                chunk.retained,
-                optics,
-                detector_response=response,
-                logger=self.logger,
-                log_prefix=f"{self.log_prefix}chunk={chunk.index + 1}/{len(chunks)} ",
-                max_iterations=budget,
-                use_kl=self.use_kl,
-                checkpoint=state,
-                reconstruction=self,
-                rng_seed=None if self.rng_seed is None else self.rng_seed + chunk.index,
-                normalize_psf=self.normalize_psf,
-                variance=self.variance,
-                limit=self.limit,
-                max_delta=self.max_delta,
-            )
-
         for chunk in tqdm(
             chunks, desc="decon", unit="chunk", disable=verbose < 1, leave=False
         ):
@@ -993,10 +893,13 @@ class _Reconstruction:
                     chunk.shape,
                 )
             if not shared:
-                output[chunk.destination] = solve(chunk, None, self.max_iterations)
+                self._solve(
+                    chunk, optics, output, shared=False, budget=self.max_iterations
+                )
                 continue
-            state = _RlgcCheckpoint()
-            solve(chunk, state, self.max_iterations)
+            state = self._solve(
+                chunk, optics, output, shared=True, budget=self.max_iterations
+            )
             checkpoints[chunk.index] = state
             accepted = (
                 state.iterations if state.first_kl_stop is None else state.first_kl_stop
@@ -1026,7 +929,15 @@ class _Reconstruction:
                 result = state.provisional
             elif state.iterations < common_stop:
                 state.accepted = state.provisional = None
-                result = solve(chunk, state, common_stop)
+                self._solve(
+                    chunk,
+                    optics,
+                    output,
+                    shared=False,
+                    budget=common_stop,
+                    checkpoint=state,
+                )
+                continue
             else:
                 result = state.estimate[chunk.retained]
             output[chunk.destination] = result
