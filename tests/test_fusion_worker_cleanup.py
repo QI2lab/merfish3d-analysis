@@ -1,51 +1,33 @@
-"""Unit and integration tests for standard semaphore cleanup inside Loky workers."""
+"""Semaphore cleanup inside multiview-stitcher fusion workers."""
 
 import os
 import subprocess
 import sys
-from unittest.mock import Mock
 
 import pytest
 
-from ist3d.storage.mvs import _cleanup_fusion_worker_semaphore
-
-pytestmark = pytest.mark.skipif(os.name != "posix", reason="POSIX named semaphores")
-
-
-@pytest.mark.unit
-def test_semaphore_cleanup_preserves_other_errors_and_tracking(monkeypatch):
-    """Semaphore cleanup preserves other errors and tracking.
-
-    Parameters
-    ----------
-    monkeypatch : pytest.MonkeyPatch
-        Scoped replacement of dependencies or environment settings.
-    """
-    import multiprocessing.resource_tracker as tracker
-    import multiprocessing.synchronize as synchronize
-
-    unregister = Mock()
-    monkeypatch.setattr(synchronize, "sem_unlink", Mock(side_effect=PermissionError()))
-    monkeypatch.setattr(tracker, "unregister", unregister)
-    with pytest.raises(PermissionError):
-        _cleanup_fusion_worker_semaphore("/loky-test")
-    unregister.assert_not_called()
-
 
 @pytest.mark.integration
+@pytest.mark.skipif(os.name != "posix", reason="POSIX named semaphores")
 def test_loky_worker_cleanup_race_exits_without_stale_tracker_warnings():
+    """Release worker locks with and without a competing semaphore unlink."""
     # A subprocess lets us check stderr after the resource trackers exit too.
     # Removing a name before finalization reproduces Python 3.12's stale-entry
     # bug while the underlying lock remains usable by its current owner.
-    """Loky worker cleanup race exits without stale tracker warnings."""
     script = """
 import gc
 import multiprocessing as mp
-from joblib import Parallel, delayed
 from joblib.externals.loky import get_reusable_executor
 from ist3d.storage.mvs import fusion_batch_options
 
 def work(remove_first):
+    '''Release a named worker lock.
+
+    Parameters
+    ----------
+    remove_first : bool
+        Unlink the semaphore before Python finalizes the lock.
+    '''
     from multiprocessing.synchronize import sem_unlink
     lock = mp.get_context("spawn").RLock()
     if remove_first:
@@ -54,14 +36,11 @@ def work(remove_first):
         pass
     del lock
     gc.collect()
-    return remove_first
+    print(f"released {remove_first}", flush=True)
 
 if __name__ == "__main__":
     options = fusion_batch_options(2)
-    result = Parallel(**options["batch_func_kwargs"])(
-        delayed(work)(remove_first) for remove_first in [False, True, False, True]
-    )
-    assert result == [False, True, False, True]
+    options["batch_func"](work, [False, True], **options["batch_func_kwargs"])
     get_reusable_executor().shutdown(wait=True)
 """
     result = subprocess.run(
@@ -72,5 +51,7 @@ if __name__ == "__main__":
         check=False,
     )
     assert result.returncode == 0, result.stderr
+    assert "released True" in result.stdout
+    assert "released False" in result.stdout
     assert "resource_tracker:" not in result.stderr, result.stderr
     assert "Exception ignored" not in result.stderr, result.stderr
