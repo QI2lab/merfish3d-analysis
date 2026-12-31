@@ -7,6 +7,29 @@ from ist3d import istDecode
 
 @pytest.mark.unit
 @pytest.mark.gpu
+def test_global_normalization_pools_per_tile_intensity_tails(image_datastore, cuda):
+    """Pool pixels beyond each tile's own cutoff across host and GPU memory.
+
+    Parameters
+    ----------
+    image_datastore : istDatastore
+        Four-bit acquisition for the iterative decoder.
+    cuda : module
+        CuPy with an available CUDA device.
+    """
+    decoder = istDecode(image_datastore, merfish_bits=4)
+    dim = np.arange(1, 11, dtype=np.float32).reshape(1, 2, 5)
+    images = [dim, dim[:0], cuda.asarray(dim + 100)]
+    background = decoder._normalization_tail_median(images, 10)
+    scale = decoder._normalization_tail_median(images, 90, background=background)
+    # The lower tails contain 1 and 101. Only 110 survives the upper cutoff
+    # after subtracting the pooled background and clipping at zero.
+    assert float(background) == 51
+    assert float(scale) == 59
+
+
+@pytest.mark.unit
+@pytest.mark.gpu
 @pytest.mark.parametrize("normalization", ["none", "global", "iterative"])
 @pytest.mark.parametrize("image_datastore", ["three_genes"], indirect=True)
 def test_decode_pixels_matches_known_codewords_magnitudes_and_rejections(
