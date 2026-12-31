@@ -22,7 +22,7 @@ if TYPE_CHECKING:
 # Round sqrt(2 - sqrt(3)) up to include one missing on-bit of a weight-four word.
 DEFAULT_DECODE_DISTANCE_THRESHOLD = 0.5177
 DEFAULT_DECODE_MAGNITUDE_THRESHOLD = 0.20
-DEFAULT_UFISH_THRESHOLD = 0.15
+DEFAULT_UFISH_THRESHOLD = 0.125
 COSINE_GRADIENT_TOLERANCE = 1e-5
 COSINE_LOSS_TOLERANCE = 1e7 * np.finfo(np.float64).eps
 
@@ -54,7 +54,7 @@ class CosineOptimizationConfig:
     """
 
     histogram_quantile: float = 0.9
-    magnitude_threshold: float | Sequence[float] = 0.75
+    magnitude_threshold: float | Sequence[float] = 1.5
     distance_threshold: float = DEFAULT_DECODE_DISTANCE_THRESHOLD
     min_area: int = 5
     max_area: int = 12
