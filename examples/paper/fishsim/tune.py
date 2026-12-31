@@ -24,6 +24,7 @@ def tune(
     three_pixel: bool = True,
     selected: pd.Series | None = None,
     ufish_threshold: float = 0.125,
+    magnitude_threshold: float = 0.35,
 ) -> pd.DataFrame:
     """Fit and score CoSiD settings on a single synthetic image.
 
@@ -36,16 +37,17 @@ def tune(
         single-pixel-inclusive distance sweep.
     selected : pandas.Series or None, default None
         Best settings from the preceding stage. None fits the penalty grid.
-    ufish_threshold : float
+    ufish_threshold : float, default 0.125
         Retain readout intensities above this U-FISH response.
+    magnitude_threshold : float, default 0.35
+        Minimum magnitude for three-pixel calls during the penalty search.
     """
-    from penalties import GRID, train
+    from penalties import train
 
     path = resolve_datastore_path(folder.parent / "ufish" / folder.name)
     ds = istDatastore(path)
     if three_pixel:
         config = CosineOptimizationConfig()
-        magnitude = 0.35
     else:
         _, _, metadata = ds.load_decode_normalization_vectors("cosid-paper", "cosid")
         if metadata is None:
@@ -53,10 +55,10 @@ def tune(
                 f"Run decode_field.py --paper on {path.parent} first."
             )
         config = CosineOptimizationConfig(**metadata["config"])
-        magnitude = config.magnitude_threshold
+        magnitude_threshold = config.magnitude_threshold
     fit_thresholds = (config.magnitude_threshold,)
-    decode_thresholds = (magnitude,)
-    grid = GRID if selected is None else ((selected.l2, selected.entropy),)
+    decode_thresholds = (magnitude_threshold,)
+    grid = None if selected is None else ((selected.l2, selected.entropy),)
     if selected is not None and "fit_magnitude" in selected:
         fit_thresholds = (selected.fit_magnitude,)
         decode_thresholds = (selected.decode_magnitude,)

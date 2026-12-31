@@ -59,7 +59,6 @@ FIELDS = {
         ],
     ),
 }
-PENALTIES = {"culture": (0.001, 1.0), "tissue": (0.01, 0.1), "zhuang": (0.001, 0.01)}
 
 
 def make_decoder(
@@ -67,7 +66,7 @@ def make_decoder(
     sample: str,
     method: str,
     key: str,
-    penalties: tuple[float, float],
+    penalties: tuple[float, float] | None = None,
 ) -> istDecode:
     """Build a decoder for one named run.
 
@@ -81,11 +80,17 @@ def make_decoder(
         Iterative or CoSiD decoding.
     key : str
         Datastore run key.
-    penalties : tuple of float
-        CoSiD L2 and entropy coefficients.
+    penalties : tuple of float or None, default None
+        CoSiD L2 and entropy coefficients. None uses the sample settings.
     """
     cosine_config = None
     if method == "cosid":
+        if penalties is None:
+            penalties = {
+                "culture": (0.001, 1.0),
+                "tissue": (0.01, 0.1),
+                "zhuang": (0.001, 0.01),
+            }[sample]
         cosine_config = CosineOptimizationConfig(
             penalty_l2=penalties[0],
             penalty_entropy=penalties[1],
@@ -196,7 +201,7 @@ def run(sample: str, output: Path, method: str, area: int) -> None:
     previous = ds.load_chromatic_affine_transforms_zyx_um()
     try:
         ds.save_chromatic_affine_transforms_zyx_um({})
-        decoder = make_decoder(ds, sample, method, key, PENALTIES[sample])
+        decoder = make_decoder(ds, sample, method, key)
         magnitude = fit(decoder, sample, area)
         (output / f"{key}-chromatic.json").write_text(
             json.dumps(ds.load_chromatic_affine_transforms_zyx_um())
