@@ -199,3 +199,56 @@ def test_reference_point_mapping_uses_physical_round_and_flow_lattice():
         initial_reference_points=interior + np.array([[0.1, -0.05, 0.1]]) * spacing,
     )
     np.testing.assert_allclose(cp.asnumpy(recovered), interior, atol=4e-5, rtol=0)
+
+
+@pytest.mark.unit
+def test_select_calibration_by_channel_and_wavelength():
+    """Resolve channels by priority and reject unusable optimizer transforms."""
+    from ist3d.utils.decode_warping import (
+        optimizer_chromatic_affine,
+        select_chromatic_affine,
+    )
+
+    blue = np.eye(4)
+    red = np.eye(4)
+    red[2, 3] = 0.25
+    channels = {
+        "blue": {"channel_index": 0, "wavelength_um": 0.52, "affine_zyx_um": blue},
+        "red": {"channel_index": 1, "wavelength_um": 0.67, "affine_zyx_um": red},
+    }
+    calibration = {
+        "channels": channels,
+        "estimator": "decoded_rna_ufish_centroid_z_translation_yx_radial_scale_ransac",
+    }
+    np.testing.assert_array_equal(
+        select_chromatic_affine(calibration, channel_name="red", channel_index=0), red
+    )
+    np.testing.assert_array_equal(
+        select_chromatic_affine(calibration, channel_index=0, wavelength_um=0.67), blue
+    )
+    np.testing.assert_array_equal(optimizer_chromatic_affine(calibration, 0.67), red)
+    for bad in [np.zeros((4, 4)), np.eye(3), np.full((4, 4), np.nan), "invalid"]:
+        channels["red"]["affine_zyx_um"] = bad
+        assert optimizer_chromatic_affine(calibration, 0.67) is None
+    channels["red"] = None
+    assert optimizer_chromatic_affine(calibration, 0.67) is None
+    assert select_chromatic_affine({"channels": []}, channel_name="blue") is None
+
+
+@pytest.mark.unit
+def test_unregistered_round(image_datastore):
+    """Distinguish an aligned first round from missing registration data.
+
+    Parameters
+    ----------
+    image_datastore : istDatastore
+        Two-round acquisition without saved transforms.
+    """
+    from ist3d.utils.decode_warping import load_bit_round_transform_zyx_um
+
+    ds = image_datastore
+    ref, transform = load_bit_round_transform_zyx_um(ds, tile=0, bit_id=ds.bit_ids[0])
+    assert ref is None
+    np.testing.assert_array_equal(transform, np.eye(4))
+    with pytest.raises(RuntimeError, match="Missing local round transform"):
+        load_bit_round_transform_zyx_um(ds, tile=0, bit_id=ds.bit_ids[1])

@@ -275,3 +275,22 @@ def test_ufish_ransac_chromatic_fit_from_decoded_volume(
         ]
         assert channel["status"] == "retained"
         assert channel["diagnostics"]["status"] == status
+
+
+@pytest.mark.unit
+@pytest.mark.gpu
+def test_rna_correspondence_support():
+    """Report unusable or underdetermined physical correspondences."""
+    points = np.zeros((20, 3))
+    config = ChromaticAffineEstimationConfig()
+    for target, weights, status in [
+        (points[:, :2], None, "invalid_point_shape"),
+        (points, np.ones(3), "invalid_weight_shape"),
+        (points, np.full(20, np.nan), "invalid_weights"),
+        (points, None, "insufficient_lateral_spatial_rank"),
+    ]:
+        affine, diagnostics = fit_rna_chromatic_affine(
+            points, target, weights=weights, config=config
+        )
+        assert affine is None
+        assert diagnostics["status"] == status

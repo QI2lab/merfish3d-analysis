@@ -174,3 +174,102 @@ def test_bead_pairs_require_mutual_support():
     for key in ["channel002", "channel003"]:
         assert channels[key]["status"] == "identity_fallback"
         np.testing.assert_array_equal(channels[key]["affine_zyx_um"], np.eye(4))
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "options, message",
+    [
+        ({"patch_radius_xy": 0}, "support"),
+        ({"min_pairs": 2}, "sample"),
+        ({"ransac_max_iterations": 1}, "iteration limits"),
+        ({"scale_regularization": -1}, "penalties"),
+    ],
+)
+def test_chromatic_fit_limits(options, message):
+    """Require positive centroid support and enough pairs to fit a transform.
+
+    Parameters
+    ----------
+    options : dict
+        Invalid centroid or consensus settings.
+    message : str
+        Constraint that prevents calibration.
+    """
+    from ist3d.utils.chromatic import ChromaticAffineEstimationConfig
+
+    with pytest.raises(ValueError, match=message):
+        ChromaticAffineEstimationConfig(**options)
+
+
+@pytest.mark.unit
+def test_bead_plane_axes_and_channel_metadata(tmp_path):
+    """Normalize a single-timepoint CYX stack and check channel metadata.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Directory for a multichannel TIFF lacking calibration metadata.
+    """
+    path = tmp_path / "planes.tif"
+    planes = np.arange(2 * 8 * 9, dtype=np.uint16).reshape(1, 2, 8, 9)
+    imwrite(
+        path, planes, kind="shaped", photometric="minisblack", metadata={"axes": "TCYX"}
+    )
+    channels = (0.52, 0.67)
+    stack, metadata = load_bead_channel_stack(path, wavelengths_um=channels)
+    np.testing.assert_array_equal(stack, planes.transpose(1, 0, 2, 3))
+    assert metadata["channel_names"] == ["channel000", "channel001"]
+    for arguments, reason in [
+        ({}, "wavelengths are required"),
+        ({"wavelengths_um": [0.52]}, "Expected 2 wavelengths"),
+        ({"voxel_size_zyx_um": (1, 1)}, "three values"),
+        ({"channel_axis": "CYX"}, "dimensions"),
+        ({"channel_axis": "CTYX"}, "non-singleton"),
+        ({"channel_axis": "TZYX"}, "channel axis"),
+        ({"channel_axis": "TCZX"}, "Y and X"),
+    ]:
+        with pytest.raises(ValueError, match=reason):
+            load_bead_channel_stack(path, **arguments)
+
+
+@pytest.mark.unit
+def test_bead_affine_rejects_outlying_pair():
+    """Fit a translation after removing one spurious localization."""
+    from ist3d.utils.chromatic import fit_affine_source_to_reference
+
+    source = np.indices((3, 3, 3)).reshape(3, -1).T
+    target = source + np.array([0.2, 0.1, -0.2])
+    target[13, 0] += 2
+    affine, diagnostics = fit_affine_source_to_reference(
+        source, target, outlier_threshold_um=0.25
+    )
+    assert diagnostics["used_beads"] == 26
+    np.testing.assert_allclose(affine[:3, 3], [0.2, 0.1, -0.2])
+
+
+@pytest.mark.unit
+@pytest.mark.gpu
+def test_shared_lateral_psf():
+    """Deconvolve two single-plane channels with one normalized PSF."""
+    from scipy.ndimage import convolve
+
+    from ist3d.utils.chromatic import deconvolve_channels, generate_channel_psfs
+
+    stack = np.zeros((2, 1, 64, 64), np.float32)
+    stack[0, 0, 12, 20] = 1000
+    stack[1, 0, 31, 42] = 2000
+    psf = generate_channel_psfs(
+        num_z=1, voxel_size_zyx_um=(0.3, 0.1, 0.1), wavelengths_um=[0.52], psf_nx=15
+    )
+    measured = convolve(stack + 4, psf[0][None])
+    output = deconvolve_channels(measured, psf, crop_yx=64)
+    assert output.shape == stack.shape
+    for observed, source in zip(output, stack, strict=True):
+        assert observed.argmax() == source.argmax()
+    with pytest.raises(ValueError, match="one shared PSF"):
+        deconvolve_channels(stack, [])
+    with pytest.raises(ValueError, match="three values"):
+        generate_channel_psfs(
+            num_z=1, voxel_size_zyx_um=(0.1, 0.1), wavelengths_um=[0.52]
+        )
