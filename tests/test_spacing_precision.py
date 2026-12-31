@@ -5,10 +5,6 @@ import json
 import numpy as np
 import pytest
 
-from ist3d.DataRegistration import (
-    DataRegistration,
-    GlobalRegistrationConfig,
-)
 from ist3d.utils.spacing import round_pixel_size_um, round_spacing_um
 
 
@@ -33,19 +29,17 @@ def test_spacing_rounding_and_serialization_do_not_leak_float32_digits(dtype):
 @pytest.mark.integration
 @pytest.mark.parametrize("create_tiff", [False, True])
 @pytest.mark.parametrize("image_datastore", ["one_tile"], indirect=True)
-def test_global_fusion_receives_rounded_downsampled_spacing(
-    image_datastore, create_tiff
-):
+def test_global_fusion_receives_rounded_downsampled_spacing(preprocessor, create_tiff):
     """Global fusion receives rounded downsampled spacing.
 
     Parameters
     ----------
-    image_datastore : istDatastore
-        Calibrated single-tile acquisition.
+    preprocessor : istPreprocess
+        Register and fuse the corrected fiducials.
     create_tiff : bool
         Export the maximum projection in addition to its NGFF image.
     """
-    datastore = image_datastore
+    datastore = preprocessor.datastore
     datastore.voxel_size_zyx_um = [0.31561, 0.107999995, 0.107999995]
     datastore.save_local_stage_position_zyx_um([0, 0, 0], np.eye(4), tile=0, round=0)
     datastore.save_local_corrected_image(
@@ -53,13 +47,7 @@ def test_global_fusion_receives_rounded_downsampled_spacing(
         tile=0,
         round=0,
     )
-    registration = DataRegistration(
-        datastore,
-        decon_fiducial=False,
-        verbose=0,
-        global_registration_config=GlobalRegistrationConfig(fusion_workers=1),
-    )
-    registration.fuse_global_registered(create_max_proj_tiff=create_tiff)
+    preprocessor.fuse_global_registered(create_max_proj_tiff=create_tiff)
     assert datastore.datastore_state["Fused"] is True
     assert datastore.fiducial_projection_tiff_path.is_file() == create_tiff
     _, attrs = datastore.load_global_fused_image(return_future=False)

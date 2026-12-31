@@ -19,7 +19,6 @@ from ist3d.cli.qi2lab_microscopes.create_datastore import (
     _match_acquisition_shape,
 )
 from ist3d.storage import DEFAULT_DATASTORE_DIR
-from ist3d.storage.ome import edit_scene
 from ist3d.utils.dataio import read_metadatafile
 from ist3d.utils.spacing import round_spacing_um
 
@@ -140,12 +139,10 @@ def _apply_synthetic_chromatic_aberration(
     numpy.ndarray
         Chromatically shifted image with the same shape and dtype as input.
     """
-    from ist3d.utils.local_registration import (
-        warp_array_to_reference_gpu,
-    )
+    from ist3d.utils.local_registration import warp_array_to_reference_gpu
 
     affines = synthetic_chromatic_affines_zyx_um(
-        tuple(int(v) for v in image_zyx.shape),
+        image_zyx.shape,
         voxel_size_zyx_um,
         emission_wavelengths_um,
         shift_scale=shift_scale,
@@ -378,7 +375,7 @@ def convert_data(
             position_list.append(np.asarray(temp))
         position_list = np.asarray(position_list)
 
-        with edit_scene(datastore.tile_scene_path):
+        with datastore.edit_tile_scene():
             for tile_idx in tqdm(range(num_tiles), desc="tile", leave=False):
                 # load raw image
                 image_path = (

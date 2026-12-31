@@ -10,26 +10,22 @@ from ist3d.cli.qi2lab_microscopes import fuseall
 @pytest.mark.integration
 @pytest.mark.parametrize("sharded", [False, True], ids=["unsharded", "sharded"])
 def test_fuseall_writes_tiffs_in_fused_directory_after_fiducial_fusion(
-    image_datastore, sharded
+    preprocessor, sharded
 ):
     """Fuseall writes tiffs in fused directory after fiducial fusion.
 
     Parameters
     ----------
-    image_datastore : istDatastore
-        Synthetic acquisition datastore.
+    preprocessor : istPreprocess
+        Register and fuse the corrected fiducials.
     sharded : bool
         Store native images in sharded Zarr arrays.
     """
     from yaozarrs import open_group, v06
 
-    from ist3d.DataRegistration import (
-        DataRegistration,
-        GlobalRegistrationConfig,
-    )
     from ist3d.viewer.fused import load_fused_channels
 
-    datastore = image_datastore
+    datastore = preprocessor.datastore
     channel_ids = ["fiducial", *datastore.bit_ids]
     storage = {"chunks": (3, 5, 7), "shards": (6, 15, 21)} if sharded else {}
     for tile in range(2):
@@ -67,7 +63,6 @@ def test_fuseall_writes_tiffs_in_fused_directory_after_fiducial_fusion(
             datastore=datastore,
             tile_id=datastore.tile_ids[0],
             channel_ids=channel_ids,
-            spacing_zyx_um=dict(zip("zyx", datastore.voxel_size_zyx_um, strict=True)),
         )
         sim = msi_utils.get_sim_from_msim(msim)
         assert spatial_image_utils.is_xarray_zarr_backed(sim)
@@ -82,13 +77,7 @@ def test_fuseall_writes_tiffs_in_fused_directory_after_fiducial_fusion(
                 sim.isel(t=0, c=channel, z=roi[0], y=roi[1], x=roi[2]).values,
                 source[roi].read().result(),
             )
-    registration = DataRegistration(
-        datastore,
-        decon_fiducial=False,
-        verbose=0,
-        global_registration_config=GlobalRegistrationConfig(fusion_workers=1),
-    )
-    registration.fuse_global_registered(create_max_proj_tiff=False)
+    preprocessor.fuse_global_registered(create_max_proj_tiff=False)
     assert datastore.fused_image_path().parent == datastore.fused_scene_path()
 
     if sharded:
@@ -206,7 +195,6 @@ def test_channel_global_transforms_follow_repository_conventions(
         datastore=datastore,
         tile_id=datastore.tile_ids[0],
         channel_ids=["fiducial", *datastore.bit_ids],
-        spacing_zyx_um=dict(zip("zyx", datastore.voxel_size_zyx_um, strict=True)),
     )
     transforms = msi_utils.get_transform_from_msim(msim, "global_registered")
     # Y reflection reverses the inverse 1.5 µm round shift in world coordinates.

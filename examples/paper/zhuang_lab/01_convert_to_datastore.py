@@ -21,7 +21,6 @@ from tqdm import tqdm
 
 from ist3d import istDatastore
 from ist3d.storage import DEFAULT_DATASTORE_DIR
-from ist3d.storage.ome import edit_scene
 from ist3d.utils.imageprocessing import estimate_and_apply_illumination
 
 app = typer.Typer(pretty_exceptions_enable=False)
@@ -191,7 +190,7 @@ def convert_data(
             raw = imread(path).swapaxes(-1, -2)
             origin = stage_positions[tile]
 
-        with edit_scene(datastore.tile_scene_path):
+        with datastore.edit_tile_scene():
             for i, volume in enumerate(raw):
                 fiducial = i == len(rs_columns)
                 channel = 0 if fiducial else 1 + int(colors[i] == 750)

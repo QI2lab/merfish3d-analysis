@@ -414,6 +414,7 @@ settings and the channel fields. Pass `image_name="feature_predictor_data"`
 to read the U-FISH input name (`source_image`) with the channel fields, or
 `image_name=None` for channel fields alone.
 
+Use `with datastore.edit_tile_scene():` to group related writes under one lock.
 Serial imports write native pixels directly through TensorStore and update
 the tile Scene once per round or field. Global registration saves all tile
 transforms together. Parallel workers lock only the shared Scene metadata.

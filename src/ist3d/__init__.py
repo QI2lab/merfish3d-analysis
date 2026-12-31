@@ -11,17 +11,19 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from ist3d.datastore import istDatastore
+    from ist3d.preprocess import istPreprocess
 
 __version__ = "0.16.0"
 __author__ = "Douglas Shepherd"
 __email__ = "douglas.shepherd@asu.edu"
 
 __all__ = [
-    "DataRegistration",
     "PixelDecoder",
     "datastore",
     "decoding",
     "istDatastore",
+    "istPreprocess",
+    "preprocess",
     "storage",
     "utils",
     "viewer",
@@ -29,7 +31,7 @@ __all__ = [
 
 
 def __getattr__(name: str) -> ModuleType | type:
-    """Load the datastore class or a public submodule on first access.
+    """Load a public class or submodule on first access.
 
     Parameters
     ----------
@@ -39,7 +41,7 @@ def __getattr__(name: str) -> ModuleType | type:
     Returns
     -------
     types.ModuleType or type
-        Requested submodule or datastore class.
+        Requested class or submodule.
     """
     if name not in __all__:
         raise AttributeError(f"module '{__name__}' has no attribute '{name}'")
@@ -48,6 +50,10 @@ def __getattr__(name: str) -> ModuleType | type:
         from ist3d.datastore import istDatastore
 
         value = istDatastore
+    elif name == "istPreprocess":
+        from ist3d.preprocess import istPreprocess
+
+        value = istPreprocess
     else:
         value = import_module(f".{name}", __name__)
     globals()[name] = value

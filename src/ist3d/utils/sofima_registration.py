@@ -156,75 +156,43 @@ def _stabilize_axial_flow_component(
         Flow field with the Z channel clipped around its robust median, and
         metadata describing the clipping.
     """
-    stabilized = np.asarray(flow_xyz, dtype=np.float32).copy()
-    if stabilized.shape[0] != 3:
-        raise ValueError("SOFIMA flow field must have three XYZ channels.")
+    axial = flow_xyz[2]
+    finite = np.isfinite(axial)
+    values = axial[finite]
+    median = float(np.median(values)) if values.size else 0.0
+    limit = config.max_local_z_displacement_px
+    stabilized = flow_xyz.copy()
+    clipped = stabilized[2]
+    np.clip(axial, median - limit, median + limit, out=clipped)
+    clipped[~finite] = median
 
-    axial_flow = stabilized[2]
-    finite_mask = np.isfinite(axial_flow)
-    if not np.any(finite_mask):
-        stabilized[2] = 0.0
-        return stabilized, {
-            "axial_flow_stabilized": True,
-            "axial_flow_valid_vectors": 0,
-            "axial_flow_median_px": 0.0,
-            "axial_flow_max_local_displacement_px": (
-                float(config.max_local_z_displacement_px)
-            ),
-            "axial_flow_clipped_vectors": int(axial_flow.size),
-        }
-
-    finite_values = axial_flow[finite_mask]
-    median_z = float(np.median(finite_values))
-    lower = median_z - float(config.max_local_z_displacement_px)
-    upper = median_z + float(config.max_local_z_displacement_px)
-    clipped = np.clip(axial_flow, lower, upper)
-    clipped = np.where(finite_mask, clipped, median_z)
-    clipped_count = int(
-        np.sum(np.abs(clipped - axial_flow) > config.normalization_epsilon)
-    )
-    stabilized[2] = clipped.astype(np.float32, copy=False)
-
-    return stabilized, {
+    metadata = {
         "axial_flow_stabilized": True,
-        "axial_flow_valid_vectors": int(np.sum(finite_mask)),
-        "axial_flow_median_px": median_z,
-        "axial_flow_max_local_displacement_px": (
-            float(config.max_local_z_displacement_px)
-        ),
-        "axial_flow_clipped_vectors": clipped_count,
-        "axial_flow_preclip_min_px": float(np.min(finite_values)),
-        "axial_flow_preclip_max_px": float(np.max(finite_values)),
+        "axial_flow_valid_vectors": values.size,
+        "axial_flow_median_px": median,
+        "axial_flow_max_local_displacement_px": limit,
+        "axial_flow_clipped_vectors": axial.size,
     }
+    if values.size:
+        metadata["axial_flow_clipped_vectors"] = int(
+            np.count_nonzero(np.abs(clipped - axial) > config.normalization_epsilon)
+        )
+        metadata["axial_flow_preclip_min_px"] = float(values.min())
+        metadata["axial_flow_preclip_max_px"] = float(values.max())
+    return stabilized, metadata
 
 
-def _normalized_mean_squared_error(
-    fixed_zyx: np.ndarray,
-    moving_zyx: np.ndarray,
-) -> float:
-    """
-    Return normalized mean-squared error between two images.
+def _normalize_fiducial(image: np.ndarray) -> np.ndarray:
+    """Standardize intensities for comparing affine and deformable alignment.
 
     Parameters
     ----------
-    fixed_zyx : numpy.ndarray
-        Fixed reference image.
-    moving_zyx : numpy.ndarray
-        Moving image sampled on the reference grid.
-
-    Returns
-    -------
-    float
-        Mean-squared error after robust intensity normalization.
+    image : numpy.ndarray
+        Fiducial volume on the reference ZYX grid.
     """
-    fixed = np.asarray(fixed_zyx, dtype=np.float32)
-    moving = np.asarray(moving_zyx, dtype=np.float32)
-    epsilon = np.finfo(np.float32).eps
-    fixed_scale = max(float(np.std(fixed)), epsilon)
-    moving_scale = max(float(np.std(moving)), epsilon)
-    fixed_normalized = (fixed - float(np.mean(fixed))) / fixed_scale
-    moving_normalized = (moving - float(np.mean(moving))) / moving_scale
-    return float(np.mean((fixed_normalized - moving_normalized) ** 2))
+    image = np.asarray(image, dtype=np.float32)
+    scale = max(float(np.std(image)), np.finfo(np.float32).eps)
+    return (image - float(np.mean(image))) / scale
 
 
 def _compose_flow_fields_same_grid(
@@ -265,17 +233,12 @@ def _compose_flow_fields_same_grid(
 
     base_flow = jnp.asarray(base_flow_xyz, dtype=jnp.float32)
     residual_flow = jnp.asarray(residual_flow_xyz, dtype=jnp.float32)
-    z_grid, y_grid, x_grid = jnp.indices(base_flow.shape[1:], dtype=jnp.float32)
-    shifted_zyx = (
-        box_start_xyz[2] + z_grid * stride_zyx[0] + residual_flow[2],
-        box_start_xyz[1] + y_grid * stride_zyx[1] + residual_flow[1],
-        box_start_xyz[0] + x_grid * stride_zyx[2] + residual_flow[0],
-    )
-    coords = (
-        (shifted_zyx[0] - box_start_xyz[2]) / stride_zyx[0],
-        (shifted_zyx[1] - box_start_xyz[1]) / stride_zyx[1],
-        (shifted_zyx[2] - box_start_xyz[0]) / stride_zyx[2],
-    )
+    # SOFIMA vectors are XYZ, while map_coordinates samples a ZYX lattice.
+    origin = jnp.asarray(box_start_xyz[::-1], dtype=jnp.float32)[:, None, None, None]
+    stride = jnp.asarray(stride_zyx, dtype=jnp.float32)[:, None, None, None]
+    grid = jnp.indices(base_flow.shape[1:], dtype=jnp.float32)
+    shifted = origin + grid * stride + residual_flow[::-1]
+    coords = tuple((shifted - origin) / stride)
     sampled_base = jnp.stack(
         [
             map_coordinates(component, coords, order=1, mode="nearest")
@@ -330,218 +293,88 @@ def _refine_flow_vectors_subpixel(
     import jax.numpy as jnp
     from jax.scipy.ndimage import map_coordinates
 
-    offsets = np.asarray(config.subpixel_offsets, dtype=np.float32)
-
-    valid_indices = np.argwhere(np.isfinite(flow_xyz[0]))
-    if valid_indices.size == 0:
+    indices = np.argwhere(np.isfinite(flow_xyz[0]))
+    vectors = flow_xyz[:, *indices.T].T
+    fixed_starts = indices.astype(np.float32) * np.asarray(step_zyx, dtype=np.float32)
+    moving_starts = fixed_starts + vectors[:, ::-1]
+    # Keep all candidate patches inside the moving image.
+    last_start = np.asarray(pre_image_zyx.shape) - patch_size_zyx - 2
+    interior = np.all((moving_starts >= 1) & (moving_starts <= last_start), axis=1)
+    indices = indices[interior]
+    if indices.size == 0:
         return flow_xyz.copy(), 0
 
-    patch_grid_zyx = jnp.asarray(np.indices(patch_size_zyx, dtype=np.float32))
-    image_shape = np.asarray(pre_image_zyx.shape, dtype=np.float32)
-    patch_size_array = np.asarray(patch_size_zyx, dtype=np.float32)
-    step_array = np.asarray(step_zyx, dtype=np.float32)
-    vector_xyz = np.stack(
-        [
-            flow_xyz[0][tuple(valid_indices.T)],
-            flow_xyz[1][tuple(valid_indices.T)],
-            flow_xyz[2][tuple(valid_indices.T)],
-        ],
-        axis=1,
-    ).astype(np.float32, copy=False)
-    vector_zyx = vector_xyz[:, [2, 1, 0]]
-    post_starts_zyx = valid_indices.astype(np.float32) * step_array
-    base_pre_starts_zyx = post_starts_zyx + vector_zyx
-    interior_mask = np.all(base_pre_starts_zyx >= 1.0, axis=1) & np.all(
-        base_pre_starts_zyx + patch_size_array <= image_shape - 2.0,
-        axis=1,
+    fixed_starts = fixed_starts[interior]
+    moving_starts = moving_starts[interior]
+    grid = jnp.indices(patch_size_zyx, dtype=jnp.float32)[:, None, None]
+    offsets = jnp.asarray(
+        list(itertools.product(config.subpixel_offsets, repeat=3)), dtype=jnp.float32
     )
-    if not np.any(interior_mask):
-        return flow_xyz.copy(), 0
+    axes = (-3, -2, -1)
 
-    valid_indices = valid_indices[interior_mask]
-    vector_xyz = vector_xyz[interior_mask]
-    offset_grid_zyx = np.asarray(
-        list(itertools.product(offsets, offsets, offsets)),
-        dtype=np.float32,
-    )
-    batch_size = int(config.subpixel_batch_size)
-    normalization_epsilon = jnp.float32(config.normalization_epsilon)
-    pre_image = jnp.asarray(pre_image_zyx, dtype=jnp.float32)
-    post_image = jnp.asarray(post_image_zyx, dtype=jnp.float32)
-    candidate_offsets = jnp.asarray(offset_grid_zyx, dtype=jnp.float32)
-    step = jnp.asarray(step_zyx, dtype=jnp.float32)
-
-    @jax.jit
-    def _refine_batch(
-        pre_image: jnp.ndarray,
-        post_image: jnp.ndarray,
-        patch_grid_zyx: jnp.ndarray,
-        candidate_offsets: jnp.ndarray,
-        step: jnp.ndarray,
-        batch_indices_zyx: jnp.ndarray,
-        batch_vectors_xyz: jnp.ndarray,
-    ) -> jnp.ndarray:
-        """Select subpixel flow offsets with normalized patch matching.
+    def normalized_patches(image: jax.Array, starts: jax.Array) -> jax.Array:
+        """Sample and normalize each patch over its spatial axes.
 
         Parameters
         ----------
-        pre_image, post_image : jax.Array
-            Moving and fixed image data in ZYX order, respectively.
-        patch_grid_zyx : jax.Array
-            Coordinates within each ZYX patch.
-        candidate_offsets : jax.Array
-            Candidate subpixel offsets in ZYX order.
-        step : jax.Array
-            Flow lattice stride in ZYX order.
-        batch_indices_zyx : jax.Array
-            Lattice indices for the flow vectors in this batch.
-        batch_vectors_xyz : jax.Array
-            Initial XYZ displacement vectors in pixels.
-
-        Returns
-        -------
-        jax.Array
-            Refined XYZ displacement vectors in pixels.
+        image : jax.Array
+            Fixed or moving ZYX image.
+        starts : jax.Array
+            ZYX origins in pixels for each vector and candidate offset.
         """
-        post_starts = batch_indices_zyx.astype(jnp.float32) * step
-        batch_vectors_zyx = batch_vectors_xyz[:, [2, 1, 0]]
-        base_pre_starts = post_starts + batch_vectors_zyx
+        coords = grid + jnp.moveaxis(starts, -1, 0)[..., None, None, None]
+        patches = map_coordinates(image, tuple(coords), order=1, mode="constant")
+        patches -= jnp.mean(patches, axis=axes, keepdims=True)
+        rms = jnp.sqrt(jnp.mean(patches**2, axis=axes, keepdims=True))
+        return patches / jnp.maximum(rms, config.normalization_epsilon)
 
-        post_coords = (
-            patch_grid_zyx[:, jnp.newaxis, ...]
-            + post_starts.T[:, :, jnp.newaxis, jnp.newaxis, jnp.newaxis]
-        )
-        post_patch = map_coordinates(
-            post_image,
-            tuple(post_coords),
-            order=1,
-            mode="constant",
-            cval=0.0,
-        )
-        post_patch = post_patch - jnp.mean(post_patch, axis=(1, 2, 3), keepdims=True)
-        post_patch = post_patch / jnp.maximum(
-            jnp.sqrt(jnp.mean(post_patch**2, axis=(1, 2, 3), keepdims=True)),
-            normalization_epsilon,
-        )
+    @jax.jit
+    def refine_batch(
+        fixed: jax.Array,
+        moving: jax.Array,
+        fixed_origins: jax.Array,
+        moving_origins: jax.Array,
+    ) -> jax.Array:
+        """Select the XYZ offset with the lowest normalized patch error.
 
-        pre_starts = (
-            base_pre_starts[:, jnp.newaxis, :] + candidate_offsets[jnp.newaxis, :, :]
-        )
-        pre_coords = (
-            patch_grid_zyx[:, jnp.newaxis, jnp.newaxis, ...]
-            + jnp.moveaxis(pre_starts, -1, 0)[
-                :, :, :, jnp.newaxis, jnp.newaxis, jnp.newaxis
-            ]
-        )
-        pre_patch = map_coordinates(
-            pre_image,
-            tuple(pre_coords),
-            order=1,
-            mode="constant",
-            cval=0.0,
-        )
-        pre_patch = pre_patch - jnp.mean(
-            pre_patch,
-            axis=(2, 3, 4),
-            keepdims=True,
-        )
-        pre_patch = pre_patch / jnp.maximum(
-            jnp.sqrt(jnp.mean(pre_patch**2, axis=(2, 3, 4), keepdims=True)),
-            normalization_epsilon,
-        )
-        scores = jnp.mean(
-            (pre_patch - post_patch[:, jnp.newaxis, ...]) ** 2,
-            axis=(2, 3, 4),
-        )
-        best_indices = jnp.argmin(scores, axis=1)
-        best_offsets_zyx = candidate_offsets[best_indices]
-        return batch_vectors_xyz + best_offsets_zyx[:, [2, 1, 0]]
+        Parameters
+        ----------
+        fixed, moving : jax.Array
+            Reference and affine-aligned ZYX images.
+        fixed_origins, moving_origins : jax.Array
+            Corresponding ZYX patch origins in pixels before refinement.
+        """
+        reference = normalized_patches(fixed, fixed_origins[:, None])
+        candidates = normalized_patches(moving, moving_origins[:, None] + offsets)
+        scores = jnp.mean((candidates - reference) ** 2, axis=axes)
+        return offsets[jnp.argmin(scores, axis=1), ::-1]
 
+    fixed = jnp.asarray(post_image_zyx, dtype=jnp.float32)
+    moving = jnp.asarray(pre_image_zyx, dtype=jnp.float32)
+    batch_size = config.subpixel_batch_size
     refined = flow_xyz.copy()
-    refined_vectors = 0
-    for start in range(0, valid_indices.shape[0], batch_size):
-        stop = min(start + batch_size, valid_indices.shape[0])
-        batch_indices = valid_indices[start:stop]
-        batch_vectors = vector_xyz[start:stop]
-        refined_batch = np.asarray(
-            jax.device_get(
-                _refine_batch(
-                    pre_image,
-                    post_image,
-                    patch_grid_zyx,
-                    candidate_offsets,
-                    step,
-                    jnp.asarray(batch_indices, dtype=jnp.int32),
-                    jnp.asarray(batch_vectors, dtype=jnp.float32),
-                )
-            ),
-            dtype=np.float32,
-        )
-        refined[0][tuple(batch_indices.T)] = refined_batch[:, 0]
-        refined[1][tuple(batch_indices.T)] = refined_batch[:, 1]
-        refined[2][tuple(batch_indices.T)] = refined_batch[:, 2]
-        refined_vectors += batch_indices.shape[0]
-
-    return refined.astype(np.float32, copy=False), int(refined_vectors)
-
-
-def _median_initial_flow_field(cleaned_flow_xyz: np.ndarray) -> np.ndarray:
-    """
-    Build a dense SOFIMA mesh initializer from valid local flow vectors.
-
-    SOFIMA's elastic relaxation needs a dense initial mesh, but the cleaned
-    local flow map is sparse. Invalid nodes are initialized to the robust
-    median vector, while valid measured nodes keep their measured displacement.
-    This avoids the expensive CPU scattered interpolation in
-    ``sofima.map_utils.fill_missing`` while preserving the local information
-    available before relaxation.
-
-    Parameters
-    ----------
-    cleaned_flow_xyz : numpy.ndarray
-        Cleaned SOFIMA flow field in ``(3, z, y, x)`` order. Invalid vectors
-        are encoded as NaN.
-
-    Returns
-    -------
-    numpy.ndarray
-        Dense initial flow field in ``(3, z, y, x)`` order.
-    """
-    initial_flow = np.zeros_like(cleaned_flow_xyz, dtype=np.float32)
-    valid_mask = np.all(np.isfinite(cleaned_flow_xyz), axis=0)
-    if not np.any(valid_mask):
-        return initial_flow
-
-    for channel_index in range(3):
-        channel = cleaned_flow_xyz[channel_index]
-        median = float(np.median(channel[valid_mask]))
-        initial_flow[channel_index, ...] = median
-        initial_flow[channel_index][valid_mask] = channel[valid_mask]
-    return initial_flow
+    for start in range(0, len(indices), batch_size):
+        batch = slice(start, start + batch_size)
+        shifts = refine_batch(fixed, moving, fixed_starts[batch], moving_starts[batch])
+        refined[:, *indices[batch].T] += np.asarray(shifts).T
+    return refined, len(indices)
 
 
 def _relax_flow_field(
     cleaned_flow_xyz: np.ndarray,
-    initial_flow_xyz: np.ndarray,
     step_zyx: Sequence[int],
     config: SofimaRegistrationConfig,
 ) -> tuple[np.ndarray, dict[str, Any]]:
-    """
-    Relax a sparse SOFIMA flow field with SOFIMA's elastic mesh solver.
+    """Fit an elastic mesh to the measured displacement vectors.
 
-    SOFIMA's patch cross-correlation returns integer local flow vectors. The
-    elastic mesh converts those measurements into the smooth float-valued
-    coordinate map expected by downstream warping. Valid measured vectors pull
-    mesh nodes through zero-length springs; invalid nodes are governed by the
-    internal 3D mesh elasticity.
+    Valid measurements anchor mesh nodes. Internal mesh elasticity governs
+    nodes without a measurement.
 
     Parameters
     ----------
     cleaned_flow_xyz : numpy.ndarray
         Cleaned SOFIMA flow field in ``(3, z, y, x)`` order. Invalid vectors
         are encoded as NaN.
-    initial_flow_xyz : numpy.ndarray
-        Initial dense flow field in ``(3, z, y, x)`` order.
     step_zyx : Sequence[int]
         Flow-grid spacing in image pixels in Z, Y, X order.
     config : SofimaRegistrationConfig
@@ -556,24 +389,27 @@ def _relax_flow_field(
     import jax.numpy as jnp
     from sofima import mesh
 
-    stride_xyz = (float(step_zyx[2]), float(step_zyx[1]), float(step_zyx[0]))
+    # Initialize missing mesh nodes at the median measured XYZ displacement.
+    valid = np.isfinite(cleaned_flow_xyz).all(axis=0)
+    initial = cleaned_flow_xyz.copy()
+    initial[:, ~valid] = np.median(initial[:, valid], axis=1, keepdims=True)
     mesh_config = mesh.IntegrationConfig(
-        dt=float(config.mesh_dt),
-        gamma=float(config.mesh_gamma),
-        k0=float(config.mesh_k0),
-        k=float(config.mesh_k),
-        stride=stride_xyz,
-        num_iters=int(config.mesh_num_iters),
-        max_iters=int(config.mesh_max_iters),
-        stop_v_max=float(config.mesh_stop_v_max),
-        dt_max=float(config.mesh_dt_max),
+        dt=config.mesh_dt,
+        gamma=config.mesh_gamma,
+        k0=config.mesh_k0,
+        k=config.mesh_k,
+        stride=(float(step_zyx[2]), float(step_zyx[1]), float(step_zyx[0])),
+        num_iters=config.mesh_num_iters,
+        max_iters=config.mesh_max_iters,
+        stop_v_max=config.mesh_stop_v_max,
+        dt_max=config.mesh_dt_max,
         prefer_orig_order=False,
-        start_cap=float(config.mesh_start_cap),
-        final_cap=float(config.mesh_final_cap),
+        start_cap=config.mesh_start_cap,
+        final_cap=config.mesh_final_cap,
         remove_drift=False,
     )
     relaxed_flow, kinetic_energy, iterations = mesh.relax_mesh(
-        jnp.asarray(initial_flow_xyz, dtype=jnp.float32),
+        jnp.asarray(initial, dtype=jnp.float32),
         jnp.asarray(cleaned_flow_xyz, dtype=jnp.float32),
         mesh_config,
         mesh_force=mesh.elastic_mesh_3d,
@@ -618,23 +454,23 @@ def _estimate_residual_flow(
     # SOFIMA maps post-image pixels (fixed) into the pre-image (moving).
     calculator = flow_field.JAXMaskedXCorrWithStatsCalculator(
         mean=None,
-        peak_min_distance=int(config.peak_min_distance),
-        peak_radius=int(config.peak_radius),
+        peak_min_distance=config.peak_min_distance,
+        peak_radius=config.peak_radius,
     )
     flow = calculator.flow_field(
         moving_zyx,
         fixed_zyx,
         patch_size=patch_size,
         step=step,
-        batch_size=int(config.batch_size),
-        max_masked=float(config.max_masked),
+        batch_size=config.batch_size,
+        max_masked=config.max_masked,
     )
     cleaned_flow = flow_utils.clean_flow(
         flow,
-        min_peak_ratio=float(config.min_peak_ratio),
-        min_peak_sharpness=float(config.min_peak_sharpness),
-        max_magnitude=float(config.max_magnitude),
-        max_deviation=float(config.max_deviation),
+        min_peak_ratio=config.min_peak_ratio,
+        min_peak_sharpness=config.min_peak_sharpness,
+        max_magnitude=config.max_magnitude,
+        max_deviation=config.max_deviation,
         dim=3,
     )
     cleaned_flow, subpixel_refined_vectors = _refine_flow_vectors_subpixel(
@@ -655,43 +491,34 @@ def _estimate_residual_flow(
             "mesh_final_kinetic_energy": 0.0,
         }
     else:
-        initial_flow_field = _median_initial_flow_field(cleaned_flow)
         sofima_flow_field, relaxation_metadata = _relax_flow_field(
-            cleaned_flow,
-            initial_flow_field,
-            step,
-            config,
+            cleaned_flow, step, config
         )
         sofima_flow_field, axial_metadata = _stabilize_axial_flow_component(
             sofima_flow_field,
             config,
         )
+        relaxation_metadata.update(axial_metadata)
         flow_status = "ok"
-    map_stride_zyx_px = [float(v) for v in step]
 
     metadata = {
         "status": flow_status,
         "valid_flow_vectors": valid_flow_vectors,
         "subpixel_refined_vectors": subpixel_refined_vectors,
         "residual_iterations": 1,
-        "map_stride_zyx_px": map_stride_zyx_px,
-        "map_box_start_xyz_px": [
-            float(patch_size[2]) / 2.0,
-            float(patch_size[1]) / 2.0,
-            float(patch_size[0]) / 2.0,
-        ],
+        "map_stride_zyx_px": [float(v) for v in step],
+        "map_box_start_xyz_px": [size / 2 for size in reversed(patch_size)],
         "map_box_size_xyz_px": [
-            float((sofima_flow_field.shape[3] - 1) * map_stride_zyx_px[2] + 1),
-            float((sofima_flow_field.shape[2] - 1) * map_stride_zyx_px[1] + 1),
-            float((sofima_flow_field.shape[1] - 1) * map_stride_zyx_px[0] + 1),
+            float((size - 1) * stride + 1)
+            for size, stride in zip(
+                sofima_flow_field.shape[:0:-1], reversed(step), strict=True
+            )
         ],
         "mesh_initializer": "median_valid_flow",
         "sofima_config": config.as_metadata(),
+        **relaxation_metadata,
     }
-    metadata.update(relaxation_metadata)
-    if valid_flow_vectors > 0:
-        metadata.update(axial_metadata)
-    return sofima_flow_field.astype(np.float32, copy=False), metadata
+    return sofima_flow_field, metadata
 
 
 def estimate_sofima_flow_field_xyz_px(
@@ -761,11 +588,12 @@ def estimate_sofima_flow_field_xyz_px(
 
     flow, axial_metadata = _stabilize_axial_flow_component(flow, config)
     metadata.update(axial_metadata)
-    corrected = warp(sofima_flow_field_xyz_px=flow).astype(np.float32, copy=False)
-    affine_error = _normalized_mean_squared_error(
-        fixed_zyx, moving_affine_initialized_zyx
+    corrected = warp(sofima_flow_field_xyz_px=flow)
+    reference = _normalize_fiducial(fixed_zyx)
+    affine_error = float(
+        np.mean((reference - _normalize_fiducial(moving_affine_initialized_zyx)) ** 2)
     )
-    sofima_error = _normalized_mean_squared_error(fixed_zyx, corrected)
+    sofima_error = float(np.mean((reference - _normalize_fiducial(corrected)) ** 2))
     metadata["affine_normalized_mse"] = affine_error
     metadata["sofima_normalized_mse"] = sofima_error
     if sofima_error >= affine_error:

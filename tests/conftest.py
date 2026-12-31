@@ -9,7 +9,7 @@ if TYPE_CHECKING:
     from qtpy.QtWidgets import QApplication
     from shapely.geometry import Polygon
 
-    from ist3d import istDatastore
+    from ist3d import istDatastore, istPreprocess
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
@@ -119,8 +119,10 @@ def image_datastore(tmp_path, request, six_bit_codewords):
     case = getattr(request, "param", None)
     segmentation_sources = {
         "segmentation": {"nucleus": (2, 1), "cell": (2, 2)},
+        "registration": {"nucleus": (2, 1), "cell": (2, 2)},
         "segmentation_fiducial": {"nucleus": (0, 0), "cell": (2, 2)},
         "segmentation_shared": {"nucleus": (0, 0), "cell": (0, 0)},
+        "segmentation_same_stain": {"nucleus": (2, 2), "cell": (2, 2)},
         "segmentation_readout": {"nucleus": (0, 1), "cell": (2, 2)},
         "segmentation_nucleus_only": {"nucleus": (2, 1)},
         "segmentation_cell_first_round": {"cell": (0, 2)},
@@ -133,6 +135,7 @@ def image_datastore(tmp_path, request, six_bit_codewords):
     tiles, order = {
         "single_readout": (1, [[1, 1]]),
         "one_tile": (1, order),
+        "registration": (2, order),
         "six_tiles": (6, order),
         "shading_16": (16, order),
         "shading_100": (100, order),
@@ -183,6 +186,86 @@ def image_datastore(tmp_path, request, six_bit_codewords):
             wavelengths = (0.63, 0.67) if bit < 2 else (0.53, 0.58)
             datastore.save_local_wavelengths_um(wavelengths, tile=tile, bit=bit)
     return datastore
+
+
+@pytest.fixture
+def fiducials() -> np.ndarray:
+    """Generate three fluorescent beads in a ZYX volume."""
+    shape = (24, 48, 48)
+    z, y, x = np.indices(shape)
+    fixed = np.zeros(shape, dtype=np.float32)
+    for z0, y0, x0 in [(7, 12, 14), (12, 30, 27), (18, 22, 38)]:
+        fixed += np.exp(
+            -(((z - z0) / 1.8) ** 2 + ((y - y0) / 3.2) ** 2 + ((x - x0) / 3.2) ** 2)
+        )
+    return fixed
+
+
+@pytest.fixture
+def calibrated_readout(image_datastore):
+    """Calibrate the fiducial and readout channels for nine-plane imaging.
+
+    Parameters
+    ----------
+    image_datastore : istDatastore
+        Acquisition with one or two readout channels.
+    """
+    from ist3d.utils.chromatic import generate_channel_psfs
+
+    store = image_datastore
+    store.channel_psfs = generate_channel_psfs(
+        num_z=9,
+        voxel_size_zyx_um=store.voxel_size_zyx_um,
+        wavelengths_um=(0.52, 0.67, 0.58)[: len(store.channels_in_data)],
+    )
+    store.save_local_wavelengths_um((0.488, 0.52), 0, round=0)
+    return store
+
+
+@pytest.fixture
+def single_round_acquisition(calibrated_readout):
+    """Acquire native fiducial and barcode images of the same point sources.
+
+    Parameters
+    ----------
+    calibrated_readout : istDatastore
+        Datastore with calibrated channel PSFs.
+    """
+    from scipy.signal import fftconvolve
+
+    store = calibrated_readout
+    rng = np.random.default_rng(12)
+    spots = np.zeros((9, 96, 96), dtype=np.float32)
+    for point in rng.integers([1, 8, 8], [8, 88, 88], size=(24, 3)):
+        spots[tuple(point)] = 12000
+    store.save_local_stage_position_zyx_um([0, 0, 0], np.eye(4), 0, 0)
+    for c, psf in enumerate(store.channel_psfs):
+        blurred = fftconvolve(spots, psf, mode="same")
+        native = rng.poisson(5 + blurred.clip(min=0)).astype(np.uint16)
+        store.save_local_corrected_image(native, 0, round=0, channel=c, psf_idx=c)
+    store.datastore_state = {"Corrected": True}
+
+    return store
+
+
+@pytest.fixture
+def preprocessor(image_datastore: "istDatastore") -> "istPreprocess":
+    """Use corrected fiducials and one fusion worker.
+
+    Parameters
+    ----------
+    image_datastore : istDatastore
+        Acquisition shared by the preprocessor and downstream consumers.
+    """
+    from ist3d import istPreprocess
+    from ist3d.preprocess import GlobalRegistrationConfig
+
+    return istPreprocess(
+        image_datastore,
+        decon_fiducial=False,
+        verbose=0,
+        global_registration_config=GlobalRegistrationConfig(fusion_workers=1),
+    )
 
 
 @pytest.fixture

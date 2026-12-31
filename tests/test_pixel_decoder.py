@@ -729,7 +729,7 @@ def test_blank_fraction_handles_constant_features(cuda, image_datastore):
 @pytest.mark.parametrize("image_datastore", ["six_bits_two_rounds"], indirect=True)
 @pytest.mark.parametrize("decoder_method", ["iterative", "cosid"])
 def test_bits_decode_in_round_one_before_world_mapping(
-    decoder_method, cuda, image_datastore, use_flow, use_chromatic
+    decoder_method, cuda, preprocessor, use_flow, use_chromatic
 ):
     """Bits decode in round one before world mapping.
 
@@ -739,8 +739,8 @@ def test_bits_decode_in_round_one_before_world_mapping(
         Decoder used for the synthetic acquisition.
     cuda : module
         CuPy with an available CUDA device.
-    image_datastore : istDatastore
-        Synthetic acquisition datastore.
+    preprocessor : istPreprocess
+        Register and fuse the corrected fiducials.
     use_flow : bool
         Include a SOFIMA residual field in the readout warp.
     use_chromatic : bool
@@ -748,7 +748,7 @@ def test_bits_decode_in_round_one_before_world_mapping(
     """
     from ist3d import istDatastore
 
-    datastore = image_datastore
+    datastore = preprocessor.datastore
     datastore.voxel_size_zyx_um = [0.5, 0.25, 0.25]
     codebook = datastore.codebook.iloc[:, 1:].to_numpy(dtype=np.float32)
     shape = (8, 12, 32)
@@ -862,21 +862,11 @@ def test_bits_decode_in_round_one_before_world_mapping(
     from roifile import roiwrite
 
     from ist3d.cli.qi2lab_microscopes.segment_fiducial import run_cellpose
-    from ist3d.DataRegistration import (
-        DataRegistration,
-        GlobalRegistrationConfig,
-    )
     from ist3d.utils.cellpose_rois import extract_pixel_rois
 
     fiducial = (reference.max(axis=0) * 60000).astype(np.uint16)
     datastore.save_local_corrected_image(fiducial, tile=0, round=0)
-    registration = DataRegistration(
-        datastore,
-        decon_fiducial=False,
-        verbose=0,
-        global_registration_config=GlobalRegistrationConfig(fusion_workers=1),
-    )
-    registration.fuse_global_registered(create_max_proj_tiff=False)
+    preprocessor.fuse_global_registered(create_max_proj_tiff=False)
     projection, _, projection_origin, projection_spacing = (
         datastore.load_global_fiducial_projection(return_future=False)
     )

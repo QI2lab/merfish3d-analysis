@@ -7,11 +7,8 @@ import numpy as np
 import pandas as pd
 from spot_data import readouts
 
-from ist3d import istDatastore
-from ist3d.DataRegistration import DataRegistration, _sum_pixels_in_roi
+from ist3d import istDatastore, istPreprocess
 from ist3d.storage import DEFAULT_DATASTORE_DIR
-from ist3d.storage.ome import edit_scene
-from ist3d.utils.rlgc import chunked_rlgc
 
 
 def convert(folder: Path, output: Path) -> istDatastore:
@@ -41,13 +38,9 @@ def convert(folder: Path, output: Path) -> istDatastore:
     # Nominal Prime 95B sampling at 60x. The single XY plane has no Z step.
     xy_um = 11.0 / 60
     ds.voxel_size_zyx_um = [1.0, xy_um, xy_um]
-    ds.binning = None
-    ds.tile_overlap = None
-    ds.na = None
-    ds.ri = None
     ds.channel_psfs = [np.load(folder.parent / "psf_yx.npy")[None]]
     ds.initialize_acquisition()
-    with edit_scene(ds.tile_scene_path):
+    with ds.edit_tile_scene():
         for r, pair in enumerate(order.to_numpy()):
             images = counts[pair - 1]
             ds.save_local_stage_position_zyx_um(np.zeros(3), np.eye(4), tile=0, round=r)
@@ -77,30 +70,10 @@ def predict_fine_tuned(ds: istDatastore, weights: Path) -> None:
     """
     from ufish.api import UFish
 
-    model = UFish(device="cuda:0").load_weights(weights_path=str(weights))
-    psf = ds.channel_psfs[0]
-    for index, bit in enumerate(ds.bit_ids, start=1):
-        image = ds.load_local_deconvolved_image(0, bit=bit, return_future=False)
-        if image is None:
-            raw = ds.load_local_corrected_image(0, bit=bit, return_future=False)
-            image = chunked_rlgc(raw, psf).clip(0, 65535).astype(np.uint16)
-            ds.save_local_deconvolved_image(image, tile=0, bit=bit)
-        spots, response = model.predict(image, axes="zyx", blend_3d=False, batch_size=1)
-        spots = spots.rename(columns={"axis-0": "z", "axis-1": "y", "axis-2": "x"})
-        for column, values in (
-            ("sum_prob_pixels", response),
-            ("sum_decon_pixels", image),
-        ):
-            spots[column] = spots.apply(
-                _sum_pixels_in_roi, axis=1, image=values, roi_dims=(7, 5, 5)
-            )
-        spots["tile_idx"] = 0
-        spots["bit_idx"] = index
-        spots[["tile_z_px", "tile_y_px", "tile_x_px"]] = spots[["z", "y", "x"]]
-        ds.save_local_feature_predictor_image(
-            response, tile=0, bit=bit, source_image="decon_data"
-        )
-        ds.save_local_feature_predictor_spots(spots, tile=0, bit=bit)
+    model = UFish(device="cuda").load_weights(weights_path=str(weights))
+    processor = istPreprocess(ds, decon_readout=True, verbose=0)
+    processor.tile_id = 0
+    processor._prepare_readouts(range(ds.num_bits), model)
 
 
 def save_references(ds: istDatastore) -> None:
@@ -111,16 +84,16 @@ def save_references(ds: istDatastore) -> None:
     ds : istDatastore
         Single field with aligned readouts and no acquired fiducials.
     """
-    with edit_scene(ds.tile_scene_path):
-        for r, pair in enumerate(ds.experiment_order.to_numpy()[:, 1:]):
-            predictions = [
+    with ds.edit_tile_scene():
+        for r, pair in enumerate(np.asarray(ds.experiment_order)[:, 1:]):
+            first, second = (
                 ds.load_local_feature_predictor_image(
                     0, bit=int(b - 1), return_future=False
                 )
                 for b in pair
-            ]
+            )
             ds.save_local_corrected_image(
-                np.maximum(*predictions),
+                np.maximum(np.asarray(first), np.asarray(second)),
                 tile=0,
                 round=r,
                 gain_correction=False,
@@ -129,7 +102,8 @@ def save_references(ds: istDatastore) -> None:
             ds.save_local_wavelengths_um((0.0, 0.0), tile=0, round=r)
 
 
-if __name__ == "__main__":
+def main() -> None:
+    """Prepare an aligned FISHsim datastore with the selected U-FISH weights."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folder", type=Path)
     parser.add_argument("model", choices=("ufish", "ufish-fine-tuned"))
@@ -150,17 +124,15 @@ if __name__ == "__main__":
     if args.model == "ufish-fine-tuned":
         predict_fine_tuned(ds, weights)
     else:
-        registration = DataRegistration(
-            ds,
-            decon_fiducial=False,
-            decon_readout=True,
-            perform_deformable_registration=False,
-            overwrite_outputs=True,
-        )
-        registration.apply_registration_to_one_tile(0)
+        processor = istPreprocess(ds, decon_readout=True, overwrite_outputs=True)
+        processor.apply_registration_to_one_tile(0)
     save_references(ds)
     ds.datastore_state = {
         "Corrected": True,
         "LocalRegistered": True,
         "GlobalRegistered": True,
     }
+
+
+if __name__ == "__main__":
+    main()

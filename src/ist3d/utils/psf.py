@@ -6,8 +6,6 @@ from ist3d.utils.spacing import round_spacing_um
 
 QI2LAB_DEFAULT_NA = 1.35
 QI2LAB_DEFAULT_IMMERSION_RI = 1.51
-QI2LAB_SAMPLE_RI = 1.47
-QI2LAB_PSF_NX = 51
 QI2LAB_EXCITATION_WAVELENGTHS_UM = (0.488, 0.561, 0.635)
 QI2LAB_EMISSION_WAVELENGTHS_UM = (0.520, 0.580, 0.670)
 
@@ -21,6 +19,8 @@ def generate_qi2lab_psf(
     immersion_ri: float = QI2LAB_DEFAULT_IMMERSION_RI,
 ) -> np.ndarray:
     """Generate a normalized vectorial PSF with qi2lab microscope parameters.
+
+    The lateral grid is 51 by 51 pixels and the sample refractive index is 1.47.
 
     Parameters
     ----------
@@ -52,12 +52,12 @@ def generate_qi2lab_psf(
     z_size_um, y_size_um, _x_size_um = round_spacing_um(voxel_size_zyx_um)
     psf = make_psf(
         z=z_depth,
-        nx=QI2LAB_PSF_NX,
+        nx=51,
         dxy=y_size_um,
         dz=z_size_um,
         NA=na,
         wvl=emission_wavelength_um,
-        ns=QI2LAB_SAMPLE_RI,
+        ns=1.47,
         ni=immersion_ri,
         ni0=immersion_ri,
         model="vectorial",

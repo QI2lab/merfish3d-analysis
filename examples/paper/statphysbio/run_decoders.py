@@ -12,7 +12,7 @@ from ist3d.cli.statphysbio_simulation.convert_simulation_to_experiment import (
 from ist3d.cli.statphysbio_simulation.convert_to_datastore import convert_data
 from ist3d.cli.statphysbio_simulation.pixeldecode import decode_pixels
 from ist3d.cli.statphysbio_simulation.register_and_deconvolve import (
-    manage_data_registration_states,
+    preprocess_simulation,
 )
 from ist3d.storage import DEFAULT_DATASTORE_DIR
 
@@ -33,7 +33,7 @@ def run(source: Path) -> None:
         raise FileExistsError("Use a fresh simulation directory for the comparison.")
     convert_simulation(source)
     convert_data(acquisition)
-    manage_data_registration_states(acquisition)
+    preprocess_simulation(acquisition)
     rows = []
     for method in ("iterative", "cosid"):
         decode_pixels(

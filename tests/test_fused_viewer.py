@@ -9,20 +9,16 @@ from ist3d.viewer.fused import load_fused_channels
 
 
 @pytest.mark.integration
-def test_viewer_loads_real_scene_owned_fusion(image_datastore):
+def test_viewer_loads_real_scene_owned_fusion(preprocessor):
     """Read a ZYX fiducial volume through the fused viewer.
 
     Parameters
     ----------
-    image_datastore : istDatastore
-        Datastore fixture with two overlapping tiles.
+    preprocessor : istPreprocess
+        Register and fuse the corrected fiducials.
     """
-    from ist3d.DataRegistration import (
-        DataRegistration,
-        GlobalRegistrationConfig,
-    )
 
-    datastore = image_datastore
+    datastore = preprocessor.datastore
     for tile in range(2):
         pixels = np.arange(4 * 12 * 16, dtype=np.uint16).reshape(4, 12, 16) + 100
         datastore.save_local_corrected_image(pixels, tile=tile, round=0)
@@ -31,13 +27,7 @@ def test_viewer_loads_real_scene_owned_fusion(image_datastore):
         datastore.save_global_coord_xforms_um(
             np.eye(4), stage, datastore.voxel_size_zyx_um, tile=tile
         )
-    registration = DataRegistration(
-        datastore,
-        decon_fiducial=False,
-        verbose=0,
-        global_registration_config=GlobalRegistrationConfig(fusion_workers=1),
-    )
-    registration.fuse_global_registered(create_max_proj_tiff=False)
+    preprocessor.fuse_global_registered(create_max_proj_tiff=False)
 
     fused, attrs = datastore.load_global_fused_image(return_future=False)
     origin = attrs["origin_zyx_um"]

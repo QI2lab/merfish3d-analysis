@@ -12,7 +12,7 @@ from tifffile import TiffFile, xml2dict
 from yaozarrs import open_group, v06
 
 from ist3d import istDatastore
-from ist3d.storage._scene_update import edit_scene, read_scene
+from ist3d.storage._scene_update import read_scene
 
 
 @pytest.mark.unit
@@ -387,7 +387,7 @@ def test_chromatic_calibration_tracks_each_tile_and_late_wavelengths(
 
     # Correct tile 0's first emission and supply tile 1's for the first time.
     wavelengths = [(green, red, green, green), (red, red, green, green)]
-    with edit_scene(datastore.tile_scene_path):
+    with datastore.edit_tile_scene():
         for tile, channels in enumerate(wavelengths):
             for bit, pair in enumerate(channels):
                 datastore.save_local_wavelengths_um(pair, tile=tile, bit=bit)

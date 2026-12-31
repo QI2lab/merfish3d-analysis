@@ -44,7 +44,7 @@ jobs:
               "numpy", "scipy", "pandas", "typer", "tqdm", "multiview-stitcher",
               "tifffile", "zarr", "yaozarrs", "roifile", "cellpose", "shapely",
               "joblib", "filelock", "ndstorage", "psfmodels", "pyarrow",
-              "ndv", "matplotlib", "scikit-image", "ome-types",
+              "ndv", "matplotlib", "scikit-image", "ome-types", "ufish",
           }
           requirements = [
               value for value in project["project"]["dependencies"]
@@ -61,7 +61,8 @@ jobs:
             tests/test_ndtiff_ingestion.py \
             tests/test_process_ndtiff_positions.py \
             tests/test_datastore*.py \
-            tests/test_data_registration.py \
+            tests/test_preprocess.py \
+            tests/test_gpu_workers.py \
             tests/test_dataio.py \
             tests/test_bulkseq_correlation.py \
             tests/test_chromatic_calibration.py \

@@ -9,8 +9,6 @@ Readout preprocessing and bead calibration use the default weights bundled
 with U-FISH. Both decoders use the same saved readout predictions. Regenerate
 predictions if a previous run used other weights.
 
-In `DataRegistration`, pass options after `crop_yx_decon` by keyword.
-
 ## RLGC deconvolution and PSFs
 
 ```python
@@ -39,7 +37,7 @@ from ist3d.utils.rlgc import chunked_rlgc_2d
 deconvolved = chunked_rlgc_2d(images=images_czyx, psfs=channel_psfs)
 ```
 
-For a multi-plane image, `DataRegistration` selects independent XY
+For a multi-plane image, `istPreprocess` selects independent XY
 reconstructions when the stored PSF is YX or a single Z plane. A volumetric
 PSF selects 3D deconvolution. The explicit `chunked_rlgc_2d` wrapper
 processes channels and XY planes serially and reuses the GPU caches.
@@ -55,22 +53,56 @@ generates a 3D PSF for each channel, including experiments decoded in 2D.
 
 ## Preprocessing
 
-`qi2lab-preprocess` deconvolves fiducial and readout images and enables
-SOFIMA registration by default. Use `--fiducial-decon-only` to deconvolve
-fiducials and process corrected readouts. Use `--no-decon` to disable
-deconvolution on both channels. When using `DataRegistration` directly,
-`decon_readout=False` is the default.
-`sim-preprocess` disables SOFIMA and deconvolves both channels only at axial
-steps of 1 µm or less.
+Pass a calibrated [istDatastore](datastore.md) to
+[istPreprocess](reference/classes/istPreprocess.md). This example uses the
+`qi2lab-preprocess` defaults for a complete run.
 
-To rerun global registration and fusion without repeating local preprocessing:
+```python
+from ist3d import istDatastore, istPreprocess
+
+datastore = istDatastore("/path/to/experiment/istdatastore")
+processor = istPreprocess(
+    datastore,
+    decon_readout=True,
+    overwrite_outputs=True,
+    global_registration=True,
+)
+processor.register_all_tiles()
+```
+
+The Python constructor enables fiducial deconvolution and SOFIMA by default.
+It uses corrected readouts, reuses saved local results and leaves global
+registration off unless requested. Pass options after `crop_yx_decon` by
+keyword. Use `register_one_tile(0)` for one tile or
+`register_all_tiles(process_readouts=False)` for fiducials alone.
+
+`register_all_tiles()` sets `LocalRegistered` after all tiles, readouts and
+any requested global fusion finish. Single-tile and fiducial-only calls leave
+that flag unchanged. With `overwrite_outputs=False`, the reference affine
+marks a tile's completed fiducial registration. Readout predictions are
+reused when their recorded input matches the selected corrected or
+deconvolved image.
+
+Set `num_gpus` or `--num-gpus` to distribute moving rounds and readouts.
+Each stage uses one spawned process per active GPU in the order set by
+`CUDA_VISIBLE_DEVICES`, or starting at GPU 0 when unset. Each process sees
+only its assigned GPU as CUDA device 0. Reference deconvolution finishes
+on the first visible GPU before the moving rounds start.
+
+`qi2lab-preprocess --fiducial-decon-only` uses corrected readouts.
+`--no-decon` disables deconvolution for all channels. `sim-preprocess`
+disables SOFIMA and deconvolves both fiducials and readouts. The simulation
+converter supplies a volumetric PSF for axial steps up to 1 µm and a
+single-plane PSF for coarser sampling.
+
+To repeat global registration and fusion with saved local results, run
 
 ```bash
 uv run qi2lab-preprocess /path/to/experiment --global-registration-only --overwrite
 ```
 
-To recompute local fiducial registration and SOFIMA fields before global
-registration and fusion, while retaining readout outputs:
+To refit local affines and SOFIMA fields before global registration and fusion
+while retaining readout outputs, run
 
 ```bash
 uv run qi2lab-preprocess /path/to/experiment --fiducial-registration-only --overwrite

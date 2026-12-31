@@ -11,7 +11,6 @@ from tqdm import tqdm
 
 from ist3d import istDatastore
 from ist3d.storage import DEFAULT_DATASTORE_DIR
-from ist3d.storage.ome import edit_scene
 from ist3d.utils.imageprocessing import estimate_and_apply_illumination
 from ist3d.utils.psf import (
     QI2LAB_DEFAULT_IMMERSION_RI,
@@ -135,7 +134,7 @@ def convert(source: Path, output: Path, tissue: bool) -> None:
     camera[1:3, 3] = (np.array([height, width]) - 1) * xy
     for tile, (x, y) in enumerate(tqdm(positions, desc="4T1 FOVs")):
         origin = np.linalg.solve(camera[:3, :3], [0, y, x])
-        with edit_scene(ds.tile_scene_path):
+        with ds.edit_tile_scene():
             for r, channels in enumerate(pages):
                 raw = memmap(
                     images / f"merFISH_merged_{r + 1:02d}_{tile:03d}.tiff", mode="r"

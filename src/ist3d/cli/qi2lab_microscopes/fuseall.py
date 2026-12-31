@@ -13,11 +13,7 @@ from multiview_stitcher import msi_utils
 from tqdm import tqdm
 
 from ist3d import istDatastore
-from ist3d.DataRegistration import (
-    _fuse_views_to_scene,
-    _fusion_batch_options,
-    _read_fiducial_sim,
-)
+from ist3d.storage.mvs import fuse_views_to_scene, fusion_batch_options, tile_view
 from ist3d.utils.dataio import resolve_datastore_path
 from ist3d.utils.local_registration import round_to_world_affine_zyx_um
 
@@ -82,8 +78,7 @@ def _load_tile_multichannel_msim(
     datastore: istDatastore,
     tile_id: str,
     channel_ids: list[str],
-    spacing_zyx_um: dict[str, float],
-) -> Any:
+) -> xr.DataTree:
     """Build a lazy multichannel tile with a world affine for each round.
 
     Parameters
@@ -94,8 +89,6 @@ def _load_tile_multichannel_msim(
         Tile identifier.
     channel_ids : list[str]
         Fiducial followed by readout bits in output channel order.
-    spacing_zyx_um : dict[str, float]
-        Rounded physical voxel spacing keyed by Z, Y, and X.
 
     Returns
     -------
@@ -106,14 +99,13 @@ def _load_tile_multichannel_msim(
         "tuple[np.ndarray, np.ndarray]",
         datastore.load_local_stage_position_zyx_um(tile_id, 0),
     )
-    sim = _read_fiducial_sim(
-        array=datastore.load_local_fusion_image(tile_id),
-        scale=spacing_zyx_um,
-        translation=dict(zip("zyx", np.round(tile_position, 2), strict=True)),
-        affine_zyx_px=stage_camera,
-        transform_key="stage_metadata",
-    ).assign_coords(c=channel_ids)
-    msim = msi_utils.get_msim_from_sim(sim, scale_factors=[])
+    msim = tile_view(
+        datastore.load_local_fusion_image(tile_id),
+        datastore.voxel_size_zyx_um,
+        tile_position,
+        stage_camera,
+        channel_names=channel_ids,
+    )
     global_refinement, _, _ = datastore.load_global_coord_xforms_um(tile_id)
     if global_refinement is None:
         raise RuntimeError(f"Missing global transform for tile={tile_id}.")
@@ -238,17 +230,16 @@ def fuse_all_channels(
             datastore=datastore,
             tile_id=tile_id,
             channel_ids=channels,
-            spacing_zyx_um=output_spacing,
         )
         for tile_id in tqdm(datastore.tile_ids, desc="tile")
     ]
-    _fuse_views_to_scene(
+    fuse_views_to_scene(
         datastore,
         tile_msims,
         fusion_type="all_channels",
         output_spacing=output_spacing,
         output_chunksize=output_chunksize,
-        batch_options=_fusion_batch_options(fusion_workers),
+        batch_options=fusion_batch_options(fusion_workers),
         compression=compression,
         compression_level=compression_level,
         extra_attributes={
