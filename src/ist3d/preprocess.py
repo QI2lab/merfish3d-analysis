@@ -31,7 +31,6 @@ if TYPE_CHECKING:
 
     import pandas as pd
     from tensorstore import TensorStore
-    from ufish.api import UFish
     from xarray import DataTree
 
     from ist3d import istDatastore
@@ -489,21 +488,18 @@ class istPreprocess:
             )
         run_gpu_workers(self._prepare_readouts, tasks, self.num_gpus)
 
-    def _prepare_readouts(
-        self, tasks: Sequence[int | tuple[int, int]], model: UFish | None = None
-    ) -> None:
+    def _prepare_readouts(self, tasks: Sequence[int | tuple[int, int]]) -> None:
         """Deconvolve selected channels and predict barcode spots on one GPU.
 
         Parameters
         ----------
         tasks : sequence of int or (int, int)
             Zero-based bits followed by dedicated stain (round, channel) pairs.
-        model : UFish or None, default None
-            Loaded predictor for this device. Workers load bundled weights on first use.
         """
         store = self.datastore
         tile = cast("str", self.tile_id)
         tile_index = store.tile_ids.index(tile)
+        model = None
         for task in tasks:
             if isinstance(task, tuple):
                 r, channel = task

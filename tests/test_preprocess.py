@@ -131,7 +131,7 @@ def test_readout_worker_predicts_only_barcodes(cuda, single_round_acquisition):
     single_round_acquisition : istDatastore
         First-round images with a dedicated nuclear stain in the final round.
     """
-    from ufish.api import UFish
+    from ufish.utils.spot_calling import call_spots_local_maxima
 
     store = single_round_acquisition
     r, c = store.segmentation_sources["nucleus"]
@@ -139,8 +139,7 @@ def test_readout_worker_predicts_only_barcodes(cuda, single_round_acquisition):
     store.save_local_corrected_image(native, 0, round=r, channel=c, psf_idx=c)
     processor = istPreprocess(store, decon_readout=True, registration_diagnostics=True)
     processor.tile_id = 0
-    model = UFish(device="cuda").load_weights()
-    processor._prepare_readouts([0, (r, c)], model)
+    processor._prepare_readouts([0, (r, c)])
 
     restored, prediction = store.load_local_decode_images(0, 0, return_future=False)
     stain = store.load_local_deconvolved_image(
@@ -152,7 +151,9 @@ def test_readout_worker_predicts_only_barcodes(cuda, single_round_acquisition):
     )
     spots = store.load_local_feature_predictor_spots(0, 0)
     assert not spots.empty
-    np.testing.assert_array_equal(spots[["z", "y", "x"]], model.call_spots(prediction))
+    np.testing.assert_array_equal(
+        spots[["z", "y", "x"]], call_spots_local_maxima(prediction)
+    )
 
 
 @pytest.mark.unit
