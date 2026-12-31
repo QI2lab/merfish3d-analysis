@@ -26,7 +26,7 @@ def test_decode_pixels_matches_known_codewords_magnitudes_and_rejections(
     decoder = istDecode(
         image_datastore, merfish_bits=6, num_gpus=1, verbose=0, excluded_gene_ids=["C"]
     )
-    a, b, c = decoder._codebook_matrix
+    a, b, c = image_datastore.codebook.iloc[:, 1:].to_numpy()
     traces = np.stack(
         [
             a * 0.5,

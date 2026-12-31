@@ -28,10 +28,10 @@ def test_cosine_pixel_decoding_uses_distance_and_minimum_magnitude(
     minimum : float
         Inclusive minimum normalized magnitude.
     resident : bool
-        Keep the input and decoding intermediates on the GPU.
+        Supply the plane from GPU memory.
     """
     decoder = istDecode(image_datastore, merfish_bits=6, verbose=0, decoder="cosid")
-    a, b, c = decoder._codebook_matrix
+    a, b, c = image_datastore.codebook.iloc[:, 1:].to_numpy()
     traces = np.stack(
         [
             a * 0.5,
@@ -53,25 +53,21 @@ def test_cosine_pixel_decoding_uses_distance_and_minimum_magnitude(
     cosine = np.array([0.5, 2, 0.5, 2, 0.5, 2], dtype=float)
     image_datastore.save_decode_normalization_vectors(None, "cosid", histogram, cosine)
     decoder._prepare_normalization_state("iterative")
-    image = (traces * (histogram * cosine)[:, None]).reshape(6, 2, 2, 3)
-    decoder._image_data = cuda.asarray(image) if resident else image
-    decoder._decode_pixels(magnitude_threshold=minimum)
+    image = (traces * (histogram * cosine)[:, None]).reshape(6, 4, 3)
+    scaled, magnitude, distance, indices = decoder._decode_plane(
+        cuda.asarray(image) if resident else image, minimum, 0.5177
+    )
 
     expected = np.array([0, 1, 2, -1, -1, 0, -1, 0, 1, 0, 1, 2])
     if minimum > 0.8:
         expected[[9, 10]] = -1
-    assert isinstance(decoder._decoded_image, cuda.ndarray) == resident
-    np.testing.assert_array_equal(
-        cuda.asnumpy(decoder._decoded_image).ravel(), expected
-    )
+    np.testing.assert_array_equal(cuda.asnumpy(indices).ravel(), expected)
     np.testing.assert_allclose(
-        cuda.asnumpy(decoder._magnitude_image).ravel(), np.linalg.norm(traces, axis=0)
+        cuda.asnumpy(magnitude).ravel(), np.linalg.norm(traces, axis=0)
     )
+    np.testing.assert_allclose(cuda.asnumpy(scaled).reshape(6, -1), traces)
     np.testing.assert_allclose(
-        cuda.asnumpy(decoder._scaled_pixel_images).reshape(6, -1), traces
-    )
-    np.testing.assert_allclose(
-        cuda.asnumpy(decoder._distance_image).ravel(),
+        cuda.asnumpy(distance).ravel(),
         [0, 0, 0, 1, 0, 0, 1, sqrt(2 - sqrt(3)), 0, 0, 0, 0],
         atol=5e-4,
     )
@@ -90,7 +86,6 @@ def test_cosine_pixel_decoding_uses_distance_and_minimum_magnitude(
     ],
 )
 def test_overlap_duplicates_require_same_gene_distinct_tile_and_physical_radius(
-    image_datastore,
     second_gene,
     second_tile,
     second_xyz,
@@ -101,8 +96,6 @@ def test_overlap_duplicates_require_same_gene_distinct_tile_and_physical_radius(
 
     Parameters
     ----------
-    image_datastore : istDatastore
-        Synthetic acquisition datastore.
     second_gene : str
         Gene identity of the second detection.
     second_tile : int
@@ -114,9 +107,6 @@ def test_overlap_duplicates_require_same_gene_distinct_tile_and_physical_radius(
     expected : list[int]
         Expected indices of retained detections.
     """
-    decoder = istDecode(
-        image_datastore, merfish_bits=4, num_gpus=0, verbose=0, decoder="cosid"
-    )
     # A 3-4-5 triangle reaches the inclusive 0.5-micrometer radius.
     table = pd.DataFrame(
         {
@@ -130,7 +120,7 @@ def test_overlap_duplicates_require_same_gene_distinct_tile_and_physical_radius(
         }
     )
 
-    retained = decoder._remove_duplicates_in_tile_overlap(table, radius=0.5)
+    retained = istDecode._remove_duplicates_in_tile_overlap(table, radius=0.5)
 
     assert retained["detection"].tolist() == expected
 
@@ -358,30 +348,55 @@ def test_decode_and_refilter_collapse_shifted_adjacent_plane_copies(
     )
 
 
-@pytest.mark.unit
+@pytest.mark.integration
 @pytest.mark.gpu
 @pytest.mark.parametrize("is_3d", [False, True])
 @pytest.mark.parametrize("empty", [False, True])
-@pytest.mark.parametrize("image_datastore", ["six_bits"], indirect=True)
+@pytest.mark.parametrize("image_datastore", ["six_bits_one_tile"], indirect=True)
 @pytest.mark.parametrize("decoder_method", ["iterative", "cosid"])
 def test_decode_and_extract_generated_transcripts_with_physical_coordinates(
-    decoder_method, cuda, image_datastore, is_3d, empty
+    decoder_method, image_datastore, is_3d, empty
 ):
-    """Decode and extract generated transcripts with physical coordinates.
+    """Measure weighted centroids and physical positions from registered readouts.
 
     Parameters
     ----------
     decoder_method : {"iterative", "cosid"}
         Decoder used for the synthetic acquisition.
-    cuda : module
-        CuPy with an available CUDA device.
     image_datastore : istDatastore
         Synthetic acquisition datastore.
     is_3d : bool
-        Extract 3D rather than plane-wise components.
+        Combine connected components across Z planes.
     empty : bool
         Exclude all simulated transcripts from the image.
     """
+    origin = [10, 20, 30]
+    spacing = [0.5, 0.2, 0.2]
+    image_datastore.voxel_size_zyx_um = spacing
+    image_datastore.save_local_stage_position_zyx_um(
+        origin, np.diag([1, -1, 1, 1]), tile=0, round=0
+    )
+    affine = np.eye(4)
+    affine[:3, 3] = [1, 2, -3]
+    image_datastore.save_global_coord_xforms_um(affine, origin, spacing, tile=0)
+    for round_id in image_datastore.round_ids[1:]:
+        image_datastore.save_local_round_transform_zyx_um(
+            np.eye(4), tile=0, round=round_id
+        )
+    images = np.zeros((6, 5, 8, 10), dtype=np.float32)
+    if not empty:
+        book = image_datastore.codebook.iloc[:, 1:].to_numpy()
+        images[:, 2:4, 1:3, 2:4] = book[0, :, None, None, None] * [0.5, 1.0]
+        images[:, 4:, 5:7, 6:8] = book[1, :, None, None, None] * 0.5
+    for bit, readout in enumerate(images):
+        image_datastore.save_local_corrected_image(readout, tile=0, bit=bit)
+        image_datastore.save_local_feature_predictor_image(
+            np.ones_like(readout), tile=0, bit=bit
+        )
+    if decoder_method == "cosid":
+        image_datastore.save_decode_normalization_vectors(
+            None, "cosid", np.ones(6), np.ones(6)
+        )
     decoder = istDecode(
         image_datastore,
         merfish_bits=6,
@@ -391,28 +406,13 @@ def test_decode_and_extract_generated_transcripts_with_physical_coordinates(
         z_range=[2, 5],
         decoder=decoder_method,
     )
-    decoder._image_data = np.zeros((6, 3, 8, 10), dtype=np.float32)
-    if not empty:
-        decoder._image_data[:, :2, 1:3, 2:4] = decoder._codebook_matrix[
-            0, :, None, None, None
-        ] * [0.5, 1.0]
-        decoder._image_data[:, 2:, 5:7, 6:8] = (
-            decoder._codebook_matrix[1, :, None, None, None] * 0.5
-        )
-    if decoder_method == "cosid":
-        image_datastore.save_decode_normalization_vectors(
-            None, "cosid", np.ones(6), np.ones(6)
-        )
-        decoder._prepare_normalization_state("iterative")
-    decoder._tile_idx = 0
-    decoder._spacing = np.array([0.5, 0.2, 0.2])
-    decoder._origin = np.array([10, 20, 30])
-    decoder._camera_to_stage_affine = np.diag([1, -1, 1, 1])
-    decoder._affine = np.eye(4)
-    decoder._affine[:3, 3] = [1, 2, -3]
-
-    decoder._decode_pixels(magnitude_threshold=(1, 2), distance_threshold=0.5)
-    decoder._extract_barcodes(minimum_pixels=4, maximum_pixels=8)
+    decoder.decode_one_tile(
+        magnitude_threshold=(1, 2),
+        distance_threshold=0.5,
+        minimum_pixels=4,
+        maximum_pixels=8,
+        normalization_method="none" if decoder_method == "iterative" else "iterative",
+    )
 
     observed = decoder.decoded_barcodes.sort_values(["gene_id", "z"])
     if empty:

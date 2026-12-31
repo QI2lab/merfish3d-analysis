@@ -911,8 +911,8 @@ class istDecode:
     def _decode_pixels(
         self,
         magnitude_threshold: float | Sequence[float],
-        distance_threshold: float = CosineOptimizationConfig.distance_threshold,
-        gpu_id: int = 0,
+        distance_threshold: float,
+        gpu_id: int,
     ) -> None:
         """Decode each XY plane into device or host arrays.
 
@@ -920,9 +920,9 @@ class istDecode:
         ----------
         magnitude_threshold : float or sequence of float
             Minimum L2 magnitude or lower and upper limits.
-        distance_threshold : float, default 0.5177
+        distance_threshold : float
             Maximum pixel distance to a unit-normalized codeword.
-        gpu_id : int, default 0
+        gpu_id : int
             CUDA device index.
         """
         import cupy as cp
