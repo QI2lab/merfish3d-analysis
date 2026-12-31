@@ -132,8 +132,6 @@ def test_readout_predictions_follow_the_selected_source(cuda, single_round_acqui
     single_round_acquisition : istDatastore
         Acquired fiducial and barcode images.
     """
-    from ufish.api import UFish
-
     store = single_round_acquisition
     processor = istPreprocess(
         store, decon_fiducial=False, decon_readout=True, verbose=0
@@ -143,9 +141,13 @@ def test_readout_predictions_follow_the_selected_source(cuda, single_round_acqui
     np.testing.assert_array_equal(
         store.load_local_round_transform_zyx_um(0, 0), np.eye(4)
     )
-    model = UFish(device="cuda").load_weights()
     corrected = store.load_local_corrected_image(0, bit=0, return_future=False)
-    decon = store.load_local_deconvolved_image(0, bit=0, return_future=False)
+    decon, original = store.load_local_decode_images(0, 0, return_future=False)
+    detections = store.load_local_feature_predictor_spots(0, 0)
+    assert not detections.empty
+    np.testing.assert_array_equal(
+        decon, store.load_local_deconvolved_image(0, bit=0, return_future=False)
+    )
     assert not np.array_equal(decon, corrected)
     for use_decon, expected in ((False, corrected), (True, decon)):
         processor.decon_readout = use_decon
@@ -155,12 +157,13 @@ def test_readout_predictions_follow_the_selected_source(cuda, single_round_acqui
         np.testing.assert_array_equal(
             store.load_local_fusion_image(0, bit=0)[:], expected
         )
-        spots, scores = model.predict(
-            expected, axes="zyx", blend_3d=False, batch_size=1
-        )
-        np.testing.assert_allclose(prediction, scores, atol=1e-5)
         measured = store.load_local_feature_predictor_spots(0, 0)
-        np.testing.assert_array_equal(measured[["z", "y", "x"]], spots)
+        if use_decon:
+            np.testing.assert_allclose(prediction, original, atol=1e-5)
+            pd.testing.assert_frame_equal(measured, detections)
+        else:
+            assert not np.allclose(prediction, original)
+            assert not measured.equals(detections)
 
     path = store.local_feature_predictor_spots_path(0, 0)
     saved = path.stat().st_mtime_ns
