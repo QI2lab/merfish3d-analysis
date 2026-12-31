@@ -132,9 +132,12 @@ def test_missing_axial_support_preserves_identity_z():
 @pytest.mark.integration
 @pytest.mark.gpu
 @pytest.mark.parametrize("image_datastore", ["alternating_bits"], indirect=True)
-@pytest.mark.parametrize("decoder_method", ["iterative", "cosid"])
+@pytest.mark.parametrize(
+    ("decoder_method", "num_gpus"),
+    [("iterative", 1), ("cosid", 1), ("cosid", 2)],
+)
 def test_ufish_ransac_chromatic_fit_from_decoded_volume(
-    image_datastore, decoder_method
+    image_datastore, decoder_method, num_gpus
 ):
     """Estimate the channel correction through the decoding workflow.
 
@@ -144,6 +147,8 @@ def test_ufish_ransac_chromatic_fit_from_decoded_volume(
         Six-bit acquisition populated with shifted Gaussian spots.
     decoder_method : str
         Decoder used to identify RNA correspondences.
+    num_gpus : int
+        Maximum worker count. The single field uses one physical GPU.
     """
     import pandas as pd
 
@@ -203,6 +208,7 @@ def test_ufish_ransac_chromatic_fit_from_decoded_volume(
         datastore,
         merfish_bits=6,
         verbose=0,
+        num_gpus=num_gpus,
         estimate_chromatic_affines=True,
         chromatic_affine_config=ChromaticAffineEstimationConfig(min_pairs=3),
         decoder=decoder_method,

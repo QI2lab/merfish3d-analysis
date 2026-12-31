@@ -209,6 +209,49 @@ class _CoSiDDecoder(istDecode):
         finally:
             self._is_3D = final_3d
 
+    def _fit_measurements(
+        self,
+        tiles: Sequence[int],
+        stage: FitStage,
+        cache: dict[int, cp.ndarray],
+        iteration: int = 0,
+    ) -> dict:
+        """Reuse registered fields on a single GPU until the warp changes.
+
+        Parameters
+        ----------
+        tiles : sequence of int
+            Training tiles in reduction order.
+        stage : {'histograms', 'training', 'chromatic'}
+            Measurements to collect.
+        cache : dict of int to cupy.ndarray
+            Registered BZYX fields for the current chromatic transforms.
+        iteration : int, default 0
+            Zero-based normalization iteration.
+        """
+        import cupy as cp
+
+        if self._num_gpus > 1:
+            return self._run_fit_workers(tiles, stage, iteration)
+        results = {}
+        for tile in tiles:
+            self._tile_idx = tile
+            if tile in cache:
+                self._image_data = cache[tile]
+                if stage == "chromatic":
+                    self._load_tile_coordinates()
+            else:
+                self._load_bit_data()
+                # Leave room for another field when the full sample cannot fit.
+                if isinstance(self._image_data, cp.ndarray) and (
+                    len(cache) == len(tiles) - 1
+                    or self._fits_on_gpu(self._image_data.shape)
+                ):
+                    cache[tile] = self._image_data
+            results[tile] = self._collect_fit_tile(stage, iteration)
+            self._release_tile_arrays()
+        return results
+
     def _run_fit_workers(
         self,
         tiles: Sequence[int],
@@ -331,12 +374,13 @@ class _CoSiDDecoder(istDecode):
             previous_calibration = (
                 self._datastore.load_chromatic_affine_transforms_zyx_um()
             )
+            cache = {}
             try:
                 if estimate_chromatic and not optimizer_calibration_is_applicable(
                     previous_calibration
                 ):
                     self._update_chromatic_affines({})
-                batches = self._run_fit_workers(tiles, "histograms")
+                batches = self._fit_measurements(tiles, "histograms", cache)
                 self._histogram_divisors = self._fit_histogram_divisors(batches)
                 del batches
                 self._cosine_divisors = np.ones(self._n_merfish_bits, dtype=np.float64)
@@ -347,7 +391,9 @@ class _CoSiDDecoder(istDecode):
                 ):
                     if estimate_chromatic:
                         offsets = {}
-                        batches = self._run_fit_workers(tiles, "chromatic", iteration)
+                        batches = self._fit_measurements(
+                            tiles, "chromatic", cache, iteration
+                        )
                         for tile in tiles:
                             for wavelength, pairs in batches[tile].items():
                                 offsets.setdefault(wavelength, []).append(pairs)
@@ -355,9 +401,12 @@ class _CoSiDDecoder(istDecode):
                         chromatic_changed = self._update_chromatic_affines(offsets)
                         del offsets
                         if chromatic_changed:
+                            cache.clear()
                             previous_signature = None
 
-                    batches = self._run_fit_workers(tiles, "training", iteration)
+                    batches = self._fit_measurements(
+                        tiles, "training", cache, iteration
+                    )
                     traces = [batches[tile][0] for tile in tiles]
                     assignments = [batches[tile][1] for tile in tiles]
                     signature = tuple(batches[tile][2] for tile in tiles)
@@ -412,6 +461,7 @@ class _CoSiDDecoder(istDecode):
                     )
                 raise
             finally:
+                cache.clear()
                 self._cleanup()
             self._normalization_loaded = True
 
