@@ -188,10 +188,37 @@ The two readout arrays use bit, Z, Y, X order. The other arrays use
 Z, Y, X order. Rejected pixels have label `-1`. Set `display_results=True`
 to open the channels in NDV.
 
+Both decoders keep a readout's native intensity where the U-FISH probability
+is strictly greater than `--ufish-threshold` (default 0.05) and set all other
+pixels to zero before registration. The initial estimates, every refinement
+pass and final decoding use these intensities without probability weighting
+or Gaussian smoothing. Refit normalization when changing the cutoff or
+switching from a previously weighted or smoothed run.
+
+Both methods report the centroid of each connected component weighted by
+the pixel traces' L2 magnitudes after scaling. The centroid is transformed
+from tile coordinates to world micrometers. The component mask determines
+its area and inertia. The transcript table includes `distance_min` and
+`distance_mean`, with the mean computed from unrounded pixel distances.
+
+On one GPU, both decoders reuse registered fields across fitting passes. They
+keep dense arrays in VRAM while allowing room to process the next field.
+For additional fields, they store nonzero intensities and their positions
+in compressed sparse row (CSR) format when they fit. The next pass
+reconstructs sparse fields at full float32 precision and reloads uncached
+fields from the datastore. A chromatic transform update clears the cache,
+as does the end of the fit. Multi-GPU fitting and final decoding use an
+isolated worker per assigned GPU.
+
+Each decoder checks available device memory before allocating the registered
+readouts and again before allocating the decoded images. A stack that
+exceeds the budget stays in system RAM. Pixel assignment runs on one XY
+plane across all bits at a time. The GPU still needs room for readout
+resampling, the plane's distance matrix and field-wide component labeling.
+
 ### ist3d-iterative
 
-The iterative decoder uses U-FISH-weighted readouts and optional Gaussian
-smoothing. Initial background and foreground estimates are the medians of
+Initial background and foreground estimates are the medians of
 per-tile lower and upper intensity deciles pooled across sampled tiles, with
 background subtraction before foreground estimation. Each normalization round
 updates the bit-wise estimates using median off-bit and on-bit mean
@@ -224,8 +251,7 @@ decoder.decode_all_tiles()
 Set the iterative magnitude interval with `--magnitude-threshold LOWER UPPER`.
 The acquisition CLI defaults to 1.5–10 in 3D and the simulation CLI to 0.9–10.
 In 2D both CLIs use 0.7–10 at 1 µm and 0.2–10 at 1.5 µm axial spacing.
-Only the iterative decoder accepts `--normalization-method` and Gaussian
-`--lowpass-sigma` overrides. Both commands accept
+Only the iterative decoder accepts `--normalization-method`. Both commands accept
 `--optimization-exclusions-file` for iterative fitting. Supply one
 case-sensitive gene ID per line. Relative paths start in the datastore.
 Blank lines and lines beginning with `#` are ignored.
@@ -233,9 +259,7 @@ Blank lines and lines beginning with `#` are ignored.
 ### ist3d-cosid
 
 This decoder independently implements the mathematical method of
-[CoSiD](https://doi.org/10.1093/bioinformatics/btag707). Before warping, retain
-processed intensity where U-FISH is strictly greater than 0.05, setting
-other pixels to zero. There is no prediction weighting or low-pass filter.
+[CoSiD](https://doi.org/10.1093/bioinformatics/btag707).
 
 Divide each readout by its positive-intensity histogram divisor and learned
 cosine divisor, then compare unit pixel vectors with the unit codebook. Both
@@ -244,7 +268,6 @@ upper magnitude cutoff.
 
 | CoSiD option | Default | Applies to |
 | --- | ---: | --- |
-| `--ufish-threshold` | 0.05 | Readout mask and shared chromatic localization |
 | `--histogram-quantile` | 0.90 | Positive-intensity prescaling |
 | `--fit-magnitude-threshold` | 1.0 | Minimum training pixel magnitude |
 | `--fit-distance-threshold` | 0.5176 | Maximum training pixel distance |
@@ -263,21 +286,6 @@ BFGS solver learns positive divisors. GPU 0 keeps the training samples
 in VRAM for repeated objective evaluations when the samples and solver
 workspace fit together. Otherwise, it transfers one field's samples per
 batch.
-
-On one GPU, CoSiD reuses registered fields across fitting passes. It
-keeps dense arrays in VRAM while allowing room to process the next field.
-For additional fields, it stores nonzero intensities and their positions
-in compressed sparse row (CSR) format when they fit. The next pass
-reconstructs sparse fields at full float32 precision and reloads uncached
-fields from the datastore. A chromatic transform update clears the cache,
-as does the end of the fit. Multi-GPU fitting and final decoding use an
-isolated worker per assigned GPU.
-
-CoSiD checks available device memory before allocating the registered
-readouts and again before allocating the decoded images. A stack that
-exceeds the budget stays in system RAM. Pixel assignment runs on one XY
-plane across all bits at a time. The GPU still needs room for readout
-resampling, the plane's distance matrix and field-wide component labeling.
 
 ```python
 from ist3d import istDecode

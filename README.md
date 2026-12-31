@@ -92,10 +92,11 @@ calibration, export, viewing and simulation commands.
 
 ## Choose a decoder
 
-Both decoders use the same preprocessed datastore. **ist3d-iterative** (default)
-weights readouts by U-FISH predictions and refines per-bit background and
-foreground estimates. **ist3d-cosid** masks readouts at U-FISH > 0.05 and
-fits per-bit intensity divisors with a regularized cosine objective.
+Both decoders retain native intensities where U-FISH exceeds 0.05 by default.
+They use these gated readouts for fitting and decoding, with no smoothing.
+**ist3d-iterative** (default) refines per-bit background and foreground
+estimates. **ist3d-cosid** fits per-bit divisors with a regularized cosine
+objective. Both report magnitude-weighted transcript centroids.
 
 ```bash
 uv run ist3d-decode /path/to/experiment --decoder iterative --decode-run-key iterative

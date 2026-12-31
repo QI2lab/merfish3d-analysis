@@ -140,18 +140,17 @@ uv run ist3d-decode /path/to/experiment --decoder iterative
 
 ```mermaid
 flowchart TD
-    native["Readouts and U-FISH predictions"] --> choice{"Decoder"}
-    choice -->|ist3d-iterative| weight["Weight intensity by U-FISH"]
-    choice -->|ist3d-cosid| mask["Keep intensity where U-FISH exceeds the threshold"]
-    weight --> warp1["Warp to round 1 and optionally smooth"]
-    mask --> warp2["Warp to round 1"]
-    warp1 --> iter["Refine per-bit background and foreground from decoded spots"]
-    warp2 --> cosine["Prescale positive intensities and fit cosine divisors"]
+    native["Readouts and U-FISH predictions"] --> mask["Keep intensity where U-FISH exceeds the threshold"]
+    mask --> warp["Warp to round 1"]
+    warp --> choice{"Decoder"}
+    choice -->|ist3d-iterative| iter["Refine per-bit background and foreground from decoded spots"]
+    choice -->|ist3d-cosid| cosine["Prescale positive intensities and fit cosine divisors"]
     iter --> scaled["Scale and clip each bit to the unit interval"]
     cosine --> divided["Divide by both sets of fitted factors"]
     scaled --> calls["Assign pixels by magnitude and codeword distance"]
     divided --> calls
     calls --> components["Extract XY or ZYX connected components"]
+    components --> positions["Calculate magnitude-weighted transcript centroids"]
 ```
 
 Both decoders can refine chromatic correction during fitting with
