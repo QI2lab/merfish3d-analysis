@@ -9,7 +9,7 @@ import pytest
 from tensorstore import Future, TensorStore
 from yaozarrs import open_group, v06
 
-from ist3d import __version__, istDatastore
+from ist3d import istDatastore
 from ist3d.storage._scene_update import read_scene
 from ist3d.storage.ome import initialize_scene
 
@@ -28,7 +28,6 @@ def test_new_scene_is_valid_and_has_no_measured_position(tmp_path: Path) -> None
     assert datastore.tile_scene_path == datastore.datastore_path / "tiles.ome.zarr"
     assert not (datastore.datastore_path / "zarr.json").exists()
     group = open_group(datastore.tile_scene_path).validate(strict=True)
-    assert datastore.datastore_state["Version"] == __version__
     scene = group.ome_metadata(strict=True)
     assert isinstance(scene, v06.Scene)
     assert scene.version == "0.6"
@@ -53,8 +52,8 @@ def test_new_scene_is_valid_and_has_no_measured_position(tmp_path: Path) -> None
 
 
 @pytest.mark.unit
-def test_previous_root_scene_requires_regenerating_datastore(tmp_path):
-    """Previous root scene requires regenerating datastore.
+def test_datastore_requires_initialization(tmp_path):
+    """Require an initialized datastore before opening an existing directory.
 
     Parameters
     ----------
@@ -63,8 +62,8 @@ def test_previous_root_scene_requires_regenerating_datastore(tmp_path):
     """
 
     path = tmp_path / "istdatastore"
-    initialize_scene(path)
-    with pytest.raises(ValueError, match="regenerate"):
+    path.mkdir()
+    with pytest.raises(ValueError, match="Missing datastore state"):
         istDatastore(path)
 
 

@@ -18,7 +18,6 @@ from yaozarrs import DimSpec, ZarrGroup, open_group, v06
 from yaozarrs.write._common._groups import _create_zarr3_group, _write_group_json
 from yaozarrs.write.v06 import LabelsBuilder, write_image
 
-from ist3d import __version__
 from ist3d.storage import (
     DATASTORE_STATE_PATH,
     IMAGE_CHUNKS_TCZYX,
@@ -149,11 +148,8 @@ class istDatastore:
             return
 
         self._datastore_state = self._load_from_json(self._datastore_state_json_path)
-        if self._datastore_state.get("Version") != __version__:
-            raise ValueError(
-                f"Expected ist3d datastore version {__version__}. "
-                "Please regenerate the datastore from the acquisition data."
-            )
+        if not self._datastore_state.get("Initialized"):
+            raise ValueError(f"Missing datastore state in {root}.")
         if self._datastore_state["Calibrations"]:
             self._calibration = self._load_from_json(self._acquisition_path)
             self._camera = self._load_from_json(self._camera_path)
@@ -408,13 +404,13 @@ class istDatastore:
         return {**attrs, **channel_attrs}
 
     @property
-    def datastore_state(self) -> dict[str, str | bool]:
-        """Copy of the datastore version and processing completion flags."""
+    def datastore_state(self) -> dict[str, bool]:
+        """Copy of the processing completion flags."""
         return self._datastore_state.copy()
 
     @datastore_state.setter
     def datastore_state(self, value: Mapping[str, bool]) -> None:
-        """Update processing flags while preserving the datastore version.
+        """Update processing flags.
 
         Parameters
         ----------
@@ -1101,7 +1097,6 @@ class istDatastore:
         self.cellpose_pixel_rois_path.parent.mkdir()
 
         self._datastore_state = {
-            "Version": __version__,
             "Initialized": True,
             "Calibrations": False,
             "Corrected": False,
