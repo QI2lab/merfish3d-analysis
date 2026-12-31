@@ -8,7 +8,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from shared.workflow import Analysis
+from shared.workflow import SHARED, Analysis
 
 HERE = Path(__file__).resolve().parent
 EXAMPLES = ("statphysbio", "fishsim", "4t1_cell_culture", "4t1_tissue", "zhuang_lab")
@@ -45,6 +45,16 @@ def main() -> None:
         workflow = runpy.run_path(str(HERE / name / "workflow.py"))
         workflow["plan"](analysis)
         analyses.append(analysis)
+
+    samples = [job.laminar for job in analyses if job.laminar is not None]
+    if samples:
+        # The spatial comparisons share axes and a legend across specimens.
+        analyses[-1].add(
+            SHARED / "plot_laminar_spatial.py",
+            *samples,
+            "--output",
+            analyses[-1].figures,
+        )
 
     if not args.dry_run:
         for analysis in analyses:

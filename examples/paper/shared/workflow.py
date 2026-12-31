@@ -123,4 +123,3 @@ def experiment(
     job.add(SHARED / "cluster_laminar.py", job.laminar)
     job.add(SHARED / "plot_laminar.py", job.laminar, "--output", job.figures)
     job.add(SHARED / "laminar_spatial.py", job.laminar)
-    job.add(SHARED / "plot_laminar_spatial.py", job.laminar)
