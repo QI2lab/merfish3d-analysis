@@ -72,7 +72,7 @@ class IterativeDistances(_IterativeDecoder):
     """Record unrounded assignment distances for the component mean only."""
 
     def _calculate_distances(
-        self, pixel_traces: cp.ndarray, codebook_matrix: cp.ndarray, gpu_id: int = 0
+        self, pixel_traces: cp.ndarray, codebook_matrix: cp.ndarray
     ) -> tuple[cp.ndarray, cp.ndarray]:
         """Collect one distance plane before the diagnostic image is rounded.
 
@@ -82,12 +82,8 @@ class IterativeDistances(_IterativeDecoder):
             Unit-normalized bit traces in the current plane.
         codebook_matrix : cupy.ndarray
             Unit codewords in target order.
-        gpu_id : int, default 0
-            Local CUDA device index.
         """
-        distance, index = super()._calculate_distances(
-            pixel_traces, codebook_matrix, gpu_id
-        )
+        distance, index = super()._calculate_distances(pixel_traces, codebook_matrix)
         if hasattr(self, "planes"):
             self.planes.append(cp.asnumpy(distance))
         return distance, index

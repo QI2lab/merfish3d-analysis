@@ -1,6 +1,5 @@
 """Perform GPU-accelerated cosine pixel decoding for MERFISH data."""
 
-import gc
 import hashlib
 import os
 from collections.abc import Sequence
@@ -14,7 +13,6 @@ import cupy as cp
 import numpy as np
 import pandas as pd
 from cucim.skimage.measure import label
-from cuvs.distance import pairwise_distance
 from tqdm.auto import trange
 
 from ist3d import istDatastore, istDecode
@@ -225,7 +223,6 @@ class _CoSiDDecoder(istDecode):
         if excluded_gene_ids or normalization_features is not None:
             raise ValueError("CoSiD uses its native training selection.")
         self._normalization_loaded = False
-        self._active_gpu_id = 0
         self._cosine_config = cosine_config or CosineOptimizationConfig()
         matrix = self._codebook_matrix.astype(np.float32)
         self._decoding_matrix = matrix / np.linalg.norm(matrix, axis=1, keepdims=True)
@@ -261,26 +258,6 @@ class _CoSiDDecoder(istDecode):
         self._histogram_divisors = prescaling
         self._cosine_divisors = divisors
         self._normalization_loaded = True
-
-    def _release_tile_arrays(self, *, keep_image: bool = False) -> None:
-        """Release intermediate arrays without clearing reusable CUDA resources.
-
-        Parameters
-        ----------
-        keep_image : bool, default False
-            Retain the currently loaded readout image.
-        """
-        for name in (
-            "_scaled_pixel_images",
-            "_decoded_image",
-            "_distance_image",
-            "_magnitude_image",
-            "_df_barcodes",
-        ):
-            if hasattr(self, name):
-                delattr(self, name)
-        if not keep_image and hasattr(self, "_image_data"):
-            del self._image_data
 
     def _use_host_tile(self) -> None:
         """Move the current FOV to the existing host-buffer fallback."""
@@ -612,88 +589,6 @@ class _CoSiDDecoder(istDecode):
             finally:
                 self._cleanup()
             self._normalization_loaded = True
-
-    def _load_bit_data(self, *, gpu_id: int = 0) -> None:
-        """Load one registered FOV, releasing the preceding FOV first.
-
-        Parameters
-        ----------
-        gpu_id : int, default 0
-            Local CUDA device used for loading and interpolation.
-        """
-        self._cleanup()
-        self._active_gpu_id = gpu_id
-        with cp.cuda.Device(gpu_id):
-            for return_gpu in (True, False):
-                try:
-                    self._read_bit_data(gpu_id=gpu_id, return_gpu=return_gpu)
-                    break
-                except Exception as exc:
-                    if not return_gpu or not _is_gpu_memory_error(exc):
-                        raise
-                self._cleanup()
-
-    def _read_bit_data(self, *, gpu_id: int, return_gpu: bool) -> None:
-        """Load and warp native masked readouts in the round-one frame.
-
-        Parameters
-        ----------
-        gpu_id : int
-            CUDA device used for interpolation.
-        return_gpu : bool
-            Retain the full BZYX array on the device when memory permits.
-        """
-        images = None
-        wavelengths = []
-        for bit_index, bit_id in enumerate(self._decoding_bit_ids()):
-            warped_data, wavelength = self._load_registered_bit(
-                self._tile_idx, bit_id, gpu_id, return_gpu=return_gpu
-            )
-            wavelengths.append(wavelength)
-            cropped = warped_data[self._z_slice, :, :]
-            if images is None:
-                images = (cp if return_gpu else np).empty(
-                    (self._n_merfish_bits, *cropped.shape), dtype=np.float32
-                )
-            images[bit_index] = cropped
-            del warped_data, cropped
-
-        self._image_data = images
-        self._bit_wavelengths = np.asarray(wavelengths)
-        self._load_tile_coordinates()
-
-        del images
-
-    @staticmethod
-    def _calculate_distances(
-        pixel_traces: cp.ndarray,
-        codebook_matrix: np.ndarray,
-    ) -> tuple[cp.ndarray, cp.ndarray]:
-        """Find the nearest unit codeword for each unit pixel trace.
-
-        Parameters
-        ----------
-        pixel_traces : cupy.ndarray
-            Unit pixel traces in readout by pixel order.
-        codebook_matrix : numpy.ndarray
-            Unit codewords in codeword by readout order.
-
-        Returns
-        -------
-        cupy.ndarray
-            Minimum Euclidean distances.
-        cupy.ndarray
-            Nearest zero-based codeword indices.
-        """
-        matrix = cp.asarray(codebook_matrix, dtype=cp.float32)
-        distances = cp.empty((pixel_traces.shape[1], matrix.shape[0]), dtype=cp.float32)
-        pairwise_distance(
-            cp.ascontiguousarray(pixel_traces.T),
-            cp.ascontiguousarray(matrix),
-            metric="euclidean",
-            out=distances,
-        )
-        return distances.min(axis=1), distances.argmin(axis=1)
 
     def _decode_plane(
         self,
@@ -1086,15 +981,6 @@ class _CoSiDDecoder(istDecode):
             },
             self._datastore.voxel_size_zyx_um,
         )
-
-    def _cleanup(self) -> None:
-        """Release the current FOV and CuPy memory pools."""
-        self._release_tile_arrays()
-        gc.collect()
-        with cp.cuda.Device(self._active_gpu_id):
-            cp.cuda.Device(self._active_gpu_id).synchronize()
-            cp.get_default_memory_pool().free_all_blocks()
-            cp.get_default_pinned_memory_pool().free_all_blocks()
 
     def _decode_loaded_tile(
         self,

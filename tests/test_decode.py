@@ -398,7 +398,6 @@ def test_decode_and_extract_generated_transcripts_with_physical_coordinates(
             decoder._codebook_matrix[1, :, None, None, None] * 0.5
         )
     if decoder_method == "iterative":
-        decoder._filter_type = None
         decoder._pixel_assignment_threshold = 0.5
         decoder._transcript_distance_threshold = 0.5
     else:

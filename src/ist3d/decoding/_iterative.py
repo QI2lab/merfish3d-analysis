@@ -18,7 +18,6 @@ from cucim.skimage.measure import label
 from cucim.skimage.measure import regionprops_table as gpu_regionprops_table
 from cucim.skimage.morphology import remove_small_objects
 from cupyx.scipy.ndimage import gaussian_filter
-from cuvs.distance import pairwise_distance
 from shapely.geometry import Polygon
 from skimage.draw import polygon as rasterize_polygon
 from skimage.measure import regionprops_table
@@ -755,7 +754,7 @@ class _IterativeDecoder(istDecode):
                     iterable_tiles = random_tiles
 
                 for tile_id in iterable_tiles:
-                    current_image, _ = self._load_registered_bit(
+                    current_image = self._load_registered_bit(
                         tile_id, bit_id, gpu_id, synchronous=True
                     )
                     current_image = cp.asarray(current_image, dtype=cp.float32)
@@ -921,29 +920,6 @@ class _IterativeDecoder(istDecode):
         self._iterative_background_vector = background
         self._iterative_normalization_loaded = True
 
-    def _load_bit_data(
-        self,
-        *,
-        gpu_id: int = 0,
-    ) -> None:
-        """Load prediction-weighted readout data for all bits in the tile.
-
-        Parameters
-        ----------
-        gpu_id : int, default=0
-            CUDA device ID used for decode-time warping.
-        """
-        images = []
-        for bit_id in self._decoding_bit_ids():
-            warped_data, _ = self._load_registered_bit(self._tile_idx, bit_id, gpu_id)
-            images.append(warped_data[self._z_slice, :, :])
-
-        self._image_data = np.stack(images, axis=0)
-        self._load_tile_coordinates()
-
-        del images
-        gc.collect()
-
     def _lowpass_image(
         self,
         image: cp.ndarray,
@@ -978,50 +954,6 @@ class _IterativeDecoder(istDecode):
             )
         return filtered
 
-    def _lp_filter(
-        self,
-        gpu_id: int = 0,
-        sigma: Sequence[float] = DEFAULT_DECODE_LOWPASS_SIGMA,
-    ) -> None:
-        """Apply low-pass filter to the raw data.
-
-        Parameters
-        ----------
-        gpu_id : int, default = 0
-            CUDA device index used for this operation.
-        sigma : Sequence[float], default (3, 1, 1)
-            Gaussian standard deviations in ZYX pixels.
-        """
-        with cp.cuda.Device(gpu_id):
-            self._image_data_lp = self._image_data.copy()
-
-            if self._verbose > 1:
-                print("lowpass filter")
-                iterable_lp = tqdm(
-                    range(self._image_data_lp.shape[0]), desc="bit", leave=False
-                )
-            elif self._verbose >= 1:
-                iterable_lp = tqdm(
-                    range(self._image_data_lp.shape[0]), desc="lowpass", leave=False
-                )
-            else:
-                iterable_lp = range(self._image_data_lp.shape[0])
-
-            for i in iterable_lp:
-                image_data_cp = cp.asarray(self._image_data[i, :], dtype=cp.float32)
-                filtered_cp = self._lowpass_image(image_data_cp, sigma=sigma)
-                self._image_data_lp[i, :, :, :] = cp.asnumpy(filtered_cp)
-                del filtered_cp
-
-            self._filter_type = "lp"
-
-            del image_data_cp
-            del self._image_data
-            gc.collect()
-            cp.cuda.Stream.null.synchronize()
-            cp.get_default_memory_pool().free_all_blocks()
-            cp.get_default_pinned_memory_pool().free_all_blocks()
-
     def _effective_lowpass_sigma(
         self, sigma: Sequence[float] | None
     ) -> tuple[float, float, float] | None:
@@ -1039,296 +971,71 @@ class _IterativeDecoder(istDecode):
             raise ValueError("lowpass_sigma must contain three values: z, y, x.")
         return sigma_zyx
 
-    @staticmethod
-    def _scale_pixel_traces(
-        pixel_traces: np.ndarray | cp.ndarray,
-        background_vector: np.ndarray | cp.ndarray,
-        normalization_vector: np.ndarray | cp.ndarray,
-        merfish_bits: int = 16,
-        gpu_id: int = 0,
-    ) -> cp.ndarray:
-        """Scale pixel traces using background and normalization vectors.
-
-        Parameters
-        ----------
-        pixel_traces : np.ndarray or cp.ndarray
-            Pixel traces to scale.
-        background_vector : np.ndarray or cp.ndarray
-            Background vector.
-        normalization_vector : np.ndarray or cp.ndarray
-            Normalization vector.
-        merfish_bits : int, default = 16
-            Number of MERFISH bits. Default 16. Assume MERFISH bits are [0, merfish_bits].
-        gpu_id : int, default = 0
-            CUDA device index used for this operation.
-
-        Returns
-        -------
-        scaled_traces : cp.ndarray
-            Scaled pixel traces.
-        """
-        with cp.cuda.Device(gpu_id):
-            if isinstance(pixel_traces, np.ndarray):
-                pixel_traces = cp.asarray(pixel_traces, dtype=cp.float32)
-            if isinstance(background_vector, np.ndarray):
-                background_vector = cp.asarray(background_vector, dtype=cp.float32)
-            if isinstance(normalization_vector, np.ndarray):
-                normalization_vector = cp.asarray(
-                    normalization_vector, dtype=cp.float32
-                )
-
-            background_vector = background_vector[0:merfish_bits]
-            normalization_vector = normalization_vector[0:merfish_bits]
-
-            cp.cuda.Stream.null.synchronize()
-            cp.get_default_memory_pool().free_all_blocks()
-            cp.get_default_pinned_memory_pool().free_all_blocks()
-
-            return (
-                pixel_traces - background_vector[:, cp.newaxis]
-            ) / normalization_vector[:, cp.newaxis]
-
-    @staticmethod
-    def _clip_pixel_traces(
-        pixel_traces: np.ndarray | cp.ndarray,
-        clip_lower: float = 0.0,
-        clip_upper: float = 1.0,
-        gpu_id: int = 0,
-    ) -> cp.ndarray:
-        """Clip pixel traces to a range.
-
-        Parameters
-        ----------
-        pixel_traces : np.ndarray or cp.ndarray
-            Pixel traces to clip.
-        clip_lower : float, default 0.0
-            clip lower bound.
-        clip_upper : float, default 1.0
-            clip upper bound.
-        gpu_id : int, default = 0
-            CUDA device index used for this operation.
-
-        Returns
-        -------
-        clipped_traces : cp.ndarray
-            Clipped pixel traces.
-        """
-        with cp.cuda.Device(gpu_id):
-            clipped = cp.clip(pixel_traces, clip_lower, clip_upper, pixel_traces)
-            cp.cuda.Stream.null.synchronize()
-            cp.get_default_memory_pool().free_all_blocks()
-            cp.get_default_pinned_memory_pool().free_all_blocks()
-            return clipped
-
-    @staticmethod
-    def _normalize_pixel_traces(
-        pixel_traces: np.ndarray | cp.ndarray, gpu_id: int = 0
-    ) -> tuple[cp.ndarray, cp.ndarray]:
-        """Normalize pixel traces by L2 norm.
-
-        Parameters
-        ----------
-        pixel_traces : np.ndarray or cp.ndarray
-            Pixel traces to normalize.
-        gpu_id : int, default = 0
-            CUDA device index used for this operation.
-
-        Returns
-        -------
-        normalized_traces : cp.ndarray
-            Normalized pixel traces.
-        norms : cp.ndarray
-            L2 norms of pixel traces.
-        """
-        with cp.cuda.Device(gpu_id):
-            if isinstance(pixel_traces, np.ndarray):
-                pixel_traces = cp.asarray(pixel_traces, dtype=cp.float32)
-
-            norms = cp.linalg.norm(pixel_traces, axis=0)
-            norms = cp.where(norms == 0, np.inf, norms)
-            normalized_traces = pixel_traces / norms
-            norms = cp.where(norms == np.inf, -1, norms)
-
-            cp.cuda.Stream.null.synchronize()
-            cp.get_default_memory_pool().free_all_blocks()
-            cp.get_default_pinned_memory_pool().free_all_blocks()
-
-            return normalized_traces, norms
-
-    @staticmethod
-    def _calculate_distances(
-        pixel_traces: np.ndarray | cp.ndarray,
-        codebook_matrix: np.ndarray | cp.ndarray,
-        gpu_id: int = 0,
-    ) -> tuple[cp.ndarray, cp.ndarray]:
-        """Calculate distances between pixel traces and codebook matrix.
-
-        Parameters
-        ----------
-        pixel_traces : np.ndarray or cp.ndarray
-            Pixel traces.
-        codebook_matrix : np.ndarray or cp.ndarray
-            Codebook matrix.
-        gpu_id : int, default = 0
-            CUDA device index used for this operation.
-
-        Returns
-        -------
-        min_distances : cp.ndarray
-            Minimum distances.
-        min_indices : cp.ndarray
-            Minimum indices.
-        """
-        with cp.cuda.Device(gpu_id):
-            if isinstance(pixel_traces, np.ndarray):
-                pixel_traces = cp.asarray(pixel_traces, dtype=cp.float32)
-            if isinstance(codebook_matrix, np.ndarray):
-                codebook_matrix = cp.asarray(codebook_matrix, dtype=cp.float32)
-
-            distances = cp.ascontiguousarray(
-                cp.zeros(
-                    (pixel_traces.shape[1], codebook_matrix.shape[0]), dtype=cp.float32
-                )
-            )
-            pairwise_distance(
-                cp.ascontiguousarray(pixel_traces.T),
-                cp.ascontiguousarray(codebook_matrix),
-                metric="euclidean",
-                out=distances,
-            )
-
-            min_indices = cp.argmin(distances, axis=1)
-            min_distances = cp.min(distances, axis=1)
-
-            del pixel_traces, codebook_matrix
-            gc.collect()
-            cp.cuda.Stream.null.synchronize()
-            cp.get_default_memory_pool().free_all_blocks()
-            cp.get_default_pinned_memory_pool().free_all_blocks()
-
-            return min_distances, min_indices
-
     def _decode_pixels(
-        self,
-        magnitude_threshold: Sequence[float] = (1.1, 2.0),
-        gpu_id: int = 0,
+        self, magnitude_threshold: Sequence[float], gpu_id: int = 0
     ) -> None:
-        """Decode pixels using the decoding matrix.
+        """Assign the nearest codeword one XY plane at a time.
 
         Parameters
         ----------
-        magnitude_threshold : Sequence[float], default (1.1, 2.0)
-            Inclusive lower and upper pixel-trace L2 magnitudes.
-        gpu_id : int, default = 0
-            CUDA device index used for this operation.
+        magnitude_threshold : sequence of float
+            Inclusive lower and upper L2 magnitude limits.
+        gpu_id : int, default 0
+            Local CUDA device index.
         """
+        bits, planes, height, width = self._image_data.shape
+        shape = (planes, height, width)
+        self._decoded_image = np.empty(shape, dtype=np.int16)
+        self._magnitude_image = np.empty(shape, dtype=np.float16)
+        self._scaled_pixel_images = np.empty(self._image_data.shape, dtype=np.float16)
+        self._distance_image = np.empty(shape, dtype=np.float16)
         with cp.cuda.Device(gpu_id):
-            if self._filter_type == "lp":
-                original_shape = self._image_data_lp.shape
-                self._decoded_image = np.zeros((original_shape[1:]), dtype=np.int16)
-                self._magnitude_image = np.zeros((original_shape[1:]), dtype=np.float16)
-                self._scaled_pixel_images = np.zeros((original_shape), dtype=np.float16)
-                self._distance_image = np.zeros((original_shape[1:]), dtype=np.float16)
+            if self._iterative_normalization_loaded:
+                background = self._iterative_background_vector
+                scale = self._iterative_normalization_vector
+            elif self._global_normalization_loaded:
+                background = self._global_background_vector
+                scale = self._global_normalization_vector
             else:
-                original_shape = self._image_data.shape
-                self._decoded_image = np.zeros((original_shape[1:]), dtype=np.int16)
-                self._magnitude_image = np.zeros((original_shape[1:]), dtype=np.float16)
-                self._scaled_pixel_images = np.zeros((original_shape), dtype=np.float16)
-                self._distance_image = np.zeros((original_shape[1:]), dtype=np.float16)
-
-            if self._verbose > 1:
-                print("decode pixels")
-                iterable_z = tqdm(range(original_shape[1]), desc="z", leave=False)
-            elif self._verbose >= 1:
-                iterable_z = tqdm(
-                    range(original_shape[1]), desc="decoding", leave=False
+                scale = None
+            if scale is not None:
+                background = cp.asarray(background[:bits], dtype=cp.float32)[:, None]
+                scale = cp.asarray(scale[:bits], dtype=cp.float32)[:, None]
+            for z in trange(
+                planes, desc="decoding", leave=False, disable=self._verbose < 1
+            ):
+                traces = cp.asarray(self._image_data[:, z], dtype=cp.float32).reshape(
+                    bits, -1
                 )
-            else:
-                iterable_z = range(original_shape[1])
-
-            for z_idx in iterable_z:
-                if self._filter_type == "lp":
-                    z_plane_shape = self._image_data_lp[:, z_idx, :].shape
-                    scaled_pixel_traces = (
-                        cp.asarray(self._image_data_lp[:, z_idx, :])
-                        .reshape(self._n_merfish_bits, -1)
-                        .astype(cp.float32)
-                    )
-                else:
-                    z_plane_shape = self._image_data[:, z_idx, :].shape
-                    scaled_pixel_traces = (
-                        cp.asarray(self._image_data[:, z_idx, :])
-                        .reshape(self._n_merfish_bits, -1)
-                        .astype(cp.float32)
-                    )
-
-                if self._iterative_normalization_loaded:
-                    scaled_pixel_traces = self._scale_pixel_traces(
-                        scaled_pixel_traces,
-                        self._iterative_background_vector,
-                        self._iterative_normalization_vector,
-                        self._n_merfish_bits,
-                        gpu_id=gpu_id,
-                    )
-                elif self._global_normalization_loaded:
-                    scaled_pixel_traces = self._scale_pixel_traces(
-                        scaled_pixel_traces,
-                        self._global_background_vector,
-                        self._global_normalization_vector,
-                        self._n_merfish_bits,
-                        gpu_id=gpu_id,
-                    )
-
-                scaled_pixel_traces = self._clip_pixel_traces(
-                    scaled_pixel_traces, gpu_id=gpu_id
+                if scale is not None:
+                    traces = (traces - background) / scale
+                cp.clip(traces, 0, 1, out=traces)
+                norms = cp.linalg.norm(traces, axis=0)
+                norms[norms == 0] = cp.inf
+                distance, nearest = self._calculate_distances(
+                    traces / norms, self._decoding_matrix
                 )
-                normalized_pixel_traces, pixel_magnitude_trace = (
-                    self._normalize_pixel_traces(scaled_pixel_traces, gpu_id=gpu_id)
+                norms[norms == cp.inf] = -1
+                keep = (
+                    (distance <= self._pixel_assignment_threshold)
+                    & (norms >= magnitude_threshold[0])
+                    & (norms <= magnitude_threshold[1])
                 )
-                distance_trace, codebook_index_trace = self._calculate_distances(
-                    normalized_pixel_traces, self._decoding_matrix, gpu_id=gpu_id
-                )
-
-                del normalized_pixel_traces
-                gc.collect()
-                cp.cuda.Stream.null.synchronize()
-                cp.get_default_memory_pool().free_all_blocks()
-                cp.get_default_pinned_memory_pool().free_all_blocks()
-
-                decoded_trace = cp.full(distance_trace.shape[0], -1, dtype=cp.int16)
-                mask_trace = distance_trace <= self._pixel_assignment_threshold
-                decoded_trace[mask_trace] = codebook_index_trace[mask_trace]
-                decoded_trace[pixel_magnitude_trace < magnitude_threshold[0]] = -1
-                decoded_trace[pixel_magnitude_trace > magnitude_threshold[1]] = -1
+                decoded = cp.where(keep, nearest, -1).astype(cp.int16)
                 self._suppress_excluded_codeword_assignments(
-                    decoded_trace,
-                    codebook_index_trace,
-                    self._excluded_codeword_indices,
+                    decoded, nearest, self._excluded_codeword_indices
                 )
-
-                self._decoded_image[z_idx, :] = cp.asnumpy(
-                    cp.reshape(cp.round(decoded_trace, 5), z_plane_shape[1:])
+                # Round to five decimals before storing float16 diagnostics.
+                self._decoded_image[z] = cp.asnumpy(decoded).reshape(height, width)
+                self._magnitude_image[z] = cp.asnumpy(cp.round(norms, 5)).reshape(
+                    height, width
                 )
-                self._magnitude_image[z_idx, :] = cp.asnumpy(
-                    cp.reshape(cp.round(pixel_magnitude_trace, 5), z_plane_shape[1:])
+                self._distance_image[z] = cp.asnumpy(cp.round(distance, 5)).reshape(
+                    height, width
                 )
-                self._scaled_pixel_images[:, z_idx, :] = cp.asnumpy(
-                    cp.reshape(cp.round(scaled_pixel_traces, 5), z_plane_shape)
-                )
-                self._distance_image[z_idx, :] = cp.asnumpy(
-                    cp.reshape(cp.round(distance_trace, 5), z_plane_shape[1:])
-                )
-
-                del (
-                    decoded_trace,
-                    pixel_magnitude_trace,
-                    scaled_pixel_traces,
-                    distance_trace,
-                )
-                gc.collect()
-                cp.cuda.Stream.null.synchronize()
-                cp.get_default_memory_pool().free_all_blocks()
-                cp.get_default_pinned_memory_pool().free_all_blocks()
+                self._scaled_pixel_images[:, z] = cp.asnumpy(
+                    cp.round(traces, 5)
+                ).reshape(bits, height, width)
 
     def _extract_barcodes(
         self, minimum_pixels: int = 3, maximum_pixels: int = 500, gpu_id: int = 0
@@ -1355,13 +1062,12 @@ class _IterativeDecoder(istDecode):
                 print("extract barcodes")
 
             decoded_image_cp = cp.asarray(self._decoded_image, dtype=cp.int16)
-            if self._optimize_normalization_weights:
-                if self._filter_type == "lp":
-                    intensity_image = self._image_data_lp.transpose(1, 2, 3, 0)
-                else:
-                    intensity_image = self._image_data.transpose(1, 2, 3, 0)
-            else:
-                intensity_image = self._scaled_pixel_images.transpose(1, 2, 3, 0)
+            intensities = (
+                self._image_data
+                if self._optimize_normalization_weights
+                else self._scaled_pixel_images
+            )
+            intensity_image = intensities.transpose(1, 2, 3, 0)
 
             if self._verbose > 1:
                 print("")
@@ -1616,7 +1322,7 @@ class _IterativeDecoder(istDecode):
 
         show_diagnostic_images(
             {
-                "image": self._image_data_lp,
+                "image": self._image_data,
                 "scaled pixels": self._scaled_pixel_images,
                 "decoded": self._decoded_image,
                 "magnitude": self._magnitude_image,
@@ -1624,44 +1330,6 @@ class _IterativeDecoder(istDecode):
             },
             self._datastore.voxel_size_zyx_um,
         )
-
-    def _cleanup(self) -> None:
-        """Cleanup memory."""
-        for gpu_id in range(self._num_gpus):
-            cp.cuda.Device(gpu_id).use()
-            cp.cuda.Device(gpu_id).synchronize()
-            try:
-                if self._filter_type == "lp":
-                    del self._image_data_lp
-                else:
-                    del self._image_data
-            except AttributeError:
-                pass
-
-            try:
-                del (
-                    self._scaled_pixel_images,
-                    self._decoded_image,
-                    self._distance_image,
-                    self._magnitude_image,
-                )
-            except AttributeError:
-                pass
-
-            try:
-                del self._df_barcodes
-            except AttributeError:
-                pass
-            if self._barcodes_filtered:
-                try:
-                    del self._df_filtered_barcodes
-                except AttributeError:
-                    pass
-
-            gc.collect()
-            cp.cuda.Stream.null.synchronize()
-            cp.get_default_memory_pool().free_all_blocks()
-            cp.get_default_pinned_memory_pool().free_all_blocks()
 
     def _decode_thresholds(
         self, magnitude_threshold: Sequence[float] | None, minimum_pixels: float | None
@@ -1743,15 +1411,13 @@ class _IterativeDecoder(istDecode):
             self._load_bit_data(
                 gpu_id=gpu_id,
             )
-            self._filter_type = "raw"
-            effective_lowpass_sigma = self._effective_lowpass_sigma(lowpass_sigma)
-            if effective_lowpass_sigma is not None and not np.any(
-                np.asarray(effective_lowpass_sigma, dtype=float) == 0
-            ):
-                self._lp_filter(
-                    sigma=effective_lowpass_sigma,
-                    gpu_id=gpu_id,
-                )
+            sigma = self._effective_lowpass_sigma(lowpass_sigma)
+            if sigma is not None and all(sigma):
+                for bit, image in enumerate(self._image_data):
+                    self._image_data[bit] = cp.asnumpy(
+                        self._lowpass_image(cp.asarray(image), sigma)
+                    )
+
             self._decode_pixels(
                 magnitude_threshold=magnitude_threshold,
                 gpu_id=gpu_id,
@@ -1765,22 +1431,13 @@ class _IterativeDecoder(istDecode):
                     print("No barcodes extracted.")
                 self._display_results()
             if return_results:
-                if self._filter_type == "lp":
-                    return (
-                        self._image_data_lp,
-                        self._scaled_pixel_images,
-                        self._magnitude_image,
-                        self._distance_image,
-                        self._decoded_image,
-                    )
-                else:
-                    return (
-                        self._image_data,
-                        self._scaled_pixel_images,
-                        self._magnitude_image,
-                        self._distance_image,
-                        self._decoded_image,
-                    )
+                return (
+                    self._image_data,
+                    self._scaled_pixel_images,
+                    self._magnitude_image,
+                    self._distance_image,
+                    self._decoded_image,
+                )
 
     def _fit_normalization(
         self,

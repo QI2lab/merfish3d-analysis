@@ -1,5 +1,6 @@
 """Select the ist3d decoder and share transcript postprocessing."""
 
+import gc
 import itertools
 import warnings
 from collections.abc import Iterable, Sequence
@@ -17,6 +18,7 @@ from scipy.spatial import cKDTree
 from tqdm import tqdm
 
 from ist3d import istDatastore
+from ist3d._gpu import _is_gpu_memory_error
 from ist3d.utils.chromatic import (
     ChromaticAffineEstimationConfig as ChromaticAffineEstimationConfig,
 )
@@ -178,8 +180,13 @@ class istDecode:
         """
         self._decoder = decoder
         self._datastore = datastore
+        if not 1 <= merfish_bits <= datastore.num_bits:
+            raise ValueError(
+                "merfish_bits must select at least one available readout and cannot exceed datastore.num_bits."
+            )
         self._n_merfish_bits = merfish_bits
         self._num_gpus = num_gpus
+        self._active_gpu_id = 0
         self._verbose = verbose
         self._barcodes_filtered = False
         self._blank_fraction_filter_results = None
@@ -531,7 +538,7 @@ class istDecode:
         *,
         return_gpu: bool = False,
         synchronous: bool = False,
-    ) -> tuple[np.ndarray | cp.ndarray, float]:
+    ) -> np.ndarray | cp.ndarray:
         """Load one weighted readout and resample it to the first-round frame.
 
         Parameters
@@ -549,8 +556,8 @@ class istDecode:
 
         Returns
         -------
-        tuple of array and float
-            Registered float32 ZYX intensities and emission wavelength in micrometers.
+        numpy.ndarray or cupy.ndarray
+            Registered float32 ZYX intensities.
         """
         readout, prediction = self._datastore.load_local_decode_images(
             tile, bit, return_future=not synchronous
@@ -570,18 +577,123 @@ class istDecode:
             image = np.asarray(readout, dtype=np.float32) * np.asarray(
                 prediction, dtype=np.float32
             )
-        return (
-            warp_bit_image_to_reference(
-                image,
-                datastore=self._datastore,
-                tile=tile,
-                bit_id=bit,
-                emission_wavelength_um=emission,
-                gpu_id=gpu_id,
-                return_gpu=return_gpu,
-            ),
-            float(emission),
+        return warp_bit_image_to_reference(
+            image,
+            datastore=self._datastore,
+            tile=tile,
+            bit_id=bit,
+            emission_wavelength_um=emission,
+            gpu_id=gpu_id,
+            return_gpu=return_gpu,
         )
+
+    def _release_tile_arrays(self, *, keep_image: bool = False) -> None:
+        """Release intermediate arrays without clearing reusable CUDA resources.
+
+        Parameters
+        ----------
+        keep_image : bool, default False
+            Retain the currently loaded readout image.
+        """
+        for name in (
+            "_scaled_pixel_images",
+            "_decoded_image",
+            "_distance_image",
+            "_magnitude_image",
+            "_df_barcodes",
+        ):
+            self.__dict__.pop(name, None)
+        if not keep_image:
+            self.__dict__.pop("_image_data", None)
+
+    def _cleanup(self) -> None:
+        """Release the current FOV and CuPy memory pools."""
+        self._release_tile_arrays()
+        gc.collect()
+        with cp.cuda.Device(self._active_gpu_id):
+            cp.cuda.Device(self._active_gpu_id).synchronize()
+            cp.get_default_memory_pool().free_all_blocks()
+            cp.get_default_pinned_memory_pool().free_all_blocks()
+
+    def _load_bit_data(self, *, gpu_id: int = 0) -> None:
+        """Load one registered FOV, releasing the preceding FOV first.
+
+        Parameters
+        ----------
+        gpu_id : int, default 0
+            Local CUDA device used for loading and interpolation.
+        """
+        self._cleanup()
+        self._active_gpu_id = gpu_id
+        with cp.cuda.Device(gpu_id):
+            if self._decoder == "cosid":
+                try:
+                    self._read_bit_data(gpu_id=gpu_id, return_gpu=True)
+                    return
+                except Exception as exc:
+                    if not _is_gpu_memory_error(exc):
+                        raise
+                self._cleanup()
+            self._read_bit_data(gpu_id=gpu_id, return_gpu=False)
+
+    def _read_bit_data(self, *, gpu_id: int, return_gpu: bool) -> None:
+        """Load and warp native masked readouts in the round-one frame.
+
+        Parameters
+        ----------
+        gpu_id : int
+            CUDA device used for interpolation.
+        return_gpu : bool
+            Retain the full BZYX array on the device when memory permits.
+        """
+        images = None
+        for bit_index, bit_id in enumerate(self._decoding_bit_ids()):
+            warped_data = self._load_registered_bit(
+                self._tile_idx, bit_id, gpu_id, return_gpu=return_gpu
+            )
+            cropped = warped_data[self._z_slice, :, :]
+            if images is None:
+                images = (cp if return_gpu else np).empty(
+                    (self._n_merfish_bits, *cropped.shape), dtype=np.float32
+                )
+            images[bit_index] = cropped
+            del warped_data, cropped
+
+        self._image_data = images
+        self._load_tile_coordinates()
+
+    @staticmethod
+    def _calculate_distances(
+        pixel_traces: cp.ndarray,
+        codebook_matrix: np.ndarray,
+    ) -> tuple[cp.ndarray, cp.ndarray]:
+        """Find the nearest unit codeword for each unit pixel trace.
+
+        Parameters
+        ----------
+        pixel_traces : cupy.ndarray
+            Unit pixel traces in readout by pixel order.
+        codebook_matrix : numpy.ndarray
+            Unit codewords in codeword by readout order.
+
+        Returns
+        -------
+        cupy.ndarray
+            Minimum Euclidean distances.
+        cupy.ndarray
+            Nearest zero-based codeword indices.
+        """
+        from cuvs.distance import pairwise_distance
+
+        matrix = cp.asarray(codebook_matrix, dtype=cp.float32)
+        distances = cp.empty((pixel_traces.shape[1], matrix.shape[0]), dtype=cp.float32)
+        pairwise_distance(
+            cp.ascontiguousarray(pixel_traces.T),
+            cp.ascontiguousarray(matrix),
+            metric="euclidean",
+            out=distances,
+        )
+        return distances.min(axis=1), distances.argmin(axis=1)
 
     def _tile_grid(
         self, tile: int | str

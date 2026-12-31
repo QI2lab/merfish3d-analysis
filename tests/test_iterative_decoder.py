@@ -8,10 +8,9 @@ from ist3d import istDecode
 @pytest.mark.unit
 @pytest.mark.gpu
 @pytest.mark.parametrize("normalization", ["none", "global", "iterative"])
-@pytest.mark.parametrize("filter_type", [None, "lp"])
 @pytest.mark.parametrize("image_datastore", ["three_genes"], indirect=True)
 def test_decode_pixels_matches_known_codewords_magnitudes_and_rejections(
-    cuda, image_datastore, normalization, filter_type
+    cuda, image_datastore, normalization
 ):
     """Decode pixels matches known codewords magnitudes and rejections.
 
@@ -23,13 +22,10 @@ def test_decode_pixels_matches_known_codewords_magnitudes_and_rejections(
         Synthetic acquisition datastore.
     normalization : str
         Pixel normalization method.
-    filter_type : str or None
-        Optional low-pass filter selection.
     """
     decoder = istDecode(
         image_datastore, merfish_bits=6, num_gpus=1, verbose=0, excluded_gene_ids=["C"]
     )
-    decoder._filter_type = filter_type
     decoder._pixel_assignment_threshold = 0.5
     a, b, c = decoder._codebook_matrix
     traces = np.stack(
@@ -65,10 +61,7 @@ def test_decode_pixels_matches_known_codewords_magnitudes_and_rejections(
         if normalization == "none"
         else background[:, None] + scale[:, None] * traces
     )
-    if filter_type == "lp":
-        decoder._image_data_lp = pixels.reshape(6, 2, 2, 3)
-    else:
-        decoder._image_data = pixels.reshape(6, 2, 2, 3)
+    decoder._image_data = pixels.reshape(6, 2, 2, 3)
 
     decoder._decode_pixels(magnitude_threshold=(1.0, 1.8))
 
