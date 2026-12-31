@@ -471,38 +471,32 @@ class istDecode:
         self._barcodes_filtered = False
         if minimum_pixels is None:
             minimum_pixels = self._default_minimum_pixels()
-        if self._decoder == "cosid":
-            self._load_cosine_normalization_vectors()
-            with _gpu_memory_budget(gpu_id):
-                self._load_bit_data(gpu_id=gpu_id)
-                self._decode_loaded_tile(
-                    minimum_pixels=minimum_pixels, gpu_id=gpu_id, **options
-                )
-        else:
-            with cp.cuda.Device(gpu_id):
+        with _gpu_memory_budget(gpu_id):
+            if self._decoder == "cosid":
+                self._load_cosine_normalization_vectors()
+            else:
                 self._prepare_normalization_state(
                     normalization_method, gpu_id=gpu_id, lowpass_sigma=lowpass_sigma
                 )
-                self._load_bit_data(gpu_id=gpu_id)
-                sigma = self._effective_lowpass_sigma(lowpass_sigma)
-                if sigma is not None:
-                    for bit, image in enumerate(self._image_data):
-                        self._image_data[bit] = cp.asnumpy(
-                            self._lowpass_image(cp.asarray(image), sigma)
-                        )
-                self._decode_pixels(options["magnitude_threshold"], gpu_id=gpu_id)
-                self._extract_barcodes(minimum_pixels=minimum_pixels, gpu_id=gpu_id)
+            self._load_bit_data(
+                gpu_id=gpu_id, lowpass_sigma=options.get("lowpass_sigma")
+            )
+            self._decode_loaded_tile(
+                options["magnitude_threshold"],
+                distance_threshold,
+                minimum_pixels,
+                gpu_id,
+            )
 
         if not (display_results or return_results):
             return None
         decoded = cp.asnumpy(self._decoded_image)
         distances = cp.asnumpy(self._distance_image)
+        magnitude = cp.asnumpy(self._magnitude_image)
         if self._decoder == "cosid":
             distances = np.where(decoded >= 0, distances, np.nan)
         else:
             distances = np.round(distances, 5).astype(np.float16)
-        magnitude = cp.asnumpy(self._magnitude_image)
-        if self._decoder == "iterative":
             magnitude = np.round(magnitude, 5).astype(np.float16)
         images = {
             "image": cp.asnumpy(self._image_data),
@@ -670,15 +664,27 @@ class istDecode:
             )
         return bits
 
+    def _masked_readout(self, tile: int | str, bit: str) -> cp.ndarray:
+        """Gate native intensity by the U-FISH probability before registration.
+
+        Parameters
+        ----------
+        tile : int or str
+            Tile index or identifier.
+        bit : str
+            Barcode readout identifier.
+        """
+        import cupy as cp
+
+        readout, prediction = self._datastore.load_local_decode_images(tile, bit)
+        probability = cp.asarray(prediction.result())
+        image = cp.asarray(readout.result(), dtype=cp.float32)
+        return cp.where(probability > self._ufish_threshold, image, 0)
+
     def _load_registered_bit(
-        self,
-        tile: int | str,
-        bit: str,
-        gpu_id: int,
-        *,
-        synchronous: bool = False,
-    ) -> np.ndarray | cp.ndarray:
-        """Load one weighted readout and resample it to the first-round frame.
+        self, tile: int | str, bit: str, gpu_id: int
+    ) -> cp.ndarray:
+        """Resample one masked ZYX readout to the first-round frame.
 
         Parameters
         ----------
@@ -687,36 +693,13 @@ class istDecode:
         bit : str
             Barcode readout identifier.
         gpu_id : int
-            CUDA device used for interpolation.
-        synchronous : bool, default False
-            Read arrays sequentially for global iterative normalization.
-
-        Returns
-        -------
-        numpy.ndarray or cupy.ndarray
-            Registered float32 ZYX intensities on the GPU for CoSiD or in
-            host memory for iterative decoding.
+            CUDA device used for gating and interpolation.
         """
         import cupy as cp
 
-        readout, prediction = self._datastore.load_local_decode_images(
-            tile, bit, return_future=not synchronous
-        )
-        if not synchronous:
-            prediction = prediction.result()
-            readout = readout.result()
         _, emission = self._datastore.load_local_wavelengths_um(tile=tile, bit=bit)
-        if self._decoder == "cosid":
-            with cp.cuda.Device(gpu_id):
-                image = cp.where(
-                    cp.asarray(prediction) > self._ufish_threshold,
-                    cp.asarray(readout),
-                    0,
-                ).astype(cp.float32)
-        else:
-            image = np.asarray(readout, dtype=np.float32) * np.asarray(
-                prediction, dtype=np.float32
-            )
+        with cp.cuda.Device(gpu_id):
+            image = self._masked_readout(tile, bit)
         return warp_bit_image_to_reference(
             image,
             datastore=self._datastore,
@@ -724,7 +707,7 @@ class istDecode:
             bit_id=bit,
             emission_wavelength_um=emission,
             gpu_id=gpu_id,
-            return_gpu=self._decoder == "cosid",
+            return_gpu=True,
         )
 
     def _release_tile_arrays(self, *, keep_image: bool = False) -> None:
@@ -780,7 +763,13 @@ class istDecode:
         workspace = max((len(self._decoding_matrix) + 3 * bits) * plane, 3 * volume)
         return fields + workspace <= _available_gpu_bytes()
 
-    def _load_fit_tile(self, tile: int, count: int, cache: _FieldCache) -> None:
+    def _load_fit_tile(
+        self,
+        tile: int,
+        count: int,
+        cache: _FieldCache,
+        lowpass_sigma: Sequence[float] | None = None,
+    ) -> None:
         """Load or reuse one registered field during a single-GPU fit.
 
         Parameters
@@ -791,6 +780,8 @@ class istDecode:
             Number of fields in the fit.
         cache : dict
             Dense BZYX fields or shape and CSR matrix pairs for the current warp.
+        lowpass_sigma : sequence of float or None, default None
+            Optional Gaussian standard deviations in ZYX pixels.
         """
         import cupy as cp
         from cupyx import cusparse
@@ -806,7 +797,7 @@ class istDecode:
             self._load_tile_coordinates()
             return
 
-        self._load_bit_data()
+        self._load_bit_data(lowpass_sigma=lowpass_sigma)
         if not isinstance(self._image_data, cp.ndarray):
             return
         shape = self._image_data.shape
@@ -825,25 +816,36 @@ class istDecode:
         ):
             cache[tile] = shape, cusparse.denseToSparse(flat)
 
-    def _load_bit_data(self, *, gpu_id: int = 0) -> None:
+    def _load_bit_data(
+        self, *, gpu_id: int = 0, lowpass_sigma: Sequence[float] | None = None
+    ) -> None:
         """Load one registered BZYX field one readout at a time.
 
         Parameters
         ----------
         gpu_id : int, default 0
             Local CUDA device used for loading and interpolation.
+        lowpass_sigma : sequence of float or None, default None
+            Optional Gaussian standard deviations in ZYX pixels.
         """
         import cupy as cp
 
         self._cleanup()
         self._active_gpu_id = gpu_id
         with cp.cuda.Device(gpu_id):
+            sigma = (
+                self._effective_lowpass_sigma(lowpass_sigma)
+                if lowpass_sigma is not None
+                else None
+            )
             for index, bit_id in enumerate(self._decoding_bit_ids()):
                 image = self._load_registered_bit(self._tile_idx, bit_id, gpu_id)
                 cropped = image[self._z_slice]
+                if sigma is not None:
+                    cropped = self._lowpass_image(cropped, sigma)
                 if index == 0:
                     shape = (self._n_merfish_bits, *cropped.shape)
-                    resident = self._decoder == "cosid" and self._fits_on_gpu(shape)
+                    resident = self._fits_on_gpu(shape)
                     self._image_data = (cp if resident else np).empty(
                         shape, dtype=np.float32
                     )
@@ -1423,14 +1425,7 @@ class istDecode:
                 rows, slots, match = rows[keep], slots[keep], match[keep]
                 if not rows.size:
                     continue
-                readout, prediction = self._datastore.load_local_decode_images(
-                    tile_idx, bit_id, return_future=False
-                )
-                masked = cp.where(
-                    cp.asarray(prediction) > self._ufish_threshold,
-                    cp.asarray(readout, dtype=cp.float32),
-                    0,
-                )
+                masked = self._masked_readout(tile_idx, bit_id)
                 centers, totals = ufish_weighted_centroids(
                     masked, cp.rint(peaks[match]).astype(cp.int64), radii
                 )
@@ -1453,7 +1448,7 @@ class istDecode:
                 )
                 localized[rows[valid], slots[valid]] = registered[valid]
                 weights[rows[valid], slots[valid]] = confidence[valid]
-                del readout, prediction, masked
+                del masked
             for first, second in itertools.permutations(range(4), 2):
                 valid = (
                     (wavelengths[:, first] == reference)

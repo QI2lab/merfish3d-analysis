@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import gc
 import tempfile
 import warnings
 from functools import cached_property
@@ -18,7 +17,7 @@ from skimage.draw import polygon as rasterize_polygon
 from tqdm.auto import tqdm, trange
 
 from ist3d import istDecode
-from ist3d._gpu import _gpu_memory_budget, run_gpu_workers
+from ist3d._gpu import _available_gpu_bytes, _gpu_memory_budget, run_gpu_workers
 from ist3d.decode import (
     DEFAULT_DECODE_DISTANCE_THRESHOLD,
     DEFAULT_DECODE_LOWPASS_SIGMA,
@@ -35,6 +34,7 @@ if TYPE_CHECKING:
 
     import cupy as cp
 
+    from ist3d.decode import _FieldCache
     from ist3d.utils.cosine import CosineOptimizationConfig
 
 
@@ -405,7 +405,7 @@ class _IterativeDecoder(istDecode):
 
     def _normalization_tail_median(
         self,
-        images: Sequence[np.ndarray],
+        images: Sequence[np.ndarray | cp.ndarray],
         cell_masks: Sequence[np.ndarray | None],
         percentile: float,
         *,
@@ -415,7 +415,7 @@ class _IterativeDecoder(istDecode):
 
         Parameters
         ----------
-        images : sequence of numpy.ndarray
+        images : sequence of numpy.ndarray or cupy.ndarray
             Filtered ZYX intensities for one bit per tile.
         cell_masks : sequence of numpy.ndarray or None
             Boolean YX mask for each tile, or None to use every voxel.
@@ -451,8 +451,6 @@ class _IterativeDecoder(istDecode):
             tail = pixels[pixels < cutoff] if lower else pixels[pixels > cutoff]
             tails.append(tail)
             del image, pixels, tail
-            cp.get_default_memory_pool().free_all_blocks()
-            gc.collect()
 
         if tails:
             pooled = cp.concatenate(tails, axis=0)
@@ -524,10 +522,7 @@ class _IterativeDecoder(istDecode):
                     leave=False,
                     disable=self._verbose < 1,
                 ):
-                    current_image = self._load_registered_bit(
-                        tile_id, bit_id, gpu_id, synchronous=True
-                    )
-                    current_image = cp.asarray(current_image, dtype=cp.float32)
+                    current_image = self._load_registered_bit(tile_id, bit_id, gpu_id)
                     current_image[current_image > hot_pixel_threshold] = cp.median(
                         current_image[current_image.shape[0] // 2, :, :]
                     ).astype(cp.float32)
@@ -542,16 +537,17 @@ class _IterativeDecoder(istDecode):
                             image_shape_zyx=current_image.shape,
                         )
                     )
-                    all_images.append(cp.asnumpy(current_image))
+                    # Reserve space for percentile selection and the next readout.
+                    all_images.append(
+                        current_image
+                        if 6 * current_image.nbytes <= _available_gpu_bytes()
+                        else cp.asnumpy(current_image)
+                    )
                     del current_image
-                    cp.get_default_memory_pool().free_all_blocks()
-                    gc.collect()
 
                 background_vector[bit_idx] = self._normalization_tail_median(
                     all_images, all_cell_masks, low_percentile_cut
                 )
-                cp.get_default_memory_pool().free_all_blocks()
-                gc.collect()
 
                 normalization_vector[bit_idx] = self._normalization_tail_median(
                     all_images,
@@ -559,8 +555,6 @@ class _IterativeDecoder(istDecode):
                     high_percentile_cut,
                     background=background_vector[bit_idx],
                 )
-                cp.get_default_memory_pool().free_all_blocks()
-                gc.collect()
 
             self._datastore.save_decode_normalization_vectors(
                 self._decode_run_key,
@@ -574,10 +568,6 @@ class _IterativeDecoder(istDecode):
             self._global_background_vector = background_vector
             self._global_normalization_vector = normalization_vector
             self._global_normalization_loaded = True
-
-            cp.cuda.Stream.null.synchronize()
-            cp.get_default_memory_pool().free_all_blocks()
-            cp.get_default_pinned_memory_pool().free_all_blocks()
 
     def _load_iterative_normalization_vectors(self, gpu_id: int = 0) -> None:
         """Load iterative normalization and background vectors for this run.
@@ -843,8 +833,6 @@ class _IterativeDecoder(istDecode):
             codewords remain in the nearest-neighbor search but their winning
             assignments are marked as background.
         """
-        import cupy as cp
-
         if self._num_gpus < 1:
             raise RuntimeError("No GPUs allocated.")
         if magnitude_threshold is None:
@@ -892,14 +880,84 @@ class _IterativeDecoder(istDecode):
             lowpass_sigma=lowpass_sigma,
         )
 
-        for iteration in trange(
-            n_iterations, desc="Iterative normalization", disable=self._verbose < 1
-        ):
-            # Each GPU writes its tiles for this fit only.
+        self._iterative_normalization_loaded = False
+        cache = {}
+        previous_exclusions = self._excluded_codeword_indices
+        self._excluded_codeword_indices = excluded_codeword_indices
+        self._optimize_normalization_weights = True
+        try:
+            with _gpu_memory_budget(0):
+                for iteration in trange(
+                    n_iterations,
+                    desc="Iterative normalization",
+                    disable=self._verbose < 1,
+                ):
+                    barcodes = self._training_barcodes(
+                        random_tiles,
+                        cache,
+                        iteration,
+                        lowpass_sigma,
+                        magnitude_threshold,
+                        minimum_pixels,
+                    )
+                    self._barcodes_filtered = False
+                    self._df_barcodes_loaded = (
+                        self._restrict_barcodes_to_segmented_cells(barcodes)
+                    )
+                    if not self._is_3D:
+                        self._remove_duplicates_within_tile(
+                            radius_xy=self._datastore.voxel_size_zyx_um[-1]
+                        )
+                    if run_chromatic_estimation:
+                        correspondences = {}
+                        for tile, table in self._df_barcodes_loaded.groupby(
+                            "tile_idx", sort=False
+                        ):
+                            matches = self._chromatic_pairs_from_barcodes(
+                                cast("int", tile), table
+                            )
+                            for wavelength, pairs in matches.items():
+                                correspondences.setdefault(wavelength, []).append(pairs)
+                        if self._update_chromatic_affines(correspondences):
+                            cache.clear()
+                    self._iterative_normalization_vectors()
+        finally:
+            self._optimize_normalization_weights = False
+            self._excluded_codeword_indices = previous_exclusions
+            cache.clear()
+            self._cleanup()
+
+    def _training_barcodes(
+        self,
+        tiles: Sequence[int],
+        cache: _FieldCache,
+        iteration: int,
+        lowpass_sigma: Sequence[float] | None,
+        magnitude_threshold: Sequence[float],
+        minimum_pixels: int,
+    ) -> pd.DataFrame:
+        """Measure training transcripts in tile order.
+
+        Parameters
+        ----------
+        tiles : sequence of int
+            Selected zero-based training tiles.
+        cache : dict
+            Registered fields retained on one GPU between iterations.
+        iteration : int
+            Zero uses global scaling. Later iterations use the latest fit.
+        lowpass_sigma : sequence of float or None
+            Optional Gaussian standard deviations in ZYX pixels.
+        magnitude_threshold : sequence of float
+            Lower and upper L2 magnitude limits.
+        minimum_pixels : int
+            Minimum component size in pixels or voxels.
+        """
+        if self._num_gpus > 1:
             with tempfile.TemporaryDirectory() as temp_dir:
                 run_gpu_workers(
                     _decode_tiles,
-                    random_tiles,
+                    tiles,
                     self._num_gpus,
                     self._datastore.datastore_path,
                     dict(
@@ -916,37 +974,14 @@ class _IterativeDecoder(istDecode):
                     Path(temp_dir),
                 )
                 tables = sorted(Path(temp_dir).glob("*.parquet"))
-                barcodes = pd.concat(map(pd.read_parquet, tables), ignore_index=True)
+                return pd.concat(map(pd.read_parquet, tables), ignore_index=True)
 
-            with cp.cuda.Device(0):
-                self._barcodes_filtered = False
-                self._df_barcodes_loaded = self._restrict_barcodes_to_segmented_cells(
-                    barcodes
-                )
-                if not self._is_3D:
-                    self._remove_duplicates_within_tile(
-                        radius_xy=self._datastore.voxel_size_zyx_um[-1]
-                    )
-                if run_chromatic_estimation:
-                    with _gpu_memory_budget(0):
-                        correspondences = {}
-                        if not self._df_barcodes_loaded.empty:
-                            for tile, table in self._df_barcodes_loaded.groupby(
-                                "tile_idx", sort=False
-                            ):
-                                matches = self._chromatic_pairs_from_barcodes(
-                                    cast("int", tile), table
-                                )
-                                for wavelength, pairs in matches.items():
-                                    correspondences.setdefault(wavelength, []).append(
-                                        pairs
-                                    )
-                        self._update_chromatic_affines(correspondences)
-                        del correspondences
-                self._iterative_normalization_vectors(gpu_id=0)
-                gc.collect()
-                cp.cuda.Stream.null.synchronize()
-                cp.get_default_memory_pool().free_all_blocks()
-                cp.get_default_pinned_memory_pool().free_all_blocks()
-
-        self._cleanup()
+        tables = []
+        for tile in sorted(tiles):
+            self._load_fit_tile(tile, len(tiles), cache, lowpass_sigma)
+            self._decode_loaded_tile(
+                magnitude_threshold, self._pixel_assignment_threshold, minimum_pixels
+            )
+            tables.append(self._df_barcodes)
+            self._release_tile_arrays()
+        return pd.concat(tables, ignore_index=True)
