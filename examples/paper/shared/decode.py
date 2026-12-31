@@ -2,15 +2,9 @@
 
 import argparse
 import json
-from inspect import signature
 from pathlib import Path
 
-import cupy as cp
-import numpy as np
-from cucim.skimage.measure import label
-
 from ist3d import istDatastore, istDecode
-from ist3d.decoding._iterative import _IterativeDecoder
 from ist3d.utils.cosine import CosineOptimizationConfig
 from ist3d.utils.dataio import resolve_datastore_path
 
@@ -68,71 +62,6 @@ FIELDS = {
 PENALTIES = {"culture": (0.001, 1.0), "tissue": (0.01, 0.1), "zhuang": (0.001, 0.01)}
 
 
-class IterativeDistances(_IterativeDecoder):
-    """Record unrounded assignment distances for the component mean only."""
-
-    def _calculate_distances(
-        self, pixel_traces: cp.ndarray, codebook_matrix: cp.ndarray
-    ) -> tuple[cp.ndarray, cp.ndarray]:
-        """Collect one distance plane before the diagnostic image is rounded.
-
-        Parameters
-        ----------
-        pixel_traces : cupy.ndarray
-            Unit-normalized bit traces in the current plane.
-        codebook_matrix : cupy.ndarray
-            Unit codewords in target order.
-        """
-        distance, index = super()._calculate_distances(pixel_traces, codebook_matrix)
-        if hasattr(self, "planes"):
-            self.planes.append(cp.asnumpy(distance))
-        return distance, index
-
-    def measure(self, tile: int, area: int, magnitude: tuple[float, float]) -> None:
-        """Annotate the native iterative components without modifying assignments.
-
-        Parameters
-        ----------
-        tile : int
-            Zero-based datastore tile index.
-        area : int
-            Minimum number of connected pixels in XY.
-        magnitude : tuple of float
-            Inclusive decoder magnitude bounds.
-        """
-        self.planes = []
-        result = self.decode_one_tile(
-            tile,
-            minimum_pixels=area,
-            magnitude_threshold=magnitude,
-            return_results=True,
-        )
-        stored, assignments = result[-2:]
-        # The iterative table stores only the minimum. Follow the native label order.
-        maximum = signature(self._extract_barcodes).parameters["maximum_pixels"].default
-        means, areas = [], []
-        for plane, image, distance in zip(
-            assignments, stored, self.planes, strict=True
-        ):
-            ids = cp.asnumpy(
-                label(cp.asarray(plane), background=-1, connectivity=2)
-            ).ravel()
-            sizes = np.bincount(ids)
-            smallest = np.full(len(sizes), np.inf)
-            np.minimum.at(smallest, ids, image.ravel())
-            keep = (
-                (sizes >= area)
-                & (sizes <= maximum)
-                & (smallest <= self._transcript_distance_threshold)
-            )
-            keep[0] = False
-            areas.append(sizes[keep])
-            means.append(np.bincount(ids, weights=distance.ravel())[keep] / sizes[keep])
-        del self.planes
-        np.testing.assert_array_equal(np.concatenate(areas), self._df_barcodes.area)
-        self._df_barcodes["distance_mean"] = np.concatenate(means)
-
-
 def make_decoder(
     ds: istDatastore,
     sample: str,
@@ -155,7 +84,6 @@ def make_decoder(
     penalties : tuple of float
         CoSiD L2 and entropy coefficients.
     """
-    cls = IterativeDistances if method == "iterative" else istDecode
     options = {}
     if method == "iterative":
         options["normalization_features"] = "cells" if sample == "zhuang" else "all"
@@ -165,7 +93,7 @@ def make_decoder(
             penalty_entropy=penalties[1],
             magnitude_threshold=0.25 if sample == "zhuang" else 1.0,
         )
-    return cls(
+    return istDecode(
         ds,
         merfish_bits=ds.num_bits,
         decoder=method,
@@ -277,20 +205,11 @@ def run(sample: str, output: Path, method: str, area: int) -> None:
         (output / f"{key}-chromatic.json").write_text(
             json.dumps(ds.load_chromatic_affine_transforms_zyx_um())
         )
-        if method == "cosid":
-            decoder.decode_all_tiles(
-                assign_to_cells=False,
-                minimum_pixels=area,
-                magnitude_threshold=magnitude,
-            )
-            return
-        for tile in range(ds.num_tiles):
-            decoder.measure(tile, area, magnitude)
-            ds.save_local_decoded_spots(
-                decoder.decoded_barcodes, tile, decode_run_key=key
-            )
-            decoder._cleanup()
-        decoder.optimize_filtering(assign_to_cells=False)
+        decoder.decode_all_tiles(
+            assign_to_cells=False,
+            minimum_pixels=area,
+            magnitude_threshold=magnitude,
+        )
     finally:
         ds.save_chromatic_affine_transforms_zyx_um(previous)
 

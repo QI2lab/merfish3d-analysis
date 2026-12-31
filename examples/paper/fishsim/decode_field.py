@@ -7,15 +7,8 @@ from pathlib import Path
 import pandas as pd
 
 from ist3d import istDatastore, istDecode
-from ist3d.decode import (
-    DEFAULT_DECODE_MAGNITUDE_THRESHOLD,
-    CosineOptimizationConfig,
-)
-from ist3d.utils.cosine import DEFAULT_UFISH_THRESHOLD
+from ist3d.utils.cosine import DEFAULT_UFISH_THRESHOLD, CosineOptimizationConfig
 from ist3d.utils.dataio import resolve_datastore_path
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "shared"))
-
 
 FISHSIM_COSID_MAGNITUDE = 0.20
 
@@ -87,20 +80,13 @@ def decode_paper(ds: istDatastore) -> None:
     ds : istDatastore
         Preprocessed single-plane FISHsim field.
     """
-    from decode import IterativeDistances
-
-    decoder = IterativeDistances(
+    decoder = istDecode(
         ds, decoder="iterative", decode_mode="2d", decode_run_key="iterative-paper"
     )
     decoder.optimize_normalization_by_decoding(
         n_random_tiles=1, n_iterations=3, minimum_pixels=1
     )
-    decoder.measure(0, 1, DEFAULT_DECODE_MAGNITUDE_THRESHOLD)
-    ds.save_local_decoded_spots(
-        decoder.decoded_barcodes, 0, decode_run_key="iterative-paper"
-    )
-    decoder._cleanup()
-    decoder.optimize_filtering(assign_to_cells=False)
+    decoder.decode_all_tiles(assign_to_cells=False, minimum_pixels=1)
 
     decoder = istDecode(
         ds,
