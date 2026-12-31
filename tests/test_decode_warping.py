@@ -8,11 +8,23 @@ from ist3d.utils.decode_warping import (
 
 
 @pytest.mark.unit
-def test_identity_warp_preserves_native_pixels_on_cpu():
-    """An aligned reference stack needs only conversion to float32."""
+@pytest.mark.parametrize("on_gpu", [False, pytest.param(True, marks=pytest.mark.gpu)])
+def test_identity_warp_returns_native_pixels_as_float32(on_gpu):
+    """Return an aligned reference stack in host memory.
+
+    Parameters
+    ----------
+    on_gpu : bool
+        Pass the native ZYX stack on the device or in system RAM.
+    """
     image = np.arange(60, dtype=np.uint16).reshape(3, 4, 5)
+    native = image
+    if on_gpu:
+        import cupy as cp
+
+        native = cp.asarray(image)
     result = warp_image_to_reference_frame(
-        image, transform_zyx_um=np.eye(4), spacing_zyx_um=(1.5, 0.2, 0.2)
+        native, transform_zyx_um=np.eye(4), spacing_zyx_um=(1.5, 0.2, 0.2)
     )
     np.testing.assert_array_equal(result, image.astype(np.float32), strict=True)
 

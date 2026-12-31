@@ -170,7 +170,7 @@ def test_cosine_releases_each_fov_before_loading_the_next(image_datastore):
     import cupy as cp
 
     gains, expected = _populate_masked_acquisition(image_datastore, (8, 128, 128))
-    decoder = istDecode(image_datastore, merfish_bits=6, verbose=0, decoder="cosid")
+    decoder = istDecode(image_datastore, merfish_bits=6, decoder="cosid")
     decoder._tile_idx = 0
     decoder._load_bit_data()
     assert isinstance(decoder._image_data, cp.ndarray)
