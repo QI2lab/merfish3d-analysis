@@ -15,7 +15,7 @@ class Analysis:
     output : pathlib.Path
         Fresh output directory for this example.
     jobs : int
-        Maximum number of simultaneous FISHsim simulations.
+        Maximum number of simultaneous CPU field workers.
     """
 
     def __init__(self, data: Path, output: Path, jobs: int) -> None:
@@ -28,7 +28,7 @@ class Analysis:
         output : pathlib.Path
             Destination for the new datastores and results.
         jobs : int
-            Number of concurrent FISHsim simulations.
+            Number of concurrent CPU field workers.
         """
         self.data = data
         self.output = output
@@ -91,7 +91,15 @@ def experiment(
         merlin = ["--merlin", spots]
     for method in ("iterative", "cosid"):
         job.add(SHARED / "decode.py", sample, output, method)
-    job.add(SHARED / "run_serval.py", sample, source, output, "--published")
+    job.add(
+        SHARED / "run_serval.py",
+        sample,
+        source,
+        output,
+        "--published",
+        "--jobs",
+        job.jobs,
+    )
     job.add(SHARED / "sweep.py", sample, output, bulk, *merlin)
     job.add(SHARED / "penalties.py", sample, output, bulk)
     tag = {"culture": "cells", "tissue": "tissue", "zhuang": "z2"}[sample]

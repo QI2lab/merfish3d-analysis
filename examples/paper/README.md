@@ -116,7 +116,9 @@ through `aligned_images447.tif` and the deposited MERlin calls.
 ## Run from raw data
 
 Choose a results directory separate from the raw datasets. Change `--jobs`
-to set the number of concurrent FISHsim simulations.
+to set the number of concurrent CPU workers for FISHsim generation and
+experimental Serval fields. Each worker holds an entire plane stack. The
+runner finishes one dataset before it starts the next.
 
 ```bash
 uv run --group examples python examples/paper/run.py /data /results --jobs 4
@@ -138,8 +140,8 @@ uv run --group examples python examples/paper/run.py /data /results --only statp
 | `zhuang_lab` | Motor cortex datastore, two-pixel comparison, penalty search, Laminar maps and DAPI insets |
 
 Each selected example requires a new results subdirectory. For a repeat,
-choose a different results root. The workflows share the serial Serval
-pipeline with the corrected implementation of the CoSiD objective published
+choose a different results root. The workflows use the native Serval
+pipeline for each plane with the corrected implementation of the CoSiD objective published
 by [Tsui et al. (2026)](https://doi.org/10.1093/bioinformatics/btag707).
 The experimental workflows also save gene counts, component sizes, distance
 sweeps and pairwise correlations.

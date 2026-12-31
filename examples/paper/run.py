@@ -26,7 +26,10 @@ def main() -> None:
         "--fonts", type=Path, help="Directory containing the four Arial TrueType faces."
     )
     parser.add_argument(
-        "--jobs", type=int, default=1, help="Concurrent FISHsim simulations."
+        "--jobs",
+        type=int,
+        default=1,
+        help="Concurrent FISHsim simulations or experimental Serval fields.",
     )
     parser.add_argument(
         "--dry-run",
