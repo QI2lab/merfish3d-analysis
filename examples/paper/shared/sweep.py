@@ -10,9 +10,10 @@ import pandas as pd
 from decode import run_key
 
 from ist3d import istDatastore, istDecode
+from ist3d.utils.cosine import DEFAULT_DECODE_DISTANCE_THRESHOLD
 from ist3d.utils.dataio import resolve_datastore_path
 
-DISTANCES = (0.25, 0.30, 0.35, 0.40, 0.45, 0.50, 0.5176)
+DISTANCES = (0.25, 0.30, 0.35, 0.40, 0.45, 0.50, DEFAULT_DECODE_DISTANCE_THRESHOLD)
 WORLD = ["global_z", "global_y", "global_x"]
 
 

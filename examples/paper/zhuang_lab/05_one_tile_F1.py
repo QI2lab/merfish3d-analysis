@@ -19,7 +19,7 @@ app = typer.Typer(pretty_exceptions_enable=False)
 
 def decode_pixels(
     root_path: Path,
-    minimum_pixels_per_RNA: int = 7,
+    minimum_pixels_per_RNA: int | None = None,
     *,
     decoder: Literal["iterative", "cosid"] = "iterative",
     magnitude_threshold: float | tuple[float, float] | None = None,
@@ -29,22 +29,18 @@ def decode_pixels(
     Parameters
     ----------
     root_path : Path
-        path to experiment
-    minimum_pixels_per_RNA : int
-        minimum pixels with same barcode ID required to call a spot. Default = 7.
+        Zhuang experiment or datastore directory.
+    minimum_pixels_per_RNA : int or None, default None
+        Minimum XY component area. None uses the decoder default.
     decoder : {'iterative', 'cosid'}, default 'iterative'
         Decoding strategy.
     magnitude_threshold : float or tuple or None, default None
-        CoSiD minimum or ist3d-iterative magnitude range.
+        Minimum trace magnitude or inclusive interval for either decoder.
     """
-    # initialize datastore
     datastore_path = resolve_datastore_path(root_path)
     datastore = istDatastore(datastore_path)
     merfish_bits = 22
 
-    # initialize decodor class
-    if magnitude_threshold is None:
-        magnitude_threshold = (0.2, 10.0) if decoder == "iterative" else 0.75
     pixel_decoder = istDecode(
         datastore=datastore,
         decoder=decoder,
@@ -97,7 +93,7 @@ def decode_pixels(
     )
 
     decoded_spots = pixel_decoder.decoded_barcodes
-    ist3d_coords = decoded_spots[["tile_z", "tile_y", "tile_x"]].to_numpy()
+    ist3d_coords = decoded_spots[["z", "y", "x"]].to_numpy()
     ist3d_gene_ids = decoded_spots["gene_id"].to_numpy()
 
     results, _, _, _ = calculate_F1_with_radius(

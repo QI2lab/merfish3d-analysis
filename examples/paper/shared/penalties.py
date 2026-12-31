@@ -14,7 +14,7 @@ from sweep import WORLD, metrics, reference, retained
 
 from ist3d import istDatastore, istDecode
 from ist3d._gpu import _gpu_memory_budget
-from ist3d.utils.cosine import fit_cosine_divisors
+from ist3d.utils.cosine import DEFAULT_DECODE_DISTANCE_THRESHOLD, fit_cosine_divisors
 from ist3d.utils.dataio import resolve_datastore_path
 from ist3d.utils.decode_warping import (
     load_bit_round_transform_zyx_um,
@@ -350,7 +350,7 @@ def evaluate(
             decoder._cosine_divisors = vector
             decoder._decode_loaded_tile(
                 magnitude_threshold=magnitude,
-                distance_threshold=0.5176,
+                distance_threshold=DEFAULT_DECODE_DISTANCE_THRESHOLD,
                 minimum_pixels=area,
             )
             table = decoder.decoded_barcodes
