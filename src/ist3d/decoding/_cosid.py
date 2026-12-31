@@ -160,13 +160,21 @@ class _CoSiDDecoder(istDecode):
         if stage == "training":
             return self._collect_cosine_training_pixels(iteration, gpu_id)
 
-        final_3d = self._is_3D
-        self._is_3D = self._datastore.microscope_type != "2D"
-        try:
-            pairs = self._collect_chromatic_pairs(gpu_id)
-            return {key: cp.asnumpy(value) for key, value in pairs.items()}
-        finally:
-            self._is_3D = final_3d
+        # Chromatic fitting uses the acquisition dimensionality.
+        self._decode_pixels(
+            self._cosine_config.magnitude_threshold,
+            self._cosine_config.distance_threshold,
+            gpu_id,
+        )
+        self._extract_barcodes(
+            self._chromatic_affine_config.min_area,
+            gpu_id,
+            plane_wise=self._datastore.microscope_type == "2D",
+        )
+        pairs = self._chromatic_pairs_from_barcodes(
+            self._tile_idx, self._df_barcodes, gpu_id=gpu_id
+        )
+        return {key: cp.asnumpy(value) for key, value in pairs.items()}
 
     def _fit_measurements(
         self,
@@ -439,28 +447,3 @@ class _CoSiDDecoder(istDecode):
                 else (np.empty((0, self._n_merfish_bits)), np.empty(0, dtype=np.int32))
             )
             return *result, digest.hexdigest()
-
-    def _collect_chromatic_pairs(self, gpu_id: int = 0) -> dict[float, cp.ndarray]:
-        """Pair native U-FISH centroids for decoded on bits across wavelengths.
-
-        Parameters
-        ----------
-        gpu_id : int, default 0
-            CUDA device index.
-
-        Returns
-        -------
-        dict[float, cupy.ndarray]
-            Source and reference ZYX positions in the chromatic-corrected
-            native round, followed by correspondence weight.
-        """
-        config = self._chromatic_affine_config
-        self._decode_pixels(
-            self._cosine_config.magnitude_threshold,
-            self._cosine_config.distance_threshold,
-            gpu_id,
-        )
-        self._extract_barcodes(config.min_area, gpu_id)
-        return self._chromatic_pairs_from_barcodes(
-            self._tile_idx, self.decoded_barcodes, gpu_id=gpu_id
-        )

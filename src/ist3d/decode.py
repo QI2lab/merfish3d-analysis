@@ -244,7 +244,6 @@ class istDecode:
             if decode_mode == "auto"
             else decode_mode
         )
-        self._is_3D = self._effective_decode_mode == "3d"
         self._decode_run_key = decode_run_key
         self._z_range = [0, None] if z_range is None else list(z_range)
         self._z_slice = slice(*self._z_range)
@@ -1002,10 +1001,20 @@ class istDecode:
         self._df_filtered_barcodes = None
         self._release_tile_arrays(keep_image=True)
         self._decode_pixels(magnitude_threshold, distance_threshold, gpu_id)
-        self._extract_barcodes(minimum_pixels, gpu_id, maximum_pixels=maximum_pixels)
+        self._extract_barcodes(
+            minimum_pixels,
+            gpu_id,
+            maximum_pixels=maximum_pixels,
+            plane_wise=self._fitting_transcripts or self._effective_decode_mode == "2d",
+        )
 
+    @staticmethod
     def _label_components(
-        self, decoded: cp.ndarray, minimum: int, maximum: int | None = None
+        decoded: cp.ndarray,
+        minimum: int,
+        maximum: int | None,
+        *,
+        plane_wise: bool = False,
     ) -> tuple[cp.ndarray, cp.ndarray, cp.ndarray]:
         """Label connected calls and retain components within inclusive size limits.
 
@@ -1017,6 +1026,8 @@ class istDecode:
             Smallest retained pixel count.
         maximum : int or None
             Largest retained count, or None for no upper bound.
+        plane_wise : bool, default False
+            Label each XY plane of a ZYX stack independently.
 
         Returns
         -------
@@ -1026,7 +1037,7 @@ class istDecode:
         import cupy as cp
         from cucim.skimage.measure import label
 
-        if decoded.ndim == 2 or (self._is_3D and not self._fitting_transcripts):
+        if not plane_wise:
             regions = label(decoded, background=-1, connectivity=decoded.ndim)
         else:
             regions = cp.empty(decoded.shape, dtype=cp.int32)
@@ -1046,7 +1057,12 @@ class istDecode:
         return regions, areas, cp.flatnonzero(keep)
 
     def _extract_barcodes(
-        self, minimum_pixels: int, gpu_id: int = 0, *, maximum_pixels: int | None = None
+        self,
+        minimum_pixels: int,
+        gpu_id: int,
+        *,
+        plane_wise: bool,
+        maximum_pixels: int | None = None,
     ) -> None:
         """Extract connected-component transcripts from accepted pixels.
 
@@ -1054,8 +1070,10 @@ class istDecode:
         ----------
         minimum_pixels : int
             Inclusive minimum component size, in pixels or voxels.
-        gpu_id : int, default 0
+        gpu_id : int
             CUDA device index.
+        plane_wise : bool
+            Measure XY components independently on each Z plane.
         maximum_pixels : int or None, default None
             Inclusive maximum component size. None imposes no upper bound.
         """
@@ -1067,7 +1085,7 @@ class istDecode:
         with cp.cuda.Device(gpu_id):
             decoded = cp.asarray(self._decoded_image)
             regions, areas, selected = self._label_components(
-                decoded, minimum_pixels, maximum_pixels
+                decoded, minimum_pixels, maximum_pixels, plane_wise=plane_wise
             )
             foreground = cp.flatnonzero(regions.ravel())
             n_components = selected.size
@@ -1909,7 +1927,7 @@ class istDecode:
             Gross misidentification-rate target for blank-fraction filtering.
         """
         calls = self._load_all_barcodes()
-        if not self._is_3D:
+        if self._effective_decode_mode == "2d":
             calls = self._remove_duplicates_within_tile(
                 calls, duplicate_radius_xy, duplicate_radius_z
             )
