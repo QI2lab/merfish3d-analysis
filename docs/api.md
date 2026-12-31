@@ -259,12 +259,20 @@ upper magnitude cutoff.
 Training includes accepted blank codewords and does not depend on Cellpose
 segmentation. CuPy evaluates the objective and gradient, with both
 regularization terms weighted by the training-pixel count. A bounded projected
-BFGS solver learns positive divisors. Each fit stage and final decoding spawn
-one worker per assigned physical GPU using the same CUDA isolation and tile
-partitioning as iterative decoding. A worker loads and releases one FOV at
-a time. The existing host-backed fallback applies when a single FOV cannot
-fit. The parent combines compact fit results and performs the joint fit on
-GPU 0.
+BFGS solver learns positive divisors. GPU 0 evaluates the joint objective
+one field's training samples at a time.
+
+On one GPU, CoSiD keeps registered fields in VRAM across fitting passes
+as space permits. A change to the chromatic transform clears these fields
+so the next pass samples the corrected images. The cache lasts for one
+fit. Multi-GPU fitting and final decoding use an isolated worker per
+assigned GPU.
+
+CoSiD checks available device memory before allocating the registered
+readouts and again before allocating the decoded images. A stack that
+exceeds the budget stays in system RAM. Pixel assignment runs on one XY
+plane across all bits at a time. The GPU still needs room for readout
+resampling, the plane's distance matrix and field-wide component labeling.
 
 ```python
 from ist3d import istDecode
