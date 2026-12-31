@@ -532,8 +532,6 @@ class istDecode:
             magnitude_threshold, distance_threshold, minimum_pixels, maximum_pixels
         )
         # Initialize the shared cache once before any workers read it.
-        if self._decoder == "iterative" and normalization_method == "iterative":
-            self._load_global_normalization_vectors()
         self._prepare_normalization_state(normalization_method)
         self._cleanup()
         run_gpu_workers(

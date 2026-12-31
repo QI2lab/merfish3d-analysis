@@ -138,13 +138,6 @@ def test_decode_requires_matching_iterative_normalization(image_datastore, fitte
     """
     datastore = image_datastore
     run = "comparison"
-    datastore.save_decode_normalization_vectors(
-        run,
-        "global",
-        np.ones(4),
-        np.zeros(4),
-        decode_mode="3d",
-    )
     if fitted:
         datastore.save_decode_normalization_vectors(
             run, "iterative", np.ones(4), np.zeros(4), metadata={"ufish_threshold": 0.4}
@@ -171,10 +164,8 @@ def test_decode_requires_matching_iterative_normalization(image_datastore, fitte
         ([1, 1, 1], [0, 0, 0, 0]),
     ],
 )
-def test_invalid_cached_normalization_cannot_remain_loaded(
-    image_datastore, kind, norm, background
-):
-    """Invalid cached normalization cannot remain loaded.
+def test_reject_invalid_normalization_vectors(image_datastore, kind, norm, background):
+    """Validate cached divisors and backgrounds before reading any pixels.
 
     Parameters
     ----------
@@ -191,9 +182,6 @@ def test_invalid_cached_normalization_cannot_remain_loaded(
     image_datastore.save_decode_normalization_vectors(
         None, kind, np.asarray(norm), np.asarray(background)
     )
-    setattr(decoder, f"_{kind}_normalization_loaded", True)
 
     with pytest.raises(ValueError, match="normalization vectors"):
-        getattr(decoder, f"_load_{kind}_normalization_vectors")()
-
-    assert not getattr(decoder, f"_{kind}_normalization_loaded")
+        decoder.decode_one_tile(normalization_method=kind)

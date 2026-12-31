@@ -48,8 +48,7 @@ class _IterativeDecoder(istDecode):
             self._optimization_excluded_gene_ids,
             self._excluded_codeword_indices,
         ) = self._resolve_excluded_gene_ids(excluded_gene_ids)
-        self._global_normalization_loaded = False
-        self._iterative_normalization_loaded = False
+        self._normalization: tuple[cp.ndarray, cp.ndarray] | None = None
 
     def _resolve_excluded_gene_ids(
         self,
@@ -87,77 +86,6 @@ class _IterativeDecoder(istDecode):
 
         resolved = tuple(gene for gene in index_by_gene if gene in requested)
         return resolved, excluded_indices
-
-    def _validated_normalization_vectors(
-        self, normalization_vector: np.ndarray, background_vector: np.ndarray
-    ) -> tuple[cp.ndarray, cp.ndarray]:
-        """Validate stored bit vectors and load them on the active CUDA device.
-
-        Parameters
-        ----------
-        normalization_vector : numpy.ndarray
-            Positive bit-wise foreground divisors.
-        background_vector : numpy.ndarray
-            Bit-wise intensity backgrounds.
-        """
-        import cupy as cp
-
-        normalization_vector = np.asarray(normalization_vector)
-        background_vector = np.asarray(background_vector)
-        if (
-            normalization_vector.ndim != 1
-            or background_vector.ndim != 1
-            or normalization_vector.size < self._n_merfish_bits
-            or background_vector.size < self._n_merfish_bits
-            or not np.all(np.isfinite(normalization_vector))
-            or not np.all(np.isfinite(background_vector))
-            or np.any(normalization_vector <= 0)
-        ):
-            raise ValueError(
-                "Cached normalization vectors must be finite one-dimensional "
-                "arrays covering every bit, with positive normalization values."
-            )
-        return cp.asarray(normalization_vector), cp.asarray(background_vector)
-
-    def _load_global_normalization_vectors(
-        self,
-        gpu_id: int = 0,
-        tile_indices: Sequence[int] | None = None,
-    ) -> None:
-        """Load or calculate global normalization and background vectors.
-
-        Parameters
-        ----------
-        gpu_id : int, default = 0
-            CUDA device index used for this operation.
-        tile_indices : Sequence[int], optional
-            Explicit tile indices to use when recalculating.
-        """
-        import cupy as cp
-
-        self._global_normalization_loaded = False
-        with cp.cuda.Device(gpu_id):
-            normalization_vector, background_vector, metadata = (
-                self._datastore.load_decode_normalization_vectors(
-                    self._decode_run_key, "global"
-                )
-            )
-            if (
-                normalization_vector is not None
-                and background_vector is not None
-                and self._normalization_matches(metadata)
-            ):
-                self._global_normalization_vector, self._global_background_vector = (
-                    self._validated_normalization_vectors(
-                        normalization_vector, background_vector
-                    )
-                )
-                self._global_normalization_loaded = True
-            else:
-                self._global_normalization_vectors(
-                    gpu_id=gpu_id,
-                    tile_indices=tile_indices,
-                )
 
     @staticmethod
     def _normalization_tail_median(
@@ -290,47 +218,10 @@ class _IterativeDecoder(istDecode):
                 metadata={"ufish_threshold": self._ufish_threshold},
             )
 
-            self._global_background_vector = background_vector
-            self._global_normalization_vector = normalization_vector
-            self._global_normalization_loaded = True
-
-    def _load_iterative_normalization_vectors(self, gpu_id: int = 0) -> None:
-        """Load iterative normalization and background vectors for this run.
-
-        Parameters
-        ----------
-        gpu_id : int, default = 0
-            CUDA device index used for this operation.
-        """
-        import cupy as cp
-
-        self._iterative_normalization_loaded = False
-        with cp.cuda.Device(gpu_id):
-            normalization_vector, background_vector, metadata = (
-                self._datastore.load_decode_normalization_vectors(
-                    self._decode_run_key, "iterative"
-                )
-            )
-            if normalization_vector is None or background_vector is None:
-                raise ValueError(
-                    "Iterative normalization is not available for this decode "
-                    "run. Run iterative optimization before decoding."
-                )
-            if not self._normalization_matches(metadata):
-                raise ValueError(
-                    "Cached iterative normalization uses a different U-FISH threshold. "
-                    "Re-run ist3d-decode without --skip-optimization."
-                )
-            (
-                self._iterative_normalization_vector,
-                self._iterative_background_vector,
-            ) = self._validated_normalization_vectors(
-                normalization_vector, background_vector
-            )
-            self._iterative_normalization_loaded = True
+            self._normalization = normalization_vector, background_vector
 
     def _iterative_normalization_vectors(
-        self, barcodes: pd.DataFrame, gpu_id: int = 0
+        self, barcodes: pd.DataFrame, iteration: int
     ) -> None:
         """Calculate iterative normalization and background vectors.
 
@@ -338,23 +229,20 @@ class _IterativeDecoder(istDecode):
         ----------
         barcodes : pandas.DataFrame
             Training transcripts with on-bit indices and readout intensities.
-        gpu_id : int, default = 0
-            CUDA device index used for this operation.
+        iteration : int
+            Zero-based refinement step. The first step starts from global scales.
         """
         import cupy as cp
 
         genes = barcodes["gene_id"].astype("string")
         coding = barcodes.loc[~genes.str.lower().str.startswith("blank")]
         if coding.empty:
-            # Keep an existing fit or initialize from the global estimates.
-            if self._iterative_normalization_vector is not None:
+            if iteration:
                 return
-            bits = slice(self._n_merfish_bits)
-            with cp.cuda.Device(gpu_id):
-                normalization = cp.asnumpy(
-                    self._global_normalization_vector[bits]
-                ).round(1)
-                background = cp.asnumpy(self._global_background_vector[bits]).round(1)
+            normalization, background = (
+                cp.asnumpy(vector[: self._n_merfish_bits]).round(1)
+                for vector in self._normalization
+            )
         else:
             intensities = coding[self._bit_columns]
             on_bits = coding[self._on_bit_columns].to_numpy(dtype=int) - 1
@@ -379,14 +267,11 @@ class _IterativeDecoder(istDecode):
             background,
             decode_mode=self._effective_decode_mode,
             metadata={
-                "scope": "iterative_optimization",
                 "excluded_gene_ids": list(self._optimization_excluded_gene_ids),
                 "ufish_threshold": self._ufish_threshold,
             },
         )
-        self._iterative_normalization_vector = normalization
-        self._iterative_background_vector = background
-        self._iterative_normalization_loaded = True
+        self._normalization = cp.asarray(normalization), cp.asarray(background)
 
     def _scale_traces(self, traces: cp.ndarray) -> cp.ndarray:
         """Subtract background, scale each readout and clip to the unit interval.
@@ -398,18 +283,11 @@ class _IterativeDecoder(istDecode):
         """
         import cupy as cp
 
-        if self._iterative_normalization_loaded:
-            background = self._iterative_background_vector
-            scale = self._iterative_normalization_vector
-        elif self._global_normalization_loaded:
-            background = self._global_background_vector
-            scale = self._global_normalization_vector
-        else:
+        if self._normalization is None:
             return cp.clip(traces, 0, 1)
+        scale, background = self._normalization
         bits = self._n_merfish_bits
-        background = cp.asarray(background[:bits], dtype=cp.float32)[:, None]
-        scale = cp.asarray(scale[:bits], dtype=cp.float32)[:, None]
-        return cp.clip((traces - background) / scale, 0, 1)
+        return cp.clip((traces - background[:bits, None]) / scale[:bits, None], 0, 1)
 
     def _prepare_normalization_state(
         self,
@@ -426,21 +304,39 @@ class _IterativeDecoder(istDecode):
         gpu_id : int
             CUDA device index used for decoding and normalization.
         """
-        if normalization_method == "iterative":
-            self._load_iterative_normalization_vectors(gpu_id=gpu_id)
-        elif normalization_method == "global":
-            self._iterative_normalization_loaded = False
-            self._load_global_normalization_vectors(
-                gpu_id=gpu_id,
-            )
-        elif normalization_method == "none":
-            self._iterative_normalization_loaded = False
-            self._global_normalization_loaded = False
-        else:
+        import cupy as cp
+
+        self._normalization = None
+        if normalization_method == "none":
+            return
+        if normalization_method not in {"global", "iterative"}:
             raise ValueError(
-                "normalization_method must be one of 'iterative', 'global', "
-                f"'none'. Got {normalization_method!r}."
+                "normalization_method must be 'iterative', 'global', or 'none'."
             )
+
+        scale, background, metadata = self._datastore.load_decode_normalization_vectors(
+            self._decode_run_key, normalization_method
+        )
+        if scale is None or not self._normalization_matches(metadata):
+            if normalization_method == "global":
+                self._global_normalization_vectors(gpu_id=gpu_id)
+                return
+            if scale is None:
+                raise ValueError("Run iterative optimization before decoding this run.")
+            raise ValueError(
+                "Cached iterative normalization uses a different U-FISH threshold. "
+                "Re-run ist3d-decode without --skip-optimization."
+            )
+        if any(
+            v.ndim != 1 or v.size < self._n_merfish_bits or not np.isfinite(v).all()
+            for v in (scale, background)
+        ) or np.any(scale <= 0):
+            raise ValueError(
+                "Cached normalization vectors must be finite one-dimensional "
+                "arrays covering every bit, with positive normalization values."
+            )
+        with cp.cuda.Device(gpu_id):
+            self._normalization = cp.asarray(scale), cp.asarray(background)
 
     def _fit_normalization(
         self,
@@ -485,10 +381,6 @@ class _IterativeDecoder(istDecode):
                 stacklevel=2,
             )
 
-        self._iterative_background_vector = None
-        self._iterative_normalization_vector = None
-        self._global_normalization_loaded = False
-        self._iterative_normalization_loaded = False
         previous_exclusions = self._excluded_codeword_indices
         self._excluded_codeword_indices = excluded_codeword_indices
         self._fitting_transcripts = True
@@ -518,7 +410,7 @@ class _IterativeDecoder(istDecode):
                             correspondences.setdefault(wavelength, []).append(pairs)
                     if self._update_chromatic_affines(correspondences):
                         cache.clear()
-                self._iterative_normalization_vectors(calls)
+                self._iterative_normalization_vectors(calls, iteration)
                 del calls
         finally:
             self._fitting_transcripts = False

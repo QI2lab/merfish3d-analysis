@@ -46,42 +46,38 @@ def test_decode_pixels_matches_known_codewords_magnitudes_and_rejections(
     ).astype(np.float32)
     background = np.array([10, 20, 30, 40, 50, 60], dtype=np.float32)
     scale = np.array([2, 4, 8, 16, 32, 64], dtype=np.float32)
-    decoder._global_normalization_loaded = normalization != "none"
-    decoder._iterative_normalization_loaded = normalization == "iterative"
-    decoder._global_background_vector = background
-    decoder._global_normalization_vector = scale
-    decoder._iterative_background_vector = background
-    decoder._iterative_normalization_vector = scale
-    if normalization == "iterative":
-        # Iterative vectors must take precedence over stale global vectors.
-        decoder._global_background_vector = background + 1000
+    if normalization != "none":
+        image_datastore.save_decode_normalization_vectors(
+            None, normalization, scale, background
+        )
+    decoder._prepare_normalization_state(normalization)
     pixels = (
         traces
         if normalization == "none"
         else background[:, None] + scale[:, None] * traces
     )
-    decoder._image_data = pixels.reshape(6, 2, 2, 3)
-
-    decoder._decode_pixels(magnitude_threshold=(1.0, 1.8))
+    scaled, magnitude, distance, indices = decoder._decode_plane(
+        pixels.reshape(6, 4, 3), (1.0, 1.8), 0.5177
+    )
 
     np.testing.assert_array_equal(
-        decoder._decoded_image,
-        [[[0, 1, -1], [-1, -1, -1]], [[-1, 0, 1], [0, 1, -1]]],
+        cuda.asnumpy(indices).ravel(),
+        [0, 1, -1, -1, -1, -1, -1, 0, 1, 0, 1, -1],
     )
     np.testing.assert_allclose(
-        decoder._magnitude_image.ravel(),
+        cuda.asnumpy(magnitude).ravel(),
         [1, 1.6, 2, 0, 0.98, 2, 1, np.sqrt(3), 1, 1.6, 1.5, 1.6],
         rtol=0,
         atol=0.001,
     )
     np.testing.assert_allclose(
-        decoder._distance_image.ravel(),
+        cuda.asnumpy(distance).ravel(),
         [0, 0, 0, 1, 0, 0, 1, np.sqrt(2 - np.sqrt(3)), 0, 0, 0, 0],
         rtol=0,
         atol=0.001,
     )
     np.testing.assert_allclose(
-        decoder._scaled_pixel_images.reshape(6, -1), traces, rtol=0, atol=0.001
+        cuda.asnumpy(scaled).reshape(6, -1), traces, rtol=0, atol=0.001
     )
 
 
@@ -112,15 +108,10 @@ def test_iterative_normalization_saves_and_keeps_memory_consistent(
         excluded_gene_ids=["B"],
         decode_run_key="fit",
     )
-    decoder._iterative_background_vector = None
-    decoder._iterative_normalization_vector = None
-    decoder._global_background_vector = cuda.asarray(
-        [1, 2, 3, 4, 5, 6], dtype=cuda.float32
+    image_datastore.save_decode_normalization_vectors(
+        "fit", "global", [10, 20, 30, 40, 50, 60], [1, 2, 3, 4, 5, 6]
     )
-    decoder._global_normalization_vector = cuda.asarray(
-        [10, 20, 30, 40, 50, 60], dtype=cuda.float32
-    )
-    decoder._iterative_normalization_loaded = False
+    decoder._prepare_normalization_state("global")
     calls = pd.DataFrame(
         [
             ["A", 1, 2, 3, 4, 20, 30, 40, 50, 5, 6],
@@ -129,9 +120,11 @@ def test_iterative_normalization_saves_and_keeps_memory_consistent(
         columns=["gene_id", *decoder._on_bit_columns, *decoder._bit_columns],
     )
     if not empty:
-        decoder._iterative_normalization_vectors(calls)
+        decoder._iterative_normalization_vectors(calls, iteration=0)
 
-    decoder._iterative_normalization_vectors(calls.iloc[:0])
+    decoder._iterative_normalization_vectors(
+        calls.iloc[:0], iteration=0 if empty else 1
+    )
 
     normalization, background, metadata = (
         image_datastore.load_decode_normalization_vectors("fit", "iterative")
@@ -142,10 +135,5 @@ def test_iterative_normalization_saves_and_keeps_memory_consistent(
     expected_background = [1, 2, 3, 4, 5, 6] if empty else [1, 2, 0, 0, 5, 6]
     np.testing.assert_array_equal(normalization, expected_norm)
     np.testing.assert_array_equal(background, expected_background)
-    np.testing.assert_array_equal(
-        cuda.asnumpy(decoder._iterative_normalization_vector), expected_norm
-    )
-    np.testing.assert_array_equal(
-        cuda.asnumpy(decoder._iterative_background_vector), expected_background
-    )
-    assert decoder._iterative_normalization_loaded
+    traces = cuda.asarray(background + normalization / 2)[:, None]
+    np.testing.assert_allclose(cuda.asnumpy(decoder._scale_traces(traces)), 0.5)
