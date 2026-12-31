@@ -81,7 +81,7 @@ def _linear_fft_pad_width(
 
 def pad_psf(
     psf_temp: cp.ndarray,
-    image_shape: tuple[int, int, int],
+    image_shape: tuple[int, ...],
     normalize: bool = True,
 ) -> cp.ndarray:
     """Pad and center a PSF to match the target image shape.
@@ -113,9 +113,7 @@ def pad_psf(
     return psf
 
 
-def fft_conv(
-    image: cp.ndarray, H: cp.ndarray, shape: tuple[int, int, int]
-) -> cp.ndarray:
+def fft_conv(image: cp.ndarray, H: cp.ndarray, shape: tuple[int, ...]) -> cp.ndarray:
     """Convolve on the FFT grid, reusing the forward spectrum.
 
     Parameters
@@ -208,7 +206,7 @@ def _gpu_memory_budget(gpu_id: int) -> Generator[None]:
 
 def pad_for_linear_fft(
     image: np.ndarray,
-    psf_shape: tuple[int, int, int],
+    psf_shape: tuple[int, ...],
     pad_yx: bool = True,
 ) -> tuple[np.ndarray, tuple[tuple[int, int], ...]]:
     """
@@ -221,7 +219,7 @@ def pad_for_linear_fft(
     ----------
     image : numpy.ndarray
         3D input image in Z, Y, X order.
-    psf_shape : tuple[int, int, int]
+    psf_shape : tuple[int, ...]
         PSF shape in Z, Y, X order.
     pad_yx : bool, default=True
         If True, pad and FFT-expand Y/X. If False, only pad Z.
@@ -342,32 +340,16 @@ def _split_counts(
     return first, shifted - first
 
 
-@dataclass
 class _Optics:
-    """Cache one padded FFT geometry within an image.
+    """Reuse one set of optical transfer functions across equal-sized chunks."""
 
-    Parameters
-    ----------
-    shape : tuple of int or None
-        Cached ZYX convolution shape.
-    otf : cupy.ndarray or None
-        Optical transfer function.
-    adjoint_otf : cupy.ndarray or None
-        Conjugated optical transfer function.
-    interaction_otf : cupy.ndarray or None
-        Transfer function of the consensus smoothing operator.
-    sensitivity : cupy.ndarray or None
-        Adjoint of unit observations with uniform detector response.
-    """
-
-    shape: tuple[int, int, int] | None = None
-    otf: cp.ndarray | None = None
-    adjoint_otf: cp.ndarray | None = None
-    interaction_otf: cp.ndarray | None = None
-    sensitivity: cp.ndarray | None = None
+    def __init__(self) -> None:
+        """Start with no FFTs allocated on the device."""
+        self.shape: tuple[int, ...] | None = None
+        self.sensitivity: cp.ndarray | None = None
 
     def prepare(
-        self, psf: np.ndarray, shape: tuple[int, int, int], normalize_psf: bool
+        self, psf: np.ndarray, shape: tuple[int, ...], normalize_psf: bool
     ) -> None:
         """Reuse the transfer functions or allocate them for a new padded shape.
 
@@ -383,7 +365,8 @@ class _Optics:
         if shape == self.shape:
             return
         if self.shape is not None:
-            self.otf = self.adjoint_otf = self.interaction_otf = self.sensitivity = None
+            del self.otf, self.adjoint_otf, self.interaction_otf
+            self.sensitivity = None
             clear_rlgc_caches(clear_memory_pool=True)
         self.shape = shape
         self.otf = cp.fft.rfftn(pad_psf(cp.asarray(psf), shape, normalize_psf))
@@ -393,38 +376,108 @@ class _Optics:
 
 @dataclass
 class _Chunk:
-    """Disjoint owned voxels and their processing window.
+    """Locate a disjoint output window in the native and padded grids.
 
     Parameters
     ----------
+    index : int
+        Spatial index for the random seed, independent of processing order.
     source : tuple of slice
-        Input window including the discarded PSF halos.
+        ZYX input including the discarded lateral PSF halo.
     destination : tuple of slice
-        Owned ZYX output window in the native volume.
+        ZYX pixels retained in the native volume.
+    shape : tuple of int
+        Unpadded ZYX source shape including halos.
+    pads : tuple of pairs of int
+        Symmetric FFT padding before and after each source axis.
     """
 
+    index: int
     source: tuple[slice, ...]
     destination: tuple[slice, ...]
+    shape: tuple[int, ...]
+    pads: tuple[tuple[int, int], ...]
 
     @property
-    def shape(self) -> tuple[int, int, int]:
-        """Unpadded shape of the source window including halos."""
-        return tuple(axis.stop - axis.start for axis in self.source)
+    def fft_shape(self) -> tuple[int, ...]:
+        """Padded ZYX convolution shape."""
+        return tuple(n + sum(pad) for n, pad in zip(self.shape, self.pads, strict=True))
 
-    def retained(self, pads: tuple[tuple[int, int], ...]) -> tuple[slice, ...]:
-        """Find the owned window in the padded processing grid.
-
-        Parameters
-        ----------
-        pads : tuple of tuple
-            FFT padding widths before and after each ZYX axis.
-        """
+    @property
+    def retained(self) -> tuple[slice, ...]:
+        """Owned window within the padded reconstruction."""
         return tuple(
             slice(dst.start - src.start + before, dst.stop - src.start + before)
             for src, dst, (before, _) in zip(
-                self.source, self.destination, pads, strict=True
+                self.source, self.destination, self.pads, strict=True
             )
         )
+
+
+def _chunk_layouts(
+    shape: tuple[int, ...], psf_shape: tuple[int, ...], crop_yx: int, pad_yx: bool
+) -> list[_Chunk]:
+    """Schedule larger FFTs first while keeping the X-major seed order.
+
+    Parameters
+    ----------
+    shape, psf_shape : tuple of int
+        Image and PSF dimensions in ZYX order.
+    crop_yx : int
+        Maximum retained lateral extent in pixels.
+    pad_yx : bool
+        Pad the lateral axes for linear FFT convolution.
+    """
+    nz, height, width = shape
+    starts = product(range(0, width, crop_yx), range(0, height, crop_yx))
+    halo_y, halo_x = psf_shape[1:]
+    chunks = []
+    for index, (x, y) in enumerate(starts):
+        y_end, x_end = min(y + crop_yx, height), min(x + crop_yx, width)
+        source = (
+            slice(0, nz),
+            slice(max(0, y - halo_y), min(height, y_end + halo_y)),
+            slice(max(0, x - halo_x), min(width, x_end + halo_x)),
+        )
+        destination = (slice(0, nz), slice(y, y_end), slice(x, x_end))
+        source_shape = tuple(axis.stop - axis.start for axis in source)
+        pads = _linear_fft_pad_width(source_shape, psf_shape, pad_yx)
+        chunks.append(_Chunk(index, source, destination, source_shape, pads))
+    return sorted(chunks, key=lambda chunk: math.prod(chunk.fft_shape), reverse=True)
+
+
+def _check_staging(layouts: list[_Chunk], volume_size: int) -> None:
+    """Check RAM for haloed estimates, rollback cores, and workspaces.
+
+    Parameters
+    ----------
+    layouts : list of _Chunk
+        Owned cores and corresponding observation windows.
+    volume_size : int
+        Number of voxels in the input and assembled output.
+    """
+    padded_sizes = [math.prod(chunk.fft_shape) for chunk in layouts]
+    probe = cp.random.default_rng(0)
+    probe.binomial(1, 0.5, size=1)
+    random_bytes = probe.bit_generator._state.nbytes + probe._binomial_state.nbytes
+    del probe
+    required = (sum(padded_sizes) + 3 * volume_size + 3 * max(padded_sizes)) * 4 + len(
+        layouts
+    ) * random_bytes
+    try:
+        memory = Path("/proc/meminfo").read_text().splitlines()
+    except OSError:
+        return
+    for line in memory:
+        if line.startswith("MemAvailable:"):
+            available = int(line.split()[1]) * 1024
+            if required > 0.8 * available:
+                raise MemoryError(
+                    f"RLGC chunk checkpoints and workspace need approximately "
+                    f"{required / 1024**3:.1f} GiB RAM; "
+                    f"{available / 1024**3:.1f} GiB is available."
+                )
+            return
 
 
 @dataclass
@@ -756,83 +809,11 @@ def _solve_chunk(
     )
 
 
-def _chunk_layouts(
-    shape: tuple[int, int, int], psf_shape: tuple[int, int, int], crop_yx: int
-) -> list[_Chunk]:
-    """Lay out disjoint YX cores with one PSF support of discarded halo.
-
-    Parameters
-    ----------
-    shape : tuple of int
-        Input image dimensions in ZYX order.
-    psf_shape : tuple of int
-        PSF support in ZYX order.
-    crop_yx : int
-        Maximum retained lateral extent per chunk.
-    """
-    nz, height, width = shape
-    starts = product(range(0, width, crop_yx), range(0, height, crop_yx))
-    halo_y, halo_x = psf_shape[1:]
-    return [
-        _Chunk(
-            (
-                slice(0, nz),
-                slice(max(0, y0 - halo_y), min(height, y0 + crop_yx + halo_y)),
-                slice(max(0, x0 - halo_x), min(width, x0 + crop_yx + halo_x)),
-            ),
-            (
-                slice(0, nz),
-                slice(y0, min(y0 + crop_yx, height)),
-                slice(x0, min(x0 + crop_yx, width)),
-            ),
-        )
-        for x0, y0 in starts
-    ]
-
-
-def _check_staging(
-    layouts: list[_Chunk], padded_sizes: list[int], volume_size: int
-) -> None:
-    """Check RAM for haloed estimates, rollback cores, and workspaces.
-
-    Parameters
-    ----------
-    layouts : list of _Chunk
-        Owned cores and corresponding observation windows.
-    padded_sizes : list of int
-        Padded voxel counts in chunk order.
-    volume_size : int
-        Number of voxels in the input and assembled output.
-    """
-    probe = cp.random.default_rng(0)
-    probe.binomial(1, 0.5, size=1)
-    random_bytes = probe.bit_generator._state.nbytes + probe._binomial_state.nbytes
-    del probe
-    required = (sum(padded_sizes) + 3 * volume_size + 3 * max(padded_sizes)) * 4 + len(
-        layouts
-    ) * random_bytes
-    try:
-        memory = Path("/proc/meminfo").read_text().splitlines()
-    except OSError:
-        return
-    for line in memory:
-        if line.startswith("MemAvailable:"):
-            available = int(line.split()[1]) * 1024
-            if required > 0.8 * available:
-                raise MemoryError(
-                    f"RLGC chunk checkpoints and workspace need approximately "
-                    f"{required / 1024**3:.1f} GiB RAM; "
-                    f"{available / 1024**3:.1f} GiB is available."
-                )
-            return
-
-
 def _run_chunks(
     image: np.ndarray,
     psf: np.ndarray,
     layouts: list[_Chunk],
     *,
-    pad_yx: bool,
     use_kl: bool,
     max_iterations: int | None,
     rng_seed: int | None,
@@ -853,8 +834,6 @@ def _run_chunks(
         Centered ZYX point-spread function.
     layouts : list of _Chunk
         Disjoint output windows with haloed input windows.
-    pad_yx : bool
-        Include symmetric FFT padding on the lateral axes.
     use_kl : bool
         Choose the shared iteration budget through split KL.
     max_iterations : int or None
@@ -876,14 +855,9 @@ def _run_chunks(
     """
     optics = _Optics()
     shared = use_kl and len(layouts) > 1
-    pads = [_linear_fft_pad_width(chunk.shape, psf.shape, pad_yx) for chunk in layouts]
-    sizes = [
-        math.prod(n + sum(p) for n, p in zip(chunk.shape, pad, strict=True))
-        for chunk, pad in zip(layouts, pads, strict=True)
-    ]
     if shared:
-        _check_staging(layouts, sizes, image.size)
-    order = sorted(range(len(layouts)), key=sizes.__getitem__, reverse=True)
+        _check_staging(layouts, image.size)
+    order = range(len(layouts))
     output = np.zeros(image.shape, dtype=np.float32)
     checkpoints: dict[int, _RlgcCheckpoint] = {}
     common_stop = 0
@@ -910,17 +884,17 @@ def _run_chunks(
         return _solve_chunk(
             crop,
             psf,
-            pads[index],
-            chunk.retained(pads[index]),
+            chunk.pads,
+            chunk.retained,
             optics,
             detector_response=response,
             logger=logger,
-            log_prefix=f"{log_prefix}chunk={index + 1}/{len(layouts)} ",
+            log_prefix=f"{log_prefix}chunk={chunk.index + 1}/{len(layouts)} ",
             max_iterations=budget,
             use_kl=use_kl,
             checkpoint=state,
             callback=callback,
-            rng_seed=None if rng_seed is None else rng_seed + index,
+            rng_seed=None if rng_seed is None else rng_seed + chunk.index,
             **solver_options,
         )
 
@@ -934,7 +908,7 @@ def _run_chunks(
             logger.info(
                 "%schunk=%d/%d shape=%s",
                 log_prefix,
-                index + 1,
+                chunk.index + 1,
                 len(layouts),
                 chunk.shape,
             )
@@ -952,7 +926,7 @@ def _run_chunks(
             logger.info(
                 "%schunk=%d first_kl_stop=%s",
                 log_prefix,
-                index + 1,
+                chunk.index + 1,
                 state.first_kl_stop,
             )
 
@@ -975,7 +949,7 @@ def _run_chunks(
             state.accepted = state.provisional = None
             result = solve(index, state, common_stop)
         else:
-            result = state.estimate[chunk.retained(pads[index])]
+            result = state.estimate[chunk.retained]
         output[chunk.destination] = result
     if shared and logger is not None:
         logger.info("%sstop=%s iterations=%d", log_prefix, finish_reason, common_stop)
@@ -1144,14 +1118,15 @@ def _deconvolve(
 
     with cp.cuda.Device(gpu_id):
         while True:
-            layouts = _chunk_layouts(measured.shape, kernel.shape, attempted_crop)
+            layouts = _chunk_layouts(
+                measured.shape, kernel.shape, attempted_crop, pad_yx
+            )
             try:
                 with _gpu_memory_budget(gpu_id):
                     result = _run_chunks(
                         measured,
                         kernel,
                         layouts,
-                        pad_yx=pad_yx,
                         use_kl=use_kl,
                         max_iterations=max_iterations,
                         detector_response=field,
