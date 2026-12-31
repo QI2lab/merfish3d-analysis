@@ -47,7 +47,6 @@ dependencies = [
     "roifile",
     "scikit-image",
     "shapely>=2",
-    "rtree",
     "zarr>=3.4",
     "pyarrow",
     "filelock",

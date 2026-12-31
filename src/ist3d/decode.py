@@ -9,12 +9,11 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 import cupy as cp
 import numpy as np
 import pandas as pd
-import rtree
+import shapely
 from cupyx.scipy.spatial import KDTree
 from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
 from scipy.spatial import cKDTree
-from shapely.geometry import Point, Polygon
 from tqdm import tqdm
 
 from ist3d import istDatastore
@@ -1218,94 +1217,47 @@ class istDecode:
             )
 
     def _assign_cells(self) -> None:
-        """Assign cells to barcodes using Cellpose ROIs."""
+        """Assign strict XY interiors to the first containing Cellpose ROI."""
         rois = self._datastore.load_global_cellpose_roi_zip()
         if rois is None:
             return
-
-        shapely_polygons = []
-        for coordinates in rois.values():
-            shapely_polygon = Polygon(np.asarray(coordinates)[:, ::-1])
-            if shapely_polygon:
-                shapely_polygons.append(shapely_polygon)
-
-        rtree_index = rtree.index.Index()
-        for polygon_idx, polygon in enumerate(shapely_polygons):
-            try:
-                rtree_index.insert(polygon_idx, polygon.bounds)
-            except rtree.RTreeError as e:
-                print(f"Failed to insert polygon into R-tree: {e}")
-
-        def check_point(row: pd.Series):  # noqa
-            """Check if point is within a polygon.
-
-            Parameters
-            ----------
-            row : pd.Series
-                Row containing global coordinates.
-
-            Returns
-            -------
-            cell_id : int
-                Cell ID. Returns 0 if not found.
-            """
-            point = Point(row["global_y"], row["global_x"])
-
-            candidate_ids = list(rtree_index.intersection(point.bounds))
-            for candidate_id in candidate_ids:
-                if shapely_polygons[candidate_id].contains(point):
-                    return candidate_id + 1
-            return 0
-
-        self._df_filtered_barcodes["cell_id"] = self._df_filtered_barcodes.apply(
-            check_point, axis=1
-        )
+        table = self._df_filtered_barcodes
+        if table.empty or not rois:
+            table["cell_id"] = 0
+            return
+        tree = shapely.STRtree([shapely.Polygon(xy) for xy in rois.values()])
+        points = shapely.points(table["global_x"], table["global_y"])
+        rows, cells = tree.query(points, predicate="within")
+        # The archive numbers ROIs from one. Zero denotes an unassigned transcript.
+        ids = np.full(len(table), len(rois))
+        np.minimum.at(ids, rows, cells)
+        table["cell_id"] = np.where(ids < len(rois), ids + 1, 0)
 
     def _remove_duplicates_in_tile_overlap(self, radius: float = 0.75) -> None:
-        """Remove same-gene duplicates in tile overlap, retaining the lower distance.
+        """Keep the closer codeword match in each cross-tile pair of one gene.
 
         Parameters
         ----------
         radius : float, default 0.75
-            3D radius, in microns, for duplicate removal.
+            Maximum world-space distance in micrometers.
         """
-        if self._df_barcodes_loaded.empty:
+        table = self._df_barcodes_loaded
+        if len(table) < 2:
             return
-        self._df_barcodes_loaded = self._df_barcodes_loaded.reset_index(drop=True)
-
-        coords = self._df_barcodes_loaded[["global_z", "global_y", "global_x"]].values
-        tile_idxs = self._df_barcodes_loaded["tile_idx"].values
-        gene_ids = self._df_barcodes_loaded["gene_id"].values
-        distance_min = self._df_barcodes_loaded["distance_min"].to_numpy(
-            dtype=float, copy=False
-        )
-
-        tree = cKDTree(coords)
-        pairs = tree.query_pairs(radius)
-
-        rows_to_drop = set()
-        distances = []
-        for i, j in pairs:
-            if tile_idxs[i] != tile_idxs[j] and gene_ids[i] == gene_ids[j]:
-                if (distance_min[i], i) <= (distance_min[j], j):
-                    rows_to_drop.add(j)
-                    distances.append(distance_min[j])
-                else:
-                    rows_to_drop.add(i)
-                    distances.append(distance_min[i])
-
-        self._df_barcodes_loaded = self._df_barcodes_loaded.drop(
-            rows_to_drop
-        ).reset_index(drop=True)
-
-        avg_distance = np.mean(distances) if distances else 0
-        dropped_count = len(rows_to_drop)
-
+        xyz = table[["global_z", "global_y", "global_x"]].to_numpy()
+        i, j = cKDTree(xyz).query_pairs(radius, output_type="ndarray").T
+        tile = table["tile_idx"].to_numpy()
+        gene = table["gene_id"].to_numpy()
+        paired = (tile[i] != tile[j]) & (gene[i] == gene[j])
+        i, j = i[paired], j[paired]
+        distance = table["distance_min"].to_numpy(dtype=float)
+        # query_pairs returns i < j, so the first row wins a tie.
+        drop = np.where(distance[i] <= distance[j], j, i)
+        keep = np.ones(len(table), dtype=bool)
+        keep[drop] = False
+        self._df_barcodes_loaded = table.loc[keep].reset_index(drop=True)
         if self._verbose > 1:
-            print(
-                "Average distance_min of dropped points (overlap): " + str(avg_distance)
-            )
-            print("Dropped points: " + str(dropped_count))
+            print("Dropped overlapping transcripts:", len(table) - keep.sum())
 
     def _remove_duplicates_within_tile(
         self,
@@ -1325,7 +1277,7 @@ class istDecode:
             Axial search radius in micrometers; None uses one Z step.
         """
         df = self._df_barcodes_loaded
-        if df.empty or len(df) < 2:
+        if len(df) < 2:
             return
 
         spacing = self._datastore.voxel_size_zyx_um
@@ -1339,8 +1291,7 @@ class istDecode:
         tiles = df["tile_idx"].to_numpy()
         genes = df["gene_id"].to_numpy()
         dmin = df["distance_min"].to_numpy(dtype=float, copy=False)
-        rows_to_drop = set()
-
+        retained = np.ones(len(df), dtype=bool)
         for tile in np.unique(tiles):
             local_idx = np.flatnonzero(tiles == tile)
             if local_idx.size < 2:
@@ -1364,23 +1315,10 @@ class istDecode:
             # select exactly the same winner as the original disjoint-set walk.
             order = np.lexsort((local_idx, dmin[local_idx], labels))
             first = np.r_[True, np.diff(labels[order]) != 0]
-            rows_to_drop.update(local_idx[order[~first]])
-
-        if rows_to_drop:
-            df = df.drop(index=list(rows_to_drop)).reset_index(drop=True)
-
+            retained[local_idx[order[~first]]] = False
+        self._df_barcodes_loaded = df.loc[retained].reset_index(drop=True)
         if self._verbose > 1:
-            dropped = (
-                dmin[list(rows_to_drop)] if rows_to_drop else np.array([], dtype=float)
-            )
-            avg = float(dropped.mean()) if dropped.size else 0.0
-            print(
-                "Average distance_min of dropped points (within-tile, same gene, clusters): "
-                + str(avg)
-            )
-            print("Dropped points: " + str(len(rows_to_drop)))
-
-        self._df_barcodes_loaded = df
+            print("Dropped within-tile transcripts:", len(df) - retained.sum())
 
     def optimize_filtering(
         self,
