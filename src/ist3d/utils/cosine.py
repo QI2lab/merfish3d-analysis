@@ -401,7 +401,7 @@ def fit_cosine_divisors(
     *,
     diagnostics: dict | None = None,
 ) -> cp.ndarray:
-    """Optimize readout divisors for the selected training pixels.
+    """Optimize readout divisors one training batch at a time.
 
     Parameters
     ----------
@@ -429,51 +429,23 @@ def fit_cosine_divisors(
     if not any(len(ids) for ids in assignments):
         raise ValueError("No pixels met the cosine normalization training criteria.")
 
-    def solve(
-        batches: Sequence[np.ndarray | cp.ndarray],
-        indices: Sequence[np.ndarray | cp.ndarray],
-    ) -> cp.ndarray:
-        """Fit with resident or streamed training batches.
+    def objective(values: cp.ndarray) -> tuple[cp.ndarray, cp.ndarray]:
+        """Evaluate the regularized cosine objective on the current device.
 
         Parameters
         ----------
-        batches : Sequence[numpy.ndarray or cupy.ndarray]
-            Histogram-prescaled training traces.
-        indices : Sequence[numpy.ndarray or cupy.ndarray]
-            Codeword assignments for the training traces.
+        values : cupy.ndarray
+            Current per-readout divisors.
         """
-
-        def objective(values: cp.ndarray) -> tuple[cp.ndarray, cp.ndarray]:
-            """Evaluate the regularized cosine objective on the current device.
-
-            Parameters
-            ----------
-            values : cupy.ndarray
-                Current per-readout divisors.
-            """
-            return cosine_loss(
-                values,
-                batches,
-                indices,
-                codebook,
-                config.penalty_entropy,
-                config.penalty_l2,
-            )
-
-        return _bounded_bfgs(objective, divisors, diagnostics=diagnostics)
-
-    try:
-        # Keep training batches resident for repeated objective evaluations.
-        result = solve(
-            [cp.asarray(batch) for batch in traces],
-            [cp.asarray(ids) for ids in assignments],
+        return cosine_loss(
+            values,
+            traces,
+            assignments,
+            codebook,
+            config.penalty_entropy,
+            config.penalty_l2,
         )
-    except cp.cuda.memory.OutOfMemoryError:
-        result = None
-    if result is None:
-        # The objective also accepts host batches and transfers one at a time.
-        # Retry the same fit without retaining the full training population.
-        cp.get_default_memory_pool().free_all_blocks()
-        result = solve(traces, assignments)
+
+    result = _bounded_bfgs(objective, divisors, diagnostics=diagnostics)
     validate_cosine_divisors(result, codebook.shape[1])
     return result

@@ -207,10 +207,7 @@ class _CoSiDDecoder(istDecode):
                     for counts in readout_histograms(self._image_data)
                 ]
             if stage == "training":
-                traces, assignments, signature = self._collect_cosine_training_pixels(
-                    iteration, gpu_id
-                )
-                return cp.asnumpy(traces), cp.asnumpy(assignments), signature
+                return self._collect_cosine_training_pixels(iteration, gpu_id)
 
             final_3d = self._is_3D
             self._is_3D = self._datastore.microscope_type != "2D"
@@ -542,7 +539,7 @@ class _CoSiDDecoder(istDecode):
 
     def _collect_cosine_training_pixels(
         self, iteration: int, gpu_id: int = 0
-    ) -> tuple[cp.ndarray, cp.ndarray, str]:
+    ) -> tuple[np.ndarray, np.ndarray, str]:
         """Select histogram-prescaled traces from accepted XY components.
 
         Parameters
@@ -554,9 +551,9 @@ class _CoSiDDecoder(istDecode):
 
         Returns
         -------
-        cupy.ndarray
+        numpy.ndarray
             Selected prescaled pixel intensities, pixels by readouts.
-        cupy.ndarray
+        numpy.ndarray
             Zero-based codeword indices of the selected pixels.
         str
             Digest of selected pixel indices and codeword assignments for convergence.
@@ -569,6 +566,7 @@ class _CoSiDDecoder(istDecode):
         assignments = []
         digest = hashlib.sha256()
         with cp.cuda.Device(gpu_id):
+            prescaling = cp.asarray(self._histogram_divisors)
             for z in range(self._image_data.shape[1]):
                 image = cp.asarray(self._image_data[:, z])
                 _, _, _, decoded = self._decode_plane(
@@ -600,16 +598,17 @@ class _CoSiDDecoder(istDecode):
                     ]
                 digest.update(np.asarray([z, indices.size], dtype=np.int64).tobytes())
                 digest.update(cp.asnumpy(indices.astype(cp.int64)).tobytes())
-                digest.update(cp.asnumpy(decoded.ravel()[indices]).tobytes())
+                codes = cp.asnumpy(decoded.ravel()[indices])
+                digest.update(codes.tobytes())
                 if not len(indices):
                     continue
                 selected = image.reshape(self._n_merfish_bits, -1)[:, indices].T
-                traces.append(selected / cp.asarray(self._histogram_divisors)[None, :])
-                assignments.append(decoded.ravel()[indices])
+                traces.append(cp.asnumpy(selected / prescaling[None, :]))
+                assignments.append(codes)
             result = (
-                (cp.concatenate(traces, axis=0), cp.concatenate(assignments))
+                (np.concatenate(traces, axis=0), np.concatenate(assignments))
                 if traces
-                else (cp.empty((0, self._n_merfish_bits)), cp.empty(0, dtype=cp.int32))
+                else (np.empty((0, self._n_merfish_bits)), np.empty(0, dtype=np.int32))
             )
             return *result, digest.hexdigest()
 

@@ -189,10 +189,10 @@ def test_training_pixel_selection_uses_area_magnitude_and_blank_codewords(
     decoder._tile_idx = 0
     traces, assignments, _ = decoder._collect_cosine_training_pixels(iteration=0)
     if cap is None:
-        np.testing.assert_array_equal(cp.asnumpy(cp.bincount(assignments)), [5, 12])
+        np.testing.assert_array_equal(np.bincount(assignments), [5, 12])
     else:
         assert len(assignments) == cap
-    np.testing.assert_array_equal(cp.asnumpy(traces), codebook[cp.asnumpy(assignments)])
+    np.testing.assert_array_equal(traces, codebook[assignments])
 
 
 @pytest.mark.unit
