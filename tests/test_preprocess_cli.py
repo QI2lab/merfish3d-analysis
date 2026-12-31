@@ -41,50 +41,59 @@ def test_fiducial_decon_only_predicts_on_corrected_readouts(
     )
     assert metadata["source_image"] == "corrected_data"
 
+    # Both fiducial sources now exist. Re-fuse from the original acquisition.
+    result = CliRunner().invoke(
+        preprocess.app,
+        [str(store.datastore_path), "--global-fusion-only", "--no-decon"],
+    )
+    assert result.exit_code == 0, (result.output, result.exception)
+    corrected = store.load_local_corrected_image(0, round=0, return_future=False)
+    assert isinstance(corrected, np.ndarray) and isinstance(restored, np.ndarray)
+    assert not np.array_equal(corrected, restored)
+    product = store.load_global_fused_image(return_future=False)
+    assert product is not None
+    np.testing.assert_array_equal(product[0], corrected)
+
 
 @pytest.mark.integration
-@pytest.mark.parametrize("image_datastore", ["one_tile"], indirect=True)
-@pytest.mark.parametrize("decon", [True, False])
-def test_global_fusion_only_creates_fusion_without_existing_transform(
-    image_datastore, decon
-):
-    """Fuse the configured fiducial source when both products exist.
+@pytest.mark.parametrize("image_datastore", ["single_readout"], indirect=True)
+@pytest.mark.parametrize(
+    "mode",
+    [
+        "--global-registration-only",
+        "--global-fusion-only",
+        "--fiducial-registration-only",
+    ],
+)
+def test_fiducial_modes_leave_readouts_unprocessed(single_round_acquisition, mode):
+    """Fuse corrected fiducials and fit a local transform only when requested.
 
     Parameters
     ----------
-    image_datastore : istDatastore
-        Single-tile datastore for the registration and fusion command.
-    decon : bool
-        Select the deconvolved fiducial when True, or corrected pixels when False.
+    single_round_acquisition : istDatastore
+        Corrected fiducial and barcode without prior registration.
+    mode : str
+        Registration or fusion option passed to the command.
     """
-    image_datastore.voxel_size_zyx_um = [1, 1, 1]
-    image = np.zeros((3, 10, 12), dtype=np.uint16)
-    image[:, 2:-2, 2:-2] = np.arange(144).reshape(3, 6, 8) + 1
-    deconvolved_image = 2 * image
-    image_datastore.save_local_corrected_image(image, tile=0, round=0)
-    image_datastore.save_local_deconvolved_image(deconvolved_image, tile=0, round=0)
-    image_datastore.save_local_stage_position_zyx_um(
-        [10, 20, 30], np.eye(4), tile=0, round=0
+    store = single_round_acquisition
+    result = CliRunner().invoke(
+        preprocess.app, [str(store.datastore_path), mode, "--no-decon"]
     )
-
-    args = [str(image_datastore.datastore_path), "--global-fusion-only"]
-    if not decon:
-        args.append("--no-decon")
-    result = CliRunner().invoke(preprocess.app, args)
     assert result.exit_code == 0, (result.output, result.exception)
 
-    fused, attrs = image_datastore.load_global_fused_image(return_future=False)
-    projection, _, projection_origin, projection_spacing = (
-        image_datastore.load_global_fiducial_projection(False)
+    store = istDatastore(store.datastore_path)
+    local = store.load_local_round_transform_zyx_um(0, 0)
+    if mode == "--fiducial-registration-only":
+        np.testing.assert_array_equal(local, np.eye(4))
+    else:
+        assert local is None
+    assert not store.datastore_state["LocalRegistered"]
+    assert store.load_local_feature_predictor_image(0, 0) is None
+    product = store.load_global_fused_image(return_future=False)
+    assert product is not None
+    np.testing.assert_array_equal(
+        product[0], store.load_local_corrected_image(0, round=0, return_future=False)
     )
-    expected = deconvolved_image if decon else image
-    np.testing.assert_array_equal(fused, expected)
-    np.testing.assert_array_equal(projection, expected.max(axis=0))
-    np.testing.assert_array_equal(attrs["affine_zyx_um"], np.eye(4))
-    np.testing.assert_array_equal(attrs["origin_zyx_um"], [10, 20, 30])
-    np.testing.assert_array_equal(attrs["spacing_zyx_um"], [1, 1, 1])
-    np.testing.assert_array_equal(projection_origin, attrs["origin_zyx_um"])
-    np.testing.assert_array_equal(projection_spacing, attrs["spacing_zyx_um"])
 
 
 @pytest.mark.integration
