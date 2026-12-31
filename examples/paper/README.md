@@ -1,13 +1,14 @@
 # Paper analyses
 
-Run all five analyses with `examples/paper/run.py`. The runner reads local
-raw data and builds new ist3d datastores under the results directory.
-The FISHsim workflow downloads its configurations automatically.
+`examples/paper/run.py` can redraw the paper from its source data or run
+all five analyses from the raw acquisitions. Both paths save print-resolution
+PNGs and PDFs in `/results/figures/`, named by dataset and plot type.
 
 ## Environment
 
-Use Linux, Git, uv and an NVIDIA GPU with a CUDA 12.9 compatible driver.
-From the repository root, install the shared environment.
+Use Linux, Git and uv. The raw analyses also require an NVIDIA GPU with a
+CUDA 12.9 compatible driver. Install the shared environment from the repository
+root.
 
 ```bash
 uv sync --group examples
@@ -19,6 +20,39 @@ and [Laminar](https://github.com/gerstung-lab/laminar). Model weights for
 [U-FISH](https://huggingface.co/GangCaoLab/U-FISH), Cellpose and
 [Laminar-B](https://huggingface.co/Elihei/laminar-b) may require network
 access on first use.
+
+The figures use Arial regular, bold, italic and bold italic. If the paper's
+TrueType files are not installed, pass their directory with `--fonts` or
+set `IST3D_FIGURE_FONTS`. Different editions can change the lettering.
+
+## Reproduce the paper figures
+
+Use the December 29 manuscript's `Source_data.zip` to render the published
+measurements on the CPU. The first argument can also be the directory
+containing this archive. Choose a new results directory.
+
+```bash
+uv run --group examples python examples/paper/run.py /data/Source_data.zip /results \
+    --figures-only --fonts /path/to/arial
+```
+
+This command reads the measured PSF, count tables, spatial summaries, penalty
+grids, joint Leiden assignments, palettes, nuclear crops and registered
+transcript coordinates. It draws the maps from the cluster IDs and colors
+each transcript by its containing bin. It needs neither the finished figures
+nor the original GPU models. To recompute the embeddings and Leiden partitions,
+run the raw analyses below.
+
+| Filename prefix | Plots |
+| --- | --- |
+| `FISHsim_PSF` | Point spread function and five individual panels |
+| `4T1_cells` | Recovery, Leiden maps, Serval cutoff comparison and both U-FISH penalty grids |
+| `4T1_tissue` | Recovery, Leiden maps, nuclear insets, Serval cutoff comparison and penalty grid |
+| `Zhuang` | Recovery, Leiden maps, section enlargements, DAPI insets, Serval cutoff comparison and penalty grids for both pixel minima |
+| `spatial` | Decoder agreement, the Serval cutoff effect and comparison with MERlin |
+
+The paper reports StatPhysBio results in tables. The raw example also
+saves a recovery plot.
 
 ## Local data
 
@@ -112,7 +146,7 @@ through `aligned_images447.tif` and the deposited MERlin calls.
 `microscope.json` and `fov_positions/mouse1_sample1.txt`. Use the original
 [Fang et al. RNA-seq workbook](https://cdn.elifesciences.org/articles/90029/elife-90029-fig2-data1-v1.xlsx).
 
-## Run
+## Run from raw data
 
 Choose a results directory separate from the raw datasets. Change `--jobs`
 to set the number of concurrent FISHsim simulations.
@@ -140,5 +174,50 @@ Each selected example requires a new results subdirectory. For a repeat,
 choose a different results root. The workflows share the serial Serval
 pipeline with the corrected implementation of the CoSiD objective published
 by [Tsui et al. (2026)](https://doi.org/10.1093/bioinformatics/btag707).
-Figures are saved as PNG files. The experimental workflows also save
-gene counts, component sizes, distance sweeps and spatial correlations.
+The experimental workflows also save gene counts, component sizes, distance
+sweeps and spatial correlations. The spatial agreement and cutoff plots
+combine all three samples. With `--only`, the runner adds the selected
+sample's name to these plots. The fine-tuned culture penalty grid uses the
+separate focused U-FISH transfer measurements in
+`4t1_cell_culture/fine-tuned-penalties.tsv`.
+
+### Laminar maps
+
+Each specimen has one shared Leiden partition. The graph includes
+ist3d-iterative, ist3d-CoSiD and both the full and reduced Serval-CoSiD
+call sets. Zhuang includes both pixel minima and a single copy of the
+deposited two-pixel MERlin reference.
+
+| Specimen | Bin side | Call sets | Occupied bins in the paper | Leiden clusters |
+| --- | ---: | ---: | ---: | ---: |
+| 4T1 cell culture | 8 µm | 4 | 59,942 | 13 |
+| 4T1 tissue | 8 µm | 4 | 245,100 | 8 |
+| Zhuang motor cortex | 16 µm | 9 | 599,197 | 23 |
+
+The workflow centers the 1,024 Laminar-B components within each call set,
+separately for each of the six Zhuang sections. It normalizes each vector
+to unit length and builds a 15-neighbor cosine graph. Scanpy uses eight
+workers for 4T1 and sixteen for Zhuang to preserve the paper's neighbor
+search order. The weighted, undirected igraph Leiden partition uses
+resolution 0.3 and two iterations. Both steps use seed 0.
+
+The specimen palette assigns colors in descending order of cluster abundance
+across all call sets. Empty bins are black. The `laminar/<specimen>/` directory
+contains the call-set order in `index.csv`, cluster colors and occupancies in
+`<specimen>_clusters.csv`, and the registered cluster and count grids in
+`cells.npz`, `tissue.npz` or `z.npz`. The signed difference panels subtract
+reduced-cutoff counts from full Serval counts.
+
+To recluster an existing culture run and redraw its maps, reuse the saved
+Laminar fields and `index.csv`.
+
+```bash
+sample=/results/4t1_cell_culture/laminar/4T1-cell-culture
+uv run --group examples python examples/paper/shared/cluster_laminar.py "$sample"
+uv run --group examples python examples/paper/shared/plot_laminar.py "$sample" --output /results/figures
+```
+
+The 4T1 tissue insets show two 240 µm nuclear crops from fields 30 and 53
+with 25 µm scale bars. Both Zhuang comparisons use the same 512 µm DAPI
+mosaic from fields 320–323 and 335–339 with a 50 µm scale bar. The PDFs
+preserve 16-bit nuclear images and vector transcript markers.
