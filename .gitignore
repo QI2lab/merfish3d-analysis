@@ -124,7 +124,6 @@ src/ist3d/utils/rlgc_diag.py
 # Simulation test data and generated benchmarking artifacts
 tests/pyinstrumtent_preprocess/
 tests/data/
-tests/simulation_performance.json
 simulation-data/
 tests/*-simulation.zip
 

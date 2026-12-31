@@ -8,14 +8,9 @@ and independent XY RLGC at 1.5 µm for fiducials and readouts.
 
 import hashlib
 import json
-import os
 import runpy
 import shutil
-import time
-from datetime import UTC, datetime
-from itertools import product
 from pathlib import Path
-from typing import Any
 
 import numpy as np
 import pytest
@@ -28,12 +23,7 @@ from ist3d.cli.statphysbio_simulation.convert_simulation_to_experiment import (
 )
 from ist3d.cli.statphysbio_simulation.convert_to_datastore import convert_data
 from ist3d.cli.statphysbio_simulation.decode import decode_pixels
-from ist3d.decode import DEFAULT_MINIMUM_PIXELS
-from ist3d.utils.cosine import DEFAULT_DECODE_MAGNITUDE_THRESHOLD
 
-DEFAULT_TESTS_DATA_DIR = Path(__file__).resolve().parent / "data"
-PERFORMANCE_REPORT_ENV = "IST3D_PERFORMANCE_REPORT"
-DEFAULT_PERFORMANCE_REPORT = str(DEFAULT_TESTS_DATA_DIR / "simulation_performance.json")
 AXIAL_SPACING_UM = ("0.315", "1.0", "1.5")
 SIMULATION_DATASET_DIRS = {
     "cells": "example_16bit_cells",
@@ -41,8 +31,6 @@ SIMULATION_DATASET_DIRS = {
 }
 RLGC_MODE = {"0.315": "3D", "1.0": "3D", "1.5": "2D"}
 F1_ACCURACY_ALLOWANCE = 0.02
-SIMULATION_TARGET_GROSS_MISID_RATE = 0.05
-SIMULATION_NORMALIZATION_ITERATIONS = 10
 F1_RADIUS_BY_AXIAL_SPACING_UM = {
     "0.315": 1.0,
     "1.0": 1.0,
@@ -55,14 +43,6 @@ REQUIRED_SIMULATION_FILES = (
     "GT_spots.csv",
     "scan_metadata.csv",
 )
-RESULT_KEYS = {
-    "F1 Score",
-    "Precision",
-    "Recall",
-    "True Positives",
-    "False Positives",
-    "False Negatives",
-}
 
 # SHA-256 of each aligned_1.tiff in Zenodo record 17274305. Hashing the image
 # payloads prevents an older server-side simulation set from silently being
@@ -112,17 +92,6 @@ STANDARD_EXPECTED_F1_SCORES = {
 }
 
 
-def _total_seconds(record: dict[str, Any]) -> float:
-    """Return elapsed seconds from a performance record.
-
-    Parameters
-    ----------
-    record : dict[str, Any]
-        Simulation timing and score record.
-    """
-    return float(record["total_seconds"])
-
-
 def _sha256_file(path: Path) -> str:
     """Return the SHA-256 digest of a file without loading it into memory.
 
@@ -133,51 +102,6 @@ def _sha256_file(path: Path) -> str:
     """
     with path.open("rb") as file_handle:
         return hashlib.file_digest(file_handle, "sha256").hexdigest()
-
-
-def _simulation_dataset_case_id(item: tuple[str, str]) -> str:
-    """
-    Return the pytest ID for a simulation dataset fixture value.
-
-    Parameters
-    ----------
-    item : tuple[str, str]
-        Dataset variant and cached dataset directory name.
-
-    Returns
-    -------
-    str
-        Dataset variant name.
-    """
-    return item[0]
-
-
-EXHAUSTIVE_SIMULATION_MATRIX = tuple(
-    {
-        "dataset_variant": dataset_variant,
-        "dataset_dir": dataset_dir,
-        "axial_spacing_um": axial_spacing_um,
-        "preprocess_mode": RLGC_MODE[axial_spacing_um],
-        "registration_mode": registration_mode,
-        "perform_deformable_registration": perform_deformable_registration,
-        "chromatic_mode": chromatic_mode,
-        "synthetic_chromatic_aberration": synthetic_chromatic_aberration,
-        "estimate_chromatic_affines": estimate_chromatic_affines,
-    }
-    for (dataset_variant, dataset_dir), axial_spacing_um, (
-        registration_mode,
-        perform_deformable_registration,
-    ), (
-        chromatic_mode,
-        synthetic_chromatic_aberration,
-        estimate_chromatic_affines,
-    ) in product(
-        SIMULATION_DATASET_DIRS.items(),
-        AXIAL_SPACING_UM,
-        (("sofima", True),),
-        (("chromatic", True, True),),
-    )
-)
 
 
 @pytest.fixture(scope="session")
@@ -211,50 +135,6 @@ def simulation_dataset_dirs(simulation_dataset_root: Path) -> dict[str, Path]:
         variant: simulation_dataset_root / directory
         for variant, directory in SIMULATION_DATASET_DIRS.items()
     }
-
-
-@pytest.fixture(scope="session")
-def performance_records() -> list[dict[str, Any]]:
-    """Collect and persist runtime/performance records across all approaches."""
-    records: list[dict[str, Any]] = []
-    yield records
-
-    if not records:
-        return
-
-    report_path = Path(
-        os.getenv(PERFORMANCE_REPORT_ENV, DEFAULT_PERFORMANCE_REPORT)
-    ).expanduser()
-    report_path.parent.mkdir(parents=True, exist_ok=True)
-
-    ordered_records = sorted(records, key=_total_seconds)
-    report = {
-        "generated_at_utc": datetime.now(UTC).isoformat(),
-        "records": ordered_records,
-    }
-    report_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
-
-    print("\n=== Simulation Performance Summary ===", flush=True)
-    for record in ordered_records:
-        dataset_variant = record.get("dataset_variant", "flat")
-        preprocess_mode = record["preprocess_mode"]
-        magnitude_threshold_lower = record.get("magnitude_threshold_lower")
-        magnitude_suffix = (
-            f":mag={magnitude_threshold_lower}"
-            if magnitude_threshold_lower is not None
-            else ""
-        )
-        print(
-            (
-                f"{dataset_variant}:{record['axial_spacing_um']} um:{preprocess_mode}{magnitude_suffix} | "
-                f"total={record['total_seconds']:.2f}s | "
-                f"decode={record['timings_seconds']['decode_pixels']:.2f}s | "
-                f"F1={record['f1_score']:.4f} | "
-                f"TP/s={record['true_positives_per_second']:.2f}"
-            ),
-            flush=True,
-        )
-    print(f"Performance report written to: {report_path}", flush=True)
 
 
 def _link_or_copy(src: Path, dst: Path) -> None:
@@ -316,19 +196,81 @@ def _prepare_case_workspace(source_case_dir: Path, work_root: Path) -> Path:
     return case_root
 
 
-def _run_simulation_preprocess(
-    acquisition_root: Path,
-    perform_deformable_registration: bool,
-) -> None:
-    """Register and preprocess a simulated acquisition.
+def _convert_acquisition(
+    source: Path, tmp_path: Path, *, chromatic: bool = False
+) -> Path:
+    """Convert a published simulation into an isolated acquisition.
 
     Parameters
     ----------
-    acquisition_root : Path
-        Simulated acquisition containing the corrected datastore.
-    perform_deformable_registration : bool
-        Estimate residual SOFIMA transforms when True.
+    source : Path
+        Simulation directory for one distribution and axial spacing.
+    tmp_path : Path
+        Workspace for the acquisition and its datastore.
+    chromatic : bool, default False
+        Apply synthetic chromatic aberration during conversion.
     """
+    case_root = _prepare_case_workspace(source, tmp_path)
+    convert_simulation(case_root)
+    acquisition_root = case_root / "sim_acquisition"
+    convert_data(acquisition_root, synthetic_chromatic_aberration=chromatic)
+    return acquisition_root
+
+
+def _simulation_f1(case_root: Path, decode_run_key: str | None = None) -> float:
+    """Check the decoded scores against the ground-truth match counts.
+
+    Parameters
+    ----------
+    case_root : Path
+        Simulation directory named for its axial spacing in micrometers.
+    decode_run_key : str or None, default None
+        Named decode run or None for the default output.
+    """
+    assert (case_root / "sim_acquisition" / "istdatastore").is_dir()
+    scores = calculate_F1(
+        case_root,
+        search_radius=F1_RADIUS_BY_AXIAL_SPACING_UM[case_root.name],
+        decode_run_key=decode_run_key,
+    )
+    tp, fp, fn = (
+        scores[key] for key in ("True Positives", "False Positives", "False Negatives")
+    )
+    assert all(isinstance(count, int) and count >= 0 for count in (tp, fp, fn))
+    assert tp > 0
+    assert scores["Precision"] == pytest.approx(tp / (tp + fp))
+    assert scores["Recall"] == pytest.approx(tp / (tp + fn))
+    assert scores["F1 Score"] == pytest.approx(2 * tp / (2 * tp + fp + fn))
+    return scores["F1 Score"]
+
+
+def _run_simulation_case(
+    source: Path,
+    tmp_path: Path,
+    decoder_method: str,
+    *,
+    perform_deformable_registration: bool,
+    chromatic: bool,
+    reuse_normalization: bool = False,
+) -> float:
+    """Convert, register and decode one simulation before scoring it.
+
+    Parameters
+    ----------
+    source : Path
+        Simulation directory for one distribution and axial spacing.
+    tmp_path : Path
+        Workspace for the acquisition and its datastore.
+    decoder_method : str
+        Iterative or CoSiD normalization.
+    perform_deformable_registration : bool
+        Estimate residual SOFIMA transforms.
+    chromatic : bool
+        Simulate chromatic aberration and estimate its correction during fitting.
+    reuse_normalization : bool, default False
+        Decode a second time using the saved fit before scoring.
+    """
+    acquisition_root = _convert_acquisition(source, tmp_path, chromatic=chromatic)
     datastore = istDatastore(acquisition_root / "istdatastore")
     processor = istPreprocess(
         datastore=datastore,
@@ -354,474 +296,12 @@ def _run_simulation_preprocess(
                 is not None
             )
 
-
-def _run_simulation_case_setup(
-    case_root: Path,
-    perform_deformable_registration: bool,
-    case_label: str,
-    synthetic_chromatic_aberration: bool = False,
-) -> dict[str, float]:
-    """Convert and preprocess one simulation case.
-
-    Parameters
-    ----------
-    case_root : Path
-        Working directory containing the simulation source files.
-    perform_deformable_registration : bool
-        Estimate residual SOFIMA transforms when True.
-    case_label : str
-        Identifier used in progress messages.
-    synthetic_chromatic_aberration : bool, default False
-        Apply the synthetic chromatic perturbation during conversion.
-    """
-    acquisition_root = case_root / "sim_acquisition"
-    timings_seconds: dict[str, float] = {}
-
-    start = time.perf_counter()
-    print(f"[{case_label}] convert_simulation: start", flush=True)
-    convert_simulation(case_root)
-    timings_seconds["convert_simulation"] = time.perf_counter() - start
-    print(
-        f"[{case_label}] convert_simulation: done ({timings_seconds['convert_simulation']:.2f}s)",
-        flush=True,
-    )
-
-    start = time.perf_counter()
-    print(f"[{case_label}] convert_data: start", flush=True)
-    convert_data(
-        acquisition_root,
-        synthetic_chromatic_aberration=synthetic_chromatic_aberration,
-    )
-    timings_seconds["convert_data"] = time.perf_counter() - start
-    print(
-        f"[{case_label}] convert_data: done ({timings_seconds['convert_data']:.2f}s)",
-        flush=True,
-    )
-
-    start = time.perf_counter()
-    print(
-        f"[{case_label}] preprocess (registration and RLGC): start",
-        flush=True,
-    )
-    _run_simulation_preprocess(
-        acquisition_root,
-        perform_deformable_registration=perform_deformable_registration,
-    )
-    timings_seconds["preprocess_registration"] = time.perf_counter() - start
-    print(
-        (
-            f"[{case_label}] preprocess (registration and RLGC): "
-            f"done ({timings_seconds['preprocess_registration']:.2f}s)"
-        ),
-        flush=True,
-    )
-
-    return timings_seconds
-
-
-def _prepare_preprocessed_magnitude_case(
-    simulation_dataset_dirs: dict[str, Path],
-    case_spec: dict[str, Any],
-    tmp_path: Path,
-    *,
-    run_calibration_decode: bool = True,
-) -> dict[str, Any]:
-    """Prepare one simulation case once before decode-only magnitude sweeps.
-
-    Parameters
-    ----------
-    simulation_dataset_dirs : dict[str, Path]
-        Root directories keyed by simulation variant.
-    case_spec : dict[str, Any]
-        Simulation, preprocessing, and decoder configuration.
-    tmp_path : Path
-        Temporary directory for test data.
-    run_calibration_decode : bool
-        Fit normalization before decode-only tests.
-    """
-    decoder_method = case_spec["decoder_method"]
-    dataset_variant = case_spec["dataset_variant"]
-    axial_spacing_um = case_spec["axial_spacing_um"]
-    perform_deformable_registration = case_spec.get(
-        "perform_deformable_registration", False
-    )
-    synthetic_chromatic_aberration = case_spec.get(
-        "synthetic_chromatic_aberration", False
-    )
-    estimate_chromatic_affines = case_spec.get("estimate_chromatic_affines", False)
-    preprocess_mode = case_spec["preprocess_mode"]
-
-    source_case_dir = simulation_dataset_dirs[dataset_variant] / axial_spacing_um
-    search_radius = F1_RADIUS_BY_AXIAL_SPACING_UM[axial_spacing_um]
-
-    case_root = _prepare_case_workspace(source_case_dir, tmp_path)
-    case_label = (
-        f"{decoder_method}-{dataset_variant}-{axial_spacing_um}-{preprocess_mode}-"
-        f"{case_spec.get('registration_mode', 'affine')}"
-    )
-    setup_timings = _run_simulation_case_setup(
-        case_root,
-        perform_deformable_registration=perform_deformable_registration,
-        case_label=case_label,
-        synthetic_chromatic_aberration=synthetic_chromatic_aberration,
-    )
-    if run_calibration_decode:
-        calibration_label = f"{case_label}-calibration"
-        calibration_start = time.perf_counter()
-        print(f"[{calibration_label}] decode_pixels: start", flush=True)
-        decode_pixels(
-            case_root / "sim_acquisition",
-            decoder=decoder_method,
-            skip_optimization=False,
-            estimate_chromatic_affines=estimate_chromatic_affines,
-            target_gross_misid_rate=SIMULATION_TARGET_GROSS_MISID_RATE,
-        )
-        setup_timings["decode_calibration"] = time.perf_counter() - calibration_start
-        print(
-            (
-                f"[{calibration_label}] decode_pixels: done "
-                f"({setup_timings['decode_calibration']:.2f}s)"
-            ),
-            flush=True,
-        )
-
-    return {
-        "case_root": case_root,
-        "case_label": case_label,
-        "case_spec": case_spec,
-        "search_radius": search_radius,
-        "setup_timings": setup_timings,
-    }
-
-
-def _run_simulation_decode_and_f1(
-    case_root: Path,
-    search_radius: float,
-    case_label: str,
-    skip_optimization: bool = False,
-    estimate_chromatic_affines: bool = False,
-    decoder_method: str = "iterative",
-) -> tuple[dict[str, float], dict[str, float], dict[str, float]]:
-    """Decode a simulation and calculate its F1 score.
-
-    Parameters
-    ----------
-    case_root : Path
-        Prepared simulation case directory.
-    search_radius : float
-        F1 matching radius in micrometers.
-    case_label : str
-        Case identifier in timing records.
-    skip_optimization : bool
-        Reuse saved normalization vectors.
-    estimate_chromatic_affines : bool
-        Estimate chromatic transforms during normalization.
-    decoder_method : str
-        Decoder selection: iterative or cosid.
-    """
-    acquisition_root = case_root / "sim_acquisition"
-    timings_seconds: dict[str, float] = {}
-
-    start = time.perf_counter()
-    print(f"[{case_label}] decode_pixels: start", flush=True)
     decode_pixels(
-        acquisition_root,
-        decoder=decoder_method,
-        skip_optimization=skip_optimization,
-        estimate_chromatic_affines=estimate_chromatic_affines,
-        target_gross_misid_rate=SIMULATION_TARGET_GROSS_MISID_RATE,
+        acquisition_root, decoder=decoder_method, estimate_chromatic_affines=chromatic
     )
-    timings_seconds["decode_pixels"] = time.perf_counter() - start
-    print(
-        f"[{case_label}] decode_pixels: done ({timings_seconds['decode_pixels']:.2f}s)",
-        flush=True,
-    )
-
-    start = time.perf_counter()
-    print(f"[{case_label}] calculate_f1: start", flush=True)
-    f1_results = calculate_F1(case_root, search_radius=search_radius)
-    timings_seconds["calculate_f1"] = time.perf_counter() - start
-    print(
-        f"[{case_label}] calculate_f1: done ({timings_seconds['calculate_f1']:.2f}s) -> {f1_results}",
-        flush=True,
-    )
-
-    total_seconds = sum(timings_seconds.values())
-    timings_seconds["total"] = total_seconds
-    performance_metrics = {
-        "f1_score": float(f1_results["F1 Score"]),
-        "precision": float(f1_results["Precision"]),
-        "recall": float(f1_results["Recall"]),
-        "true_positives": int(f1_results["True Positives"]),
-        "false_positives": int(f1_results["False Positives"]),
-        "false_negatives": int(f1_results["False Negatives"]),
-        "true_positives_per_second": float(f1_results["True Positives"])
-        / max(total_seconds, 1e-9),
-        "decoded_spots_per_decode_second": float(
-            f1_results["True Positives"] + f1_results["False Positives"]
-        )
-        / max(timings_seconds["decode_pixels"], 1e-9),
-    }
-
-    return f1_results, timings_seconds, performance_metrics
-
-
-def _run_simulation_pipeline(
-    case_root: Path,
-    search_radius: float,
-    perform_deformable_registration: bool = False,
-    synthetic_chromatic_aberration: bool = False,
-    estimate_chromatic_affines: bool = False,
-    case_label: str | None = None,
-    decoder_method: str = "iterative",
-) -> tuple[dict[str, float], dict[str, float], dict[str, float]]:
-    """Run a simulation from conversion through scoring.
-
-    Parameters
-    ----------
-    case_root : Path
-        Working directory containing the simulation source and ground truth.
-    search_radius : float
-        Same-gene spherical matching radius in micrometers.
-    perform_deformable_registration : bool, default False
-        Estimate residual SOFIMA transforms when True.
-    synthetic_chromatic_aberration : bool, default False
-        Apply the synthetic readout perturbation during conversion.
-    estimate_chromatic_affines : bool, default False
-        Estimate chromatic transforms during decoder calibration.
-    case_label : str or None
-        Progress label. None uses the case directory name.
-    decoder_method : str, default "iterative"
-        Decoding strategy.
-    """
-    if case_label is None:
-        case_label = case_root.name
-    timings_seconds = _run_simulation_case_setup(
-        case_root,
-        perform_deformable_registration=perform_deformable_registration,
-        case_label=case_label,
-        synthetic_chromatic_aberration=synthetic_chromatic_aberration,
-    )
-    decode_results, decode_timings, performance_metrics = _run_simulation_decode_and_f1(
-        case_root,
-        search_radius,
-        decoder_method=decoder_method,
-        case_label=case_label,
-        estimate_chromatic_affines=estimate_chromatic_affines,
-    )
-    timings_seconds.update(
-        {key: value for key, value in decode_timings.items() if key != "total"}
-    )
-    timings_seconds["total"] = sum(timings_seconds.values())
-
-    return decode_results, timings_seconds, performance_metrics
-
-
-@pytest.fixture(params=SIMULATION_DATASET_DIRS.items(), ids=_simulation_dataset_case_id)
-def simulation_standard_dataset_case(
-    request: pytest.FixtureRequest,
-) -> tuple[str, str]:
-    """
-    Return one standard simulation dataset variant.
-
-    Parameters
-    ----------
-    request : pytest.FixtureRequest
-        Active pytest fixture request.
-
-    Returns
-    -------
-    tuple[str, str]
-        Dataset variant name and cached dataset directory name.
-    """
-    return request.param
-
-
-@pytest.fixture(params=AXIAL_SPACING_UM)
-def simulation_standard_axial_spacing_um(
-    request: pytest.FixtureRequest,
-) -> str:
-    """
-    Return one standard axial spacing.
-
-    Parameters
-    ----------
-    request : pytest.FixtureRequest
-        Active pytest fixture request.
-
-    Returns
-    -------
-    str
-        Axial spacing in microns.
-    """
-    return request.param
-
-
-@pytest.fixture(
-    params=(
-        pytest.param(("no-chromatic", False, False), id="no-chromatic"),
-        pytest.param(("chromatic", True, True), id="chromatic"),
-    )
-)
-def simulation_standard_chromatic_case(
-    request: pytest.FixtureRequest,
-) -> tuple[str, bool, bool]:
-    """
-    Return one standard chromatic-aberration condition.
-
-    Parameters
-    ----------
-    request : pytest.FixtureRequest
-        Active pytest fixture request.
-
-    Returns
-    -------
-    tuple[str, bool, bool]
-        Case label, synthetic aberration flag, and estimator flag.
-    """
-    return request.param
-
-
-def _assert_standard_result_valid(result: dict[str, Any]) -> None:
-    """Validate stored outputs and independently calculate metrics from counts.
-
-    Parameters
-    ----------
-    result : dict[str, Any]
-        Simulation output paths, counts, and scores.
-    """
-    datastore_path = result["case_root"] / "sim_acquisition" / "istdatastore"
-    assert datastore_path.exists()
-    assert isinstance(result["f1_results"], dict)
-    assert RESULT_KEYS.issubset(result["f1_results"])
-    metrics = result["performance_metrics"]
-    tp, fp, fn = (
-        metrics[key] for key in ("true_positives", "false_positives", "false_negatives")
-    )
-    assert all(isinstance(count, int) and count >= 0 for count in (tp, fp, fn))
-    # Published acquisitions contain transcripts and must produce detections.
-    assert tp + fn > 0
-    assert tp + fp > 0
-    assert metrics["precision"] == pytest.approx(tp / (tp + fp))
-    assert metrics["recall"] == pytest.approx(tp / (tp + fn))
-    assert metrics["f1_score"] == pytest.approx(2 * tp / (2 * tp + fp + fn))
-
-
-def _run_standard_simulation_case(
-    simulation_dataset_dirs: dict[str, Path],
-    performance_records: list[dict[str, Any]],
-    dataset_case: tuple[str, str],
-    axial_spacing_um: str,
-    chromatic_case: tuple[str, bool, bool],
-    registration_case: tuple[str, bool],
-    work_root: Path,
-    decoder_method: str,
-) -> dict[str, Any]:
-    """Run one standard simulation pipeline case.
-
-    Parameters
-    ----------
-    simulation_dataset_dirs : dict[str, Path]
-        Root directories keyed by simulation variant.
-    performance_records : list[dict[str, Any]]
-        Accumulated simulation scores and stage timings.
-    dataset_case : tuple[str, str]
-        Simulation variant and source directory name.
-    axial_spacing_um : str
-        Axial spacing and source directory name in micrometers.
-    chromatic_case : tuple[str, bool, bool]
-        Case label, synthetic aberration, and correction flag.
-    registration_case : tuple[str, bool]
-        Registration label and SOFIMA flag.
-    work_root : Path
-        Root of the isolated simulation workspace.
-    decoder_method : str
-        Decoder selection: iterative or cosid.
-    """
-    dataset_variant, _ = dataset_case
-    chromatic_mode, synthetic_chromatic_aberration, estimate_chromatic_affines = (
-        chromatic_case
-    )
-    registration_mode, perform_deformable_registration = registration_case
-    preprocess_mode = RLGC_MODE[axial_spacing_um]
-
-    source_case_dir = simulation_dataset_dirs[dataset_variant] / axial_spacing_um
-    search_radius = F1_RADIUS_BY_AXIAL_SPACING_UM[axial_spacing_um]
-
-    case_root = _prepare_case_workspace(source_case_dir, work_root)
-    case_label = (
-        f"{decoder_method}-{dataset_variant}-{axial_spacing_um}-{preprocess_mode}-"
-        f"{registration_mode}-"
-        f"{chromatic_mode}"
-    )
-    f1_results, timings_seconds, performance_metrics = _run_simulation_pipeline(
-        case_root,
-        search_radius,
-        perform_deformable_registration=perform_deformable_registration,
-        synthetic_chromatic_aberration=synthetic_chromatic_aberration,
-        estimate_chromatic_affines=estimate_chromatic_affines,
-        decoder_method=decoder_method,
-        case_label=case_label,
-    )
-
-    record = {
-        "decoder": decoder_method,
-        "dataset_variant": dataset_variant,
-        "axial_spacing_um": axial_spacing_um,
-        "preprocess_mode": preprocess_mode,
-        "decon_fiducial": True,
-        "decon_readout": True,
-        "target_gross_misid_rate": SIMULATION_TARGET_GROSS_MISID_RATE,
-        "normalization_iterations": SIMULATION_NORMALIZATION_ITERATIONS,
-        "registration_mode": registration_mode,
-        "perform_deformable_registration": perform_deformable_registration,
-        "chromatic_mode": chromatic_mode,
-        "synthetic_chromatic_aberration": synthetic_chromatic_aberration,
-        "estimate_chromatic_affines": estimate_chromatic_affines,
-        "magnitude_threshold_lower": DEFAULT_DECODE_MAGNITUDE_THRESHOLD,
-        "minimum_pixels_per_rna": DEFAULT_MINIMUM_PIXELS,
-        "f1_search_radius_um": search_radius,
-        "timings_seconds": timings_seconds,
-        "total_seconds": timings_seconds["total"],
-        **performance_metrics,
-    }
-    performance_records.append(record)
-    print(
-        (
-            f"[{case_label}] performance summary: "
-            f"total={timings_seconds['total']:.2f}s, "
-            f"decode={timings_seconds['decode_pixels']:.2f}s, "
-            f"F1={performance_metrics['f1_score']:.4f}, "
-            f"TP/s={performance_metrics['true_positives_per_second']:.2f}"
-        ),
-        flush=True,
-    )
-
-    return {
-        "case_root": case_root,
-        "case_label": case_label,
-        "f1_results": f1_results,
-        "timings_seconds": timings_seconds,
-        "performance_metrics": performance_metrics,
-        "record": record,
-    }
-
-
-def _convert_cli_acquisition(source: Path, tmp_path: Path) -> Path:
-    """Convert one published simulation for a CLI integration test.
-
-    Parameters
-    ----------
-    source : Path
-        Simulation directory for one distribution and axial spacing.
-    tmp_path : Path
-        Isolated workspace for the acquisition and its datastore.
-    """
-    case_root = _prepare_case_workspace(source, tmp_path)
-    convert_simulation(case_root)
-    acquisition_root = case_root / "sim_acquisition"
-    convert_data(acquisition_root)
-    return acquisition_root
+    if reuse_normalization:
+        decode_pixels(acquisition_root, decoder=decoder_method, skip_optimization=True)
+    return _simulation_f1(acquisition_root.parent)
 
 
 @pytest.mark.integration
@@ -841,7 +321,7 @@ def test_published_simulation_cli_preprocessing_at_1_5_um(
     workflow : str
         CLI to run, either the Zhuang example or the simulation command.
     """
-    acquisition_root = _convert_cli_acquisition(
+    acquisition_root = _convert_acquisition(
         simulation_dataset_dirs["uniform"] / "1.5", tmp_path
     )
     runner = CliRunner()
@@ -901,7 +381,7 @@ def test_ist3d_fiducial_only_then_no_decon_preprocessing(
     """
     from ist3d.cli import preprocess
 
-    acquisition_root = _convert_cli_acquisition(
+    acquisition_root = _convert_acquisition(
         simulation_dataset_dirs["uniform"] / "1.5", tmp_path
     )
     runner = CliRunner()
@@ -1028,7 +508,7 @@ def test_ist3d_commands_decode_simulation_ground_truth(
     """
     from ist3d.cli import decode, preprocess
 
-    acquisition_root = _convert_cli_acquisition(
+    acquisition_root = _convert_acquisition(
         simulation_dataset_dirs["uniform"] / "0.315", tmp_path
     )
     case_root = acquisition_root.parent
@@ -1090,15 +570,7 @@ def test_ist3d_commands_decode_simulation_ground_truth(
             decode_run_key, "cosid"
         )
         assert np.all(histogram > 0) and np.all(cosine > 0)
-    scores = calculate_F1(case_root, search_radius=1.0, decode_run_key=decode_run_key)
-    tp, fp, fn = (
-        scores[key] for key in ("True Positives", "False Positives", "False Negatives")
-    )
-    assert tp > 0 and fp >= 0 and fn >= 0
-    assert scores["Precision"] == pytest.approx(tp / (tp + fp))
-    assert scores["Recall"] == pytest.approx(tp / (tp + fn))
-    assert scores["F1 Score"] == pytest.approx(2 * tp / (2 * tp + fp + fn))
-    assert scores["F1 Score"] >= (
+    assert _simulation_f1(case_root, decode_run_key) >= (
         STANDARD_EXPECTED_F1_SCORES[("uniform", "0.315", "no-chromatic")]
         - F1_ACCURACY_ALLOWANCE
     )
@@ -1207,12 +679,14 @@ def test_ist3d_commands_decode_simulation_ground_truth(
 @pytest.mark.integration
 @pytest.mark.gpu
 @pytest.mark.parametrize("decoder_method", ["iterative", "cosid"])
+@pytest.mark.parametrize("chromatic_mode", ["no-chromatic", "chromatic"])
+@pytest.mark.parametrize("axial_spacing_um", AXIAL_SPACING_UM)
+@pytest.mark.parametrize("dataset_variant", list(SIMULATION_DATASET_DIRS))
 def test_simulation_standard_matrix(
     simulation_dataset_dirs: dict[str, Path],
-    performance_records: list[dict[str, Any]],
-    simulation_standard_dataset_case: tuple[str, str],
-    simulation_standard_axial_spacing_um: str,
-    simulation_standard_chromatic_case: tuple[str, bool, bool],
+    dataset_variant: str,
+    axial_spacing_um: str,
+    chromatic_mode: str,
     tmp_path: Path,
     decoder_method: str,
 ) -> None:
@@ -1222,220 +696,81 @@ def test_simulation_standard_matrix(
     ----------
     simulation_dataset_dirs : dict[str, Path]
         Root directories keyed by simulation variant.
-    performance_records : list[dict[str, Any]]
-        Accumulated simulation scores and stage timings.
-    simulation_standard_dataset_case : tuple[str, str]
-        Simulation variant and source directory name.
-    simulation_standard_axial_spacing_um : str
+    dataset_variant : str
+        Cellular or uniform transcript distribution.
+    axial_spacing_um : str
         Axial spacing and dataset directory name in micrometers.
-    simulation_standard_chromatic_case : tuple[str, bool, bool]
-        Case label, synthetic aberration, and correction flag.
+    chromatic_mode : str
+        Whether to simulate and correct chromatic aberration.
     tmp_path : Path
         Temporary directory for test data.
     decoder_method : str
-        Decoder selection: iterative or cosid.
+        Iterative or CoSiD normalization.
     """
-    affine_result = _run_standard_simulation_case(
-        simulation_dataset_dirs,
-        performance_records,
-        simulation_standard_dataset_case,
-        simulation_standard_axial_spacing_um,
-        simulation_standard_chromatic_case,
-        ("affine", False),
+    source = simulation_dataset_dirs[dataset_variant] / axial_spacing_um
+    chromatic = chromatic_mode == "chromatic"
+    affine_f1 = _run_simulation_case(
+        source,
         tmp_path / "affine",
         decoder_method,
+        perform_deformable_registration=False,
+        chromatic=chromatic,
     )
-    _assert_standard_result_valid(affine_result)
-
-    sofima_result = _run_standard_simulation_case(
-        simulation_dataset_dirs,
-        performance_records,
-        simulation_standard_dataset_case,
-        simulation_standard_axial_spacing_um,
-        simulation_standard_chromatic_case,
-        ("sofima", True),
+    sofima_f1 = _run_simulation_case(
+        source,
         tmp_path / "sofima",
         decoder_method,
+        perform_deformable_registration=True,
+        chromatic=chromatic,
     )
-    _assert_standard_result_valid(sofima_result)
-
-    dataset_variant, _ = simulation_standard_dataset_case
-    chromatic_mode, _, _ = simulation_standard_chromatic_case
-    expected_f1 = STANDARD_EXPECTED_F1_SCORES[
-        (dataset_variant, simulation_standard_axial_spacing_um, chromatic_mode)
+    expected = STANDARD_EXPECTED_F1_SCORES[
+        (dataset_variant, axial_spacing_um, chromatic_mode)
     ]
-    minimum_f1 = expected_f1 - F1_ACCURACY_ALLOWANCE
-    assert affine_result["performance_metrics"]["f1_score"] >= minimum_f1
-    assert sofima_result["performance_metrics"]["f1_score"] >= minimum_f1
-
-    affine_f1 = round(affine_result["performance_metrics"]["f1_score"], 3)
-    sofima_f1 = round(sofima_result["performance_metrics"]["f1_score"], 3)
-    assert sofima_f1 >= affine_f1, (
-        "SOFIMA standard simulation integration failure: "
-        f"{sofima_result['case_label']} F1={sofima_f1:.3f} "
-        f"is lower than {affine_result['case_label']} F1={affine_f1:.3f}."
-    )
-
-
-@pytest.fixture(
-    params=[
-        {**case, "decoder_method": method}
-        for case in EXHAUSTIVE_SIMULATION_MATRIX
-        for method in ("iterative", "cosid")
-    ],
-    ids=[
-        (
-            f"{case['dataset_variant']}-"
-            f"{case['axial_spacing_um']}-"
-            f"{case['preprocess_mode']}-"
-            f"{case['registration_mode']}-{method}"
-        )
-        for case in EXHAUSTIVE_SIMULATION_MATRIX
-        for method in ("iterative", "cosid")
-    ],
-)
-def simulation_exhaustive_case_spec(request: pytest.FixtureRequest) -> dict[str, Any]:
-    """Parametrize the exhaustive local simulation base cases.
-
-    Parameters
-    ----------
-    request : pytest.FixtureRequest
-        Selected exhaustive simulation settings.
-    """
-    return request.param
-
-
-@pytest.fixture
-def simulation_full_preprocessed_case(
-    simulation_dataset_dirs: dict[str, Path],
-    simulation_exhaustive_case_spec: dict[str, Any],
-    tmp_path: Path,
-) -> dict[str, Any]:
-    """Prepare one exhaustive simulation case before decoding.
-
-    Parameters
-    ----------
-    simulation_dataset_dirs : dict[str, Path]
-        Root directories keyed by simulation variant.
-    simulation_exhaustive_case_spec : dict[str, Any]
-        Exhaustive simulation case settings.
-    tmp_path : Path
-        Temporary directory for test data.
-    """
-    return _prepare_preprocessed_magnitude_case(
-        simulation_dataset_dirs,
-        simulation_exhaustive_case_spec,
-        tmp_path,
-        run_calibration_decode=True,
-    )
-
-
-@pytest.fixture
-def simulation_full_case_result(
-    performance_records: list[dict[str, Any]],
-    simulation_full_preprocessed_case: dict[str, Any],
-) -> dict[str, Any]:
-    """Decode and score one exhaustive simulation case.
-
-    Parameters
-    ----------
-    performance_records : list[dict[str, Any]]
-        Accumulated simulation scores and stage timings.
-    simulation_full_preprocessed_case : dict[str, Any]
-        Prepared acquisition with saved normalization and timings.
-    """
-    case_root = simulation_full_preprocessed_case["case_root"]
-    case_spec = simulation_full_preprocessed_case["case_spec"]
-    case_label = simulation_full_preprocessed_case["case_label"]
-    search_radius = simulation_full_preprocessed_case["search_radius"]
-    setup_timings = simulation_full_preprocessed_case["setup_timings"]
-    decoder_method = case_spec["decoder_method"]
-    dataset_variant = case_spec["dataset_variant"]
-    axial_spacing_um = case_spec["axial_spacing_um"]
-    preprocess_mode = case_spec["preprocess_mode"]
-    registration_mode = case_spec["registration_mode"]
-    perform_deformable_registration = case_spec["perform_deformable_registration"]
-    chromatic_mode = case_spec["chromatic_mode"]
-    synthetic_chromatic_aberration = case_spec["synthetic_chromatic_aberration"]
-    estimate_chromatic_affines = case_spec["estimate_chromatic_affines"]
-    f1_results, decode_timings, performance_metrics = _run_simulation_decode_and_f1(
-        case_root,
-        search_radius,
-        decoder_method=decoder_method,
-        case_label=case_label,
-        skip_optimization=True,
-    )
-    timings_seconds = {
-        **setup_timings,
-        **{key: value for key, value in decode_timings.items() if key != "total"},
-    }
-    timings_seconds["total"] = sum(timings_seconds.values())
-    record = {
-        "decoder": decoder_method,
-        "dataset_variant": dataset_variant,
-        "axial_spacing_um": axial_spacing_um,
-        "preprocess_mode": preprocess_mode,
-        "decon_fiducial": True,
-        "decon_readout": True,
-        "target_gross_misid_rate": SIMULATION_TARGET_GROSS_MISID_RATE,
-        "normalization_iterations": SIMULATION_NORMALIZATION_ITERATIONS,
-        "registration_mode": registration_mode,
-        "perform_deformable_registration": perform_deformable_registration,
-        "chromatic_mode": chromatic_mode,
-        "synthetic_chromatic_aberration": synthetic_chromatic_aberration,
-        "estimate_chromatic_affines": estimate_chromatic_affines,
-        "magnitude_threshold_lower": DEFAULT_DECODE_MAGNITUDE_THRESHOLD,
-        "minimum_pixels_per_rna": DEFAULT_MINIMUM_PIXELS,
-        "f1_search_radius_um": search_radius,
-        "timings_seconds": timings_seconds,
-        "total_seconds": timings_seconds["total"],
-        **performance_metrics,
-    }
-    performance_records.append(record)
-    print(
-        (
-            f"[{case_label}] performance summary: "
-            f"total={timings_seconds['total']:.2f}s, "
-            f"decode={timings_seconds['decode_pixels']:.2f}s, "
-            f"F1={performance_metrics['f1_score']:.4f}, "
-            f"TP/s={performance_metrics['true_positives_per_second']:.2f}"
-        ),
-        flush=True,
-    )
-
-    return {
-        "case_root": case_root,
-        "case_label": case_label,
-        "case_spec": case_spec,
-        "f1_results": f1_results,
-        "timings_seconds": timings_seconds,
-        "performance_metrics": performance_metrics,
-        "record": record,
-    }
+    assert affine_f1 >= expected - F1_ACCURACY_ALLOWANCE
+    assert sofima_f1 >= expected - F1_ACCURACY_ALLOWANCE
+    assert round(sofima_f1, 3) >= round(affine_f1, 3)
 
 
 @pytest.mark.integration
 @pytest.mark.gpu
 @pytest.mark.simulation_exhaustive
+@pytest.mark.parametrize("decoder_method", ["iterative", "cosid"])
+@pytest.mark.parametrize(
+    "axial_spacing_um",
+    [pytest.param(z, id=f"{z}-{RLGC_MODE[z]}-sofima") for z in AXIAL_SPACING_UM],
+)
+@pytest.mark.parametrize("dataset_variant", list(SIMULATION_DATASET_DIRS))
 def test_simulation_exhaustive_matrix(
-    simulation_full_case_result: dict[str, Any],
+    simulation_dataset_dirs: dict[str, Path],
+    dataset_variant: str,
+    axial_spacing_um: str,
+    tmp_path: Path,
+    decoder_method: str,
 ) -> None:
-    """Run the exhaustive simulation matrix with package-default settings.
+    """Score a second decode using normalization fitted with chromatic correction.
 
     Parameters
     ----------
-    simulation_full_case_result : dict[str, Any]
-        Decoded exhaustive case with its scores and timings.
+    simulation_dataset_dirs : dict[str, Path]
+        Root directories keyed by simulation variant.
+    dataset_variant : str
+        Cellular or uniform transcript distribution.
+    axial_spacing_um : str
+        Axial spacing and dataset directory name in micrometers.
+    tmp_path : Path
+        Temporary directory for test data.
+    decoder_method : str
+        Iterative or CoSiD normalization.
     """
-    _assert_standard_result_valid(simulation_full_case_result)
-    performance_metrics = simulation_full_case_result["performance_metrics"]
-
-    case_spec = simulation_full_case_result["case_spec"]
-    expected_f1 = STANDARD_EXPECTED_F1_SCORES[
-        (
-            case_spec["dataset_variant"],
-            case_spec["axial_spacing_um"],
-            case_spec["chromatic_mode"],
-        )
+    f1 = _run_simulation_case(
+        simulation_dataset_dirs[dataset_variant] / axial_spacing_um,
+        tmp_path,
+        decoder_method,
+        perform_deformable_registration=True,
+        chromatic=True,
+        reuse_normalization=True,
+    )
+    expected = STANDARD_EXPECTED_F1_SCORES[
+        (dataset_variant, axial_spacing_um, "chromatic")
     ]
-    assert performance_metrics["f1_score"] >= expected_f1 - F1_ACCURACY_ALLOWANCE
+    assert f1 >= expected - F1_ACCURACY_ALLOWANCE

@@ -108,6 +108,3 @@ uv run pytest -vv --run-simulation-exhaustive \
 ```
 
 Both decoders use predictions from the default model bundled with U-FISH.
-The exhaustive run writes performance records to
-`tests/data/simulation_performance.json`. Set `IST3D_PERFORMANCE_REPORT`
-to use another path.
