@@ -157,8 +157,7 @@ uv run ist3d-decode /path/to/experiment --decoder cosid --decode-run-key cosid
 | CLI default | `ist3d-decode` | `ist3d-sim-decode` |
 | --- | ---: | ---: |
 | Training tiles (`--normalization-tiles`) | 20 | 1 |
-| Iterative rounds (`--normalization-iterations`) | 5 | 3 |
-| CoSiD iteration limit (`--normalization-iterations`) | 10 | 10 |
+| Fit iterations (`--normalization-iterations`) | 10 | 10 |
 | Assign to segmented cells (`--assign-to-cells`) | on | off |
 
 Both commands use all datastore bits unless you set `--merfish-bits`.
@@ -195,6 +194,50 @@ pass and final decoding use these intensities without probability weighting
 or Gaussian smoothing. Refit normalization when changing the cutoff or
 switching from a previously weighted or smoothed run.
 
+### Matched fitting and decoding
+
+Both methods sample signal-containing fields without replacement using
+`--fit-seed` (default 0). The optimizers use XY components even for a final
+3D decode. A 12-pixel area limit on one plane would exclude many valid
+transcripts if applied to a whole 3D volume. Training and final limits are
+independent and inclusive.
+
+| Quantity | Training | Final calls |
+| --- | --- | --- |
+| Trace magnitude | `--fit-magnitude-threshold` 1.0 | `--magnitude-threshold` 0.75 |
+| Unit-codeword distance | `--fit-distance-threshold` 0.5177 | `--distance-threshold` 0.5177 |
+| Smallest component | `--fit-min-area` 5 XY pixels | `--minimum-pixels-per-RNA` 5 pixels or voxels |
+| Largest component | `--fit-max-area` 12 XY pixels | `--maximum-pixels-per-RNA` unset |
+
+The simulation command lowers the final magnitude minimum to 0.20 at
+1.5 µm axial spacing. With four on-bits, a trace missing one of them and
+having three equal nonzero intensities is at distance
+`sqrt(2 - sqrt(3)) ≈ 0.517638` from its unit codeword. The default rounds
+this value up. Pixel assignment compares the unrounded distance once.
+
+Both commands now take one value for `--magnitude-threshold`. Use it for
+either method. The Python API also accepts a pair for an inclusive magnitude
+interval. Pass the same keyword arguments to the two decoders to compare
+their normalization on identical fields.
+
+```python
+from ist3d import istDecode
+
+for method in ("iterative", "cosid"):
+    decoder = istDecode(
+        datastore, merfish_bits=datastore.num_bits, decoder=method, decode_run_key=method
+    )
+    decoder.optimize_normalization_by_decoding(
+        tile_indices=[0], minimum_pixels=5, maximum_pixels=12, n_iterations=10
+    )
+    decoder.decode_all_tiles(minimum_pixels=5, magnitude_threshold=0.75)
+```
+
+Use a new run key or refit profiles generated with the former defaults.
+After fitting, `--skip-optimization` allows a sweep over final thresholds
+with fixed normalization. Cell assignment after decoding is independent of
+the training population.
+
 Both methods report the centroid of each connected component weighted by
 the pixel traces' L2 magnitudes after scaling. The centroid is transformed
 from tile coordinates to world micrometers. The component mask determines
@@ -227,11 +270,13 @@ intensities from accepted nonblank transcripts.
 For decoding, each bit is scaled as `(I - background) / foreground` and
 clipped to [0, 1]. The decoder matches L2-normalized traces
 to unit-normalized codewords by Euclidean distance, subject to magnitude
-and distance cutoffs. The HW4/HD4 distance cutoff is 0.5176.
+and distance cutoffs. Before updating the medians, the iterative fit
+collapses adjacent-plane copies of a gene within one X pixel laterally
+and one Z step axially.
 
-By default the iterative fit uses features inside Cellpose outlines when
-available and all features otherwise. Set `--normalization-features all` to
-use the entire field. Codeword exclusions apply only during fitting.
+Both methods use the whole field by default. Set `--normalization-features cells`
+to restrict iterative fitting to Cellpose outlines when available.
+Codeword exclusions apply only during fitting.
 
 ```python
 from ist3d import istDecode
@@ -248,10 +293,9 @@ decoder.optimize_normalization_by_decoding(n_random_tiles=5, n_iterations=3)
 decoder.decode_all_tiles()
 ```
 
-Set the iterative magnitude interval with `--magnitude-threshold LOWER UPPER`.
-The acquisition CLI defaults to 1.5–10 in 3D and the simulation CLI to 0.9–10.
-In 2D both CLIs use 0.7–10 at 1 µm and 0.2–10 at 1.5 µm axial spacing.
-Only the iterative decoder accepts `--normalization-method`. Both commands accept
+Iterative decoding supports `--normalization-method global` to use the
+initial estimates and `--normalization-method none` to skip scaling.
+Both commands accept
 `--optimization-exclusions-file` for iterative fitting. Supply one
 case-sensitive gene ID per line. Relative paths start in the datastore.
 Blank lines and lines beginning with `#` are ignored.
@@ -262,22 +306,14 @@ This decoder independently implements the mathematical method of
 [CoSiD](https://doi.org/10.1093/bioinformatics/btag707).
 
 Divide each readout by its positive-intensity histogram divisor and learned
-cosine divisor, then compare unit pixel vectors with the unit codebook. Both
-the unit-vector distance and minimum magnitude must pass. CoSiD applies no
-upper magnitude cutoff.
+cosine divisor, then compare unit pixel vectors with the unit codebook.
 
 | CoSiD option | Default | Applies to |
 | --- | ---: | --- |
 | `--histogram-quantile` | 0.90 | Positive-intensity prescaling |
-| `--fit-magnitude-threshold` | 1.0 | Minimum training pixel magnitude |
-| `--fit-distance-threshold` | 0.5176 | Maximum training pixel distance |
-| `--fit-min-area`, `--fit-max-area` | 5, 12 | Training component area in XY pixels |
 | `--fit-max-pixels-per-plane` | 100,000 | Training pixel sample limit per plane |
-| `--fit-seed` | 0 | Training sample selection |
 | `--penalty-l2` | 0.01 | Squared deviation of divisors from one |
 | `--penalty-entropy` | 2.0 | Negative entropy of relative divisors |
-| `--cosid-magnitude-threshold` | 0.75 (0.20 for `ist3d-sim-decode` at 1.5 µm) | Minimum final pixel magnitude |
-| `--distance-threshold` | 0.5176 | Maximum final pixel distance |
 
 Training includes accepted blank codewords and does not depend on Cellpose
 segmentation. CuPy evaluates the objective and gradient, with both
@@ -300,12 +336,12 @@ decoder = istDecode(
     estimate_chromatic_affines=True,
 )
 decoder.optimize_normalization_by_decoding(n_random_tiles=20, n_iterations=10)
-decoder.decode_all_tiles(magnitude_threshold=0.75, distance_threshold=0.5176)
+decoder.decode_all_tiles()
 ```
 
 Set the fitting options in [`CosineOptimizationConfig`](reference/classes/istDecode.md#cosine-optimization).
-Training always uses plane-wise XY components. The final component size
-is set separately with `--minimum-pixels-per-RNA`. Fitting exits early only when
+Explicit training limits in `optimize_normalization_by_decoding` override
+that configuration for one fit. Fitting exits early only when
 consecutive assignments and training pixels agree, the chromatic transform
 is unchanged, and the solver's existing convergence criteria are met.
 
@@ -360,11 +396,12 @@ histogram, divisors, metadata = datastore.load_decode_normalization_vectors(
 Use `--skip-optimization` with an existing profile, or
 `--reprocess-existing` to collapse and filter existing local transcripts.
 
-### Reproduce the 4T1 tissue comparison
+### Published 4T1 tissue settings
 
-Use the shared RLGC-ON datastore, generic U-FISH, rigid registration (SOFIMA
-off), and 2D extraction with a three-pixel minimum. The comparison uses
-training tiles `[45, 11, 18, 10, 23]`.
+The published comparison used the shared RLGC-ON datastore, generic U-FISH,
+rigid registration (SOFIMA off), and 2D extraction with a three-pixel minimum.
+It used training tiles `[45, 11, 18, 10, 23]` and the historical settings below.
+For a new comparison with matched parameters, use the shared defaults above.
 
 | Setting | ist3d-iterative | ist3d-cosid |
 | --- | --- | --- |
@@ -374,9 +411,9 @@ training tiles `[45, 11, 18, 10, 23]`.
 | L2 / entropy | Not applicable | 0.01 / 0.1 |
 | Final distance | 0.5176 | 0.5176 |
 
-For the original 4T1 results, reuse the saved normalization profiles and
-their corresponding chromatic calibrations. The original iterative run used
-a different chromatic estimator. A fresh fit uses the shared estimator.
+Use the archived calls for the original figures. A fresh fit uses the shared
+chromatic estimator, binary gate and component measurements, so results
+can differ from the historical runs.
 
 ## Cellpose segmentation
 

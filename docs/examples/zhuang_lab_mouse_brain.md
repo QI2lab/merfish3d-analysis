@@ -216,8 +216,9 @@ The CoSiD command above uses the following settings.
 | Decode mode | Explicitly `2d`, required for the 1.5 µm axial spacing |
 | Normalization tiles | 20 randomly selected signal-containing tiles |
 | Maximum normalization iterations | 10 |
-| Minimum pixels per RNA | 7 for this 2D datastore |
+| Minimum pixels per RNA | 5 for this 2D datastore |
 | Magnitude threshold | 0.75 after cosine normalization |
+| Maximum unit-codeword distance | 0.5177 during fitting and decoding |
 | Target gross misidentification rate | `0.05` |
 | U-FISH threshold | Keep original processed intensities where prediction > 0.05 |
 

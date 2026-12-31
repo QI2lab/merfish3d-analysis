@@ -72,7 +72,7 @@ enabled for fiducials and readouts. It places the single tile at the origin
 and keeps its native spacing for the fiducial volume and projection.
 The converter generates a 3D PSF at 0.315 and 1.0 µm and a single in-focus
 PSF plane per channel at 1.5 µm for independent XY deconvolution.
-The simulation decoder defaults to 16 voxels in 3D and 7 pixels in 2D.
+Both decoders require at least five voxels in 3D or five pixels in 2D by default.
 
 ## Simulation tests
 
@@ -95,14 +95,15 @@ uv run pytest tests/test_simulation_example_pipeline.py -vv \
 The standard matrix tests both decoders with affine-only and SOFIMA registration across both
 RNA distributions and all axial spacings, with and without synthetic chromatic
 aberration. It uses the same RLGC settings as `ist3d-sim-preprocess`.
-At the HW4/HD4 distance cutoff of 0.5176, each F1 score must be at least
+At the HW4/HD4 distance cutoff of 0.5177, each F1 score must be at least
 the corresponding value in `STANDARD_EXPECTED_F1_SCORES` minus 0.02.
 The decoder uses a 5% blank-fraction misidentification target.
 Precision and recall come from the known simulation
-transcripts. Iterative normalization uses three rounds. CoSiD uses up to ten iterations, with training
-components restricted to 5–12 XY pixels. The final CoSiD magnitude threshold is
-0.75 at 0.315 and 1.0 µm and 0.20 at 1.5 µm. The training magnitude remains 1.0.
-Use `--cosid-magnitude-threshold` to override the final cutoff.
+transcripts. Both methods fit on XY components of 5–12 pixels using a
+training magnitude minimum of 1.0. Iterative normalization uses ten rounds.
+CoSiD may converge before the tenth round. The final magnitude minimum is
+0.75 at 0.315 and 1.0 µm and 0.20 at 1.5 µm for both methods.
+Use `--magnitude-threshold` to override it.
 In 2D mode, same-gene calls within three XY pixels and
 one Z step are collapsed before blank-fraction filtering.
 

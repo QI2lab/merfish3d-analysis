@@ -142,7 +142,8 @@ uv run ist3d-decode /path/to/experiment --decoder iterative
 flowchart TD
     native["Readouts and U-FISH predictions"] --> mask["Keep intensity where U-FISH exceeds the threshold"]
     mask --> warp["Warp to round 1"]
-    warp --> choice{"Decoder"}
+    warp --> training["Fit on XY components of 5 to 12 pixels"]
+    training --> choice{"Decoder"}
     choice -->|ist3d-iterative| iter["Refine per-bit background and foreground from decoded spots"]
     choice -->|ist3d-cosid| cosine["Prescale positive intensities and fit cosine divisors"]
     iter --> scaled["Scale and clip each bit to the unit interval"]
@@ -152,6 +153,10 @@ flowchart TD
     calls --> components["Extract XY or ZYX connected components"]
     components --> positions["Calculate magnitude-weighted transcript centroids"]
 ```
+
+Both decoders use the whole field unless you request cell-restricted iterative
+fitting. The default final minimum is five pixels or voxels, with a maximum
+unit-codeword distance of 0.5177.
 
 Both decoders can refine chromatic correction during fitting with
 `--estimate-chromatic-affines`. The shared estimator matches decoded on bits
