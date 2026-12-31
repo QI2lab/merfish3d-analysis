@@ -150,9 +150,9 @@ def _decode_command(*, simulation: bool) -> Callable:
         fit_distance_threshold : float, default 0.5177
             Maximum distance of a training pixel.
         fit_min_area : int, default 5
-            Minimum training component size in pixels or voxels.
+            Minimum training component area in XY pixels.
         fit_max_area : int, default 12
-            Maximum training component size in pixels or voxels.
+            Maximum training component area in XY pixels.
         fit_max_pixels_per_plane : int or None, default 100000
             Maximum number of training pixels sampled per plane.
         penalty_entropy : float, default 2.0

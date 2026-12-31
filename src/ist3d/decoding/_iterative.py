@@ -738,7 +738,7 @@ class _IterativeDecoder(istDecode):
         self._iterative_normalization_loaded = False
         previous_exclusions = self._excluded_codeword_indices
         self._excluded_codeword_indices = excluded_codeword_indices
-        self._optimize_normalization_weights = True
+        self._fitting_transcripts = True
         try:
             self._global_normalization_vectors(
                 tile_indices=tiles,
@@ -749,20 +749,15 @@ class _IterativeDecoder(istDecode):
                 desc="Iterative normalization",
                 disable=self._verbose < 1,
             ):
-                barcodes = self._training_barcodes(
-                    tiles,
-                    cache,
-                    iteration,
-                    options,
-                )
+                barcodes = self._training_barcodes(tiles, cache, iteration, options)
                 self._barcodes_filtered = False
                 self._df_barcodes_loaded = self._restrict_barcodes_to_segmented_cells(
                     barcodes
                 )
-                if not self._is_3D:
-                    self._remove_duplicates_within_tile(
-                        radius_xy=self._datastore.voxel_size_zyx_um[-1]
-                    )
+                # Count each transcript once across adjacent training planes.
+                self._remove_duplicates_within_tile(
+                    radius_xy=self._datastore.voxel_size_zyx_um[-1]
+                )
                 if estimate_chromatic:
                     correspondences = {}
                     for tile, table in self._df_barcodes_loaded.groupby(
@@ -777,7 +772,7 @@ class _IterativeDecoder(istDecode):
                         cache.clear()
                 self._iterative_normalization_vectors()
         finally:
-            self._optimize_normalization_weights = False
+            self._fitting_transcripts = False
             self._excluded_codeword_indices = previous_exclusions
 
     def _training_barcodes(

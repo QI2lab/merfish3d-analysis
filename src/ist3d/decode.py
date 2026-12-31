@@ -84,7 +84,7 @@ def _decode_tiles(
     """
     decoder = istDecode(istDatastore(path), **settings)
     if fit_directory is not None:
-        decoder._optimize_normalization_weights = True
+        decoder._fitting_transcripts = True
     gpu = os.environ.get("CUDA_VISIBLE_DEVICES", "0")
     for index, tile in enumerate(tiles, start=1):
         label = f"tile {index} of {len(tiles)} (tile index: {tile})."
@@ -233,7 +233,7 @@ class istDecode:
         self._n_merfish_bits = merfish_bits
         self._num_gpus = num_gpus
         self._active_gpu_id = 0
-        self._optimize_normalization_weights = False
+        self._fitting_transcripts = False
         self._excluded_codeword_indices = ()
         self._verbose = verbose
         self._barcodes_filtered = False
@@ -353,9 +353,9 @@ class istDecode:
         n_iterations : int, default 10
             Iterative refinement rounds or maximum CoSiD fit iterations.
         minimum_pixels : int or None, default None
-            Minimum training component size, in pixels or voxels. Defaults to 5.
+            Minimum training component area in XY pixels. Defaults to 5.
         maximum_pixels : int or None, default None
-            Maximum training component size, in pixels or voxels. Defaults to 12.
+            Maximum training component area in XY pixels. Defaults to 12.
         magnitude_threshold : float or sequence of float or None, default None
             Minimum training magnitude or inclusive interval. Defaults to 1.0.
         distance_threshold : float or None, default None
@@ -371,8 +371,9 @@ class istDecode:
 
         Notes
         -----
-        Explicit limits override the CoSiD configuration for this fit. CoSiD
-        selects XY components. Iterative fitting uses the extraction mode.
+        Both optimizers select training components in XY planes, independently
+        of the final extraction mode. Explicit limits override the CoSiD
+        configuration for this fit.
         """
         if self._num_gpus < 1:
             raise RuntimeError("No GPUs allocated.")
@@ -957,7 +958,7 @@ class istDecode:
         shape = self._image_data.shape
         with cp.cuda.Device(gpu_id):
             # Iterative fitting measures the original intensities directly.
-            keep_scaled = not self._optimize_normalization_weights
+            keep_scaled = not self._fitting_transcripts
             stack_bytes = (
                 self._image_data.size * np.dtype(np.float32).itemsize
                 if keep_scaled
@@ -1042,7 +1043,7 @@ class istDecode:
         import cupy as cp
         from cucim.skimage.measure import label
 
-        if decoded.ndim == 2 or self._is_3D:
+        if decoded.ndim == 2 or (self._is_3D and not self._fitting_transcripts):
             regions = label(decoded, background=-1, connectivity=decoded.ndim)
         else:
             regions = cp.empty(decoded.shape, dtype=cp.int32)
@@ -1078,9 +1079,7 @@ class istDecode:
         import cupy as cp
 
         intensities = (
-            self._image_data
-            if self._optimize_normalization_weights
-            else self._scaled_pixel_images
+            self._image_data if self._fitting_transcripts else self._scaled_pixel_images
         )
         with cp.cuda.Device(gpu_id):
             decoded = cp.asarray(self._decoded_image)
