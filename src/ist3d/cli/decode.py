@@ -51,30 +51,13 @@ def _load_optimization_exclusions_file(path: Path) -> list[str]:
     return gene_ids
 
 
-def default_simulation_magnitude_threshold(axial_spacing_um: float) -> float:
-    """Return the final magnitude cutoff for a simulated acquisition.
-
-    Parameters
-    ----------
-    axial_spacing_um : float
-        Distance between acquired planes in micrometers.
-
-    Returns
-    -------
-    float
-        Minimum scaled pixel magnitude for the final decode.
-    """
-    # At 1.5 µm, emitters between focal planes have weaker pixel traces.
-    return 0.20 if axial_spacing_um == 1.5 else DEFAULT_DECODE_MAGNITUDE_THRESHOLD
-
-
 def _decode_command(*, simulation: bool) -> Callable:
     """Build one Typer command with acquisition-specific defaults.
 
     Parameters
     ----------
     simulation : bool
-        Select the StatPhysBio sampling, fit and assignment defaults.
+        Select the StatPhysBio tile count and cell assignment defaults.
     """
 
     def decode_pixels(
@@ -84,7 +67,7 @@ def _decode_command(*, simulation: bool) -> Callable:
         *,
         decoder: DecoderMethod = "iterative",
         maximum_pixels_per_RNA: int | None = None,
-        magnitude_threshold: float | None = None,
+        magnitude_threshold: float = DEFAULT_DECODE_MAGNITUDE_THRESHOLD,
         normalization_method: Literal["iterative", "global", "none"] = "iterative",
         normalization_features: Literal["all", "cells"] | None = None,
         optimization_exclusions_file: Path | None = None,
@@ -121,14 +104,14 @@ def _decode_command(*, simulation: bool) -> Callable:
             Experiment or datastore directory.
         num_gpus : int, default 1
             Number of GPUs.
-        minimum_pixels_per_RNA : int, default 5
+        minimum_pixels_per_RNA : int
             Smallest final XY area in pixels or 3D volume in voxels.
         decoder : {'iterative', 'cosid'}, default 'iterative'
             Normalization strategy.
         maximum_pixels_per_RNA : int or None, default None
             Largest final component in pixels or voxels. None has no upper bound.
-        magnitude_threshold : float or None, default None
-            Minimum final magnitude. Defaults to 0.75, or 0.20 for simulations at 1.5 µm.
+        magnitude_threshold : float
+            Minimum final magnitude.
         normalization_method : {'iterative', 'global', 'none'}, default 'iterative'
             ist3d-iterative normalization source.
         normalization_features : {'all', 'cells'} or None, default None
@@ -137,7 +120,7 @@ def _decode_command(*, simulation: bool) -> Callable:
             ist3d-iterative gene IDs excluded during normalization, one per line.
         distance_threshold : float, default 0.5177
             Maximum final distance to a unit codeword.
-        ufish_threshold : float, default 0.05
+        ufish_threshold : float
             Strict U-FISH cutoff for normalization, decoding and chromatic localization.
         normalization_tiles : int, default 20 (1 for simulations)
             Number of signal-containing training tiles.
@@ -194,12 +177,6 @@ def _decode_command(*, simulation: bool) -> Callable:
                     param_hint="--optimization-exclusions-file",
                 )
         datastore = istDatastore(resolve_datastore_path(root_path))
-        if magnitude_threshold is None:
-            magnitude_threshold = (
-                default_simulation_magnitude_threshold(datastore.voxel_size_zyx_um[0])
-                if simulation
-                else DEFAULT_DECODE_MAGNITUDE_THRESHOLD
-            )
         cosine_config = None
         if decoder == "cosid":
             cosine_config = CosineOptimizationConfig(

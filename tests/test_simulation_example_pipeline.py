@@ -22,7 +22,6 @@ import pytest
 from typer.testing import CliRunner
 
 from ist3d import istDatastore, istPreprocess
-from ist3d.cli.decode import default_simulation_magnitude_threshold
 from ist3d.cli.statphysbio_simulation.calculate_F1 import calculate_F1
 from ist3d.cli.statphysbio_simulation.convert_simulation_to_experiment import (
     convert_simulation,
@@ -420,26 +419,6 @@ def _run_simulation_case_setup(
     return timings_seconds
 
 
-def _simulation_defaults(axial_spacing_um: str) -> tuple[float, int, float]:
-    """Return the F1 radius in micrometers, minimum pixel count and magnitude bounds.
-
-    Parameters
-    ----------
-    axial_spacing_um : str
-        Axial sampling in micrometers for the published simulation.
-    """
-    search_radius = F1_RADIUS_BY_AXIAL_SPACING_UM.get(axial_spacing_um)
-    if search_radius is None:
-        pytest.skip(
-            f"No F1 search radius configured for axial spacing {axial_spacing_um}."
-        )
-    return (
-        search_radius,
-        DEFAULT_MINIMUM_PIXELS,
-        default_simulation_magnitude_threshold(float(axial_spacing_um)),
-    )
-
-
 def _prepare_preprocessed_magnitude_case(
     simulation_dataset_dirs: dict[str, Path],
     case_spec: dict[str, Any],
@@ -473,9 +452,7 @@ def _prepare_preprocessed_magnitude_case(
     preprocess_mode = case_spec["preprocess_mode"]
 
     source_case_dir = simulation_dataset_dirs[dataset_variant] / axial_spacing_um
-    search_radius, default_minimum_pixels, default_magnitude_threshold = (
-        _simulation_defaults(axial_spacing_um)
-    )
+    search_radius = F1_RADIUS_BY_AXIAL_SPACING_UM[axial_spacing_um]
 
     case_root = _prepare_case_workspace(source_case_dir, tmp_path)
     case_label = (
@@ -494,11 +471,8 @@ def _prepare_preprocessed_magnitude_case(
         print(f"[{calibration_label}] decode_pixels: start", flush=True)
         decode_pixels(
             case_root / "sim_acquisition",
-            minimum_pixels_per_RNA=default_minimum_pixels,
             decoder=decoder_method,
-            magnitude_threshold=default_magnitude_threshold,
             skip_optimization=False,
-            normalization_iterations=SIMULATION_NORMALIZATION_ITERATIONS,
             estimate_chromatic_affines=estimate_chromatic_affines,
             target_gross_misid_rate=SIMULATION_TARGET_GROSS_MISID_RATE,
         )
@@ -516,8 +490,6 @@ def _prepare_preprocessed_magnitude_case(
         "case_label": case_label,
         "case_spec": case_spec,
         "search_radius": search_radius,
-        "minimum_pixels": default_minimum_pixels,
-        "magnitude_threshold": default_magnitude_threshold,
         "setup_timings": setup_timings,
     }
 
@@ -525,12 +497,8 @@ def _prepare_preprocessed_magnitude_case(
 def _run_simulation_decode_and_f1(
     case_root: Path,
     search_radius: float,
-    magnitude_threshold: float,
     case_label: str,
-    minimum_pixels_per_rna: int = DEFAULT_MINIMUM_PIXELS,
     skip_optimization: bool = False,
-    duplicate_radius_xy: float | None = None,
-    duplicate_radius_z: float | None = None,
     estimate_chromatic_affines: bool = False,
     decoder_method: str = "iterative",
 ) -> tuple[dict[str, float], dict[str, float], dict[str, float]]:
@@ -542,18 +510,10 @@ def _run_simulation_decode_and_f1(
         Prepared simulation case directory.
     search_radius : float
         F1 matching radius in micrometers.
-    magnitude_threshold : float
-        Minimum scaled trace magnitude.
     case_label : str
         Case identifier in timing records.
-    minimum_pixels_per_rna : int
-        Minimum connected-component size in pixels or voxels.
     skip_optimization : bool
         Reuse saved normalization vectors.
-    duplicate_radius_xy : float or None
-        Lateral duplicate radius in micrometers; None uses the default.
-    duplicate_radius_z : float or None
-        Axial duplicate radius in micrometers; None uses the default.
     estimate_chromatic_affines : bool
         Estimate chromatic transforms during normalization.
     decoder_method : str
@@ -566,13 +526,8 @@ def _run_simulation_decode_and_f1(
     print(f"[{case_label}] decode_pixels: start", flush=True)
     decode_pixels(
         acquisition_root,
-        minimum_pixels_per_RNA=minimum_pixels_per_rna,
         decoder=decoder_method,
-        magnitude_threshold=magnitude_threshold,
         skip_optimization=skip_optimization,
-        duplicate_radius_xy=duplicate_radius_xy,
-        duplicate_radius_z=duplicate_radius_z,
-        normalization_iterations=SIMULATION_NORMALIZATION_ITERATIONS,
         estimate_chromatic_affines=estimate_chromatic_affines,
         target_gross_misid_rate=SIMULATION_TARGET_GROSS_MISID_RATE,
     )
@@ -617,8 +572,6 @@ def _run_simulation_pipeline(
     perform_deformable_registration: bool = False,
     synthetic_chromatic_aberration: bool = False,
     estimate_chromatic_affines: bool = False,
-    magnitude_threshold: float = DEFAULT_DECODE_MAGNITUDE_THRESHOLD,
-    minimum_pixels_per_rna: int = DEFAULT_MINIMUM_PIXELS,
     case_label: str | None = None,
     decoder_method: str = "iterative",
 ) -> tuple[dict[str, float], dict[str, float], dict[str, float]]:
@@ -636,10 +589,6 @@ def _run_simulation_pipeline(
         Apply the synthetic readout perturbation during conversion.
     estimate_chromatic_affines : bool, default False
         Estimate chromatic transforms during decoder calibration.
-    magnitude_threshold : float
-        Minimum scaled trace magnitude.
-    minimum_pixels_per_rna : int
-        Minimum connected region size.
     case_label : str or None
         Progress label. None uses the case directory name.
     decoder_method : str, default "iterative"
@@ -656,9 +605,7 @@ def _run_simulation_pipeline(
     decode_results, decode_timings, performance_metrics = _run_simulation_decode_and_f1(
         case_root,
         search_radius,
-        magnitude_threshold=magnitude_threshold,
         decoder_method=decoder_method,
-        minimum_pixels_per_rna=minimum_pixels_per_rna,
         case_label=case_label,
         estimate_chromatic_affines=estimate_chromatic_affines,
     )
@@ -799,9 +746,7 @@ def _run_standard_simulation_case(
     preprocess_mode = RLGC_MODE[axial_spacing_um]
 
     source_case_dir = simulation_dataset_dirs[dataset_variant] / axial_spacing_um
-    search_radius, default_minimum_pixels, default_magnitude_threshold = (
-        _simulation_defaults(axial_spacing_um)
-    )
+    search_radius = F1_RADIUS_BY_AXIAL_SPACING_UM[axial_spacing_um]
 
     case_root = _prepare_case_workspace(source_case_dir, work_root)
     case_label = (
@@ -815,9 +760,7 @@ def _run_standard_simulation_case(
         perform_deformable_registration=perform_deformable_registration,
         synthetic_chromatic_aberration=synthetic_chromatic_aberration,
         estimate_chromatic_affines=estimate_chromatic_affines,
-        magnitude_threshold=default_magnitude_threshold,
         decoder_method=decoder_method,
-        minimum_pixels_per_rna=default_minimum_pixels,
         case_label=case_label,
     )
 
@@ -835,8 +778,8 @@ def _run_standard_simulation_case(
         "chromatic_mode": chromatic_mode,
         "synthetic_chromatic_aberration": synthetic_chromatic_aberration,
         "estimate_chromatic_affines": estimate_chromatic_affines,
-        "magnitude_threshold_lower": default_magnitude_threshold,
-        "minimum_pixels_per_rna": default_minimum_pixels,
+        "magnitude_threshold_lower": DEFAULT_DECODE_MAGNITUDE_THRESHOLD,
+        "minimum_pixels_per_rna": DEFAULT_MINIMUM_PIXELS,
         "f1_search_radius_um": search_radius,
         "timings_seconds": timings_seconds,
         "total_seconds": timings_seconds["total"],
@@ -1416,17 +1359,10 @@ def simulation_full_case_result(
     chromatic_mode = case_spec["chromatic_mode"]
     synthetic_chromatic_aberration = case_spec["synthetic_chromatic_aberration"]
     estimate_chromatic_affines = case_spec["estimate_chromatic_affines"]
-    default_minimum_pixels = simulation_full_preprocessed_case["minimum_pixels"]
-    default_magnitude_threshold = simulation_full_preprocessed_case[
-        "magnitude_threshold"
-    ]
-
     f1_results, decode_timings, performance_metrics = _run_simulation_decode_and_f1(
         case_root,
         search_radius,
-        magnitude_threshold=default_magnitude_threshold,
         decoder_method=decoder_method,
-        minimum_pixels_per_rna=default_minimum_pixels,
         case_label=case_label,
         skip_optimization=True,
     )
@@ -1449,8 +1385,8 @@ def simulation_full_case_result(
         "chromatic_mode": chromatic_mode,
         "synthetic_chromatic_aberration": synthetic_chromatic_aberration,
         "estimate_chromatic_affines": estimate_chromatic_affines,
-        "magnitude_threshold_lower": default_magnitude_threshold,
-        "minimum_pixels_per_rna": default_minimum_pixels,
+        "magnitude_threshold_lower": DEFAULT_DECODE_MAGNITUDE_THRESHOLD,
+        "minimum_pixels_per_rna": DEFAULT_MINIMUM_PIXELS,
         "f1_search_radius_um": search_radius,
         "timings_seconds": timings_seconds,
         "total_seconds": timings_seconds["total"],

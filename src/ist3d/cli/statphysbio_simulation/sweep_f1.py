@@ -84,7 +84,6 @@ def sweep_decode_params(
                     magnitude_threshold=round(mag, 2),
                     minimum_pixels_per_RNA=int(pixels),
                     skip_optimization=fit_complete,
-                    normalization_iterations=10,
                     target_gross_misid_rate=params["target_gross_misid_rate"],
                 )
 
