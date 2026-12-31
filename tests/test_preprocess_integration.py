@@ -92,6 +92,7 @@ def test_register_all_tiles(gpu_count, acquisition):
     processor = istPreprocess(
         store,
         decon_readout=True,
+        overwrite_outputs=True,
         num_gpus=gpu_count,
         global_registration=True,
         global_registration_config=GlobalRegistrationConfig(

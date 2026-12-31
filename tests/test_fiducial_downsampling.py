@@ -233,7 +233,8 @@ def test_global_registration_recovers_known_axial_and_lateral_tile_displacements
     preprocessor.datastore.voxel_size_zyx_um = [axial_spacing, 0.081, 0.081]
     _acquire_tile_pair(preprocessor.datastore, np.eye(4))
     preprocessor.global_register(create_max_proj_tiff=False)
-    affine, _, _ = preprocessor.datastore.load_global_coord_xforms_um(tile=1)
+    affine, _, spacing = preprocessor.datastore.load_global_coord_xforms_um(tile=1)
+    np.testing.assert_array_equal(spacing, [axial_spacing, 0.081, 0.081])
     np.testing.assert_allclose(affine[:3, :3], np.eye(3), rtol=0, atol=1e-7)
     np.testing.assert_array_equal(affine[3], [0, 0, 0, 1])
     np.testing.assert_allclose(

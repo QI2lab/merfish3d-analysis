@@ -275,11 +275,15 @@ class istPreprocess:
         self.tile_id = tile_id
         self._process_readouts()
 
-    def _load_image(self, **selection: Unpack[_ImageSelection]) -> np.ndarray:
+    def _load_image(
+        self, *, prepared: bool = False, **selection: Unpack[_ImageSelection]
+    ) -> np.ndarray:
         """Read native pixels and run RLGC when requested.
 
         Parameters
         ----------
+        prepared : bool, default False
+            Reuse a fiducial already prepared in this run, even when overwriting.
         **selection : int
             Zero-based datastore indices. Use round for a fiducial, bit for
             a barcode, or round and channel for a dedicated stain.
@@ -288,7 +292,7 @@ class istPreprocess:
         store = self.datastore
         fiducial = "bit" not in selection and "channel" not in selection
         deconvolve = self.decon_fiducial if fiducial else self.decon_readout
-        if deconvolve and not self.overwrite_outputs:
+        if deconvolve and (prepared or not self.overwrite_outputs):
             saved = store.load_local_deconvolved_image(
                 tile, return_future=False, **selection
             )
@@ -378,24 +382,6 @@ class istPreprocess:
         store.save_local_round_transform_zyx_um(np.eye(4), tile, 0)
         self._progress(f"Registered {tile} to {store.round_ids[0]}.")
 
-    def _fiducial(self, round: int) -> np.ndarray:
-        """Read a previously prepared fiducial for affine or SOFIMA registration.
-
-        Parameters
-        ----------
-        round : int
-            Zero-based acquisition round.
-        """
-        load = (
-            self.datastore.load_local_deconvolved_image
-            if self.decon_fiducial
-            else self.datastore.load_local_corrected_image
-        )
-        return cast(
-            "np.ndarray",
-            load(cast("str", self.tile_id), round=round, return_future=False),
-        )
-
     def _register_rounds(self, rounds: Sequence[int], crop: Synchronized[int]) -> None:
         """Prepare the reference or fit its affines to later rounds.
 
@@ -415,7 +401,7 @@ class istPreprocess:
 
         store = self.datastore
         tile = cast("str", self.tile_id)
-        fixed = self._fiducial(0)
+        fixed = self._load_image(round=0, prepared=True)
         for r in rounds:
             moving = self._load_image(round=r)
             transform = register_pair_to_fixed(
@@ -441,11 +427,11 @@ class istPreprocess:
         """
         tile = cast("str", self.tile_id)
         store = self.datastore
-        fixed = self._fiducial(0).astype(np.float32, copy=False)
+        fixed = self._load_image(round=0, prepared=True).astype(np.float32, copy=False)
         for r in rounds:
             transform = store.load_local_round_transform_zyx_um(tile, r)
             warped = warp_array_to_reference_gpu(
-                self._fiducial(r),
+                self._load_image(round=r, prepared=True),
                 transform_zyx_um=cast("np.ndarray", transform),
                 spacing_zyx_um=store.voxel_size_zyx_um,
                 reference_shape=fixed.shape,
@@ -669,11 +655,7 @@ class istPreprocess:
                     origin_zyx_um=spatial_image_utils.get_origin_from_sim(
                         sim, asarray=True
                     ),
-                    spacing_zyx_um=(
-                        store.voxel_size_zyx_um
-                        if store.num_tiles == 1
-                        else spatial_image_utils.get_spacing_from_sim(sim, asarray=True)
-                    ),
+                    spacing_zyx_um=store.voxel_size_zyx_um,
                     tile=tile,
                 )
         self.fuse_global_fiducial_views(
