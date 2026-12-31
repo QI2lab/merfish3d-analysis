@@ -32,7 +32,6 @@ from ist3d.cli.statphysbio_simulation.decode import decode_pixels
 from ist3d.decode import (
     DEFAULT_2D_MINIMUM_PIXELS,
     DEFAULT_3D_MINIMUM_PIXELS,
-    DEFAULT_DECODE_LOWPASS_SIGMA,
 )
 from ist3d.utils.cosine import (
     DEFAULT_DECODE_MAGNITUDE_THRESHOLD as COSID_MAGNITUDE_THRESHOLD,
@@ -51,7 +50,6 @@ F1_ACCURACY_ALLOWANCE = 0.02
 SIMULATION_TARGET_GROSS_MISID_RATE = 0.05
 SIMULATION_NORMALIZATION_ITERATIONS = 3
 COSID_NORMALIZATION_ITERATIONS = 10
-DEFAULT_LOWPASS_SIGMA = DEFAULT_DECODE_LOWPASS_SIGMA
 SIMULATION_MAGNITUDE_THRESHOLDS = {
     "0.315": (0.9, 10.0),
     "1.0": (0.7, 10.0),
@@ -556,7 +554,6 @@ def _prepare_preprocessed_magnitude_case(
 def _run_simulation_decode_and_f1(
     case_root: Path,
     search_radius: float,
-    lowpass_sigma: tuple[float, float, float],
     magnitude_threshold: tuple[float, float] | float,
     case_label: str,
     minimum_pixels_per_rna: int | None = None,
@@ -575,8 +572,6 @@ def _run_simulation_decode_and_f1(
         Prepared simulation case directory.
     search_radius : float
         F1 matching radius in micrometers.
-    lowpass_sigma : tuple[float, float, float]
-        ZYX low-pass Gaussian widths in pixels.
     magnitude_threshold : tuple[float, float] or float
         Iterative magnitude interval or CoSiD minimum magnitude.
     case_label : str
@@ -604,7 +599,6 @@ def _run_simulation_decode_and_f1(
     decode_pixels(
         acquisition_root,
         minimum_pixels_per_RNA=minimum_pixels_per_rna,
-        lowpass_sigma=lowpass_sigma,
         decoder=decoder_method,
         magnitude_threshold=magnitude_threshold
         if decoder_method == "iterative"
@@ -660,7 +654,6 @@ def _run_simulation_pipeline(
     perform_deformable_registration: bool = False,
     synthetic_chromatic_aberration: bool = False,
     estimate_chromatic_affines: bool = False,
-    lowpass_sigma: tuple[float, float, float] = DEFAULT_LOWPASS_SIGMA,
     magnitude_threshold: tuple[float, float] | float = (0.9, 10.0),
     minimum_pixels_per_rna: int | None = None,
     case_label: str | None = None,
@@ -680,8 +673,6 @@ def _run_simulation_pipeline(
         Apply the synthetic readout perturbation during conversion.
     estimate_chromatic_affines : bool, default False
         Estimate chromatic transforms during decoder calibration.
-    lowpass_sigma : tuple[float, float, float]
-        Decoder smoothing sigma in ZYX pixels.
     magnitude_threshold : tuple[float, float] or float
         ist3d-iterative magnitude interval or CoSiD minimum magnitude.
     minimum_pixels_per_rna : int or None
@@ -702,7 +693,6 @@ def _run_simulation_pipeline(
     decode_results, decode_timings, performance_metrics = _run_simulation_decode_and_f1(
         case_root,
         search_radius,
-        lowpass_sigma=lowpass_sigma,
         magnitude_threshold=magnitude_threshold,
         decoder_method=decoder_method,
         minimum_pixels_per_rna=minimum_pixels_per_rna,
@@ -1483,7 +1473,6 @@ def simulation_full_case_result(
     f1_results, decode_timings, performance_metrics = _run_simulation_decode_and_f1(
         case_root,
         search_radius,
-        lowpass_sigma=DEFAULT_LOWPASS_SIGMA,
         magnitude_threshold=default_magnitude_threshold,
         decoder_method=decoder_method,
         minimum_pixels_per_rna=default_minimum_pixels,
@@ -1514,9 +1503,6 @@ def simulation_full_case_result(
         "magnitude_threshold_lower": default_magnitude_threshold[0]
         if decoder_method == "iterative"
         else default_magnitude_threshold,
-        "lowpass_sigma": list(DEFAULT_LOWPASS_SIGMA)
-        if decoder_method == "iterative"
-        else None,
         "minimum_pixels_per_rna": default_minimum_pixels,
         "f1_search_radius_um": search_radius,
         "timings_seconds": timings_seconds,

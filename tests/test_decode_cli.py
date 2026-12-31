@@ -74,7 +74,6 @@ def test_simulation_recovers_dim_emitters_at_coarse_sampling(image_datastore, me
     args = [str(ds.datastore_path), "--decoder", method, "--skip-optimization"]
     if method == "iterative":
         ds.save_decode_normalization_vectors(None, "global", scale, offset)
-        args.extend(["--lowpass-sigma", "0", "0", "0"])
     result = CliRunner().invoke(simulation, args)
     assert result.exit_code == 0, result.output or result.exception
     calls = ds.load_global_filtered_decoded_spots()
