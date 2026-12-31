@@ -15,14 +15,11 @@ from tqdm.auto import trange
 from ist3d import istDatastore, istDecode
 from ist3d._gpu import _gpu_memory_budget, run_gpu_workers
 from ist3d.utils.cosine import (
-    DEFAULT_DECODE_DISTANCE_THRESHOLD,
-    DEFAULT_DECODE_MAGNITUDE_THRESHOLD,
     CosineOptimizationConfig,
     fit_cosine_divisors,
     histogram_divisors,
     readout_histograms,
     validate_cosine_divisors,
-    validate_decode_thresholds,
 )
 from ist3d.utils.dataio import time_stamp
 from ist3d.utils.decode_warping import (
@@ -427,106 +424,19 @@ class _CoSiDDecoder(istDecode):
                 self._cleanup()
             self._normalization_loaded = True
 
-    def _decode_plane(
-        self,
-        image: np.ndarray | cp.ndarray,
-        magnitude_threshold: float,
-        distance_threshold: float,
-    ) -> tuple[cp.ndarray, cp.ndarray, cp.ndarray, cp.ndarray]:
-        """Scale and decode one XY plane.
+    def _scale_traces(self, traces: cp.ndarray) -> cp.ndarray:
+        """Apply histogram and cosine divisors to each readout.
 
         Parameters
         ----------
-        image : numpy.ndarray or cupy.ndarray
-            Registered masked readout intensities in BYX order.
-        magnitude_threshold : float
-            Minimum scaled pixel L2 magnitude.
-        distance_threshold : float
-            Maximum Euclidean distance between unit vectors.
-
-        Returns
-        -------
-        tuple of cupy.ndarray
-            Scaled BYX intensities, magnitude YX, distance YX, and decoded
-            YX codeword indices (-1 for rejected pixels).
+        traces : cupy.ndarray
+            Float32 intensities in bit by pixel order.
         """
         import cupy as cp
 
-        traces = cp.asarray(image, dtype=cp.float32).reshape(self._n_merfish_bits, -1)
         prescaling = cp.asarray(self._histogram_divisors, dtype=cp.float32)
         divisors = cp.asarray(self._cosine_divisors, dtype=cp.float32)
-        scaled = (traces / prescaling[:, None]) / divisors[:, None]
-        magnitudes = cp.linalg.norm(scaled, axis=0)
-        distances = cp.ones(magnitudes.shape, dtype=cp.float32)
-        decoded = cp.full(magnitudes.shape, -1, dtype=cp.int32)
-
-        nonzero = cp.flatnonzero(magnitudes > 0)
-        if nonzero.size:
-            unit = scaled[:, nonzero] / magnitudes[nonzero][None, :]
-            nearest_distances, indices = self._calculate_distances(
-                unit, self._decoding_matrix
-            )
-            distances[nonzero] = nearest_distances
-            keep = (nearest_distances <= distance_threshold) & (
-                magnitudes[nonzero] >= magnitude_threshold
-            )
-            decoded[nonzero[keep]] = indices[keep]
-
-        shape = image.shape[1:]
-        return (
-            scaled.reshape(image.shape),
-            magnitudes.reshape(shape),
-            distances.reshape(shape),
-            decoded.reshape(shape),
-        )
-
-    def _decode_pixels(
-        self,
-        magnitude_threshold: float = DEFAULT_DECODE_MAGNITUDE_THRESHOLD,
-        distance_threshold: float = DEFAULT_DECODE_DISTANCE_THRESHOLD,
-        gpu_id: int = 0,
-    ) -> None:
-        """Decode all planes using the learned cosine divisors.
-
-        Parameters
-        ----------
-        magnitude_threshold : float, default 0.75
-            Minimum pixel L2 magnitude.
-        distance_threshold : float, default 0.5176
-            Maximum pixel distance to a unit-normalized codeword.
-        gpu_id : int, default 0
-            CUDA device index.
-        """
-        import cupy as cp
-
-        validate_decode_thresholds(magnitude_threshold, distance_threshold)
-        shape = self._image_data.shape
-        with cp.cuda.Device(gpu_id):
-            resident = isinstance(self._image_data, cp.ndarray) and self._fits_on_gpu(
-                shape
-            )
-            xp = cp if resident else np
-            self._scaled_pixel_images = xp.empty(shape, dtype=np.float32)
-            self._magnitude_image = xp.empty(shape[1:], dtype=np.float32)
-            self._distance_image = xp.empty(shape[1:], dtype=np.float32)
-            self._decoded_image = xp.empty(shape[1:], dtype=np.int32)
-            for z in trange(
-                shape[1], desc="decoding", leave=False, disable=not self._verbose
-            ):
-                scaled, magnitudes, distances, decoded = self._decode_plane(
-                    self._image_data[:, z], magnitude_threshold, distance_threshold
-                )
-                if resident:
-                    self._scaled_pixel_images[:, z] = scaled
-                    self._magnitude_image[z] = magnitudes
-                    self._distance_image[z] = distances
-                    self._decoded_image[z] = decoded
-                else:
-                    self._scaled_pixel_images[:, z] = cp.asnumpy(scaled)
-                    magnitudes.get(out=self._magnitude_image[z])
-                    distances.get(out=self._distance_image[z])
-                    decoded.get(out=self._decoded_image[z])
-                del scaled, magnitudes, distances, decoded
+        return (traces / prescaling[:, None]) / divisors[:, None]
 
     def _collect_cosine_training_pixels(
         self, iteration: int, gpu_id: int = 0
@@ -627,28 +537,3 @@ class _CoSiDDecoder(istDecode):
         return self._chromatic_pairs_from_barcodes(
             self._tile_idx, self.decoded_barcodes, gpu_id=gpu_id
         )
-
-    def _decode_loaded_tile(
-        self,
-        magnitude_threshold: float,
-        distance_threshold: float,
-        minimum_pixels: int,
-        gpu_id: int = 0,
-    ) -> None:
-        """Decode the loaded FOV without retaining another FOV.
-
-        Parameters
-        ----------
-        magnitude_threshold : float
-            Minimum scaled pixel L2 magnitude.
-        distance_threshold : float
-            Maximum unit-vector distance.
-        minimum_pixels : int
-            Minimum connected-component size.
-        gpu_id : int, default 0
-            Local CUDA device index.
-        """
-        self._barcodes_filtered = False
-        self._release_tile_arrays(keep_image=True)
-        self._decode_pixels(magnitude_threshold, distance_threshold, gpu_id)
-        self._extract_barcodes(minimum_pixels, gpu_id)

@@ -738,71 +738,28 @@ class _IterativeDecoder(istDecode):
             raise ValueError("lowpass_sigma must contain three values: z, y, x.")
         return sigma_zyx if all(sigma_zyx) else None
 
-    def _decode_pixels(
-        self, magnitude_threshold: Sequence[float], gpu_id: int = 0
-    ) -> None:
-        """Assign the nearest codeword one XY plane at a time.
+    def _scale_traces(self, traces: cp.ndarray) -> cp.ndarray:
+        """Subtract background, scale each readout and clip to the unit interval.
 
         Parameters
         ----------
-        magnitude_threshold : sequence of float
-            Inclusive lower and upper L2 magnitude limits.
-        gpu_id : int, default 0
-            Local CUDA device index.
+        traces : cupy.ndarray
+            Float32 intensities in bit by pixel order.
         """
         import cupy as cp
 
-        bits, planes, height, width = self._image_data.shape
-        shape = (planes, height, width)
-        self._decoded_image = np.empty(shape, dtype=np.int16)
-        self._magnitude_image = np.empty(shape, dtype=np.float16)
-        self._scaled_pixel_images = np.empty(self._image_data.shape, dtype=np.float16)
-        self._distance_image = np.empty(shape, dtype=np.float32)
-        with cp.cuda.Device(gpu_id):
-            if self._iterative_normalization_loaded:
-                background = self._iterative_background_vector
-                scale = self._iterative_normalization_vector
-            elif self._global_normalization_loaded:
-                background = self._global_background_vector
-                scale = self._global_normalization_vector
-            else:
-                scale = None
-            if scale is not None:
-                background = cp.asarray(background, dtype=cp.float32)[:bits, None]
-                scale = cp.asarray(scale[:bits], dtype=cp.float32)[:, None]
-            for z in trange(
-                planes, desc="decoding", leave=False, disable=self._verbose < 1
-            ):
-                traces = cp.asarray(self._image_data[:, z], dtype=cp.float32).reshape(
-                    bits, -1
-                )
-                if scale is not None:
-                    traces = (traces - background) / scale
-                cp.clip(traces, 0, 1, out=traces)
-                norms = cp.linalg.norm(traces, axis=0)
-                norms[norms == 0] = cp.inf
-                distance, nearest = self._calculate_distances(
-                    traces / norms, self._decoding_matrix
-                )
-                norms[norms == cp.inf] = -1
-                keep = (
-                    (distance <= self._pixel_assignment_threshold)
-                    & (norms >= magnitude_threshold[0])
-                    & (norms <= magnitude_threshold[1])
-                )
-                decoded = cp.where(keep, nearest, -1).astype(cp.int16)
-                self._suppress_excluded_codeword_assignments(
-                    decoded, nearest, self._excluded_codeword_indices
-                )
-                # Round to five decimals before storing float16 diagnostics.
-                self._decoded_image[z] = cp.asnumpy(decoded).reshape(height, width)
-                self._magnitude_image[z] = cp.asnumpy(cp.round(norms, 5)).reshape(
-                    height, width
-                )
-                self._distance_image[z] = cp.asnumpy(distance).reshape(height, width)
-                self._scaled_pixel_images[:, z] = cp.asnumpy(
-                    cp.round(traces, 5)
-                ).reshape(bits, height, width)
+        if self._iterative_normalization_loaded:
+            background = self._iterative_background_vector
+            scale = self._iterative_normalization_vector
+        elif self._global_normalization_loaded:
+            background = self._global_background_vector
+            scale = self._global_normalization_vector
+        else:
+            return cp.clip(traces, 0, 1)
+        bits = self._n_merfish_bits
+        background = cp.asarray(background[:bits], dtype=cp.float32)[:, None]
+        scale = cp.asarray(scale[:bits], dtype=cp.float32)[:, None]
+        return cp.clip((traces - background) / scale, 0, 1)
 
     def _prepare_normalization_state(
         self,

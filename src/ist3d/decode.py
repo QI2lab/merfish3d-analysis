@@ -15,7 +15,7 @@ import shapely
 from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
 from scipy.spatial import cKDTree
-from tqdm import tqdm
+from tqdm import tqdm, trange
 
 from ist3d import istDatastore
 from ist3d._gpu import _available_gpu_bytes, _gpu_memory_budget, run_gpu_workers
@@ -490,7 +490,7 @@ class istDecode:
                         self._image_data[bit] = cp.asnumpy(
                             self._lowpass_image(cp.asarray(image), sigma)
                         )
-                self._decode_pixels(options["magnitude_threshold"], gpu_id)
+                self._decode_pixels(options["magnitude_threshold"], gpu_id=gpu_id)
                 self._extract_barcodes(minimum_pixels=minimum_pixels, gpu_id=gpu_id)
 
         if not (display_results or return_results):
@@ -501,10 +501,13 @@ class istDecode:
             distances = np.where(decoded >= 0, distances, np.nan)
         else:
             distances = np.round(distances, 5).astype(np.float16)
+        magnitude = cp.asnumpy(self._magnitude_image)
+        if self._decoder == "iterative":
+            magnitude = np.round(magnitude, 5).astype(np.float16)
         images = {
             "image": cp.asnumpy(self._image_data),
             "scaled pixels": cp.asnumpy(self._scaled_pixel_images),
-            "magnitude": cp.asnumpy(self._magnitude_image),
+            "magnitude": magnitude,
             "distance": distances,
             "decoded": decoded,
         }
@@ -885,6 +888,160 @@ class istDecode:
             out=distances,
         )
         return distances.min(axis=1), distances.argmin(axis=1)
+
+    def _decode_plane(
+        self,
+        image: np.ndarray | cp.ndarray,
+        magnitude_threshold: float | Sequence[float],
+        distance_threshold: float,
+    ) -> tuple[cp.ndarray, cp.ndarray, cp.ndarray, cp.ndarray]:
+        """Scale and decode one XY plane.
+
+        Parameters
+        ----------
+        image : numpy.ndarray or cupy.ndarray
+            Registered masked readout intensities in BYX order.
+        magnitude_threshold : float or sequence of float
+            CoSiD lower limit or iterative lower and upper L2 limits.
+        distance_threshold : float
+            Maximum Euclidean distance between unit vectors.
+
+        Returns
+        -------
+        tuple of cupy.ndarray
+            Scaled BYX intensities, magnitude YX, distance YX, and decoded
+            YX codeword indices (-1 for rejected pixels).
+        """
+        import cupy as cp
+
+        traces = cp.asarray(image, dtype=cp.float32).reshape(self._n_merfish_bits, -1)
+        scaled = self._scale_traces(traces)
+        iterative = self._decoder == "iterative"
+        if iterative:
+            lower, upper = magnitude_threshold
+            distance_threshold = self._pixel_assignment_threshold
+        else:
+            lower, upper = magnitude_threshold, np.inf
+        magnitudes = cp.linalg.norm(scaled, axis=0)
+        distances = cp.ones(magnitudes.shape, dtype=cp.float32)
+        decoded = cp.full(magnitudes.shape, -1, dtype=cp.int32)
+
+        nonzero = cp.flatnonzero(magnitudes > 0)
+        if nonzero.size:
+            unit = scaled[:, nonzero] / magnitudes[nonzero][None, :]
+            nearest_distances, indices = self._calculate_distances(
+                unit, self._decoding_matrix
+            )
+            distances[nonzero] = nearest_distances
+            keep = (
+                (nearest_distances <= distance_threshold)
+                & (magnitudes[nonzero] >= lower)
+                & (magnitudes[nonzero] <= upper)
+            )
+            decoded[nonzero[keep]] = indices[keep]
+
+        if iterative:
+            self._suppress_excluded_codeword_assignments(
+                decoded, decoded, self._excluded_codeword_indices
+            )
+            magnitudes[magnitudes == 0] = -1
+            decoded = decoded.astype(cp.int16)
+            if not self._optimize_normalization_weights:
+                scaled = cp.round(scaled, 5).astype(cp.float16)
+
+        shape = image.shape[1:]
+        return (
+            scaled.reshape(image.shape),
+            magnitudes.reshape(shape),
+            distances.reshape(shape),
+            decoded.reshape(shape),
+        )
+
+    def _decode_pixels(
+        self,
+        magnitude_threshold: float | Sequence[float],
+        distance_threshold: float = DEFAULT_DECODE_DISTANCE_THRESHOLD,
+        gpu_id: int = 0,
+    ) -> None:
+        """Decode each XY plane into device or host arrays.
+
+        Parameters
+        ----------
+        magnitude_threshold : float or sequence of float
+            CoSiD lower limit or iterative lower and upper L2 limits.
+        distance_threshold : float, default 0.5176
+            Maximum pixel distance to a unit-normalized codeword.
+        gpu_id : int, default 0
+            CUDA device index.
+        """
+        import cupy as cp
+
+        iterative = self._decoder == "iterative"
+        if not iterative:
+            validate_decode_thresholds(magnitude_threshold, distance_threshold)
+        shape = self._image_data.shape
+        with cp.cuda.Device(gpu_id):
+            # Iterative fitting measures the original intensities directly.
+            keep_scaled = not self._optimize_normalization_weights
+            dtype = np.float16 if iterative else np.float32
+            stack_bytes = (
+                self._image_data.size * np.dtype(dtype).itemsize if keep_scaled else 0
+            )
+            resident = isinstance(self._image_data, cp.ndarray) and self._fits_on_gpu(
+                shape, stack_bytes
+            )
+            xp = cp if resident else np
+            if keep_scaled:
+                self._scaled_pixel_images = xp.empty(shape, dtype=dtype)
+            self._magnitude_image = xp.empty(shape[1:], dtype=np.float32)
+            self._distance_image = xp.empty(shape[1:], dtype=np.float32)
+            self._decoded_image = xp.empty(
+                shape[1:], dtype=np.int16 if iterative else np.int32
+            )
+            for z in trange(
+                shape[1], desc="decoding", leave=False, disable=not self._verbose
+            ):
+                scaled, magnitudes, distances, decoded = self._decode_plane(
+                    self._image_data[:, z], magnitude_threshold, distance_threshold
+                )
+                if keep_scaled:
+                    self._scaled_pixel_images[:, z] = (
+                        scaled if resident else cp.asnumpy(scaled)
+                    )
+                if resident:
+                    self._magnitude_image[z] = magnitudes
+                    self._distance_image[z] = distances
+                    self._decoded_image[z] = decoded
+                else:
+                    magnitudes.get(out=self._magnitude_image[z])
+                    distances.get(out=self._distance_image[z])
+                    decoded.get(out=self._decoded_image[z])
+                del scaled, magnitudes, distances, decoded
+
+    def _decode_loaded_tile(
+        self,
+        magnitude_threshold: float | Sequence[float],
+        distance_threshold: float,
+        minimum_pixels: int,
+        gpu_id: int = 0,
+    ) -> None:
+        """Decode the loaded FOV without retaining another FOV.
+
+        Parameters
+        ----------
+        magnitude_threshold : float or sequence of float
+            CoSiD lower limit or iterative lower and upper L2 limits.
+        distance_threshold : float
+            Maximum unit-vector distance.
+        minimum_pixels : int
+            Minimum connected-component size.
+        gpu_id : int, default 0
+            Local CUDA device index.
+        """
+        self._barcodes_filtered = False
+        self._release_tile_arrays(keep_image=True)
+        self._decode_pixels(magnitude_threshold, distance_threshold, gpu_id)
+        self._extract_barcodes(minimum_pixels, gpu_id)
 
     def _label_components(
         self, decoded: cp.ndarray, minimum: int, maximum: int | None = None
