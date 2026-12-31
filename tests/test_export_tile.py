@@ -6,7 +6,7 @@ import pytest
 import tifffile
 from typer.testing import CliRunner
 
-from ist3d.cli.qi2lab_microscopes import export_tile as exporter
+from ist3d.cli import export_tile as exporter
 
 
 @pytest.fixture

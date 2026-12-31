@@ -143,7 +143,7 @@ def _load_tile_multichannel_msim(
 @app.command()
 def fuse_all_channels(
     root_path: Annotated[
-        Path, typer.Argument(help="Experiment root containing istdatastore.")
+        Path, typer.Argument(help="Existing datastore or experiment directory.")
     ],
     write_ome_tiffs: Annotated[
         bool,
@@ -200,7 +200,7 @@ def fuse_all_channels(
     Parameters
     ----------
     root_path : pathlib.Path
-        Experiment root containing the ``istdatastore`` directory.
+        Existing datastore or experiment directory containing istdatastore.
     write_ome_tiffs : bool, default=False
         Write one full-resolution tiled OME-TIFF for each fused channel when
         ``True``.

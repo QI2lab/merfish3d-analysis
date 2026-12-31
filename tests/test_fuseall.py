@@ -4,7 +4,7 @@ import tifffile
 from multiview_stitcher import msi_utils, spatial_image_utils
 from typer.testing import CliRunner
 
-from ist3d.cli.qi2lab_microscopes import fuseall
+from ist3d.cli import fuseall
 
 
 @pytest.mark.integration

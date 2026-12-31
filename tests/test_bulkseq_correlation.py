@@ -9,7 +9,7 @@ import pandas as pd
 import pytest
 from typer.testing import CliRunner
 
-from ist3d.cli.qi2lab_microscopes.bulkseq_correlation import app
+from ist3d.cli.bulkseq_correlation import app
 
 
 @pytest.mark.integration
