@@ -1,34 +1,11 @@
-"""
-Align acquisition rounds on the GPU and stitch tiles with multiview-stitcher.
+"""Preprocess native images, align acquisition rounds and stitch tiles."""
 
-This module registers fiducial rounds to the first fiducial round, saves the
-unwarped deconvolved readout data and U-FISH predictions, and records the
-transforms needed by pixel decoding. If enabled, SOFIMA estimates a residual
-deformable field after affine registration. The field is saved as an
-``(3, z, y, x)`` XYZ-channel map whose vectors point from round001 reference
-pixels toward the affine-initialized moving round; the map origin is the
-SOFIMA patch center, not the image corner.
-
-"""
-
-import multiprocessing as mp
-import os
-import warnings
-
-from ist3d.utils.dataio import time_stamp
-
-warnings.filterwarnings(
-    "ignore",
-    category=FutureWarning,
-    message=r".*cupyx\.jit\.rawkernel is experimental.*",
-)
-warnings.filterwarnings(
-    "ignore", category=UserWarning, message=r".*block stride.*last level.*"
-)
+from __future__ import annotations
 
 import gc
+import multiprocessing as mp
+import os
 import timeit
-from collections.abc import Sequence
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import KW_ONLY, dataclass, field
 from itertools import batched
@@ -37,56 +14,57 @@ from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 
-from ist3d import istDatastore
 from ist3d.storage import PREDICTOR_IMAGE
-from ist3d.storage.mvs import fuse_views_to_scene, fusion_batch_options
+from ist3d.utils.dataio import time_stamp
 from ist3d.utils.local_registration import (
     _registration_diag,
     register_pair_to_fixed,
     round_to_world_affine_zyx_um,
     warp_array_to_reference_gpu,
 )
-from ist3d.utils.sofima_registration import SofimaRegistrationConfig
+from ist3d.utils.sofima_registration import (
+    SofimaRegistrationConfig,
+)
 from ist3d.utils.spacing import round_pixel_size_um
 
 if TYPE_CHECKING:
-    import pandas as pd
-    from numpy.typing import ArrayLike
-    from tensorstore import TensorStore
+    from collections.abc import Sequence
+    from typing import TypedDict
 
-_SPAWN_CONTEXT = mp.get_context("spawn")
+    import pandas as pd
+    from tensorstore import TensorStore
+    from xarray import DataTree
+
+    from ist3d import istDatastore
+
+    class _ImageSelection(TypedDict, total=False):
+        round: int
+        bit: int
+        channel: int
 
 
 @dataclass(frozen=True)
 class GlobalRegistrationConfig:
-    """Configure global multiview-stitcher registration.
+    """Configure first-round registration and fusion with multiview-stitcher.
 
     Parameters
     ----------
-    registration_binning_zyx : tuple[int, int, int], default (3, 6, 6)
-        Integer registration downsampling factors in ZYX order.
+    registration_binning_zyx : tuple of int, default (3, 6, 6)
+        Downsampling factors for pairwise registration in ZYX order.
     reg_channel_index : int, default 0
-        Image channel index used to register tiles.
+        Zero-based channel used to register tiles.
     post_registration_do_quality_filter : bool, default True
-        Remove low-quality pairwise registration links before resolving tile
-        transforms.
+        Remove low-quality pairwise links before groupwise registration.
     reference_view : int, default 0
-        Zero-based tile index fixed during groupwise transform resolution.
-    transform : str, default 'translation'
-        MVS transform family used for groupwise resolution.
+        Zero-based tile index held fixed in the groupwise fit.
+    transform : str, default "translation"
+        MVS transform family for groupwise registration.
     n_parallel_pairwise_regs : int, default 1
-        Maximum number of concurrent pairwise tile registrations.
-    fusion_workers : int | None, default None
-        Number of direct-to-Zarr fusion workers; None uses the available CPU
-        count.
-    affine_round_decimals : int | None, default 2
-        Decimal places retained in stored global transforms; None disables
-        rounding.
-
-    Notes
-    -----
-    MVS transform-key strings are internal identifiers shared by image loading,
-    registration, and fusion.
+        Concurrent pairwise tile registrations.
+    fusion_workers : int or None, default None
+        Fusion processes. None uses the available CPUs.
+    affine_round_decimals : int or None, default 2
+        Decimal places retained in global affines. None disables rounding.
     """
 
     registration_binning_zyx: tuple[int, int, int] = (3, 6, 6)
@@ -97,6 +75,9 @@ class GlobalRegistrationConfig:
     n_parallel_pairwise_regs: int = 1
     fusion_workers: int | None = None
     affine_round_decimals: int | None = 2
+
+
+_SPAWN_CONTEXT = mp.get_context("spawn")
 
 
 def _restrict_worker_to_assigned_gpu(gpu_id: int) -> int:
@@ -289,69 +270,23 @@ def _process_sofima_rounds_on_gpu(
         _release_worker_gpu_memory()
 
 
-def _read_fiducial_sim(
-    array: Any,
-    scale: dict[str, float],
-    translation: dict[str, float],
-    affine_zyx_px: Any,
-    transform_key: str,
-) -> Any:
-    """Attach datastore coordinates to MVS's Zarr-backed SpatialImage.
-
-    MVS singleton-axis expansion needs an unlabeled Zarr v3 handle. Remove
-    labels from the handle only; retain the stored axis order in ``dims``.
-
-    Parameters
-    ----------
-    array : zarr.Array
-        Datastore-provided Zarr handle for MVS direct access.
-    scale : dict[str, float]
-        Physical pixel spacing by spatial dimension.
-    translation : dict[str, float]
-        Stage-derived physical origin by spatial dimension.
-    affine_zyx_px : Any
-        Camera-to-stage affine transform loaded from datastore metadata.
-    transform_key : str
-        Transform key used for stage metadata in the returned SpatialImage.
-    """
-    import zarr
-    from multiview_stitcher import spatial_image_utils as si_utils
-
-    metadata = array.metadata.to_dict()
-    dims = tuple(metadata.pop("dimension_names"))
-    array = zarr.Array(zarr.AsyncArray(metadata=metadata, store_path=array.store_path))
-    return si_utils.get_sim_from_array(
-        cast("ArrayLike", array),
-        dims=dims,
-        scale=scale,
-        translation=translation,
-        affine=affine_zyx_px,
-        transform_key=transform_key,
-    )
-
-
-def max_projection_from_fused_array(array: "TensorStore") -> np.ndarray:
-    """Return a YX max projection from a lazy, labeled fused volume.
+def max_projection_from_fused_array(array: TensorStore) -> np.ndarray:
+    """Project a lazy fused volume along Z in bounded lateral blocks.
 
     Parameters
     ----------
     array : tensorstore.TensorStore
-        Fused image with Z, Y, X axes and optional singleton nonspatial axes.
+        Fused ZYX pixels with optional leading singleton axes.
     """
     import tensorstore as ts
 
-    # Fiducial volumes can carry singleton T and C axes.
-    selection = tuple(slice(None) if dim in "zyx" else 0 for dim in array.domain.labels)
-    volume = array[selection].transpose(["z", "y", "x"])
+    volume = array[(0,) * (array.ndim - 3)]
     view = ts.downsample(volume, (volume.shape[0], 1, 1), method="max")[0]
+    height, width = view.shape
     projection = np.empty(view.shape, dtype=view.dtype.numpy_dtype)
-    # Read one lateral tile at a time, rather than loading the fused volume.
-    for y in range(0, projection.shape[0], 1024):
-        for x in range(0, projection.shape[1], 1024):
-            region = (
-                slice(y, min(y + 1024, projection.shape[0])),
-                slice(x, min(x + 1024, projection.shape[1])),
-            )
+    for y in range(0, height, 1024):
+        for x in range(0, width, 1024):
+            region = np.s_[y : min(y + 1024, height), x : min(x + 1024, width)]
             projection[region] = view[region].read().result()
     return projection
 
@@ -714,78 +649,44 @@ class istPreprocess:
         self._apply_registration_to_bits()
 
     def load_global_fiducial_views(
-        self,
-        *,
-        use_stored_global_transforms: bool = False,
-    ) -> list[Any]:
-        """Load native fiducial views with stage or stored global transforms.
+        self, *, use_stored_global_transforms: bool = False
+    ) -> list[DataTree]:
+        """Load lazy first-round fiducials in datastore tile order.
 
         Parameters
         ----------
         use_stored_global_transforms : bool, default False
-            Attach saved global transforms instead of only stage metadata.
-
-        Returns
-        -------
-        list
-            Multiview-stitcher images in datastore tile order. Pixels remain lazy.
+            Apply saved world corrections after stage and camera placement.
         """
         from multiview_stitcher import msi_utils, param_utils
 
-        stage_transform_key = "stage_metadata"
-        global_transform_key = "global_registered"
-        scale = dict(zip("zyx", self.datastore.voxel_size_zyx_um, strict=True))
-        reference_round_id = self.datastore.round_ids[0]
-        msims = []
+        from ist3d.storage.mvs import tile_view
 
-        for tile_index, tile_id in enumerate(self.datastore.tile_ids):
-            if self.verbose >= 1:
-                print(
-                    time_stamp(),
-                    "Loading global registration input "
-                    f"tile={tile_id} ({tile_index + 1}/{len(self.datastore.tile_ids)})",
-                )
-            tile_position_zyx_um, affine_zyx_px = (
-                self.datastore.load_local_stage_position_zyx_um(
-                    tile_id, reference_round_id
-                )
+        store = self.datastore
+        views = []
+        for tile in store.tile_ids:
+            position, camera = cast(
+                "tuple[np.ndarray, np.ndarray]",
+                store.load_local_stage_position_zyx_um(tile, 0),
             )
-            array = self.datastore.load_local_fusion_image(
-                tile_id, round=reference_round_id, decon_fiducial=self.decon_fiducial
-            )
-            sim = _read_fiducial_sim(
-                array=array,
-                scale=scale,
-                translation=dict(
-                    zip("zyx", np.round(tile_position_zyx_um, 2), strict=True)
+            view = tile_view(
+                store.load_local_fusion_image(
+                    tile, round=0, decon_fiducial=self.decon_fiducial
                 ),
-                affine_zyx_px=affine_zyx_px,
-                transform_key=stage_transform_key,
+                store.voxel_size_zyx_um,
+                position,
+                camera,
             )
-            msim = msi_utils.get_msim_from_sim(sim, scale_factors=[])
-
             if use_stored_global_transforms:
-                affine_zyx_um, _origin_zyx_um, _spacing_zyx_um = (
-                    self.datastore.load_global_coord_xforms_um(tile=tile_id)
-                )
+                affine, _, _ = store.load_global_coord_xforms_um(tile)
                 msi_utils.set_affine_transform(
-                    msim,
-                    param_utils.affine_to_xaffine(
-                        np.asarray(affine_zyx_um, dtype=np.float32)
-                    ),
-                    transform_key=global_transform_key,
-                    base_transform_key=stage_transform_key,
+                    view,
+                    param_utils.affine_to_xaffine(affine),
+                    transform_key="global_registered",
+                    base_transform_key="stage_metadata",
                 )
-
-            msims.append(msim)
-            if self.verbose >= 1:
-                print(
-                    time_stamp(),
-                    f"Loaded global registration input tile={tile_id}",
-                )
-            gc.collect()
-
-        return msims
+            views.append(view)
+        return views
 
     def global_register(
         self, create_max_proj_tiff: bool = True, *, fuse_segmentation: bool = True
@@ -888,152 +789,122 @@ class istPreprocess:
 
     def fuse_global_fiducial_views(
         self,
-        msims: list[Any],
+        msims: list[DataTree],
         *,
         create_max_proj_tiff: bool = True,
         fuse_segmentation: bool = True,
     ) -> None:
-        """Write registered views on the downsampled fiducial segmentation grid.
+        """Fuse registered views and save a calibrated maximum-Z projection.
 
         Parameters
         ----------
-        msims : list
-            Multiview-stitcher images carrying global_registered transforms.
+        msims : list of xarray.DataTree
+            Multiview-stitcher images with global_registered transforms.
         create_max_proj_tiff : bool, default True
-            Also write the fiducial maximum-Z OME-TIFF.
+            Also export the fiducial maximum-Z projection as OME-TIFF.
         fuse_segmentation : bool, default True
-            Fuse configured segmentation sources on the same world grid.
+            Fuse configured stains on the fiducial world grid.
         """
-        # Downsample square camera pixels toward the Z step in tenths of a pixel.
-        z_step, pixel_size, _ = self.datastore.voxel_size_zyx_um
-        fused_pixel = round_pixel_size_um(pixel_size * np.round(z_step / pixel_size, 1))
-        output_spacing = {"z": z_step, "y": fused_pixel, "x": fused_pixel}
+        from ist3d.storage.mvs import fuse_views_to_scene, fusion_batch_options
 
-        if self.verbose >= 1:
-            print(time_stamp(), "Starting global fiducial fusion.")
-        fusion_start_time = timeit.default_timer()
-        options = fusion_batch_options(
-            (
-                self.global_registration_config or GlobalRegistrationConfig()
-            ).fusion_workers
-        )
+        store = self.datastore
+        # Downsample square camera pixels toward the Z step in tenths of a pixel.
+        z_step, pixel_size, _ = store.voxel_size_zyx_um
+        fused_pixel = round_pixel_size_um(pixel_size * np.round(z_step / pixel_size, 1))
+        config = self.global_registration_config or GlobalRegistrationConfig()
+        options = fusion_batch_options(config.fusion_workers)
+        self._progress("Fusing registered fiducials.")
         grid = fuse_views_to_scene(
-            self.datastore,
+            store,
             msims,
             fusion_type="fiducial",
-            output_spacing=output_spacing,
+            output_spacing={"z": z_step, "y": fused_pixel, "x": fused_pixel},
             batch_options=options,
             verbose=self.verbose >= 1,
         )
         if fuse_segmentation:
             self._fuse_segmentation_sources(grid, options)
 
-        fused_array, metadata = cast(
+        array, metadata = cast(
             "tuple[TensorStore, dict[str, Any]]",
-            self.datastore.load_global_fused_image(return_future=None),
+            store.load_global_fused_image(return_future=None),
         )
-        if self.verbose >= 1:
-            print(
-                time_stamp(),
-                "Finished direct-to-Zarr fiducial fusion "
-                f"elapsed_s={timeit.default_timer() - fusion_start_time:.2f}",
-            )
-
-        gc.collect()
-
-        projection = max_projection_from_fused_array(fused_array)
-        self.datastore.save_global_fiducial_projection(
+        projection = max_projection_from_fused_array(array)
+        store.save_global_fiducial_projection(
             projection,
             affine_zyx_um=metadata["affine_zyx_um"],
             origin_zyx_um=metadata["origin_zyx_um"],
             spacing_zyx_um=metadata["spacing_zyx_um"],
         )
-
         if create_max_proj_tiff:
-            projection_start_time = timeit.default_timer()
-            self.datastore.save_calibrated_tiff(
+            store.save_calibrated_tiff(
                 projection,
-                self.datastore.fiducial_projection_tiff_path,
+                store.fiducial_projection_tiff_path,
                 fused_pixel,
                 tile_shape_yx=(1024, 1024),
             )
-            if self.verbose >= 1:
-                print(
-                    time_stamp(),
-                    "Finished fused max-projection TIFF "
-                    f"elapsed_s={timeit.default_timer() - projection_start_time:.2f}",
-                )
-
-        self.datastore.datastore_state = {"GlobalRegistered": True, "Fused": True}
-
-        if self.verbose >= 1:
-            print(
-                time_stamp(),
-                "Finished global fiducial fusion "
-                f"elapsed_s={timeit.default_timer() - fusion_start_time:.2f}",
-            )
+        store.datastore_state = {"GlobalRegistered": True, "Fused": True}
+        self._progress("Finished global fiducial fusion.")
 
     def _fuse_segmentation_sources(
-        self,
-        grid: dict[str, Any],
-        batch_options: dict[str, Any],
+        self, grid: dict[str, Any], batch_options: dict[str, Any]
     ) -> None:
-        """Fuse distinct segmentation volumes on the registered fiducial grid.
+        """Fuse each distinct stain on the registered fiducial grid.
 
         Parameters
         ----------
         grid : dict
             Fiducial shape in pixels and world origin and spacing in micrometers.
         batch_options : dict
-            Existing MVS fusion worker options.
+            Shared multiview-stitcher fusion worker options.
         """
-        from multiview_stitcher import msi_utils
+        from ist3d.storage.mvs import fuse_views_to_scene, tile_view
 
-        datastore = self.datastore
-        scale = dict(zip("zyx", datastore.voxel_size_zyx_um, strict=True))
-        fused = {"fiducial"}
-        for role, (round_idx, channel) in datastore.segmentation_sources.items():
-            product = datastore.segmentation_fusion_type(role)
-            if product in fused:
+        store = self.datastore
+        for role, (r, channel) in store.segmentation_sources.items():
+            if store.segmentation_fusion_type(role) != role:
                 continue
             views = []
-            for tile in datastore.tile_ids:
-                position, camera = datastore.load_local_stage_position_zyx_um(tile, 0)
-                global_affine, _, _ = datastore.load_global_coord_xforms_um(tile)
+            for tile in store.tile_ids:
+                position, camera = cast(
+                    "tuple[np.ndarray, np.ndarray]",
+                    store.load_local_stage_position_zyx_um(tile, 0),
+                )
+                global_affine, _, _ = store.load_global_coord_xforms_um(tile)
                 local_affine = (
                     np.eye(4, dtype=np.float32)
-                    if round_idx == 0
-                    else datastore.load_local_round_transform_zyx_um(tile, round_idx)
+                    if r == 0
+                    else store.load_local_round_transform_zyx_um(tile, r)
                 )
                 if global_affine is None or local_affine is None:
                     raise RuntimeError(f"Missing registration for {tile}, {role}.")
                 affine = round_to_world_affine_zyx_um(
                     position, camera, global_affine, local_affine
                 )
-                array = datastore.load_local_fusion_image(
+                array = store.load_local_fusion_image(
                     tile,
-                    round=round_idx,
+                    round=r,
                     channel=channel,
                     decon_fiducial=self.decon_fiducial,
                     decon_readout=self.decon_readout,
                 )
-                sim = _read_fiducial_sim(
-                    array=array,
-                    scale=scale,
-                    translation=dict(zip("zyx", np.round(position, 2), strict=True)),
-                    affine_zyx_px=affine,
-                    transform_key="global_registered",
+                views.append(
+                    tile_view(
+                        array,
+                        store.voxel_size_zyx_um,
+                        position,
+                        affine,
+                        transform_key="global_registered",
+                    )
                 )
-                views.append(msi_utils.get_msim_from_sim(sim, scale_factors=[]))
             fuse_views_to_scene(
-                datastore,
+                store,
                 views,
-                fusion_type=product,
+                fusion_type=role,
                 output_stack_properties=grid,
                 batch_options=batch_options,
                 verbose=self.verbose >= 1,
             )
-            fused.add(product)
 
     def _generate_registrations(self) -> None:
         """Register fiducials to the first round and save local transforms.
