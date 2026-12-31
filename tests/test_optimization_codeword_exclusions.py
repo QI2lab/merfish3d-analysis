@@ -1,6 +1,5 @@
 from pathlib import Path
 
-import cupy as cp
 import numpy as np
 import pandas as pd
 import pytest
@@ -95,7 +94,6 @@ def test_cli_rejects_exclusions_when_optimization_will_not_run(
 
 
 @pytest.mark.unit
-@pytest.mark.gpu
 def test_resolve_exclusions_is_exact_deduplicated_and_index_stable(decoder) -> None:
     """Resolve exclusions is exact deduplicated and index stable.
 
@@ -113,7 +111,6 @@ def test_resolve_exclusions_is_exact_deduplicated_and_index_stable(decoder) -> N
 
 
 @pytest.mark.unit
-@pytest.mark.gpu
 def test_resolve_exclusions_rejects_removing_entire_codebook(decoder) -> None:
     """Resolve exclusions rejects removing entire codebook.
 
@@ -141,6 +138,8 @@ def test_excluded_winner_becomes_background_without_index_fallback() -> None:
 @pytest.mark.gpu
 def test_exclusion_indices_are_converted_for_array_module() -> None:
     """Exclusion indices are converted for array module."""
+    import cupy as cp
+
     decoded = cp.asarray([0, 1, 2], dtype=cp.int16)
     nearest = cp.asarray([0, 1, 2], dtype=cp.int16)
 

@@ -168,7 +168,6 @@ def test_decode_requires_iterative_normalization_for_new_run(image_datastore):
 
 
 @pytest.mark.unit
-@pytest.mark.gpu
 @pytest.mark.parametrize("reflected", [False, True])
 def test_cell_mask_rasterizes_global_segmentation_into_tile_pixels(
     image_datastore, reflected
@@ -221,7 +220,6 @@ def test_global_normalization_pixel_selection_excludes_noncell_voxels() -> None:
 
 
 @pytest.mark.unit
-@pytest.mark.gpu
 def test_present_empty_segmentation_does_not_fall_back_to_all_pixels(
     image_datastore,
 ) -> None:
@@ -262,7 +260,6 @@ def test_present_empty_segmentation_does_not_fall_back_to_all_pixels(
 
 
 @pytest.mark.unit
-@pytest.mark.gpu
 @pytest.mark.parametrize(
     "features, expected",
     [
@@ -310,7 +307,6 @@ def test_iterative_normalization_selects_requested_features(
 
 
 @pytest.mark.unit
-@pytest.mark.gpu
 def test_all_features_bypasses_mask_loading_and_selects_all_voxels(image_datastore):
     """All features bypasses mask loading and selects all voxels.
 
