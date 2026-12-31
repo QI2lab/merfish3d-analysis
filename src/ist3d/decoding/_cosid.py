@@ -18,7 +18,7 @@ from cuvs.distance import pairwise_distance
 from tqdm.auto import trange
 
 from ist3d import istDatastore, istDecode
-from ist3d._gpu import run_gpu_workers
+from ist3d._gpu import _gpu_memory_budget, _is_gpu_memory_error, run_gpu_workers
 from ist3d.utils.chromatic import ChromaticAffineEstimationConfig
 from ist3d.utils.cosine import (
     DEFAULT_DECODE_DISTANCE_THRESHOLD,
@@ -33,7 +33,6 @@ from ist3d.utils.dataio import time_stamp
 from ist3d.utils.decode_warping import (
     optimizer_calibration_is_applicable,
 )
-from ist3d.utils.rlgc import _gpu_memory_budget, _is_gpu_memory_error
 
 FitStage = Literal["histograms", "chromatic", "training"]
 

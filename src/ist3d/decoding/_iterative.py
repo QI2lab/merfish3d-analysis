@@ -25,7 +25,7 @@ from skimage.measure import regionprops_table
 from tqdm.auto import tqdm, trange
 
 from ist3d import istDatastore, istDecode
-from ist3d._gpu import run_gpu_workers
+from ist3d._gpu import _gpu_memory_budget, run_gpu_workers
 from ist3d.decode import (
     DEFAULT_DECODE_DISTANCE_THRESHOLD,
     DEFAULT_DECODE_LOWPASS_SIGMA,
@@ -36,7 +36,6 @@ from ist3d.utils.dataio import time_stamp
 from ist3d.utils.decode_warping import (
     optimizer_calibration_is_applicable,
 )
-from ist3d.utils.rlgc import _gpu_memory_budget
 
 warnings.filterwarnings(
     "ignore",

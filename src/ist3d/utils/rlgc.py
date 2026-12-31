@@ -15,8 +15,7 @@ import gc
 import logging
 import math
 from collections import deque
-from collections.abc import Callable, Generator, Sequence
-from contextlib import contextmanager
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from itertools import product
 from pathlib import Path
@@ -27,6 +26,8 @@ import numpy as np
 from cupyx.scipy.fft import irfftn
 from cupyx.scipy.fft import next_fast_len as next_gpu_fft_size
 from tqdm import tqdm
+
+from ist3d._gpu import _gpu_memory_budget, _is_gpu_memory_error
 
 
 def clear_rlgc_caches(clear_memory_pool: bool = False) -> None:
@@ -136,38 +137,6 @@ def _observed_region_slices(
         Padding before and after each axis in pixels.
     """
     return tuple(slice(before, -after or None) for before, after in pad_width)
-
-
-@contextmanager
-def _gpu_memory_budget(gpu_id: int) -> Generator[None]:
-    """Bound default-pool allocations to physical device memory during an attempt.
-
-    Parameters
-    ----------
-    gpu_id : int
-        CUDA device used by the solver.
-
-    Yields
-    ------
-    None
-        Device state and FFT workspaces use the available physical memory,
-        including this process's reusable allocations. Respect a caller's tighter
-        limit and restore it on success or failure. This makes
-        allocation fallback effective on systems that otherwise spill into shared
-        GPU memory instead of raising an allocation error.
-    """
-    with cp.cuda.Device(gpu_id):
-        pool = cp.get_default_memory_pool()
-        original_limit = pool.get_limit()
-        free_bytes, total_bytes = cp.cuda.runtime.memGetInfo()
-        budget = max(1, min(total_bytes, free_bytes + pool.total_bytes()))
-        if original_limit:
-            budget = min(budget, original_limit)
-        pool.set_limit(size=budget)
-        try:
-            yield
-        finally:
-            pool.set_limit(size=original_limit)
 
 
 def pad_for_linear_fft(
@@ -304,20 +273,6 @@ def _split_counts(
     if cp.any(remainder):
         first += remainder * (rng.random(remainder.shape, dtype=cp.float32) < 0.5)
     return first, shifted - first
-
-
-def _is_gpu_memory_error(exc: BaseException) -> bool:
-    """Identify CUDA allocation failures eligible for crop fallback.
-
-    Parameters
-    ----------
-    exc : BaseException
-        Exception raised by an attempted reconstruction.
-    """
-    return isinstance(exc, cp.cuda.memory.OutOfMemoryError) or any(
-        code in str(exc).lower()
-        for code in ("out of memory", "out_of_memory", "alloc_failed")
-    )
 
 
 def _prepare_inputs(

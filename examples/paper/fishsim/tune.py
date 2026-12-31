@@ -11,13 +11,13 @@ from scoring import SCENARIOS, score_field
 from thresholds import operating_points, sweep
 
 from ist3d import istDatastore, istDecode
+from ist3d._gpu import _gpu_memory_budget
 from ist3d.utils.cosine import (
     DEFAULT_DECODE_MAGNITUDE_THRESHOLD,
     DEFAULT_UFISH_THRESHOLD,
     CosineOptimizationConfig,
 )
 from ist3d.utils.dataio import resolve_datastore_path
-from ist3d.utils.rlgc import _gpu_memory_budget
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "shared"))
 

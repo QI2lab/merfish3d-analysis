@@ -13,6 +13,7 @@ from decode import FIELDS, check_fields, fit, make_decoder
 from sweep import WORLD, metrics, reference, retained
 
 from ist3d import istDatastore, istDecode
+from ist3d._gpu import _gpu_memory_budget
 from ist3d.utils.cosine import fit_cosine_divisors
 from ist3d.utils.dataio import resolve_datastore_path
 from ist3d.utils.decode_warping import (
@@ -20,7 +21,6 @@ from ist3d.utils.decode_warping import (
     load_optimizer_chromatic_affine,
     map_round_points_to_reference,
 )
-from ist3d.utils.rlgc import _gpu_memory_budget
 
 LOCAL_COORDS = ["z", "y", "x"]
 GRID = tuple(product((0.001, 0.002, 0.005, 0.01), (0.01, 0.1, 0.5, 1, 2)))
