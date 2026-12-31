@@ -7,6 +7,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import tifffile
+from laminar_insets import MOP_TILES, TISSUE_WINDOWS
 from sweep import WORLD, components, registered, retained
 
 from ist3d import istDatastore
@@ -217,7 +218,7 @@ def prepare(sample: str, source: Path, output: Path, upstream: bool) -> None:
                 del decoder, selected
             del calls
     pd.DataFrame(rows).to_csv(root / "index.csv", index=False)
-    for tile in {"culture": (), "tissue": (30, 53), "zhuang": (278,)}[sample]:
+    for tile in {"culture": (), "tissue": TISSUE_WINDOWS, "zhuang": MOP_TILES}[sample]:
         projection(ds, source, tile, root)
 
 
