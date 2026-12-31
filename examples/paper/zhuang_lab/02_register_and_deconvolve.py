@@ -12,7 +12,8 @@ from pathlib import Path
 
 import typer
 
-from ist3d import istDatastore
+from ist3d import istDatastore, istPreprocess
+from ist3d.preprocess import GlobalRegistrationConfig
 from ist3d.utils.dataio import resolve_datastore_path
 
 app = typer.Typer(pretty_exceptions_enable=False)
@@ -28,62 +29,34 @@ def local_register_data(root_path: Path, decon_readouts: bool = False) -> None:
     decon_readouts : bool, default False
         Run independent XY RLGC on each readout plane before U-FISH.
     """
-    from ist3d.preprocess import istPreprocess
-
-    # initialize datastore
-    datastore_path = resolve_datastore_path(root_path)
-    datastore = istDatastore(datastore_path)
-
-    # initialize registration class
-    registration_factory = istPreprocess(
-        datastore=datastore,
+    datastore = istDatastore(resolve_datastore_path(root_path))
+    processor = istPreprocess(
+        datastore,
         decon_fiducial=False,
         decon_readout=decon_readouts,
         perform_deformable_registration=False,
-        overwrite_outputs=False,
-        crop_yx_decon=2048,
     )
-
-    # run local registration across rounds
-    registration_factory.register_all_tiles()
-
-    # update datastore state
-    datastore.datastore_state = {"LocalRegistered": True}
+    processor.register_all_tiles()
 
 
-def global_register_data(
-    root_path: Path, create_max_proj_tiff: bool | None = True
-) -> None:
+def global_register_data(root_path: Path, create_max_proj_tiff: bool = True) -> None:
     """Register first-round tiles and write downsampled fusion.
 
     Parameters
     ----------
     root_path : Path
         Experiment root or datastore directory.
-
-    create_max_proj_tiff : Optional[bool]
-        Also write a maximum-projection TIFF in the fiducial_projection_tiff
-        directory when fusion runs. Fusion also creates the projection Scene.
-        Default = True.
+    create_max_proj_tiff : bool, default True
+        Also export the maximum-Z projection as OME-TIFF.
     """
-    from ist3d.preprocess import (
-        GlobalRegistrationConfig,
-        istPreprocess,
-    )
-
-    datastore_path = resolve_datastore_path(root_path)
-    datastore = istDatastore(datastore_path)
-    registration_factory = istPreprocess(
-        datastore=datastore,
-        perform_deformable_registration=False,
-        global_registration=True,
+    datastore = istDatastore(resolve_datastore_path(root_path))
+    processor = istPreprocess(
+        datastore,
         global_registration_config=GlobalRegistrationConfig(
-            registration_binning_zyx=(1, 3, 3),
+            registration_binning_zyx=(1, 3, 3)
         ),
     )
-    registration_factory.global_register(
-        create_max_proj_tiff=bool(create_max_proj_tiff)
-    )
+    processor.global_register(create_max_proj_tiff=create_max_proj_tiff)
 
 
 @app.command()
@@ -114,7 +87,7 @@ def main(
     if not global_only:
         local_register_data(root_path, decon_readouts)
     if not local_only:
-        global_register_data(root_path, create_max_proj_tiff=True)
+        global_register_data(root_path)
 
 
 if __name__ == "__main__":

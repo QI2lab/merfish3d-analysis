@@ -5,9 +5,8 @@ from pathlib import Path
 
 import numpy as np
 
-from ist3d import istDatastore
-from ist3d.preprocess import GlobalRegistrationConfig, istPreprocess
-from ist3d.storage.ome import edit_scene
+from ist3d import istDatastore, istPreprocess
+from ist3d.preprocess import GlobalRegistrationConfig
 from ist3d.utils.dataio import resolve_datastore_path
 
 
@@ -30,10 +29,9 @@ def preprocess(output: Path) -> None:
         ),
     )
     registration.register_all_tiles()
-    ds.datastore_state = {"LocalRegistered": True}
     if ds.num_rounds == 9:
         # Tissue fields are edge to edge. There is no overlap for pairwise fitting.
-        with edit_scene(ds.tile_scene_path):
+        with ds.edit_tile_scene():
             for tile in ds.tile_ids:
                 origin, _ = ds.load_local_stage_position_zyx_um(tile, 0)
                 ds.save_global_coord_xforms_um(
