@@ -527,7 +527,7 @@ def _run_simulation_decode_and_f1(
     search_radius: float,
     magnitude_threshold: float,
     case_label: str,
-    minimum_pixels_per_rna: int | None = None,
+    minimum_pixels_per_rna: int = DEFAULT_MINIMUM_PIXELS,
     skip_optimization: bool = False,
     duplicate_radius_xy: float | None = None,
     duplicate_radius_z: float | None = None,
@@ -546,7 +546,7 @@ def _run_simulation_decode_and_f1(
         Minimum scaled trace magnitude.
     case_label : str
         Case identifier in timing records.
-    minimum_pixels_per_rna : int or None
+    minimum_pixels_per_rna : int
         Minimum connected-component size in pixels or voxels.
     skip_optimization : bool
         Reuse saved normalization vectors.
@@ -618,7 +618,7 @@ def _run_simulation_pipeline(
     synthetic_chromatic_aberration: bool = False,
     estimate_chromatic_affines: bool = False,
     magnitude_threshold: float = DEFAULT_DECODE_MAGNITUDE_THRESHOLD,
-    minimum_pixels_per_rna: int | None = None,
+    minimum_pixels_per_rna: int = DEFAULT_MINIMUM_PIXELS,
     case_label: str | None = None,
     decoder_method: str = "iterative",
 ) -> tuple[dict[str, float], dict[str, float], dict[str, float]]:
@@ -638,8 +638,8 @@ def _run_simulation_pipeline(
         Estimate chromatic transforms during decoder calibration.
     magnitude_threshold : float
         Minimum scaled trace magnitude.
-    minimum_pixels_per_rna : int or None
-        Minimum connected region size. None uses the decoder default.
+    minimum_pixels_per_rna : int
+        Minimum connected region size.
     case_label : str or None
         Progress label. None uses the case directory name.
     decoder_method : str, default "iterative"

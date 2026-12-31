@@ -11,6 +11,8 @@ import pandas as pd
 import typer
 
 from ist3d import istDatastore, istDecode
+from ist3d.decode import DEFAULT_MINIMUM_PIXELS
+from ist3d.utils.cosine import DEFAULT_DECODE_MAGNITUDE_THRESHOLD
 from ist3d.utils.dataio import resolve_datastore_path
 from ist3d.utils.metrics import calculate_F1_with_radius
 
@@ -19,10 +21,11 @@ app = typer.Typer(pretty_exceptions_enable=False)
 
 def decode_pixels(
     root_path: Path,
-    minimum_pixels_per_RNA: int | None = None,
+    minimum_pixels_per_RNA: int = DEFAULT_MINIMUM_PIXELS,
     *,
     decoder: Literal["iterative", "cosid"] = "iterative",
-    magnitude_threshold: float | tuple[float, float] | None = None,
+    magnitude_threshold: float
+    | tuple[float, float] = DEFAULT_DECODE_MAGNITUDE_THRESHOLD,
 ) -> None:
     """Perform pixel decoding.
 
@@ -30,11 +33,11 @@ def decode_pixels(
     ----------
     root_path : Path
         Zhuang experiment or datastore directory.
-    minimum_pixels_per_RNA : int or None, default None
-        Minimum XY component area. None uses the decoder default.
+    minimum_pixels_per_RNA : int
+        Minimum XY component area.
     decoder : {'iterative', 'cosid'}, default 'iterative'
         Decoding strategy.
-    magnitude_threshold : float or tuple or None, default None
+    magnitude_threshold : float or tuple
         Minimum trace magnitude or inclusive interval for either decoder.
     """
     datastore_path = resolve_datastore_path(root_path)

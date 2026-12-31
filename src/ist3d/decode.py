@@ -294,28 +294,24 @@ class istDecode:
 
     @staticmethod
     def _decode_options(
-        magnitude_threshold: float | Sequence[float] | None,
+        magnitude_threshold: float | Sequence[float],
         distance_threshold: float,
-        minimum_pixels: int | None,
+        minimum_pixels: int,
         maximum_pixels: int | None,
     ) -> dict:
         """Resolve and validate inclusive pixel and component cutoffs.
 
         Parameters
         ----------
-        magnitude_threshold : float or sequence of float or None
-            Minimum L2 magnitude or lower and upper limits. None uses 0.75.
+        magnitude_threshold : float or sequence of float
+            Minimum L2 magnitude or lower and upper limits.
         distance_threshold : float
             Maximum unit-codeword distance.
-        minimum_pixels : int or None
-            Minimum component size. None uses five pixels or voxels.
+        minimum_pixels : int
+            Minimum component size.
         maximum_pixels : int or None
             Maximum component size, or None for no upper bound.
         """
-        if magnitude_threshold is None:
-            magnitude_threshold = DEFAULT_DECODE_MAGNITUDE_THRESHOLD
-        if minimum_pixels is None:
-            minimum_pixels = DEFAULT_MINIMUM_PIXELS
         validate_decode_thresholds(magnitude_threshold, distance_threshold)
         if minimum_pixels < 1 or int(minimum_pixels) != minimum_pixels:
             raise ValueError("minimum_pixels must be a positive integer.")
@@ -446,8 +442,9 @@ class istDecode:
         gpu_id: int = 0,
         display_results: bool = False,
         return_results: bool = False,
-        magnitude_threshold: float | Sequence[float] | None = None,
-        minimum_pixels: int | None = None,
+        magnitude_threshold: float
+        | Sequence[float] = DEFAULT_DECODE_MAGNITUDE_THRESHOLD,
+        minimum_pixels: int = DEFAULT_MINIMUM_PIXELS,
         *,
         maximum_pixels: int | None = None,
         normalization_method: Literal["iterative", "global", "none"] = "iterative",
@@ -465,10 +462,10 @@ class istDecode:
             Display diagnostic images.
         return_results : bool, default False
             Return diagnostic arrays.
-        magnitude_threshold : float or Sequence[float] or None, default None
-            Minimum L2 magnitude or lower and upper limits. None uses 0.75.
-        minimum_pixels : int or None, default None
-            Inclusive minimum size. None uses five pixels in XY or five voxels in 3D.
+        magnitude_threshold : float or Sequence[float]
+            Minimum L2 magnitude or lower and upper limits.
+        minimum_pixels : int
+            Inclusive minimum area in XY pixels or volume in voxels.
         maximum_pixels : int or None, default None
             Inclusive maximum component size. None imposes no upper bound.
         normalization_method : {'iterative', 'global', 'none'}, default 'iterative'
@@ -516,8 +513,9 @@ class istDecode:
     def decode_all_tiles(
         self,
         assign_to_cells: bool = True,
-        magnitude_threshold: float | Sequence[float] | None = None,
-        minimum_pixels: int | None = None,
+        magnitude_threshold: float
+        | Sequence[float] = DEFAULT_DECODE_MAGNITUDE_THRESHOLD,
+        minimum_pixels: int = DEFAULT_MINIMUM_PIXELS,
         *,
         maximum_pixels: int | None = None,
         normalization_method: Literal["iterative", "global", "none"] = "iterative",
@@ -532,10 +530,10 @@ class istDecode:
         ----------
         assign_to_cells : bool, default True
             Assign transcripts to segmented cells.
-        magnitude_threshold : float or Sequence[float] or None, default None
-            Minimum L2 magnitude or lower and upper limits. None uses 0.75.
-        minimum_pixels : int or None, default None
-            Inclusive minimum size. None uses five pixels in XY or five voxels in 3D.
+        magnitude_threshold : float or Sequence[float]
+            Minimum L2 magnitude or lower and upper limits.
+        minimum_pixels : int
+            Inclusive minimum area in XY pixels or volume in voxels.
         maximum_pixels : int or None, default None
             Inclusive maximum component size. None imposes no upper bound.
         normalization_method : {'iterative', 'global', 'none'}, default 'iterative'
