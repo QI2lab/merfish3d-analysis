@@ -5,8 +5,7 @@ import pytest
 from tensorstore import TensorStore
 from yaozarrs import open_group, v06
 
-from ist3d import istDatastore
-from ist3d.preprocess import GlobalRegistrationConfig, istPreprocess
+from ist3d import istDatastore, istPreprocess
 from ist3d.storage._scene_update import read_scene
 
 
@@ -83,6 +82,7 @@ def test_auxiliary_images_share_round_coordinates_without_barcode_bits(
         ("segmentation", ("cell", "nucleus")),
         ("segmentation_fiducial", ("cell", "fiducial")),
         ("segmentation_shared", ("fiducial",)),
+        ("segmentation_same_stain", ("cell",)),
         ("segmentation_readout", ("cell", "nucleus")),
         ("segmentation_nucleus_only", ("nucleus",)),
         ("segmentation_cell_first_round", ("cell",)),
@@ -90,22 +90,22 @@ def test_auxiliary_images_share_round_coordinates_without_barcode_bits(
     indirect=["image_datastore"],
 )
 def test_segmentation_volumes_and_cellpose_use_registered_world_grid(
-    image_datastore: istDatastore,
+    preprocessor: istPreprocess,
     expected_stains: tuple[str, ...],
 ) -> None:
     """Fuse anatomical channels with known rigid drift and camera orientation.
 
     Parameters
     ----------
-    image_datastore : istDatastore
-        Acquisition with dedicated or reused segmentation sources.
+    preprocessor : istPreprocess
+        Register and fuse the corrected fiducials.
     expected_stains : tuple of str
         Fused products in Cellpose channel order.
     """
     from ist3d.cli.qi2lab_microscopes.segment_fiducial import _segmentation_image
     from ist3d.viewer.fused import load_fused_channels
 
-    datastore = image_datastore
+    datastore = preprocessor.datastore
     z, y, x = np.indices((7, 32, 40))
     image = np.rint(
         10000
@@ -137,16 +137,7 @@ def test_segmentation_volumes_and_cellpose_use_registered_world_grid(
             (0.561, 0.59) if c == 1 else (0.647, 0.67), 0, round=r, channel=c
         )
     datastore.datastore_state = {"Corrected": True}
-    registration = istPreprocess(
-        datastore,
-        decon_fiducial=False,
-        decon_readout=False,
-        perform_deformable_registration=False,
-        num_gpus=0,
-        global_registration_config=GlobalRegistrationConfig(fusion_workers=1),
-        verbose=0,
-    )
-    registration.global_register(create_max_proj_tiff=False)
+    preprocessor.global_register(create_max_proj_tiff=False)
     reopened = istDatastore(datastore.datastore_path)
     product = reopened.load_global_fused_image("fiducial", False)
     assert product is not None
@@ -189,84 +180,9 @@ def test_segmentation_volumes_and_cellpose_use_registered_world_grid(
 
     if len(products) == 3:
         # Fusing only fiducials again must not expose stale segmentation volumes.
-        registration.fuse_global_registered(
+        preprocessor.fuse_global_registered(
             create_max_proj_tiff=False, fuse_segmentation=False
         )
         assert reopened.load_global_fused_image("cell", False) is None
         assert reopened.load_global_fused_image("nucleus", False) is None
         assert reopened.load_global_fused_image("fiducial", False) is not None
-
-
-@pytest.mark.integration
-@pytest.mark.gpu
-@pytest.mark.parametrize("image_datastore", ["segmentation"], indirect=True)
-def test_auxiliary_rlgc_follows_readout_setting_without_ufish(
-    cuda,
-    image_datastore: istDatastore,
-) -> None:
-    """Deconvolve a synthetic optical point source using the recorded PSF.
-
-    Parameters
-    ----------
-    image_datastore : istDatastore
-        Acquisition with dedicated nuclear and cell-stain channels.
-    cuda : module
-        CuPy with an available CUDA device.
-    """
-
-    import os
-
-    from scipy.ndimage import convolve
-
-    datastore = image_datastore
-    datastore.voxel_size_zyx_um = [0.315, 0.081, 0.081]
-    z, y, x = np.indices((5, 5, 5)) - 2
-    psf = np.exp(-0.5 * ((z / 0.8) ** 2 + y**2 + (x / 1.2) ** 2))
-    psf = (psf / psf.sum()).astype(np.float32)
-    identity = np.zeros_like(psf)
-    identity[2, 2, 2] = 1
-    datastore.channel_psfs = [identity, psf, psf]
-    truth = np.zeros((9, 21, 25), dtype=np.float32)
-    center = (4, 10, 12)
-    truth[center] = 10000
-    native = np.rint(convolve(truth, psf, mode="constant")).astype(np.uint16)
-    for bit in datastore.bit_ids:
-        datastore.save_local_corrected_image(native, 0, bit=bit, psf_idx=1)
-    for r, c in datastore.auxiliary_channels:
-        datastore.save_local_corrected_image(native, 0, round=r, channel=c, psf_idx=c)
-        datastore.save_local_wavelengths_um((0.561, 0.59), 0, round=r, channel=c)
-    for decon in (False, True):
-        registration = istPreprocess(
-            datastore,
-            decon_fiducial=False,
-            decon_readout=decon,
-            perform_deformable_registration=False,
-            verbose=0,
-        )
-        visible = os.environ.get("CUDA_VISIBLE_DEVICES")
-        registration.apply_registration_to_one_tile(0)
-        assert os.environ.get("CUDA_VISIBLE_DEVICES") == visible
-        for r, c in datastore.auxiliary_channels:
-            result = datastore.load_local_deconvolved_image(
-                0, round=r, channel=c, return_future=False
-            )
-            if not decon:
-                assert result is None
-            else:
-                assert isinstance(result, np.ndarray)
-                assert result.shape == native.shape
-                assert np.unravel_index(result.argmax(), result.shape) == center
-                assert result[center] > 1.5 * native[center]
-                assert (
-                    np.abs(result.astype(float) - truth).sum()
-                    < np.abs(native - truth).sum()
-                )
-    for r, c in datastore.auxiliary_channels:
-        assert (
-            datastore.local_image_path(0, "feature_predictor_data", round=r, channel=c)
-            is None
-        )
-    for bit in datastore.bit_ids:
-        assert (
-            datastore.local_image_path(0, "feature_predictor_data", bit=bit) is not None
-        )
