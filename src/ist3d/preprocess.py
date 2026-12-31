@@ -133,6 +133,26 @@ def readout_spots(
     return spots
 
 
+def _set_global_transform(view: DataTree, affine: np.ndarray) -> None:
+    """Apply a fitted or saved tile correction after the camera transform.
+
+    Parameters
+    ----------
+    view : xarray.DataTree
+        Multiscale fiducial on its stage grid.
+    affine : numpy.ndarray
+        Global ZYX correction in micrometers.
+    """
+    from multiview_stitcher import msi_utils, param_utils
+
+    msi_utils.set_affine_transform(
+        view,
+        param_utils.affine_to_xaffine(affine),
+        transform_key="global_registered",
+        base_transform_key="stage_metadata",
+    )
+
+
 @dataclass(eq=False)
 class istPreprocess:
     """Register each tile to its first fiducial round and prepare native readouts.
@@ -531,6 +551,56 @@ class istPreprocess:
             self._progress(f"Processed {tile} {store.bit_ids[bit]}.")
             del image, prediction, spots
 
+    def _tile_views(self, role: str | None = None) -> list[DataTree]:
+        """Load lazy native tiles on the stage grid or the registered stain grid.
+
+        Parameters
+        ----------
+        role : str or None, default None
+            Segmentation role to place in world coordinates. None selects the
+            first fiducial round with only its stage and camera placement.
+        """
+        from ist3d.storage.mvs import tile_view
+
+        store = self.datastore
+        r, channel = store.segmentation_sources[role] if role else (0, 0)
+        views = []
+        for tile in store.tile_ids:
+            position, camera = cast(
+                "tuple[np.ndarray, np.ndarray]",
+                store.load_local_stage_position_zyx_um(tile, 0),
+            )
+            affine = camera
+            if role:
+                global_affine, _, _ = store.load_global_coord_xforms_um(tile)
+                local_affine = (
+                    np.eye(4, dtype=np.float32)
+                    if r == 0
+                    else store.load_local_round_transform_zyx_um(tile, r)
+                )
+                if global_affine is None or local_affine is None:
+                    raise RuntimeError(f"Missing registration for {tile}, {role}.")
+                affine = round_to_world_affine_zyx_um(
+                    position, camera, global_affine, local_affine
+                )
+            array = store.load_local_fusion_image(
+                tile,
+                round=r,
+                channel=channel,
+                decon_fiducial=self.decon_fiducial,
+                decon_readout=self.decon_readout,
+            )
+            views.append(
+                tile_view(
+                    array,
+                    store.voxel_size_zyx_um,
+                    position,
+                    affine,
+                    transform_key="global_registered" if role else "stage_metadata",
+                )
+            )
+        return views
+
     def load_global_fiducial_views(
         self, *, use_stored_global_transforms: bool = False
     ) -> list[DataTree]:
@@ -541,34 +611,11 @@ class istPreprocess:
         use_stored_global_transforms : bool, default False
             Apply saved world corrections after stage and camera placement.
         """
-        from multiview_stitcher import msi_utils, param_utils
-
-        from ist3d.storage.mvs import tile_view
-
-        store = self.datastore
-        views = []
-        for tile in store.tile_ids:
-            position, camera = cast(
-                "tuple[np.ndarray, np.ndarray]",
-                store.load_local_stage_position_zyx_um(tile, 0),
-            )
-            view = tile_view(
-                store.load_local_fusion_image(
-                    tile, round=0, decon_fiducial=self.decon_fiducial
-                ),
-                store.voxel_size_zyx_um,
-                position,
-                camera,
-            )
-            if use_stored_global_transforms:
-                affine, _, _ = store.load_global_coord_xforms_um(tile)
-                msi_utils.set_affine_transform(
-                    view,
-                    param_utils.affine_to_xaffine(affine),
-                    transform_key="global_registered",
-                    base_transform_key="stage_metadata",
-                )
-            views.append(view)
+        views = self._tile_views()
+        if use_stored_global_transforms:
+            for tile, view in zip(self.datastore.tile_ids, views, strict=True):
+                affine, _, _ = self.datastore.load_global_coord_xforms_um(tile)
+                _set_global_transform(view, cast("np.ndarray", affine))
         return views
 
     def global_register(
@@ -586,12 +633,7 @@ class istPreprocess:
         fuse_segmentation : bool, default True
             Fuse configured stains on the fiducial world grid.
         """
-        from multiview_stitcher import (
-            msi_utils,
-            param_utils,
-            registration,
-            spatial_image_utils,
-        )
+        from multiview_stitcher import msi_utils, registration, spatial_image_utils
 
         store = self.datastore
         config = self.global_registration_config or GlobalRegistrationConfig()
@@ -622,12 +664,7 @@ class istPreprocess:
                 affine = np.asarray(transform).squeeze()
                 if store.num_tiles > 1 and config.affine_round_decimals is not None:
                     affine = np.round(affine, config.affine_round_decimals)
-                msi_utils.set_affine_transform(
-                    view,
-                    param_utils.affine_to_xaffine(affine),
-                    transform_key="global_registered",
-                    base_transform_key="stage_metadata",
-                )
+                _set_global_transform(view, affine)
                 sim = msi_utils.get_sim_from_msim(view)
                 store.save_global_coord_xforms_um(
                     affine_zyx_um=affine,
@@ -706,7 +743,16 @@ class istPreprocess:
             verbose=self.verbose >= 1,
         )
         if fuse_segmentation:
-            self._fuse_segmentation_sources(grid, options)
+            for role in store.segmentation_sources:
+                if store.segmentation_fusion_type(role) == role:
+                    fuse_views_to_scene(
+                        store,
+                        self._tile_views(role),
+                        fusion_type=role,
+                        output_stack_properties=grid,
+                        batch_options=options,
+                        verbose=self.verbose >= 1,
+                    )
 
         array, metadata = cast(
             "tuple[TensorStore, dict[str, Any]]",
@@ -728,63 +774,3 @@ class istPreprocess:
             )
         store.datastore_state = {"GlobalRegistered": True, "Fused": True}
         self._progress("Finished global fiducial fusion.")
-
-    def _fuse_segmentation_sources(
-        self, grid: dict[str, Any], batch_options: dict[str, Any]
-    ) -> None:
-        """Fuse each distinct stain on the registered fiducial grid.
-
-        Parameters
-        ----------
-        grid : dict
-            Fiducial shape in pixels and world origin and spacing in micrometers.
-        batch_options : dict
-            Shared multiview-stitcher fusion worker options.
-        """
-        from ist3d.storage.mvs import fuse_views_to_scene, tile_view
-
-        store = self.datastore
-        for role, (r, channel) in store.segmentation_sources.items():
-            if store.segmentation_fusion_type(role) != role:
-                continue
-            views = []
-            for tile in store.tile_ids:
-                position, camera = cast(
-                    "tuple[np.ndarray, np.ndarray]",
-                    store.load_local_stage_position_zyx_um(tile, 0),
-                )
-                global_affine, _, _ = store.load_global_coord_xforms_um(tile)
-                local_affine = (
-                    np.eye(4, dtype=np.float32)
-                    if r == 0
-                    else store.load_local_round_transform_zyx_um(tile, r)
-                )
-                if global_affine is None or local_affine is None:
-                    raise RuntimeError(f"Missing registration for {tile}, {role}.")
-                affine = round_to_world_affine_zyx_um(
-                    position, camera, global_affine, local_affine
-                )
-                array = store.load_local_fusion_image(
-                    tile,
-                    round=r,
-                    channel=channel,
-                    decon_fiducial=self.decon_fiducial,
-                    decon_readout=self.decon_readout,
-                )
-                views.append(
-                    tile_view(
-                        array,
-                        store.voxel_size_zyx_um,
-                        position,
-                        affine,
-                        transform_key="global_registered",
-                    )
-                )
-            fuse_views_to_scene(
-                store,
-                views,
-                fusion_type=role,
-                output_stack_properties=grid,
-                batch_options=batch_options,
-                verbose=self.verbose >= 1,
-            )
