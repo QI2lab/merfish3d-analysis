@@ -55,8 +55,7 @@ def train(
         batches = {key: [] for key in active}
         for tile in tiles:
             if training is not None:
-                decoder._tile_idx = tile
-                decoder._load_bit_data()
+                decoder._load_bit_data(tile)
             cache = {}
             for pair in active:
                 decoder._cosine_divisors = vectors[pair]
@@ -318,8 +317,7 @@ def evaluate(
     predicted = np.zeros((len(vectors), matrix.shape[1]), dtype=np.int64)
     sites = np.zeros(matrix.shape[1], dtype=np.int64)
     for j, tile in enumerate(validation):
-        decoder._tile_idx = tile
-        decoder._load_bit_data()
+        decoder._load_bit_data(tile)
         centers = readout_centers(decoder, tile)
         trees = [
             KDTree(points / cp.asarray(radius)) if len(points) else None

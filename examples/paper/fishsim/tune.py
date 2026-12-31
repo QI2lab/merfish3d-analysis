@@ -76,8 +76,7 @@ def tune(
     )
     results = []
     with _gpu_memory_budget(0):
-        decoder._tile_idx = 0
-        decoder._load_bit_data()
+        decoder._load_bit_data(0)
         try:
             # Refit the positive histogram from the current U-FISH predictions.
             decoder._histogram_divisors = decoder._fit_histogram_divisors(

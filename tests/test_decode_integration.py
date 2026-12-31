@@ -168,12 +168,10 @@ def test_cosine_releases_each_fov_before_loading_the_next(image_datastore):
 
     gains, expected = _populate_masked_acquisition(image_datastore, (8, 128, 128))
     decoder = istDecode(image_datastore, merfish_bits=6, decoder="cosid")
-    decoder._tile_idx = 0
-    decoder._load_bit_data()
+    decoder._load_bit_data(0)
     assert isinstance(decoder._image_data, cp.ndarray)
     previous = ref(decoder._image_data)
-    decoder._tile_idx = 1
-    decoder._load_bit_data()
+    decoder._load_bit_data(1)
     assert previous() is None
     np.testing.assert_array_equal(cp.asnumpy(decoder._image_data), expected)
     decoder._cleanup()

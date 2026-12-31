@@ -465,10 +465,9 @@ class istDecode:
         options = self._decode_options(
             magnitude_threshold, distance_threshold, minimum_pixels, maximum_pixels
         )
-        self._tile_idx = tile_idx
         with _gpu_memory_budget(gpu_id):
             self._prepare_normalization_state(normalization_method, gpu_id=gpu_id)
-            self._load_bit_data(gpu_id=gpu_id)
+            self._load_bit_data(tile_idx, gpu_id=gpu_id)
             self._decode_loaded_tile(**options, gpu_id=gpu_id)
 
         if not (display_results or return_results):
@@ -747,7 +746,6 @@ class istDecode:
         import cupy as cp
         from cupyx import cusparse
 
-        self._tile_idx = tile
         field = cache.get(tile)
         if field is not None:
             if isinstance(field, tuple):
@@ -755,10 +753,10 @@ class istDecode:
                 self._image_data = cusparse.sparseToDense(sparse).T.reshape(shape)
             else:
                 self._image_data = field
-            self._load_tile_coordinates()
+            self._load_tile_coordinates(tile)
             return
 
-        self._load_bit_data()
+        self._load_bit_data(tile)
         if not isinstance(self._image_data, cp.ndarray):
             return
         shape = self._image_data.shape
@@ -777,11 +775,13 @@ class istDecode:
         ):
             cache[tile] = shape, cusparse.denseToSparse(flat)
 
-    def _load_bit_data(self, *, gpu_id: int = 0) -> None:
+    def _load_bit_data(self, tile: int, *, gpu_id: int = 0) -> None:
         """Load one registered BZYX field one readout at a time.
 
         Parameters
         ----------
+        tile : int
+            Zero-based tile index.
         gpu_id : int, default 0
             Local CUDA device used for loading and interpolation.
         """
@@ -797,7 +797,7 @@ class istDecode:
                 disable=None if self._verbose else True,
             )
             for index, bit_id in enumerate(bits):
-                image = self._load_registered_bit(self._tile_idx, bit_id, gpu_id)
+                image = self._load_registered_bit(tile, bit_id, gpu_id)
                 cropped = image[self._z_slice]
                 if index == 0:
                     shape = (self._n_merfish_bits, *cropped.shape)
@@ -811,7 +811,7 @@ class istDecode:
                     cp.asnumpy(cropped, out=self._image_data[index])
                 del image, cropped
 
-        self._load_tile_coordinates()
+        self._load_tile_coordinates(tile)
 
     @staticmethod
     def _calculate_distances(
@@ -1231,15 +1231,22 @@ class istDecode:
         spacing = np.asarray(self._datastore.voxel_size_zyx_um)
         return np.eye(4, dtype=np.float32), stage, spacing, camera
 
-    def _load_tile_coordinates(self) -> None:
-        """Load the physical coordinates of the current tile."""
+    def _load_tile_coordinates(self, tile: int) -> None:
+        """Load the physical coordinates of the current tile.
+
+        Parameters
+        ----------
+        tile : int
+            Zero-based index of the loaded field.
+        """
         if self._decode_mode == "3d" and self._image_data.shape[1] < 2:
             raise ValueError(
                 "decode_mode='3d' requires at least two z planes after applying "
                 "z_range."
             )
+        self._tile_idx = tile
         self._affine, self._origin, spacing, self._camera_to_stage_affine = (
-            self._tile_grid(self._tile_idx)
+            self._tile_grid(tile)
         )
         self._spacing = spacing.astype(np.float32)
 

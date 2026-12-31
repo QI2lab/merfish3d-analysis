@@ -481,7 +481,6 @@ def test_readout_prediction_precedes_warp_and_crop(
         ufish_threshold=0.05,
         decoder=decoder_method,
     )
-    decoder._tile_idx = 0
     native = np.arange(6 * 8 * 12, dtype=np.float32).reshape(6, 8, 12)
     rows = np.arange(8, dtype=np.float32)
     weights = rows * 0.05
@@ -511,7 +510,7 @@ def test_readout_prediction_precedes_warp_and_crop(
         datastore.save_global_coord_xforms_um(
             global_affine, [10, 20, 30], [0.5, 0.25, 0.25], tile=0
         )
-    decoder._load_bit_data()
+    decoder._load_bit_data(0)
 
     # Inverse chromatic after round pull: native Z=z+1, Y=7-y, X=x+3.
     # Crop output Z=1:4 only after warping, hence native Z=2:5.

@@ -167,6 +167,7 @@ def test_training_pixel_selection_uses_area_magnitude_and_blank_codewords(
         image_datastore,
         merfish_bits=6,
         verbose=0,
+        decode_mode="2d",
         cosine_config=CosineOptimizationConfig(
             min_area=5, max_area=12, magnitude_threshold=1.0, max_pixels_per_plane=cap
         ),
@@ -183,12 +184,20 @@ def test_training_pixel_selection_uses_area_magnitude_and_blank_codewords(
         (20, 3, 6, 0, 0.4),
     ]:
         image[:, 0, y, x : x + width] = codebook[gene, :, None] * amplitude
+    for round_id in image_datastore.round_ids[1:]:
+        image_datastore.save_local_round_transform_zyx_um(
+            np.eye(4), tile=0, round=round_id
+        )
+    for bit, readout in enumerate(image):
+        image_datastore.save_local_corrected_image(readout, tile=0, bit=bit)
+        image_datastore.save_local_feature_predictor_image(
+            np.ones_like(readout), tile=0, bit=bit
+        )
     image_datastore.save_decode_normalization_vectors(
         None, "cosid", np.ones(6), np.ones(6)
     )
     decoder._prepare_normalization_state("iterative")
-    decoder._image_data = image
-    decoder._tile_idx = 0
+    decoder._load_bit_data(0)
     traces, assignments, _ = decoder._collect_cosine_training_pixels(iteration=0)
     if cap is None:
         np.testing.assert_array_equal(np.bincount(assignments), [5, 12])

@@ -65,11 +65,9 @@ def _cosine_fit_worker(
     decoder = istDecode(istDatastore(datastore_path), **settings)
     decoder._histogram_divisors = prescaling
     decoder._cosine_divisors = divisors
-    gpu_id = 0
-    with _gpu_memory_budget(gpu_id):
+    with _gpu_memory_budget(0):
         for tile_idx in tile_indices:
-            decoder._tile_idx = tile_idx
-            decoder._load_bit_data(gpu_id=gpu_id)
+            decoder._load_bit_data(tile_idx)
             value = decoder._collect_fit_tile(stage, iteration)
             output = output_dir / f"tile_{tile_idx:03d}.npz"
             if stage == "histograms":
