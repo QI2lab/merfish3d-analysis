@@ -403,10 +403,6 @@ class _IterativeDecoder(istDecode):
                     lowpass_sigma=lowpass_sigma,
                 )
 
-            cp.cuda.Stream.null.synchronize()
-            cp.get_default_memory_pool().free_all_blocks()
-            cp.get_default_pinned_memory_pool().free_all_blocks()
-
     def _normalization_tail_median(
         self,
         images: Sequence[np.ndarray],
@@ -584,7 +580,7 @@ class _IterativeDecoder(istDecode):
             cp.get_default_pinned_memory_pool().free_all_blocks()
 
     def _load_iterative_normalization_vectors(self, gpu_id: int = 0) -> None:
-        """Load or calculate iterative normalization and background vectors.
+        """Load iterative normalization and background vectors for this run.
 
         Parameters
         ----------
@@ -600,31 +596,24 @@ class _IterativeDecoder(istDecode):
                     self._decode_run_key, "iterative"
                 )
             )
-            if normalization_vector is not None and background_vector is not None:
-                if not self._normalization_features_match_metadata(metadata):
-                    raise ValueError(
-                        "Cached iterative normalization uses a different "
-                        "normalization_features setting. Re-run ist3d-decode "
-                        "without --skip-optimization to fit the selected features."
-                    )
-                (
-                    self._iterative_normalization_vector,
-                    self._iterative_background_vector,
-                ) = self._validated_normalization_vectors(
-                    normalization_vector, background_vector
+            if normalization_vector is None or background_vector is None:
+                raise ValueError(
+                    "Iterative normalization is not available for this decode "
+                    "run. Run iterative optimization before decoding."
                 )
-                self._iterative_normalization_loaded = True
-            else:
-                if getattr(self, "_df_barcodes_loaded", None) is None:
-                    raise ValueError(
-                        "Iterative normalization is not available for this decode "
-                        "run. Run iterative optimization before decoding."
-                    )
-                self._iterative_normalization_vectors(gpu_id=gpu_id)
-
-            cp.cuda.Stream.null.synchronize()
-            cp.get_default_memory_pool().free_all_blocks()
-            cp.get_default_pinned_memory_pool().free_all_blocks()
+            if not self._normalization_features_match_metadata(metadata):
+                raise ValueError(
+                    "Cached iterative normalization uses a different "
+                    "normalization_features setting. Re-run ist3d-decode "
+                    "without --skip-optimization to fit the selected features."
+                )
+            (
+                self._iterative_normalization_vector,
+                self._iterative_background_vector,
+            ) = self._validated_normalization_vectors(
+                normalization_vector, background_vector
+            )
+            self._iterative_normalization_loaded = True
 
     def _iterative_normalization_vectors(self, gpu_id: int = 0) -> None:
         """Calculate iterative normalization and background vectors.
