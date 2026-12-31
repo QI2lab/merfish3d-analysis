@@ -119,6 +119,7 @@ def image_datastore(tmp_path, request, six_bit_codewords):
     case = getattr(request, "param", None)
     segmentation_sources = {
         "segmentation": {"nucleus": (2, 1), "cell": (2, 2)},
+        "registration": {"nucleus": (2, 1), "cell": (2, 2)},
         "segmentation_fiducial": {"nucleus": (0, 0), "cell": (2, 2)},
         "segmentation_shared": {"nucleus": (0, 0), "cell": (0, 0)},
         "segmentation_same_stain": {"nucleus": (2, 2), "cell": (2, 2)},
@@ -134,6 +135,7 @@ def image_datastore(tmp_path, request, six_bit_codewords):
     tiles, order = {
         "single_readout": (1, [[1, 1]]),
         "one_tile": (1, order),
+        "registration": (2, order),
         "six_tiles": (6, order),
         "shading_16": (16, order),
         "shading_100": (100, order),
