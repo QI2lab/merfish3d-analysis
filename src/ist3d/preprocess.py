@@ -30,7 +30,7 @@ import gc
 import timeit
 from collections.abc import Sequence
 from concurrent.futures import ProcessPoolExecutor
-from dataclasses import dataclass
+from dataclasses import KW_ONLY, dataclass, field
 from itertools import batched
 from math import ceil
 from typing import TYPE_CHECKING, Any, cast
@@ -153,7 +153,7 @@ def _process_fiducial_rounds_on_gpu(
     torch.cuda.set_device(local_gpu_id)
     cp.cuda.Device(local_gpu_id).use()
 
-    spacing_zyx_um = dr._datastore.voxel_size_zyx_um
+    spacing_zyx_um = dr.datastore.voxel_size_zyx_um
     reference_float = reference_image.astype(np.float32, copy=False)
     for round_id in round_list:
         decon = dr._load_registration_image(local_gpu_id, round=round_id)
@@ -165,16 +165,16 @@ def _process_fiducial_rounds_on_gpu(
             f"fixed_shape={tuple(int(v) for v in reference_image.shape)} "
             f"moving_shape={tuple(int(v) for v in decon.shape)} "
             f"spacing_zyx_um={tuple(float(v) for v in spacing_zyx_um)}",
-            enabled=dr._registration_diagnostics,
+            enabled=dr.registration_diagnostics,
         )
         start_time = timeit.default_timer()
         local_transform_zyx_um = register_pair_to_fixed(
             reference_float,
             decon.astype(np.float32, copy=False),
             spacing_zyx_um=spacing_zyx_um,
-            diagnostics=dr._registration_diagnostics,
+            diagnostics=dr.registration_diagnostics,
         )
-        dr._datastore.save_local_round_transform_zyx_um(
+        dr.datastore.save_local_round_transform_zyx_um(
             transform_zyx_um=local_transform_zyx_um,
             tile=tile_id,
             round=round_id,
@@ -183,10 +183,10 @@ def _process_fiducial_rounds_on_gpu(
             "fiducial_phase_registration_done "
             f"tile={tile_id} round={round_id} "
             f"elapsed_s={timeit.default_timer() - start_time:.2f}",
-            enabled=dr._registration_diagnostics,
+            enabled=dr.registration_diagnostics,
         )
 
-        if dr._verbose >= 1:
+        if dr.verbose >= 1:
             print(
                 time_stamp(),
                 f"Finished fiducial tile id: {tile_id}; round id: {round_id}.",
@@ -194,7 +194,7 @@ def _process_fiducial_rounds_on_gpu(
         del decon
         _release_worker_gpu_memory()
 
-    return dr._crop_yx_decon
+    return dr.crop_yx_decon
 
 
 def _process_sofima_rounds_on_gpu(
@@ -224,12 +224,12 @@ def _process_sofima_rounds_on_gpu(
         estimate_sofima_flow_field_xyz_px,
     )
 
-    spacing_zyx_um = dr._datastore.voxel_size_zyx_um
-    reference_round_id = dr._round_ids[0]
+    spacing_zyx_um = dr.datastore.voxel_size_zyx_um
+    reference_round_id = dr.datastore.round_ids[0]
     load_fiducial = (
-        dr._datastore.load_local_fiducial_image
-        if dr._decon_fiducial
-        else dr._datastore.load_local_corrected_image
+        dr.datastore.load_local_fiducial_image
+        if dr.decon_fiducial
+        else dr.datastore.load_local_corrected_image
     )
     fixed = np.asarray(
         load_fiducial(tile=tile_id, round=reference_round_id, return_future=False),
@@ -239,7 +239,7 @@ def _process_sofima_rounds_on_gpu(
         moving = np.asarray(
             load_fiducial(tile=tile_id, round=round_id, return_future=False)
         )
-        transform_zyx_um = dr._datastore.load_local_round_transform_zyx_um(
+        transform_zyx_um = dr.datastore.load_local_round_transform_zyx_um(
             tile_id, round_id
         )
         warp_start_time = timeit.default_timer()
@@ -249,14 +249,14 @@ def _process_sofima_rounds_on_gpu(
             spacing_zyx_um=spacing_zyx_um,
             reference_shape=fixed.shape,
             gpu_id=local_gpu_id,
-            diagnostics=dr._registration_diagnostics,
+            diagnostics=dr.registration_diagnostics,
         )
         _registration_diag(
             "fiducial_affine_warp "
             f"tile={tile_id} round={round_id} "
             f"shape={tuple(int(v) for v in moving.shape)} "
             f"elapsed_s={timeit.default_timer() - warp_start_time:.2f}",
-            enabled=dr._registration_diagnostics,
+            enabled=dr.registration_diagnostics,
         )
         _release_worker_gpu_memory()
 
@@ -264,9 +264,9 @@ def _process_sofima_rounds_on_gpu(
         sofima_flow_field, metadata = estimate_sofima_flow_field_xyz_px(
             fixed,
             warped.astype(np.float32, copy=False),
-            config=dr._sofima_config,
+            config=dr.sofima_config,
         )
-        dr._datastore.save_local_sofima_flow_field(
+        dr.datastore.save_local_sofima_flow_field(
             sofima_flow_field,
             tile=tile_id,
             round=round_id,
@@ -284,7 +284,7 @@ def _process_sofima_rounds_on_gpu(
             f"status={metadata.get('status', 'ok')} "
             f"valid_flow_vectors={metadata.get('valid_flow_vectors')} "
             f"elapsed_s={timeit.default_timer() - sofima_start_time:.2f}",
-            enabled=dr._registration_diagnostics,
+            enabled=dr.registration_diagnostics,
         )
         del moving, warped, sofima_flow_field
         _release_worker_gpu_memory()
@@ -426,7 +426,7 @@ def _apply_bits_on_gpu(
 
     from ist3d.utils.rlgc import clear_rlgc_caches
 
-    datastore = dr._datastore
+    datastore = dr.datastore
     tile_id = cast("str", dr._tile_id)
     for bit_id in bit_list:
         image = dr._load_registration_image(local_gpu_id, bit=bit_id)
@@ -439,7 +439,7 @@ def _apply_bits_on_gpu(
         _registration_diag(
             f"bit_ufish tile={tile_id} bit={bit_id} image_shape={image.shape} "
             f"spots={len(spots)} elapsed_s={timeit.default_timer() - start_time:.2f}",
-            enabled=dr._registration_diagnostics,
+            enabled=dr.registration_diagnostics,
         )
         del ufish
         torch.cuda.empty_cache()
@@ -454,17 +454,17 @@ def _apply_bits_on_gpu(
             spots[column] = spots.apply(
                 _sum_pixels_in_roi, axis=1, image=pixels, roi_dims=(7, 5, 5)
             )
-        spots["tile_idx"] = dr._tile_ids.index(tile_id)
-        spots["bit_idx"] = dr._bit_ids.index(bit_id) + 1
+        spots["tile_idx"] = dr.datastore.tile_ids.index(tile_id)
+        spots["bit_idx"] = dr.datastore.bit_ids.index(bit_id) + 1
         spots[["tile_z_px", "tile_y_px", "tile_x_px"]] = spots[["z", "y", "x"]]
         datastore.save_local_feature_predictor_image(
             prediction,
             tile=tile_id,
             bit=bit_id,
-            source_image="decon_data" if dr._decon_readout else "corrected_data",
+            source_image="decon_data" if dr.decon_readout else "corrected_data",
         )
         datastore.save_local_feature_predictor_spots(spots, tile=tile_id, bit=bit_id)
-        if dr._verbose >= 1:
+        if dr.verbose >= 1:
             print(
                 time_stamp(),
                 f"Finished readout tile id: {tile_id}; bit id: {bit_id}.",
@@ -472,7 +472,7 @@ def _apply_bits_on_gpu(
         del image, pixels, prediction, spots
         gc.collect()
 
-    if dr._decon_readout:
+    if dr.decon_readout:
         for r, channel in auxiliary_channels:
             dr._load_registration_image(local_gpu_id, round=r, channel=channel)
 
@@ -480,194 +480,85 @@ def _apply_bits_on_gpu(
     return True
 
 
+@dataclass(eq=False)
 class istPreprocess:
-    """Register 2D or 3D MERFISH data across rounds.
+    """Register each tile to its first fiducial round and prepare native readouts.
+
+    Local affines map reference to moving ZYX coordinates in micrometers.
+    SOFIMA stores residual XYZ displacements in pixels on a patch-centered
+    ZYX lattice. Decoding applies these transforms to the native readouts.
 
     Parameters
     ----------
     datastore : istDatastore
-        Datastore containing corrected images, PSFs, metadata, and outputs.
+        Calibrated acquisition containing the corrected images.
     decon_fiducial : bool, default True
-        Deconvolve fiducial images before registration. If False, use the
-        corrected fiducial images directly.
+        Deconvolve fiducials before registration.
     decon_readout : bool, default False
-        Deconvolve readout images before U-FISH feature prediction; registration
-        is applied when the images are loaded for decoding.
+        Deconvolve barcode and segmentation channels. Only barcodes use U-FISH.
     overwrite_outputs : bool, default False
-        Overwrite existing local transforms and preprocessing outputs.
+        Recompute saved local registrations, deconvolutions and predictions.
     perform_deformable_registration : bool, default True
-        Estimate and save a residual SOFIMA deformable flow field after affine
-        fiducial registration. The field has X, Y, Z channels, Z, Y, X
-        spatial axes, and a patch-centered map origin. Decoding composes it
-        with affine and chromatic transforms.
+        Estimate SOFIMA residuals after affine registration.
     num_gpus : int, default 1
-        Number of GPUs to use for registration.
+        GPUs to split moving rounds and readouts across.
     crop_yx_decon : int, default 2048
-        Initial lateral deconvolution crop size. GPU memory fallback can reduce
-        this value and cache the successful size.
+        Initial lateral RLGC crop in pixels. A smaller successful crop is reused.
     global_registration : bool, default False
-        Run global tile registration and fused fiducial OME-Zarr generation
-        after local tile preprocessing.
+        Register and fuse first-round tiles after local preprocessing.
     registration_diagnostics : bool, default False
-        Print detailed registration diagnostics.
+        Print registration details and timings.
     sofima_config : SofimaRegistrationConfig or None, default None
-        SOFIMA deformable registration parameters.
+        Residual estimation settings. None uses the SOFIMA defaults.
     global_registration_config : GlobalRegistrationConfig or None, default None
-        Multiview-stitcher global registration parameters.
+        Tile registration and fusion settings. None uses the default settings.
     verbose : int, default 1
-        Progress verbosity. Set to 0 to suppress routine progress prints.
+        Set to zero to suppress progress messages.
     """
 
-    def __init__(
-        self,
-        datastore: istDatastore,
-        decon_fiducial: bool = True,
-        decon_readout: bool = False,
-        overwrite_outputs: bool = False,
-        perform_deformable_registration: bool = True,
-        num_gpus: int = 1,
-        crop_yx_decon: int = 2048,
-        *,
-        global_registration: bool = False,
-        registration_diagnostics: bool = False,
-        sofima_config: SofimaRegistrationConfig | None = None,
-        global_registration_config: GlobalRegistrationConfig | None = None,
-        verbose: int = 1,
-    ) -> None:
-        """Initialize the registration workflow.
-
-        Parameters
-        ----------
-        datastore : istDatastore
-            Datastore containing corrected images, PSFs, metadata, and outputs.
-        decon_fiducial : bool, default True
-            Deconvolve fiducial images before registration. If False, use the
-            corrected fiducial images directly.
-        decon_readout : bool, default False
-            Deconvolve readouts before U-FISH and dedicated segmentation channels
-            without U-FISH. Readouts are aligned when loaded for decoding.
-        overwrite_outputs : bool, default False
-            Overwrite existing local transforms and preprocessing outputs.
-        perform_deformable_registration : bool, default True
-            Estimate and save a residual SOFIMA deformable flow field after affine
-            fiducial registration. The field has X, Y, Z channels, Z, Y, X
-            spatial axes, and a patch-centered map origin. Decoding composes it
-            with affine and chromatic transforms.
-        num_gpus : int, default 1
-            Number of GPUs to use for registration.
-        crop_yx_decon : int, default 2048
-            Initial lateral deconvolution crop size. GPU memory fallback can reduce
-            this value and cache the successful size.
-        global_registration : bool, default False
-            Run global tile registration and fused fiducial OME-Zarr generation
-            after local tile preprocessing.
-        registration_diagnostics : bool, default False
-            Print detailed registration diagnostics.
-        sofima_config : SofimaRegistrationConfig or None, default None
-            SOFIMA deformable registration parameters.
-        global_registration_config : GlobalRegistrationConfig or None, default None
-            Multiview-stitcher global registration parameters.
-        verbose : int, default 1
-            Progress verbosity. Set to 0 to suppress routine progress prints.
-        """
-        self._datastore = datastore
-        self._decon_fiducial = decon_fiducial
-        self._tile_ids = self._datastore.tile_ids
-        self._round_ids = self._datastore.round_ids
-        self._bit_ids = self._datastore.bit_ids
-        self._num_gpus = num_gpus
-        self._crop_yx_decon = crop_yx_decon
-        self._perform_deformable_registration = perform_deformable_registration
-        self._tile_id: str | None = None
-        self._overwrite_outputs = overwrite_outputs
-        self._decon_readout = decon_readout
-        self._global_registration = global_registration
-        self._registration_diagnostics = bool(registration_diagnostics)
-        self._sofima_config = sofima_config or SofimaRegistrationConfig()
-        self._global_registration_config = (
-            global_registration_config or GlobalRegistrationConfig()
-        )
-        self._verbose = verbose
-
-    # -----------------------------------
-    # property access for class variables
-    # -----------------------------------
-    @property
-    def datastore(self) -> istDatastore:
-        """Return the istDatastore object.
-
-        Returns
-        -------
-        istDatastore
-            istDatastore object
-        """
-        return self._datastore
+    datastore: istDatastore
+    decon_fiducial: bool = True
+    decon_readout: bool = False
+    overwrite_outputs: bool = False
+    perform_deformable_registration: bool = True
+    num_gpus: int = 1
+    crop_yx_decon: int = 2048
+    _: KW_ONLY
+    global_registration: bool = False
+    registration_diagnostics: bool = False
+    sofima_config: SofimaRegistrationConfig | None = None
+    global_registration_config: GlobalRegistrationConfig | None = None
+    verbose: int = 1
+    _tile_id: str | None = field(init=False, default=None)
 
     @property
     def tile_id(self) -> str | None:
-        """Get the current tile id.
-
-        Returns
-        -------
-        tile_id : int or str
-            Tile id
-        """
+        """Selected datastore tile name, or None before local processing."""
         return self._tile_id
 
     @tile_id.setter
     def tile_id(self, value: int | str) -> None:
-        """Set the tile id.
+        """Select a tile for local processing.
 
         Parameters
         ----------
         value : int or str
-            Tile id
+            Zero-based tile index or stored tile name.
         """
-        self._tile_id = value if isinstance(value, str) else self._tile_ids[value]
+        self._tile_id = (
+            value if isinstance(value, str) else self.datastore.tile_ids[value]
+        )
 
-    @property
-    def perform_deformable_registration(self) -> bool:
-        """Get the deformable registration flag.
-
-        Returns
-        -------
-        bool
-            True when SOFIMA deformable flow-field registration is enabled.
-        """
-        return self._perform_deformable_registration
-
-    @perform_deformable_registration.setter
-    def perform_deformable_registration(self, value: bool) -> None:
-        """Set the deformable registration flag.
+    def _progress(self, message: str) -> None:
+        """Report progress for the current tile or fusion.
 
         Parameters
         ----------
-        value : bool
-            True to enable SOFIMA deformable flow-field registration.
+        message : str
+            Processing stage or completed image.
         """
-        self._perform_deformable_registration = value
-
-    @property
-    def overwrite_outputs(self) -> bool:
-        """Get the overwrite_outputs flag.
-
-        Returns
-        -------
-        bool
-            Overwrite existing local transforms and preprocessing outputs.
-        """
-        return self._overwrite_outputs
-
-    @overwrite_outputs.setter
-    def overwrite_outputs(self, value: bool) -> None:
-        """Set the overwrite_outputs flag.
-
-        Parameters
-        ----------
-        value : bool
-            Overwrite existing local transforms and preprocessing outputs.
-        """
-        self._overwrite_outputs = value
+        if self.verbose >= 1:
+            print(time_stamp(), message)
 
     def _load_registration_image(
         self,
@@ -691,10 +582,10 @@ class istPreprocess:
             Optical channel of a nonbarcoded stain in the selected round.
         """
         tile = cast("str", self._tile_id)
-        store = self._datastore
+        store = self.datastore
         fiducial = bit is None and channel is None
-        deconvolve = self._decon_fiducial if fiducial else self._decon_readout
-        if deconvolve and not self._overwrite_outputs:
+        deconvolve = self.decon_fiducial if fiducial else self.decon_readout
+        if deconvolve and not self.overwrite_outputs:
             saved = store.load_local_deconvolved_image(
                 tile, round=round, bit=bit, channel=channel, return_future=False
             )
@@ -727,13 +618,13 @@ class istPreprocess:
             successful_crop_yx : int
                 Lateral crop size in pixels that fit on the GPU.
             """
-            if successful_crop_yx < min(self._crop_yx_decon, max(image.shape[-2:])):
-                if self._verbose >= 1:
+            if successful_crop_yx < min(self.crop_yx_decon, max(image.shape[-2:])):
+                if self.verbose >= 1:
                     print(
                         time_stamp(),
-                        f"RLGC reduced crop_yx after GPU memory fallback: {self._crop_yx_decon} -> {successful_crop_yx}.",
+                        f"RLGC reduced crop_yx after GPU memory fallback: {self.crop_yx_decon} -> {successful_crop_yx}.",
                     )
-                self._crop_yx_decon = successful_crop_yx
+                self.crop_yx_decon = successful_crop_yx
 
         # A single-plane PSF reconstructs each plane of a Z stack independently.
         if (
@@ -745,7 +636,7 @@ class istPreprocess:
                 image[None],
                 (psf,),
                 gpu_id=gpu_id,
-                crop_yx=self._crop_yx_decon,
+                crop_yx=self.crop_yx_decon,
                 release_memory=True,
             )[0]
         else:
@@ -753,7 +644,7 @@ class istPreprocess:
                 image=image,
                 psf=psf,
                 gpu_id=gpu_id,
-                crop_yx=self._crop_yx_decon,
+                crop_yx=self.crop_yx_decon,
                 release_memory=True,
                 on_successful_crop_yx=remember_crop,
             )
@@ -764,7 +655,7 @@ class istPreprocess:
         _registration_diag(
             f"decon tile={tile} round={round} bit={bit} channel={channel} "
             f"image_shape={image.shape} elapsed_s={timeit.default_timer() - start_time:.2f}",
-            enabled=self._registration_diagnostics,
+            enabled=self.registration_diagnostics,
         )
         return decon
 
@@ -777,15 +668,15 @@ class istPreprocess:
             Run readout deconvolution and U-FISH. False limits processing to
             fiducial registration and any requested global fiducial fusion.
         """
-        store = self._datastore
-        for tile_id in self._tile_ids:
+        store = self.datastore
+        for tile_id in self.datastore.tile_ids:
             self.tile_id = tile_id
             # Round 1 is the reference for all local registrations in this tile.
             if (
-                self._overwrite_outputs
+                self.overwrite_outputs
                 or store.load_local_round_transform_zyx_um(tile_id, 0) is None
                 or (
-                    self._decon_fiducial
+                    self.decon_fiducial
                     and store.local_image_path(tile_id, "decon_data", round=0) is None
                 )
             ):
@@ -793,7 +684,7 @@ class istPreprocess:
             if process_readouts:
                 self._apply_registration_to_bits()
 
-        if self._global_registration:
+        if self.global_registration:
             self.global_register(fuse_segmentation=process_readouts)
 
     def register_one_tile(self, tile_id: int | str) -> None:
@@ -844,24 +735,24 @@ class istPreprocess:
 
         stage_transform_key = "stage_metadata"
         global_transform_key = "global_registered"
-        scale = dict(zip("zyx", self._datastore.voxel_size_zyx_um, strict=True))
-        reference_round_id = self._round_ids[0]
+        scale = dict(zip("zyx", self.datastore.voxel_size_zyx_um, strict=True))
+        reference_round_id = self.datastore.round_ids[0]
         msims = []
 
-        for tile_index, tile_id in enumerate(self._tile_ids):
-            if self._verbose >= 1:
+        for tile_index, tile_id in enumerate(self.datastore.tile_ids):
+            if self.verbose >= 1:
                 print(
                     time_stamp(),
                     "Loading global registration input "
-                    f"tile={tile_id} ({tile_index + 1}/{len(self._tile_ids)})",
+                    f"tile={tile_id} ({tile_index + 1}/{len(self.datastore.tile_ids)})",
                 )
             tile_position_zyx_um, affine_zyx_px = (
-                self._datastore.load_local_stage_position_zyx_um(
+                self.datastore.load_local_stage_position_zyx_um(
                     tile_id, reference_round_id
                 )
             )
-            array = self._datastore.load_local_fusion_image(
-                tile_id, round=reference_round_id, decon_fiducial=self._decon_fiducial
+            array = self.datastore.load_local_fusion_image(
+                tile_id, round=reference_round_id, decon_fiducial=self.decon_fiducial
             )
             sim = _read_fiducial_sim(
                 array=array,
@@ -876,7 +767,7 @@ class istPreprocess:
 
             if use_stored_global_transforms:
                 affine_zyx_um, _origin_zyx_um, _spacing_zyx_um = (
-                    self._datastore.load_global_coord_xforms_um(tile=tile_id)
+                    self.datastore.load_global_coord_xforms_um(tile=tile_id)
                 )
                 msi_utils.set_affine_transform(
                     msim,
@@ -888,7 +779,7 @@ class istPreprocess:
                 )
 
             msims.append(msim)
-            if self._verbose >= 1:
+            if self.verbose >= 1:
                 print(
                     time_stamp(),
                     f"Loaded global registration input tile={tile_id}",
@@ -916,30 +807,34 @@ class istPreprocess:
             Fuse configured segmentation sources on the same world grid.
         """
         # Downsample square camera pixels toward the Z step in tenths of a pixel.
-        z_step, pixel_size, _ = self._datastore.voxel_size_zyx_um
+        z_step, pixel_size, _ = self.datastore.voxel_size_zyx_um
         fused_pixel = round_pixel_size_um(pixel_size * np.round(z_step / pixel_size, 1))
         output_spacing = {"z": z_step, "y": fused_pixel, "x": fused_pixel}
 
-        if self._verbose >= 1:
+        if self.verbose >= 1:
             print(time_stamp(), "Starting global fiducial fusion.")
         fusion_start_time = timeit.default_timer()
-        options = fusion_batch_options(self._global_registration_config.fusion_workers)
+        options = fusion_batch_options(
+            (
+                self.global_registration_config or GlobalRegistrationConfig()
+            ).fusion_workers
+        )
         grid = fuse_views_to_scene(
-            self._datastore,
+            self.datastore,
             msims,
             fusion_type="fiducial",
             output_spacing=output_spacing,
             batch_options=options,
-            verbose=self._verbose >= 1,
+            verbose=self.verbose >= 1,
         )
         if fuse_segmentation:
             self._fuse_segmentation_sources(grid, options)
 
         fused_array, metadata = cast(
             "tuple[TensorStore, dict[str, Any]]",
-            self._datastore.load_global_fused_image(return_future=None),
+            self.datastore.load_global_fused_image(return_future=None),
         )
-        if self._verbose >= 1:
+        if self.verbose >= 1:
             print(
                 time_stamp(),
                 "Finished direct-to-Zarr fiducial fusion "
@@ -949,7 +844,7 @@ class istPreprocess:
         gc.collect()
 
         projection = max_projection_from_fused_array(fused_array)
-        self._datastore.save_global_fiducial_projection(
+        self.datastore.save_global_fiducial_projection(
             projection,
             affine_zyx_um=metadata["affine_zyx_um"],
             origin_zyx_um=metadata["origin_zyx_um"],
@@ -958,22 +853,22 @@ class istPreprocess:
 
         if create_max_proj_tiff:
             projection_start_time = timeit.default_timer()
-            self._datastore.save_calibrated_tiff(
+            self.datastore.save_calibrated_tiff(
                 projection,
-                self._datastore.fiducial_projection_tiff_path,
+                self.datastore.fiducial_projection_tiff_path,
                 fused_pixel,
                 tile_shape_yx=(1024, 1024),
             )
-            if self._verbose >= 1:
+            if self.verbose >= 1:
                 print(
                     time_stamp(),
                     "Finished fused max-projection TIFF "
                     f"elapsed_s={timeit.default_timer() - projection_start_time:.2f}",
                 )
 
-        self._datastore.datastore_state = {"GlobalRegistered": True, "Fused": True}
+        self.datastore.datastore_state = {"GlobalRegistered": True, "Fused": True}
 
-        if self._verbose >= 1:
+        if self.verbose >= 1:
             print(
                 time_stamp(),
                 "Finished global fiducial fusion "
@@ -996,7 +891,7 @@ class istPreprocess:
         """
         from multiview_stitcher import msi_utils
 
-        datastore = self._datastore
+        datastore = self.datastore
         scale = dict(zip("zyx", datastore.voxel_size_zyx_um, strict=True))
         fused = {"fiducial"}
         for role, (round_idx, channel) in datastore.segmentation_sources.items():
@@ -1021,8 +916,8 @@ class istPreprocess:
                     tile,
                     round=round_idx,
                     channel=channel,
-                    decon_fiducial=self._decon_fiducial,
-                    decon_readout=self._decon_readout,
+                    decon_fiducial=self.decon_fiducial,
+                    decon_readout=self.decon_readout,
                 )
                 sim = _read_fiducial_sim(
                     array=array,
@@ -1038,7 +933,7 @@ class istPreprocess:
                 fusion_type=product,
                 output_stack_properties=grid,
                 batch_options=batch_options,
-                verbose=self._verbose >= 1,
+                verbose=self.verbose >= 1,
             )
             fused.add(product)
 
@@ -1076,18 +971,18 @@ class istPreprocess:
         )
         from multiview_stitcher import spatial_image_utils as si_utils
 
-        if len(self._tile_ids) == 1:
-            origin, _camera_to_stage = self._datastore.load_local_stage_position_zyx_um(
-                self._tile_ids[0], self._round_ids[0]
+        if len(self.datastore.tile_ids) == 1:
+            origin, _camera_to_stage = self.datastore.load_local_stage_position_zyx_um(
+                self.datastore.tile_ids[0], self.datastore.round_ids[0]
             )
-            self._datastore.save_global_coord_xforms_um(
+            self.datastore.save_global_coord_xforms_um(
                 affine_zyx_um=np.eye(4, dtype=np.float32),
                 origin_zyx_um=np.round(origin, 2),
-                spacing_zyx_um=self._datastore.voxel_size_zyx_um,
-                tile=self._tile_ids[0],
+                spacing_zyx_um=self.datastore.voxel_size_zyx_um,
+                tile=self.datastore.tile_ids[0],
             )
-            self._datastore.datastore_state = {"GlobalRegistered": True}
-            if self._verbose >= 1:
+            self.datastore.datastore_state = {"GlobalRegistered": True}
+            if self.verbose >= 1:
                 print(
                     time_stamp(),
                     "Skipping global registration because datastore has one tile.",
@@ -1098,14 +993,16 @@ class istPreprocess:
             )
             return
 
-        if self._verbose >= 1:
+        if self.verbose >= 1:
             print(time_stamp(), "Starting global fiducial registration.")
 
         msims = self.load_global_fiducial_views(
             use_stored_global_transforms=False,
         )
 
-        registration_config = self._global_registration_config
+        registration_config = (
+            self.global_registration_config or GlobalRegistrationConfig()
+        )
         stage_transform_key = "stage_metadata"
         global_transform_key = "global_registered"
         registration_binning = dict(
@@ -1115,7 +1012,7 @@ class istPreprocess:
                 strict=True,
             )
         )
-        if self._verbose >= 1:
+        if self.verbose >= 1:
             print(
                 time_stamp(),
                 "Running multiview-stitcher global registration "
@@ -1143,14 +1040,14 @@ class istPreprocess:
             },
             n_parallel_pairwise_regs=int(registration_config.n_parallel_pairwise_regs),
         )
-        if self._verbose >= 1:
+        if self.verbose >= 1:
             print(
                 time_stamp(),
                 "Finished multiview-stitcher global registration "
                 f"elapsed_s={timeit.default_timer() - registration_start_time:.2f}",
             )
 
-        with edit_scene(self._datastore.tile_scene_path):
+        with edit_scene(self.datastore.tile_scene_path):
             for tile_idx, (msim, transform) in enumerate(
                 zip(msims, global_transforms, strict=True)
             ):
@@ -1171,7 +1068,7 @@ class istPreprocess:
                 spacing = round_spacing_um(
                     si_utils.get_spacing_from_sim(sim, asarray=True)
                 )
-                self._datastore.save_global_coord_xforms_um(
+                self.datastore.save_global_coord_xforms_um(
                     affine_zyx_um=affine,
                     origin_zyx_um=origin,
                     spacing_zyx_um=spacing,
@@ -1184,7 +1081,7 @@ class istPreprocess:
             fuse_segmentation=fuse_segmentation,
         )
 
-        if self._verbose >= 1:
+        if self.verbose >= 1:
             print(time_stamp(), "Finished global fiducial registration.")
 
     def fuse_global_registered(
@@ -1203,14 +1100,17 @@ class istPreprocess:
         fuse_segmentation : bool, default True
             Also fuse configured segmentation sources. False fuses fiducials only.
         """
-        if self._datastore.load_global_coord_xforms_um(self._tile_ids[0])[0] is None:
+        if (
+            self.datastore.load_global_coord_xforms_um(self.datastore.tile_ids[0])[0]
+            is None
+        ):
             self.global_register(
                 create_max_proj_tiff=create_max_proj_tiff,
                 fuse_segmentation=fuse_segmentation,
             )
             return
 
-        if self._verbose >= 1:
+        if self.verbose >= 1:
             print(
                 time_stamp(),
                 "Starting global fiducial fusion from stored transforms.",
@@ -1225,7 +1125,7 @@ class istPreprocess:
             fuse_segmentation=fuse_segmentation,
         )
 
-        if self._verbose >= 1:
+        if self.verbose >= 1:
             print(
                 time_stamp(),
                 "Finished global fiducial fusion from stored transforms.",
@@ -1237,13 +1137,13 @@ class istPreprocess:
         Optionally deconvolve each round. Distribute later rounds across GPU
         workers and estimate SOFIMA residuals when enabled.
         """
-        if self._num_gpus == 0:
+        if self.num_gpus == 0:
             raise RuntimeError(
                 "No GPUs detected. Cannot run _generate_registrations()."
             )
 
         start_time = timeit.default_timer()
-        reference_round_id = self._round_ids[0]
+        reference_round_id = self.datastore.round_ids[0]
 
         import cupy as cp
 
@@ -1251,12 +1151,12 @@ class istPreprocess:
 
         cp.cuda.Device(0).use()
         reference_image = self._load_registration_image(0, round=reference_round_id)
-        self._datastore.save_local_round_transform_zyx_um(
+        self.datastore.save_local_round_transform_zyx_um(
             np.eye(4, dtype=np.float32),
             tile=self._tile_id,
             round=reference_round_id,
         )
-        if self._verbose >= 1:
+        if self.verbose >= 1:
             print(
                 time_stamp(),
                 f"Finished fiducial tile id: {self._tile_id}; round id: {reference_round_id}.",
@@ -1264,13 +1164,13 @@ class istPreprocess:
 
         clear_rlgc_caches(clear_memory_pool=True)
 
-        moving_rounds = list(self._round_ids[1:])
+        moving_rounds = list(self.datastore.round_ids[1:])
         if not moving_rounds:
             del reference_image
             gc.collect()
             return
 
-        rounds_per_gpu = ceil(len(moving_rounds) / self._num_gpus)
+        rounds_per_gpu = ceil(len(moving_rounds) / self.num_gpus)
         batches = list(batched(moving_rounds, rounds_per_gpu))
         # Each process binds CUDA to one GPU. SOFIMA reads the saved affines.
         with ProcessPoolExecutor(
@@ -1282,10 +1182,10 @@ class istPreprocess:
                 )
                 for gpu, rounds in enumerate(batches)
             ]
-            self._crop_yx_decon = min(job.result() for job in registrations)
+            self.crop_yx_decon = min(job.result() for job in registrations)
             del reference_image
 
-            if self._perform_deformable_registration:
+            if self.perform_deformable_registration:
                 residuals = [
                     workers.submit(_process_sofima_rounds_on_gpu, self, rounds, gpu)
                     for gpu, rounds in enumerate(batches)
@@ -1295,30 +1195,30 @@ class istPreprocess:
 
         _registration_diag(
             "fiducial_registration_all_done "
-            f"tile={self._tile_id} rounds={len(self._round_ids)} "
+            f"tile={self._tile_id} rounds={len(self.datastore.round_ids)} "
             f"elapsed_s={timeit.default_timer() - start_time:.2f}",
-            enabled=self._registration_diagnostics,
+            enabled=self.registration_diagnostics,
         )
         gc.collect()
 
     def _apply_registration_to_bits(self) -> None:
         """Optionally deconvolve readouts and save native-frame U-FISH outputs."""
         tile_id = cast("str", self._tile_id)
-        source = "decon_data" if self._decon_readout else "corrected_data"
+        source = "decon_data" if self.decon_readout else "corrected_data"
         tasks: list[str | tuple[int, int]] = []
-        for bit in self._bit_ids:
-            if not self._overwrite_outputs:
-                metadata = self._datastore.load_local_image_metadata(
+        for bit in self.datastore.bit_ids:
+            if not self.overwrite_outputs:
+                metadata = self.datastore.load_local_image_metadata(
                     tile_id, bit=bit, image_name=PREDICTOR_IMAGE
                 )
                 if metadata.get("source_image") == source:
                     continue
             tasks.append(bit)
-        if self._decon_readout:
-            for r, channel in self._datastore.auxiliary_channels:
+        if self.decon_readout:
+            for r, channel in self.datastore.auxiliary_channels:
                 if (
-                    self._overwrite_outputs
-                    or self._datastore.local_image_path(
+                    self.overwrite_outputs
+                    or self.datastore.local_image_path(
                         tile_id, "decon_data", round=r, channel=channel
                     )
                     is None
@@ -1328,7 +1228,7 @@ class istPreprocess:
             return
 
         processes = []
-        chunk_size = ceil(len(tasks) / self._num_gpus)
+        chunk_size = ceil(len(tasks) / self.num_gpus)
         for gpu_id, subset in enumerate(batched(tasks, chunk_size)):
             bits = [task for task in subset if isinstance(task, str)]
             auxiliary = [task for task in subset if isinstance(task, tuple)]

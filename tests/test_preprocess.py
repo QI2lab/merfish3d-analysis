@@ -530,7 +530,7 @@ def test_global_registration_recovers_known_axial_and_lateral_tile_displacements
         registration.datastore.save_local_stage_position_zyx_um(
             [10, 20, stage_x], np.eye(4), tile=tile, round=0
         )
-    registration._decon_fiducial = False
+    registration.decon_fiducial = False
     registration.global_register(create_max_proj_tiff=False)
     affine, _, _ = registration.datastore.load_global_coord_xforms_um(tile=1)
     np.testing.assert_allclose(affine[:3, :3], np.eye(3), rtol=0, atol=1e-7)
