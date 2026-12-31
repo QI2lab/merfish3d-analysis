@@ -33,7 +33,6 @@ def decoder(image_datastore, request):
         num_gpus=1,
         verbose=0,
         decoder=request.param,
-        normalization_features="cells" if request.param == "iterative" else "all",
     )
 
 
@@ -125,33 +124,3 @@ def test_normalization_selects_persisted_fiducial_signal(decoder, deconvolved):
             )
             datastore.save_local_deconvolved_image(image, tile=tile, round=0)
     assert decoder._select_normalization_tiles(1)[0] in {2, 4, 5}
-
-
-@pytest.mark.unit
-@pytest.mark.parametrize("has_cell", [False, True])
-def test_normalization_screens_fiducial_signal_inside_cell_mask(decoder, has_cell):
-    """Normalization screens fiducial signal inside cell mask.
-
-    Parameters
-    ----------
-    decoder : istDecode
-        Decoder of the synthetic four-bit codebook.
-    has_cell : bool
-        Include a cell mask enclosing the fiducial signal.
-    """
-    if decoder.decoder != "iterative":
-        pytest.skip("cell-restricted training is ist3d-iterative-only")
-    from roifile import ImagejRoi, roiwrite
-
-    roi_path = decoder._datastore.cellpose_global_rois_path
-    roi_path.parent.mkdir(parents=True, exist_ok=True)
-    # At 0.4 µm per pixel the fiducial spans X 7.2 to 10.0 µm and Y 4.8 to 7.6 µm.
-    rois = (
-        [ImagejRoi.frompoints([[6, 3], [12, 3], [12, 9], [6, 9]])] if has_cell else []
-    )
-    roiwrite(roi_path, rois, mode="w")
-    if has_cell:
-        assert decoder._select_normalization_tiles(1, [4]) == [4]
-    else:
-        with pytest.raises(ValueError, match="No normalization tiles"):
-            decoder._select_normalization_tiles(1, [4])

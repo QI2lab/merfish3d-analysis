@@ -93,7 +93,6 @@ jobs:
             tests/test_decode_cli.py \
             tests/test_decode_coordinates.py \
             tests/test_decode_integration.py \
-            tests/test_normalization_cell_restriction.py \
             tests/test_optimization_codeword_exclusions.py \
             tests/test_decode_warping.py \
             tests/test_decode_helpers.py

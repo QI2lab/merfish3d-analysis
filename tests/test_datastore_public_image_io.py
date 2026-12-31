@@ -507,12 +507,12 @@ def test_normalizations_reopen_by_run_and_method(image_datastore: istDatastore) 
         (None, "iterative"): (
             2 * signal,
             offsets + 0.25,
-            {"normalization_features": "cells"},
+            {"ufish_threshold": 0.125},
         ),
         ("comparison", "iterative"): (
             3 * signal,
             offsets + 0.5,
-            {"normalization_features": "all"},
+            {"ufish_threshold": 0.2},
         ),
         ("cosid", "cosid"): (
             signal.astype(np.float64),
