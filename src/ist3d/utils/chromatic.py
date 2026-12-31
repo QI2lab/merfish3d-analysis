@@ -11,7 +11,7 @@ import numpy as np
 import pandas as pd
 from ome_types import from_xml
 from scipy.spatial import cKDTree
-from tifffile import TiffFile, imread
+from tifffile import TiffFile
 
 from ist3d.utils.spacing import round_spacing_um
 
@@ -464,7 +464,7 @@ def load_bead_channel_stack(
                 ome_wavelengths = [
                     value.to("micrometer").magnitude for value in wavelengths
                 ]
-    image = np.asarray(imread(image_path))
+        image = tif.asarray()
     axes = str(axes).upper()
 
     if len(axes) != image.ndim:
@@ -493,10 +493,6 @@ def load_bead_channel_stack(
 
     order = [axes.index(axis) for axis in "CZYX"]
     stack = np.transpose(image, order)
-    if stack.ndim != 4:
-        raise ValueError(
-            f"Expected CZYX stack after axis normalization, got {stack.shape}."
-        )
 
     spacing = tuple(
         round_spacing_um(

@@ -265,19 +265,14 @@ def compose_optional_warp_transform_zyx_um(
         Physical transform mapping reference-frame output coordinates to the
         native moving image coordinates.
     """
-    round_transform = (
-        np.eye(4, dtype=np.float32)
-        if round_transform_zyx_um is None
-        else np.asarray(round_transform_zyx_um, dtype=np.float32)
-    )
-    chromatic_transform = (
-        np.eye(4, dtype=np.float32)
-        if chromatic_transform_zyx_um is None
-        else np.asarray(chromatic_transform_zyx_um, dtype=np.float32)
-    )
+    identity = np.eye(4, dtype=np.float32)
     return compose_decode_warp_transform_zyx_um(
-        round_transform_zyx_um=round_transform,
-        chromatic_transform_zyx_um=chromatic_transform,
+        round_transform_zyx_um=identity
+        if round_transform_zyx_um is None
+        else round_transform_zyx_um,
+        chromatic_transform_zyx_um=identity
+        if chromatic_transform_zyx_um is None
+        else chromatic_transform_zyx_um,
     )
 
 
@@ -372,11 +367,13 @@ def map_round_points_to_reference(
     affine_inverse = cp.linalg.inv(cp.asarray(round_transform_zyx_um, dtype=cp.float64))
     points = cp.asarray(points_zyx_um, dtype=cp.float64)
     target = points @ affine_inverse[:3, :3].T + affine_inverse[:3, 3]
-    if loaded_flow_field is None or str(
-        loaded_flow_field[1].get("sofima_status", "")
-    ).startswith("identity_fallback"):
-        return target
-    if not len(target):
+    if (
+        not len(target)
+        or loaded_flow_field is None
+        or str(loaded_flow_field[1].get("sofima_status", "")).startswith(
+            "identity_fallback"
+        )
+    ):
         return target
     spacing = cp.asarray(spacing_zyx_um, dtype=cp.float64)
     flow = (cp.asarray(loaded_flow_field[0]), loaded_flow_field[1])
