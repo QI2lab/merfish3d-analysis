@@ -9,7 +9,6 @@ import typer
 from ist3d import istDecode
 from ist3d.cli.decode import (
     _load_optimization_exclusions_file,
-    _optimization_exclusions_path,
     decode_pixels,
 )
 from ist3d.decoding._iterative import _IterativeDecoder
@@ -64,43 +63,6 @@ def test_load_optimization_exclusions_file_rejects_empty_input(
 
     with pytest.raises(typer.BadParameter, match="contains no gene IDs"):
         _load_optimization_exclusions_file(exclusions_path)
-
-
-@pytest.mark.unit
-def test_relative_exclusions_file_resolves_inside_datastore(tmp_path: Path) -> None:
-    """Relative exclusions file resolves inside datastore.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Temporary directory for test data.
-    """
-    datastore_path = tmp_path / "istdatastore"
-
-    assert (
-        _optimization_exclusions_path(
-            datastore_path,
-            Path("bad_codewords.txt"),
-        )
-        == datastore_path / "bad_codewords.txt"
-    )
-
-
-@pytest.mark.unit
-def test_absolute_exclusions_file_is_preserved(tmp_path: Path) -> None:
-    """Absolute exclusions file is preserved.
-
-    Parameters
-    ----------
-    tmp_path : Path
-        Temporary directory for test data.
-    """
-    exclusions_path = tmp_path / "bad_codewords.txt"
-
-    assert (
-        _optimization_exclusions_path(tmp_path / "istdatastore", exclusions_path)
-        == exclusions_path
-    )
 
 
 @pytest.mark.unit

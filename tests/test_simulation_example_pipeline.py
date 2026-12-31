@@ -22,15 +22,13 @@ import pytest
 from typer.testing import CliRunner
 
 from ist3d import istDatastore, istPreprocess
+from ist3d.cli.decode import default_cosid_magnitude_threshold
 from ist3d.cli.statphysbio_simulation.calculate_F1 import calculate_F1
 from ist3d.cli.statphysbio_simulation.convert_simulation_to_experiment import (
     convert_simulation,
 )
 from ist3d.cli.statphysbio_simulation.convert_to_datastore import convert_data
-from ist3d.cli.statphysbio_simulation.decode import (
-    decode_pixels,
-    default_cosid_magnitude_threshold,
-)
+from ist3d.cli.statphysbio_simulation.decode import decode_pixels
 from ist3d.decode import (
     DEFAULT_2D_MINIMUM_PIXELS,
     DEFAULT_3D_MINIMUM_PIXELS,
