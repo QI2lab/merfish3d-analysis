@@ -204,28 +204,8 @@ uv run ist3d-decode /path/to/zhuang-data --decoder cosid \
   --merfish-bits 22 --decode-mode 2d --estimate-chromatic-affines
 ```
 
-This command selects [ist3d-cosid](../api.md#ist3d-cosid). Use
-`--decoder iterative` for the default [ist3d-iterative](../api.md#ist3d-iterative)
-workflow. The example script `examples/paper/zhuang_lab/04_pixel_decode.py`
+The example script `examples/paper/zhuang_lab/04_pixel_decode.py`
 calls this same decoder with the 22-bit, 2D and chromatic options preset.
-
-The CoSiD command above uses the following settings.
-
-| Parameter | Current behavior |
-| --- | --- |
-| Decode mode | Explicitly `2d`, required for the 1.5 µm axial spacing |
-| Normalization tiles | 20 randomly selected signal-containing tiles |
-| Maximum normalization iterations | 10 |
-| Minimum pixels per RNA | 5 for this 2D datastore |
-| Magnitude threshold | 0.75 after cosine normalization |
-| Maximum unit-codeword distance | 0.5177 during fitting and decoding |
-| Target gross misidentification rate | `0.05` |
-| U-FISH threshold | Keep original processed intensities where prediction > 0.05 |
-
-With `--decoder cosid`, the decoder fits histogram prescaling and cosine divisors on XY components
-before decoding the complete dataset. It estimates chromatic corrections from
-U-FISH peaks refined by masked-intensity centroids, using the constrained RNA
-RANSAC model with axial translation for volumetric input.
 
 ## Compare with deposited transcripts
 

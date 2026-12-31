@@ -18,7 +18,7 @@ To efficiently perform 3D MERFISH processing, we created this `ist3d` package. T
 
 ## Features
 
-- Select [ist3d-iterative](api.md#ist3d-iterative) for median-based normalization or [ist3d-cosid](api.md#ist3d-cosid) for regularized cosine normalization.
+- Select [ist3d-iterative](reference/classes/istDecode.md) for median-based normalization or [ist3d-cosid](reference/classes/istDecode.md) for regularized cosine normalization.
 - Extract connected components in individual XY planes or in a ZYX volume.
 - [Datastore](datastore.md) optimized for large-scale imaging data.
     - Read and write OME-NGFF v0.6 Scenes through yaozarrs and TensorStore.

@@ -92,15 +92,8 @@ calibration, export, viewing and simulation commands.
 
 ## Choose a decoder
 
-Both decoders retain native intensities where U-FISH exceeds 0.05 by default.
-Fitting and decoding use these intensities without smoothing or probability
-weighting. **ist3d-iterative** (default) refines per-bit background and
-foreground estimates. **ist3d-cosid** fits per-bit divisors with a regularized
-cosine objective.
-
-Both fit on XY components of 5–12 pixels. Final calls require at least five
-pixels in 2D or five voxels in 3D. Both use a maximum codeword distance of
-0.5177 and report magnitude-weighted transcript centroids.
+**ist3d-iterative** refines per-bit background and foreground estimates.
+**ist3d-cosid** fits per-bit intensity divisors with a regularized cosine objective.
 
 ```bash
 uv run ist3d-decode /path/to/experiment --decoder iterative --decode-run-key iterative
@@ -111,7 +104,7 @@ Use distinct run keys to keep both sets of learned vectors and transcripts.
 The same `--decoder` choices are available in `ist3d-sim-decode` and through
 `istDecode(datastore, decoder="cosid")`. Both methods share optional
 chromatic correction, duplicate removal and blank-fraction filtering.
-See [decoder settings and Python examples](docs/api.md#pixel-decoding).
+See [istDecode](docs/reference/classes/istDecode.md).
 
 ## Registration conventions
 

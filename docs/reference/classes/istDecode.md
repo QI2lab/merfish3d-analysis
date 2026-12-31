@@ -1,8 +1,5 @@
 # istDecode
 
-Select `decoder="iterative"` (default) or `decoder="cosid"` at construction.
-See [Pixel decoding](../../api.md#pixel-decoding) for usage and CLI defaults.
-
 ::: ist3d.istDecode
     options:
       show_root_heading: true
