@@ -102,7 +102,7 @@ def test_segmentation_volumes_and_cellpose_use_registered_world_grid(
     expected_stains : tuple of str
         Fused products in Cellpose channel order.
     """
-    from ist3d.cli.qi2lab_microscopes.segment_fiducial import _segmentation_image
+    from ist3d.cli.segment_fiducial import _segmentation_image
     from ist3d.viewer.fused import load_fused_channels
 
     datastore = preprocessor.datastore

@@ -1,20 +1,3 @@
-#!/usr/bin/env python3
-# correlation.py
-#
-# Usage:
-#   python correlation.py file1a file2 gene_col1a gene_col2 fpkm_col \
-#       [--file1b FILE] [--gene-col1b COL] [--cellid-col1b COL] [...]
-#
-# Example (two datasets):
-#   python correlation.py spots_a.csv bulk.txt target_molecule_name gene_id FPKM \
-#     --file1b spots_b.csv --gene-col1b target_gene \
-#     --file2-sep "\t" --min-fpkm 0.1 --only-cell-id-positive
-#
-# Notes:
-# - file1a/file1b: .txt / .csv / .parquet (only the specified gene column is used; counts = occurrences)
-# - file2: .txt (contains gene + FPKM)
-# - Optional: filter file1a/file1b rows to keep only those with cell_id > 0
-#
 """Compare MERFISH transcript counts with bulk RNA-seq expression."""
 
 from pathlib import Path
@@ -296,12 +279,7 @@ def _pearson_loglog_x_fpkm_y_counts(merged: pd.DataFrame) -> float:
     return float(np.corrcoef(logx, logy)[0, 1])
 
 
-@app.command(
-    help=(
-        "One or two file1 inputs vs one file2: FPKM on X, counts on Y; "
-        "filter by FPKM and optional cell_id>0; no trend lines; 2x styling; only r."
-    ),
-)
+@app.command(help="Compare one or two ist3d transcript tables with bulk RNA-seq FPKM.")
 def main(
     file1a: str = typer.Argument(
         ...,

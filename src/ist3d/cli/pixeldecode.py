@@ -27,11 +27,11 @@ from ist3d.utils.dataio import resolve_datastore_path
 
 app = typer.Typer(pretty_exceptions_enable=False)
 
-QI2LAB_2D_MAGNITUDE_THRESHOLD_BY_NYQUIST = {
+MAGNITUDE_THRESHOLD_2D_BY_NYQUIST = {
     3.0: 0.7,
     5.0: 0.2,
 }
-QI2LAB_AXIAL_NYQUIST_STEP_UM = 0.315
+AXIAL_NYQUIST_STEP_UM = 0.315
 
 
 def _nearest_nyquist_multiple(
@@ -85,12 +85,12 @@ def _effective_decode_mode(
     raise typer.BadParameter("decode_mode must be one of 'auto', '2d', or '3d'.")
 
 
-def _default_qi2lab_magnitude_threshold(
+def _default_magnitude_threshold(
     datastore: istDatastore,
     decode_mode: Literal["auto", "2d", "3d"] = "auto",
 ) -> tuple[float, float]:
     """
-    Return the sampling-aware default magnitude threshold for qi2lab decoding.
+    Return the sampling-aware default magnitude threshold for ist3d decoding.
 
     Parameters
     ----------
@@ -108,12 +108,12 @@ def _default_qi2lab_magnitude_threshold(
         return DEFAULT_DECODE_MAGNITUDE_THRESHOLD
 
     z_step_um = float(datastore.voxel_size_zyx_um[0])
-    nyquist_multiple = z_step_um / QI2LAB_AXIAL_NYQUIST_STEP_UM
+    nyquist_multiple = z_step_um / AXIAL_NYQUIST_STEP_UM
     nearest_multiple = _nearest_nyquist_multiple(
-        QI2LAB_2D_MAGNITUDE_THRESHOLD_BY_NYQUIST,
+        MAGNITUDE_THRESHOLD_2D_BY_NYQUIST,
         nyquist_multiple,
     )
-    lower_threshold = QI2LAB_2D_MAGNITUDE_THRESHOLD_BY_NYQUIST[nearest_multiple]
+    lower_threshold = MAGNITUDE_THRESHOLD_2D_BY_NYQUIST[nearest_multiple]
     return (lower_threshold, DEFAULT_DECODE_MAGNITUDE_THRESHOLD[1])
 
 
@@ -321,9 +321,7 @@ def decode_pixels(
     else:
         threshold = magnitude_threshold
         if threshold is None:
-            threshold = _default_qi2lab_magnitude_threshold(
-                datastore, decode_mode=decode_mode
-            )
+            threshold = _default_magnitude_threshold(datastore, decode_mode=decode_mode)
         cosine_config = None
         fit_options = {
             "minimum_pixels": minimum_pixels_per_RNA,
@@ -380,7 +378,7 @@ def decode_pixels(
 
 
 def main() -> None:
-    """Run the qi2lab decoding CLI."""
+    """Run the ist3d decoding CLI."""
     app()
 
 

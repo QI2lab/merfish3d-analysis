@@ -33,7 +33,7 @@ def convert_data(
     codebook_path: Path | None = None,
     max_flatfield_images: int = 100,
 ) -> None:
-    """Convert Zhuang images and apply qi2lab channel illumination correction.
+    """Convert Zhuang images and apply per-channel illumination correction.
 
     Parameters
     ----------

@@ -140,6 +140,14 @@ examples = [
     "serval-decode @ git+https://github.com/Roth-Lab/serval.git@6a41b1f1bfac7ce5ddd188e18afe8915b1c796a3",
     "FISHsim @ git+https://github.com/Roth-Lab/FISHsim.git@c0d2096e40cc57acc3223d66cd9f65ff1c49a050",
     "laminar-bio[plot]==1.0.1",
+    "scanpy==1.12.6",
+    "igraph==1.0.0",
+    "pynndescent==0.6.0",
+    "umap-learn==0.5.12",
+    "numba==0.68.1",
+    "matplotlib==3.11.2",
+    "fonttools==4.69.1",
+    "pypdf==7.1.1",
     "openpyxl>=3.1.5",
     "opencv-python-headless",
     "scikit-image==0.26.0",
@@ -168,17 +176,22 @@ Source = "https://github.com/qi2lab/ist3d"
 Tracker = "https://github.com/qi2lab/ist3d/issues"
 
 [project.scripts]
+qi2lab-convert = "ist3d.cli.qi2lab_microscopes.create_datastore:main"
 sim-convert = "ist3d.cli.statphysbio_simulation.convert_simulation_to_experiment:main"
 sim-datastore = "ist3d.cli.statphysbio_simulation.convert_to_datastore:main"
-sim-preprocess = "ist3d.cli.statphysbio_simulation.register_and_deconvolve:main"
-sim-decode = "ist3d.cli.statphysbio_simulation.pixeldecode:main"
-sim-f1score = "ist3d.cli.statphysbio_simulation.calculate_F1:main"
-sim-buildfigure = "ist3d.cli.statphysbio_simulation.build_figure:main"
-ist-datastore = "ist3d.cli.qi2lab_microscopes.create_datastore:main"
-qi2lab-fuseall = "ist3d.cli.qi2lab_microscopes.fuseall:main"
-qi2lab-preprocess = "ist3d.cli.qi2lab_microscopes.preprocess:main"
-qi2lab-segment = "ist3d.cli.qi2lab_microscopes.segment_fiducial:main"
-qi2lab-decode = "ist3d.cli.qi2lab_microscopes.pixeldecode:main"
-qi2lab-export-tile = "ist3d.cli.qi2lab_microscopes.export_tile:main"
-qi2lab-chromatic-calibration = "ist3d.cli.qi2lab_microscopes.chromatic_calibration:main"
-viewer = "ist3d.cli.qi2lab_microscopes.viewer:main"
+
+ist3d-preprocess = "ist3d.cli.preprocess:main"
+ist3d-fuseall = "ist3d.cli.fuseall:main"
+ist3d-segment = "ist3d.cli.segment_fiducial:main"
+ist3d-decode = "ist3d.cli.pixeldecode:main"
+ist3d-export-tile = "ist3d.cli.export_tile:main"
+ist3d-chromatic-calibration = "ist3d.cli.chromatic_calibration:main"
+ist3d-viewer = "ist3d.cli.viewer:main"
+ist3d-view-fused = "ist3d.cli.view_fused:app"
+ist3d-bulkseq-correlation = "ist3d.cli.bulkseq_correlation:app"
+
+ist3d-sim-preprocess = "ist3d.cli.statphysbio_simulation.register_and_deconvolve:main"
+ist3d-sim-decode = "ist3d.cli.statphysbio_simulation.pixeldecode:main"
+ist3d-sim-f1score = "ist3d.cli.statphysbio_simulation.calculate_F1:main"
+ist3d-sim-buildfigure = "ist3d.cli.statphysbio_simulation.build_figure:main"
+ist3d-sim-sweep = "ist3d.cli.statphysbio_simulation.sweep_f1:main"

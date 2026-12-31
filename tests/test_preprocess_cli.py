@@ -6,7 +6,7 @@ import typer
 from typer.testing import CliRunner
 
 from ist3d import istDatastore
-from ist3d.cli.qi2lab_microscopes import preprocess
+from ist3d.cli import preprocess
 
 
 @pytest.mark.integration

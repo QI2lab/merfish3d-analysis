@@ -8,7 +8,7 @@ from skimage.transform import downscale_local_mean
 from yaozarrs import open_group, v06
 from yaozarrs._zarr import ZarrArray
 
-from ist3d.cli.qi2lab_microscopes.fuseall import fuse_all_channels
+from ist3d.cli.fuseall import fuse_all_channels
 from ist3d.storage.ome import read_array
 
 

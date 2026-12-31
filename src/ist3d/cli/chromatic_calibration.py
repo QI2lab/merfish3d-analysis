@@ -7,6 +7,7 @@ import typer
 
 from ist3d import istDatastore
 from ist3d.utils.chromatic import run_chromatic_calibration
+from ist3d.utils.dataio import resolve_datastore_path
 
 app = typer.Typer()
 app.pretty_exceptions_enable = False
@@ -24,7 +25,7 @@ OUTPUT_OPTION = typer.Option(
 DATASTORE_OPTION = typer.Option(
     None,
     "--datastore",
-    help="Optional istdatastore path to write calibration metadata.",
+    help="Existing datastore or experiment directory to update.",
 )
 
 
@@ -113,7 +114,7 @@ def calibrate(
     output : Path
         Output calibration JSON path.
     datastore_path : Path or None
-        Optional datastore path to update.
+        Existing datastore or experiment directory to update.
     channel_axis : str or None
         Optional input axis string.
     voxel_size_zyx : tuple[float, float, float] or None
@@ -141,7 +142,9 @@ def calibrate(
     save_intermediates : bool
         Whether to save intermediate outputs.
     """
-    datastore = istDatastore(datastore_path) if datastore_path is not None else None
+    datastore = None
+    if datastore_path is not None:
+        datastore = istDatastore(resolve_datastore_path(datastore_path))
     calibration = run_chromatic_calibration(
         bead_image,
         output_path=output,
@@ -162,8 +165,8 @@ def calibrate(
     )
 
     typer.echo(f"Wrote chromatic calibration: {output}")
-    if datastore_path is not None:
-        typer.echo(f"Wrote datastore calibration metadata: {datastore_path}")
+    if datastore is not None:
+        typer.echo(f"Wrote datastore calibration metadata: {datastore.datastore_path}")
     for channel_name, channel in calibration["channels"].items():
         diagnostics = channel["diagnostics"]
         typer.echo(

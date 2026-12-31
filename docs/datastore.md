@@ -9,8 +9,10 @@ TensorStore for array I/O and [Parquet](https://parquet.apache.org/) for tables.
 
 Regenerate earlier datastores from the original acquisition data, including
 development stores created before the 0.16.0 channel metadata layout changed.
-For qi2lab microscopes, run `uv run ist-datastore /path/to/experiment` with
-a fresh output directory. The default is `/path/to/experiment/istdatastore/`.
+For qi2lab microscopes, run `uv run qi2lab-convert /path/to/experiment`.
+The default output is `/path/to/experiment/istdatastore/`. Use
+`--output-path` for a different destination and pass that directory directly
+to subsequent commands.
 
 ist3d records its version at creation in `datastore_state/state.json`.
 Opening the datastore checks `Version` against the installed package version
@@ -18,10 +20,24 @@ and reads the processing flags and acquisition metadata. Each Scene declares
 OME-NGFF version `0.6`. yaozarrs reads its metadata on first use.
 
 The codebook, images, PSFs and processing results are read on demand. Each
-product has one path. Saving it again overwrites it and leaves other products
-unchanged. After an interrupted run or a change to input pixels or registration
-settings, rerun preprocessing with `overwrite_outputs=True` or
-`qi2lab-preprocess --overwrite`.
+product has one path. Saving it again overwrites it. Replacing the fiducial
+projection also clears its segmentation and outlines. After changing input
+pixels or registration settings, use `overwrite_outputs=True` with
+[`istPreprocess`](api.md#preprocessing) or run
+`uv run ist3d-preprocess /path/to/experiment --overwrite`.
+
+To reopen a converted experiment, pass the datastore directory itself.
+
+```python
+from ist3d import istDatastore
+
+datastore = istDatastore("/path/to/experiment/istdatastore")
+image = datastore.load_local_corrected_image(tile=0, round=0, return_future=None)
+first_plane = image[0].read().result()
+```
+
+For a CLI-style lookup from either directory, use
+[`resolve_datastore_path`](api.md#open-an-acquisition).
 
 ## Selecting images
 
@@ -50,19 +66,23 @@ Camera pixels are square. Set `voxel_size_zyx_um` to `[z_step, pixel_size, pixel
 before saving images. The datastore records spacing to 0.001 µm. Fiducial
 fusion downsamples both lateral axes by the same factor toward the Z step.
 
-Most of these are straightforward to obtain. The camera orientation and stage direction can be the trickiest. In our experience, one way to figure this out is to load a few tiles in the NDV datastore viewer and compare the image orientation with the recorded stage direction.
-
-Because there are so many different microscopes and microscope acquisition software, we rely on the user to provide the images in the correct orientation such that a positive displacement in the global stage coordinates corresponds to a positive displacement in the image and vice-versa. In the [Zhuang lab examples](examples/zhuang_lab_mouse_brain.md), we show how to determine the camera and stage orientations when the metadata is not available.
+Keep the pixels on their native grid. Record the stage position and camera
+orientation for each tile and round with `save_local_stage_position_zyx_um`.
+Use [ist3d-viewer](viewer.md) to compare adjacent tiles against the recorded
+stage direction. The [Zhuang example](examples/zhuang_lab_mouse_brain.md)
+explains how to determine the orientation when metadata are incomplete.
 
 ## Codebook and Experiment Order files
 
-For iterative multiplexing, we need to know the codebook, which connects genes and codewords, and the experiment order, which connects rounds and bits.
+The codebook maps gene IDs to binary codewords. The experiment order maps
+readout bits to rounds and optical channels. `qi2lab-convert` reads
+`codebook.csv` and `bit_order.csv` from the acquisition directory by default.
+For a custom import, assign a pandas DataFrame to `datastore.codebook`.
+The first column holds the gene ID, followed by one column per bit.
 
-We expect these to be in `.csv` or `.tsv` format. 
+Here is a 16-bit example.
 
-For example, a 16-bit codebook `codebook.tsv` should have the following structure:
-
-| codeword | bit01 | bit02 | bit03 | bit04 | bit05 | bit06 | bit07 | bit08 | bit09 | bit10 | bit11 | bit12 | bit13 | bit14 | bit15 | bit16 |
+| gene_id | bit01 | bit02 | bit03 | bit04 | bit05 | bit06 | bit07 | bit08 | bit09 | bit10 | bit11 | bit12 | bit13 | bit14 | bit15 | bit16 |
 | ---- | ----- | ----- | ----- | ----- | ----- | ----- | ----- | ----- | ----- | ----- | ----- | ----- | ----- | ----- | ----- | ----- |
 | word 1 | 0 | 0 | 0 | 0 | 1 | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 | 0 |
 | word 2 | 0 | 0 | 0 | 0 | 1 | 0 | 1 | 0 | 0 | 0 | 0 | 1 | 0 | 0 | 0 | 1 |
@@ -71,9 +91,11 @@ For example, a 16-bit codebook `codebook.tsv` should have the following structur
 |  --------  | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - |
 | word N | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 1 | 1 | 0 | 0 | 0 | 1 | 0 | 0 |
 
-`exp_order` should have N columns. The first column is the round, starting from `1`. The remaining columns are the readout bits in the codebook, in order of acquisition. **Important: we assume that each tile has a fiducial channel. If there is not, this software package will not work for your experiment.**
-
-For a 16-bit codebook, where we acquire the bits in sequential order within rounds and across rounds, the `exp_order.tsv` will look like:
+Set `channels_in_data` before assigning `experiment_order`. Each row starts
+with the one-based round number in the fiducial column. Each remaining
+column gives the one-based bit number for that optical channel, or zero
+for an unused or nonbarcoded slot. Every tile requires a fiducial.
+This example acquires two bits per round in eight rounds.
 
 | round | readout 1 | readout 2 |
 | ----- | --------- | --------- |
@@ -126,8 +148,8 @@ segmentation is unavailable.
 Preprocessing registers all acquisition rounds and deconvolves dedicated stains
 according to the readout setting, without U-FISH. Global fusion places the
 configured segmentation volumes on the downsampled fiducial world grid.
-Fusing only the fiducial
-replaces the grid and removes links to stains from the previous fusion.
+Fusing only the fiducial replaces the grid and removes links to stains
+from the previous fusion.
 Access the full 3D volumes with
 `datastore.load_global_fused_image("nucleus", return_future=None)` and
 `datastore.load_global_fused_image("cell", return_future=None)`.
@@ -135,7 +157,9 @@ Cellpose consumes only their YX maximum projections.
 
 ## General use
 
-Here, we use a hypothetical dataset that only has one round with two bits. We assume the data is already gain, offset, and hot pixel corrected.
+This example imports a single tile with one round and two bits. The TIFF
+contains three corrected ZYX stacks in fiducial and readout order. Supply
+a PSF per optical channel in the same order, sampled on the image grid.
 
 Tiles, rounds, and bits are indexed from `0` in the Python API. Datastore IDs are zero-padded strings: tiles start at `tile0000`, rounds at `round001`, and bits at `bit001`.
 
@@ -152,15 +176,14 @@ from tifffile import imread
 
 from ist3d import istDatastore
 
-# define the datastore directory and create the datastore
-root_path = Path(r"/path/to/dataset/")
+root_path = Path("/path/to/dataset")
 raw_path = root_path / "raw_data"
 datastore = istDatastore(root_path / "istdatastore")
 
 # The experiment order determines the round and bit counts.
 datastore.channels_in_data = ["alexa488", "alexa561", "alexa647"]
 datastore.codebook = pd.read_csv(raw_path / "codebook.csv")
-datastore.experiment_order = pd.read_csv(raw_path / "exp_order.csv").to_numpy()
+datastore.experiment_order = [[1, 1, 2]]
 datastore.num_tiles = 1
 datastore.microscope_type = "3D"
 datastore.tile_overlap = 0.2
@@ -168,92 +191,42 @@ datastore.e_per_ADU = 0.51
 datastore.na = 1.35
 datastore.ri = 1.51
 datastore.binning = 1
-datastore.noise_map = np.zeros((2048, 2048), dtype=np.uint16)
+datastore.noise_map = imread(raw_path / "camera_offset_yx.tif")
 datastore.voxel_size_zyx_um = [0.31, 0.098, 0.098]
-datastore.channel_psfs = channel_psfs  # One ZYX array per channel.
+datastore.channel_psfs = [imread(raw_path / f"psf_{i}.tif") for i in range(3)]
 
-# Connect all tiles, rounds, and channels and mark calibrations complete.
 datastore.initialize_acquisition()
-tile_idx = 0
 
-# code to read image tile here
-# Assume the images are of shape [n_channels, nz, ny, nx]
-fiducial_data = imread(raw_path / "tile001" / "image.tif")[0, :]
+# CZYX, with the fiducial in channel 0.
+stacks = imread(raw_path / "tile001" / "image.tif")
+wavelengths_um = [(0.488, 0.520), (0.561, 0.590), (0.635, 0.670)]
+with datastore.edit_tile_scene():
+    datastore.save_local_stage_position_zyx_um(
+        [1000.0, 200.0, 500.0], np.eye(4, dtype=np.float32), tile=0, round=0
+    )
+    for channel, wavelengths in enumerate(wavelengths_um):
+        datastore.save_local_corrected_image(
+            stacks[channel],
+            tile=0,
+            round=0,
+            channel=channel,
+            psf_idx=channel,
+            gain_correction=True,
+            hotpixel_correction=True,
+            shading_correction=False,
+        )
+        datastore.save_local_wavelengths_um(
+            wavelengths, tile=0, round=0, channel=channel
+        )
 
-# save image data for tile = 0, round = 0, fiducial
-datastore.save_local_corrected_image(
-    fiducial_data,
-    tile=0,
-    psf_idx=0,
-    gain_correction=True,
-    hotpixel_correction=True,
-    shading_correction=False,
-    round=0,
-)
-
-# save stage position for tile = 0, round = 0, fiducial
-datastore.save_local_stage_position_zyx_um(
-    [1000.0, 200.0, 500.0],
-    np.eye(4, dtype=np.float32),
-    tile=0,
-    round=0,
-)
-
-# save excitation and emission wavelengths for tile = 0, round = 0, fiducial
-# this position is used for any bits linked to this round
-datastore.save_local_wavelengths_um(
-    (0.488, 0.520),
-    tile=0,
-    round=0,
-)
-
-# code to read image tile here
-# Assume the images are of shape [n_channels, nz, ny, nx]
-bit001_data = imread(raw_path / "tile001" / "image.tif")[1, :]
-
-# save first readout channel for tile = 0, bit = 0 (bit001)
-datastore.save_local_corrected_image(
-    bit001_data,
-    tile=0,
-    psf_idx=1,
-    gain_correction=True,
-    hotpixel_correction=True,
-    shading_correction=False,
-    bit=0,
-)
-
-# save excitation and emission wavelengths for tile = 0, bit = 0
-datastore.save_local_wavelengths_um(
-    (0.561, 0.590),
-    tile=0,
-    bit=0,
-)
-
-# code to read image tile here
-# Assume the images are of shape [n_channels, nz, ny, nx]
-bit002_data = imread(raw_path / "tile001" / "image.tif")[2, :]
-
-# save second readout channel for tile = 0, bit = 1 (bit002)
-datastore.save_local_corrected_image(
-    bit002_data,
-    tile=0,
-    psf_idx=2,
-    gain_correction=True,
-    hotpixel_correction=True,
-    shading_correction=False,
-    bit=1,
-)
-
-# save excitation and emission wavelengths for tile = 0, bit = 1
-datastore.save_local_wavelengths_um(
-    (0.635, 0.670),
-    tile=0,
-    bit=1,
-)
-
-# Mark corrected data complete
 datastore.datastore_state = {"Corrected": True}
 ```
+
+The experiment order maps channels 1 and 2 in round 0 to `bit=0` and
+`bit=1`. A fiducial can also be selected with just `round=0`. For a
+multi-round experiment, save the stage position and native stacks for each
+tile and round before setting `Corrected`. Continue with
+[preprocessing](api.md#preprocessing).
 
 ## Flatfield estimation
 
@@ -334,8 +307,11 @@ overwrites the same image. Reopen any lazy readers after a write.
 The projection Scene is created during fiducial fusion and holds the Cellpose
 labels. Replacing the projection clears its labels, outlines and ROI files.
 ImageJ ROIs are stored under `cell_boundaries/` in global and pixel
-coordinates. Per-tile and filtered global codewords are stored under
-`codewords/`; named decode runs use `runs/<run>/` within those folders.
+coordinates. The default decode writes per-tile Parquet files to `codewords/tiles/`
+and `decoded_features.parquet` and `decoded_features.csv.gz` to
+`codewords/global_filtered/`. A named run adds `runs/<run>/` inside each
+directory. Its normalization vectors are in
+`codewords/normalization/runs/<run>.json`.
 
 ## Metadata conventions
 

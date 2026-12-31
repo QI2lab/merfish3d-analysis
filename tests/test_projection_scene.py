@@ -117,7 +117,7 @@ def test_real_cellpose_segments_fused_projection_scene(
     from skimage import data
 
     from ist3d import istPreprocess
-    from ist3d.cli.qi2lab_microscopes.segment_fiducial import run_cellpose
+    from ist3d.cli.segment_fiducial import run_cellpose
     from ist3d.preprocess import GlobalRegistrationConfig
 
     if not torch.cuda.is_available():

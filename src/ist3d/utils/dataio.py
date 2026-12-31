@@ -1,10 +1,4 @@
-"""
-Data I/O functions for qi2lab 3D MERFISH.
-
-This module provides utilities for reading and writing data in various formats
-used by qi2lab 3D MERFISH datasets.
-
-"""
+"""Read acquisition metadata and locate ist3d datastores."""
 
 import gzip
 from collections.abc import Sequence

@@ -34,7 +34,7 @@ def sweep_decode_params(
     Parameters
     ----------
     root_path : Path
-        The root path of the experiment.
+        Condition directory containing ``GT_spots.csv`` and ``sim_acquisition/``.
     decoder : {'iterative', 'cosid'}, default 'iterative'
         Decoding strategy.
     mag_threshold_range : tuple, default [1.0,2.0]

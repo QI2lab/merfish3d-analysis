@@ -3,6 +3,26 @@
 See the [API reference](reference/index.md) for full signatures and the
 [workflow](workflow.md) for the processing commands.
 
+## Open an acquisition
+
+Use `istDatastore` for image and metadata access and `istPreprocess` for
+registration and feature prediction. The constructor takes the datastore
+directory. If a path may also point to the experiment, use the same lookup
+as the [ist3d commands](installation.md#command-line-tools).
+
+```python
+from ist3d import istDatastore
+from ist3d.utils.dataio import resolve_datastore_path
+
+datastore = istDatastore(resolve_datastore_path("/path/to/experiment"))
+print(datastore.tile_ids, datastore.round_ids, datastore.bit_ids)
+```
+
+`resolve_datastore_path` looks for `datastore_state/state.json` at the given
+path and then in its `istdatastore/` child. It raises `FileNotFoundError`
+when neither exists. For [new acquisitions](datastore.md#general-use), pass
+a fresh directory directly to `istDatastore`.
+
 ## U-FISH predictions
 
 Readout preprocessing and bead calibration use the default weights bundled
@@ -48,14 +68,15 @@ each plane.
 Supply camera-calibrated counts and a centered PSF on the same voxel grid. The
 solver normalizes the PSF by default. Optional `read_noise` is RMS in the same
 units as the image. Optional `detector_response` is a positive YX sensitivity
-map for images that have yet to be flat-field corrected. Datastore creation
-generates a 3D PSF for each channel, including experiments decoded in 2D.
+map for images that have yet to be flat-field corrected. The qi2lab
+converter generates a 3D PSF for each channel. Other converters may
+provide single-plane PSFs for independent XY reconstruction.
 
 ## Preprocessing
 
 Pass a calibrated [istDatastore](datastore.md) to
 [istPreprocess](reference/classes/istPreprocess.md). This example uses the
-`qi2lab-preprocess` defaults for a complete run.
+`ist3d-preprocess` defaults for a complete run.
 
 ```python
 from ist3d import istDatastore, istPreprocess
@@ -89,40 +110,51 @@ Each stage uses one spawned process per active GPU in the order set by
 only its assigned GPU as CUDA device 0. Reference deconvolution finishes
 on the first visible GPU before the moving rounds start.
 
-`qi2lab-preprocess --fiducial-decon-only` uses corrected readouts.
-`--no-decon` disables deconvolution for all channels. `sim-preprocess`
+`ist3d-preprocess --fiducial-decon-only` uses corrected readouts.
+`--no-decon` disables deconvolution for all channels. `ist3d-sim-preprocess`
 disables SOFIMA and deconvolves both fiducials and readouts. The simulation
 converter supplies a volumetric PSF for axial steps up to 1 µm and a
 single-plane PSF for coarser sampling.
 
-To repeat global registration and fusion with saved local results, run
+### Repeat a processing stage
+
+Choose one mode per invocation of `ist3d-preprocess`. The Python equivalents
+use the processor configured above.
+
+| Option | Python call | Work performed |
+| --- | --- | --- |
+| `--fiducial-registration-only` | `processor.register_all_tiles(process_readouts=False)` | Register fiducials locally and globally and fuse the fiducial alone |
+| `--global-registration-only` | `processor.global_register()` | Fit tile placements again and fuse fiducials and configured stains |
+| `--global-fusion-only` | `processor.fuse_global_registered()` | Fuse using saved placements, fitting them first if absent |
+
+With `--fiducial-decon-only`, a full run still predicts readout features
+on corrected images. `--fiducial-registration-only` skips readouts and
+dedicated stains.
+Each fusion replaces the projection and clears its labels and cell outlines.
+
+The CLI recomputes local outputs by default. Use `--no-overwrite` to reuse
+completed local work. Match the original deconvolution settings when
+repeating a stage. For example, to fuse corrected fiducials again, run
 
 ```bash
-uv run qi2lab-preprocess /path/to/experiment --global-registration-only --overwrite
-```
-
-To refit local affines and SOFIMA fields before global registration and fusion
-while retaining readout outputs, run
-
-```bash
-uv run qi2lab-preprocess /path/to/experiment --fiducial-registration-only --overwrite
+uv run ist3d-preprocess /path/to/experiment --global-fusion-only --no-decon
 ```
 
 ## Pixel decoding
 
 Use the same preprocessed datastore for either decoder. The package has one
 `PixelDecoder` API and a `--decoder iterative|cosid` option in both
-`qi2lab-decode` and `sim-decode`. The default is `iterative`.
+`ist3d-decode` and `ist3d-sim-decode`. The default is `iterative`.
 Run the two commands below on a preprocessed acquisition to compare the decoders.
 A distinct `--decode-run-key` keeps each fit and its transcript tables separate.
 The acquisition's chromatic transforms are shared.
 
 ```bash
-uv run qi2lab-decode /path/to/experiment --decoder iterative --decode-run-key iterative
-uv run qi2lab-decode /path/to/experiment --decoder cosid --decode-run-key cosid
+uv run ist3d-decode /path/to/experiment --decoder iterative --decode-run-key iterative
+uv run ist3d-decode /path/to/experiment --decoder cosid --decode-run-key cosid
 ```
 
-| CLI default | `qi2lab-decode` | `sim-decode` |
+| CLI default | `ist3d-decode` | `ist3d-sim-decode` |
 | --- | ---: | ---: |
 | Training tiles (`--normalization-tiles`) | 20 | 1 |
 | Iterative rounds (`--normalization-iterations`) | 5 | 3 |
@@ -131,7 +163,7 @@ uv run qi2lab-decode /path/to/experiment --decoder cosid --decode-run-key cosid
 The examples below use a preprocessed `istDatastore` instance named
 `datastore`. The Python constructor defaults to 16 bits. Pass `merfish_bits`
 to select the barcode readouts when the acquisition includes other channels.
-Use `--no-assign-to-cells` with `qi2lab-decode` to skip cell assignment.
+Use `--no-assign-to-cells` with `ist3d-decode` to skip cell assignment.
 
 ### ist3d-iterative
 
@@ -169,7 +201,7 @@ Set the iterative magnitude interval with `--magnitude-threshold LOWER UPPER`.
 The acquisition CLI defaults to 1.5–10 in 3D and the simulation CLI to 0.9–10.
 In 2D both CLIs use 0.7–10 at 1 µm and 0.2–10 at 1.5 µm axial spacing.
 Only the iterative decoder accepts `--normalization-method` and Gaussian
-`--lowpass-sigma` overrides. The `qi2lab-decode` command also accepts
+`--lowpass-sigma` overrides. The `ist3d-decode` command also accepts
 `--optimization-exclusions-file` for iterative fitting.
 
 ### ist3d-cosid
@@ -195,7 +227,7 @@ magnitude cutoff.
 | `--fit-seed` | 0 | Training sample selection |
 | `--penalty-l2` | 0.01 | Squared deviation of divisors from one |
 | `--penalty-entropy` | 2.0 | Negative entropy of relative divisors |
-| `--cosid-magnitude-threshold` | 0.75 (0.20 for `sim-decode` at 1.5 µm) | Minimum final pixel magnitude |
+| `--cosid-magnitude-threshold` | 0.75 (0.20 for `ist3d-sim-decode` at 1.5 µm) | Minimum final pixel magnitude |
 | `--distance-threshold` | 0.5176 | Maximum final pixel distance |
 
 Training includes accepted blank codewords and does not depend on Cellpose
@@ -241,6 +273,15 @@ requirement. Invalid fits or compositions retain the previous correction.
 The Python API exposes `ChromaticAffineEstimationConfig`;
 the CLI exposes `--estimate-chromatic-affines` to enable fitting.
 
+For a separate bead calibration, supply the multichannel image. The
+optional `--datastore` argument saves the calibration in the existing
+acquisition as well as writing the JSON file.
+
+```bash
+uv run ist3d-chromatic-calibration /path/to/beads.ome.tif \
+  --datastore /path/to/experiment --output chromatic_calibration.json
+```
+
 Both methods support `--decode-mode auto|2d|3d`. Auto follows the microscope
 type. Default minimum sizes are seven pixels (2D) and sixteen voxels (3D).
 Within-tile axial duplicates in 2D decoding and neighboring-tile overlaps
@@ -285,25 +326,25 @@ a different chromatic estimator. A fresh fit uses the shared estimator.
 ## Cellpose segmentation
 
 Configure optional `datastore.segmentation_sources` before acquisition Scene
-initialization. The `ist-datastore` command accepts `--nucleus-source ROUND CHANNEL`
+initialization. The `qi2lab-convert` command accepts `--nucleus-source ROUND CHANNEL`
 and `--cell-source ROUND CHANNEL` (zero-based). See
 [segmentation sources](datastore.md#segmentation-sources) for the datastore API.
 Dedicated stains follow readout RLGC settings and are not decoded or processed
-by U-FISH. `qi2lab-segment` uses the registered cell and nuclear maximum
+by U-FISH. `ist3d-segment` uses the registered cell and nuclear maximum
 projections, retaining the original 2D segmentation and ROI coordinate grid.
 
-`qi2lab-segment` defaults to the `cpsam_v2` model and leaves diameter unset.
+`ist3d-segment` defaults to the `cpsam_v2` model and leaves diameter unset.
 Use `--min-cell-area-um2` to exclude small outlines from the global Cellpose
 boundaries. This is separate from `--min-size`, the minimum mask size in pixels.
 
 ```bash
-uv run qi2lab-segment /path/to/experiment --min-cell-area-um2 20
+uv run ist3d-segment /path/to/experiment --min-cell-area-um2 20
 ```
 
 To change the cutoff without rerunning Cellpose:
 
 ```bash
-uv run qi2lab-segment /path/to/experiment --outlines-only --min-cell-area-um2 20
+uv run ist3d-segment /path/to/experiment --outlines-only --min-cell-area-um2 20
 ```
 
 This recreates `cell_boundaries/cell_rois.zip` from the saved pixel ROIs. Cell
@@ -315,7 +356,7 @@ updated outlines. Use `--roi-workers` to set the number of ROI workers or
 ## Viewer
 
 ```bash
-uv run viewer /path/to/experiment
+uv run ist3d-viewer /path/to/experiment
 ```
 
 See the [viewer guide](viewer.md) for the available views and overlays.
@@ -326,7 +367,7 @@ Export corrected fiducial rounds and readout bits, registered images, and local
 decoded spots annotated with their global filtering results:
 
 ```bash
-uv run qi2lab-export-tile /path/to/experiment --tile-id tile0000
+uv run ist3d-export-tile /path/to/experiment --tile-id tile0000
 ```
 
 The default output is `tile_exports/tile0000/` beside the datastore. Registered

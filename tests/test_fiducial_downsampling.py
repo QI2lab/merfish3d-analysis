@@ -9,7 +9,7 @@ from yaozarrs import open_group, v06
 from yaozarrs._zarr import ZarrArray
 
 from ist3d import istDatastore
-from ist3d.cli.qi2lab_microscopes import segment_fiducial
+from ist3d.cli import segment_fiducial
 from ist3d.storage._scene_update import read_scene
 from ist3d.storage.ome import read_array
 

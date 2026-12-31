@@ -1,8 +1,11 @@
 # istPreprocess
 
-Use `ist3d.istPreprocess(datastore)` with a calibrated
-[istDatastore](istDatastore.md). The class and its registration settings
-are defined in `ist3d.preprocess`. See the [preprocessing examples](../../api.md#preprocessing).
+Pass a calibrated [istDatastore](istDatastore.md) to
+`ist3d.istPreprocess(datastore)`. Call `register_all_tiles()` to process
+the acquisition. Set `global_registration=True` at construction to also
+register first-round tiles and fuse their fiducials. See the
+[preprocessing examples](../../api.md#preprocessing) for the complete
+`ist3d-preprocess` settings and the individual processing stages.
 
 ::: ist3d.istPreprocess
     options:

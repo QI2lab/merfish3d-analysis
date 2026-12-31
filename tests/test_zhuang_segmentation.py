@@ -9,7 +9,7 @@ from roifile import roiread
 from typer.testing import CliRunner
 
 from ist3d import istDatastore
-from ist3d.cli.qi2lab_microscopes import segment_fiducial
+from ist3d.cli import segment_fiducial
 
 EXAMPLE_PATH = (
     Path(__file__).resolve().parents[1]

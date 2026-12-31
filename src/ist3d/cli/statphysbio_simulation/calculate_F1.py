@@ -37,7 +37,7 @@ def calculate_F1(
     Parameters
     ----------
     root_path : Path
-        Experiment directory containing ``GT_spots.csv`` and the datastore.
+        Condition directory containing ``GT_spots.csv`` and ``sim_acquisition/``.
     search_radius : float, default 1.0
         Euclidean same-gene matching radius in micrometers.
     decode_run_key : str or None
@@ -76,14 +76,14 @@ def calculate_F1(
     affine, origin, spacing = datastore.load_global_coord_xforms_um(tile=0)
     _, camera = datastore.load_local_stage_position_zyx_um(tile=0, round=0)
     local_to_world = np.asarray(affine) @ np.asarray(camera)
-    qi2lab_coords = decoded_spots[["global_z", "global_y", "global_x"]].to_numpy()
+    ist3d_coords = decoded_spots[["global_z", "global_y", "global_x"]].to_numpy()
     local_coords = (
-        np.column_stack((qi2lab_coords, np.ones(len(qi2lab_coords))))
+        np.column_stack((ist3d_coords, np.ones(len(ist3d_coords))))
         @ np.linalg.inv(local_to_world).T
     )[:, :3] - origin
     # Compare voxel centers; the half-plane shift follows the transformed Z axis.
-    qi2lab_coords = qi2lab_coords + local_to_world[:3, 0] * spacing[0] / 2
-    qi2lab_gene_ids = decoded_spots["gene_id"].to_numpy()
+    ist3d_coords = ist3d_coords + local_to_world[:3, 0] * spacing[0] / 2
+    ist3d_gene_ids = decoded_spots["gene_id"].to_numpy()
 
     # Extract coordinates and gene_ids from ground truth
     gt_coords = gt_spots[
@@ -98,13 +98,13 @@ def calculate_F1(
     z_min_um = 0.0
     z_max_um = planes * z_step
     decoded_z_centers = local_coords[:, 0] + spacing[0] / 2
-    qi2lab_keep = (decoded_z_centers >= z_min_um) & (decoded_z_centers <= z_max_um)
+    ist3d_keep = (decoded_z_centers >= z_min_um) & (decoded_z_centers <= z_max_um)
     gt_keep = (gt_coords[:, 0] >= z_min_um) & (gt_coords[:, 0] <= z_max_um)
     gt_coords = (gt_coords + origin) @ local_to_world[:3, :3].T + local_to_world[:3, 3]
 
     results, _, _, _ = calculate_F1_with_radius(
-        qi2lab_coords[qi2lab_keep],
-        qi2lab_gene_ids[qi2lab_keep],
+        ist3d_coords[ist3d_keep],
+        ist3d_gene_ids[ist3d_keep],
         gt_coords[gt_keep],
         gt_gene_ids[gt_keep],
         search_radius,

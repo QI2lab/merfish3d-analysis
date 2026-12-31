@@ -9,12 +9,8 @@ from typing import Literal
 import typer
 
 from ist3d import istDatastore
-from ist3d.cli.qi2lab_microscopes.pixeldecode import (
-    _default_qi2lab_magnitude_threshold,
-)
-from ist3d.cli.qi2lab_microscopes.pixeldecode import (
-    decode_pixels as decode_qi2lab_pixels,
-)
+from ist3d.cli.pixeldecode import _default_magnitude_threshold
+from ist3d.cli.pixeldecode import decode_pixels as decode_ist3d_pixels
 from ist3d.PixelDecoder import (
     DEFAULT_DECODE_LOWPASS_SIGMA,
     DecoderMethod,
@@ -70,7 +66,7 @@ def _default_simulation_magnitude_threshold(
     if datastore.microscope_type != "2D":
         return SIMULATION_3D_DEFAULT_MAGNITUDE_THRESHOLD
 
-    return _default_qi2lab_magnitude_threshold(datastore, decode_mode="2d")
+    return _default_magnitude_threshold(datastore, decode_mode="2d")
 
 
 @app.command()
@@ -109,7 +105,7 @@ def decode_pixels(
     decode_mode: Literal["auto", "2d", "3d"] = "auto",
     decode_run_key: str | None = None,
 ) -> None:
-    """Decode and filter transcripts using the selected ist3d decoder.
+    """Decode a StatPhysBio field with the ist3d simulation presets.
 
     Parameters
     ----------
@@ -192,7 +188,7 @@ def decode_pixels(
             )
         else:
             cosid_magnitude_threshold = COSID_DECODE_MAGNITUDE_THRESHOLD
-    decode_qi2lab_pixels(
+    decode_ist3d_pixels(
         root_path=root_path,
         num_gpus=num_gpus,
         minimum_pixels_per_RNA=minimum_pixels_per_RNA,

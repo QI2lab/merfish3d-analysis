@@ -6,7 +6,6 @@ from itertools import combinations
 from pathlib import Path
 
 import h5py
-import laminar
 import numpy as np
 import pandas as pd
 
@@ -30,6 +29,8 @@ def query_field(source: Path, labels: Path, total: int) -> tuple:
     total : int
         Nonblank transcript count at the selected endpoint.
     """
+    import laminar
+
     field = laminar.Field.load(source / "field.npz")
     assert field.n_transcripts == field.n_embedded == total
     assert field.lattice_um == 8 and field.d == 1024

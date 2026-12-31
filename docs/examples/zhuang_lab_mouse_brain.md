@@ -150,7 +150,8 @@ estimated profiles are saved in `illuminations.ome.tif` in the input directory.
 
 ## Register tiles and predict spots
 
-Run the source-specific registration workflow:
+The registration script uses `istPreprocess` with the settings for these
+aligned stacks. It disables fiducial deconvolution and SOFIMA.
 
 ```bash
 uv run python examples/paper/zhuang_lab/02_register_and_deconvolve.py \
@@ -191,7 +192,7 @@ passes `-1.0` to Cellpose. Inference runs in 2D (`do_3D=False`).
 
 The example saves Cellpose masks as labels on the maximum-Z projection and
 exports ImageJ ROIs in pixel and global coordinates. The shared
-`qi2lab-segment` CLI is also available with its own options and defaults.
+`ist3d-segment` CLI is also available with its own options and defaults.
 
 ## Decode transcripts
 
@@ -199,13 +200,14 @@ Run cosine normalization, pixel decoding, duplicate collapse, blank-fraction
 filtering, and cell assignment:
 
 ```bash
-uv run python examples/paper/zhuang_lab/04_pixel_decode.py \
-  /path/to/zhuang-data --decoder cosid
+uv run ist3d-decode /path/to/zhuang-data --decoder cosid \
+  --merfish-bits 22 --decode-mode 2d --estimate-chromatic-affines
 ```
 
 This command selects [ist3d-cosid](../api.md#ist3d-cosid). Use
 `--decoder iterative` for the default [ist3d-iterative](../api.md#ist3d-iterative)
-workflow. Both use the 22 readout bits and the same chromatic estimator.
+workflow. The example script `examples/paper/zhuang_lab/04_pixel_decode.py`
+calls this same decoder with the 22-bit, 2D and chromatic options preset.
 
 The CoSiD command above uses the following settings.
 
@@ -227,7 +229,7 @@ RANSAC model with axial translation for volumetric input.
 ## Compare with deposited transcripts
 
 If `spots_mouse1sample1.csv` is present under the layout shown above, calculate
-the F1 score for filtered qi2lab transcripts assigned to cells:
+the F1 score for filtered ist3d transcripts assigned to cells.
 
 ```bash
 uv run python examples/paper/zhuang_lab/05_calculate_f1_score.py \

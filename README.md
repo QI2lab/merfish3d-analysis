@@ -7,10 +7,12 @@ The [documentation](https://qi2lab.github.io/ist3d/) covers acquisition,
 registration, decoding and transcript filtering.
 
 **Breaking change in 0.16.0.** Regenerate datastores from acquisition data.
-Processing commands look for `istdatastore/` in the experiment directory.
-In Python, open the acquisition with `ist3d.istDatastore(path)` and pass it to
-`ist3d.istPreprocess(datastore)`. See the [datastore guide](docs/datastore.md)
-and [preprocessing example](docs/api.md#preprocessing).
+Use the converter for your acquisition format. Once the datastore exists,
+the shared `ist3d-*` commands accept its path or the experiment directory
+containing `istdatastore/`. In Python, open the datastore directory with
+`ist3d.istDatastore(path)` and pass that object to `ist3d.istPreprocess`.
+See the [datastore guide](docs/datastore.md) and
+[preprocessing example](docs/api.md#preprocessing).
 
 ## Associated preprint publication
 [GPU-accelerated, self-optimizing processing for 3D multiplexed iterative RNA-FISH experiments](https://www.biorxiv.org/content/10.1101/2025.10.10.681751v1).
@@ -65,13 +67,28 @@ For documentation tools, include the `docs` group:
 uv sync --group docs
 ```
 
-For a qi2lab microscope acquisition, create the datastore and preprocess it
-from the experiment directory.
+## Convert and preprocess
+
+For a qi2lab microscope acquisition, pass the directory containing
+`scan_metadata.csv`, the codebook, the bit order and the raw NDTiff folders.
+The converter creates `istdatastore/` there by default.
 
 ```bash
-uv run ist-datastore /path/to/experiment
-uv run qi2lab-preprocess /path/to/experiment
+uv run qi2lab-convert /path/to/experiment
 ```
+
+For any converted acquisition, register the rounds and tiles, generate U-FISH
+predictions and fuse the first-round fiducials. Run Cellpose before decoding
+if you want transcripts assigned to cells.
+
+```bash
+uv run ist3d-preprocess /path/to/experiment/istdatastore
+uv run ist3d-segment /path/to/experiment/istdatastore
+```
+
+Use `--no-assign-to-cells` with `ist3d-decode` if you skip segmentation.
+See the [command reference](docs/installation.md#command-line-tools) for
+calibration, export, viewing and simulation commands.
 
 ## Choose a decoder
 
@@ -81,23 +98,23 @@ foreground estimates. **ist3d-cosid** masks readouts at U-FISH > 0.05 and
 fits per-bit intensity divisors with a regularized cosine objective.
 
 ```bash
-uv run qi2lab-decode /path/to/experiment --decoder iterative --decode-run-key iterative
-uv run qi2lab-decode /path/to/experiment --decoder cosid --decode-run-key cosid
+uv run ist3d-decode /path/to/experiment --decoder iterative --decode-run-key iterative
+uv run ist3d-decode /path/to/experiment --decoder cosid --decode-run-key cosid
 ```
 
 Use distinct run keys to keep both sets of learned vectors and transcripts.
-The same `--decoder` choices are available in `sim-decode` and through
+The same `--decoder` choices are available in `ist3d-sim-decode` and through
 `PixelDecoder(datastore, decoder="cosid")`. Both methods share optional
 chromatic correction, duplicate removal and blank-fraction filtering.
 See [decoder settings and Python examples](docs/api.md#pixel-decoding).
 
 ## Registration conventions
 
-Local fiducial registration uses the qi2lab GPU registration path: lateral XY
-registration on max-Z projections, XYZ registration, and optional SOFIMA
-residual flow fields after affine fiducial alignment. Global registration and
-fused fiducial OME-Zarr creation follow the multiview-stitcher workflow, using
-CPU registration and CPU direct-to-Zarr fusion.
+`istPreprocess` registers later rounds to the first round of each tile on
+the GPU. It estimates an XY shift on maximum-Z projections, refines it in
+ZYX and optionally fits a SOFIMA residual field. Multiview-stitcher registers
+the first-round tiles in world coordinates and fuses them directly to Zarr
+on the CPU.
 
 ## Fuse all channels
 
@@ -105,7 +122,7 @@ After local and global registration, fuse the first-round fiducial and codebook
 bits into a multichannel image in `istdatastore/fused.ome.zarr`:
 
 ```bash
-uv run qi2lab-fuseall /path/to/experiment \
+uv run ist3d-fuseall /path/to/experiment \
   --output-chunk-zyx 32 2048 2048 \
   --fusion-workers 30 \
   --compression blosc-lz4 \
@@ -130,26 +147,29 @@ for the view-only datastore GUI.
 Open an experiment root:
 
 ```bash
-uv run viewer /path/to/experiment
+uv run ist3d-viewer /path/to/experiment
 ```
 
 or open a datastore directly:
 
 ```bash
-uv run viewer /path/to/experiment/istdatastore
+uv run ist3d-viewer /path/to/experiment/istdatastore
 ```
 
 The viewer displays native and registered tiles, fused images, transcripts, and
 cell boundaries. It can display transcripts and boundaries from the datastore,
 Proseg, or Baysor.
 
-The documentation includes a [viewer guide with screenshots](https://qi2lab.github.io/ist3d/viewer/) and a set of [current API notes](https://qi2lab.github.io/ist3d/api/) page covering the current RLGC, PSF, and U-FISH defaults.
+See the [viewer guide with screenshots](https://qi2lab.github.io/ist3d/viewer/)
+and [API notes](https://qi2lab.github.io/ist3d/api/) for the processing defaults.
 
 ## Proseg segmentation optimization
 
 Follow the installation instructions at [proseg](https://github.com/dcjones/proseg).
 
-Example calls to proseg:
+The commands below use the default filtered transcript table. For a named
+decode run such as `iterative`, use
+`istdatastore/codewords/global_filtered/runs/iterative/decoded_features.csv.gz`.
 
 2D segmentation optimization (ignore z coordinate)
 ```bash

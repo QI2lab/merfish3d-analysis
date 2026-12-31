@@ -44,7 +44,7 @@ def _first_dataset_dir(
     Parameters
     ----------
     root_path : Path
-        Experiment root directory.
+        Directory containing scan_metadata.csv and the raw NDTiff folders.
     root_name : str
         Raw acquisition root name from microscope metadata.
     round_idx : int
@@ -286,7 +286,7 @@ def convert_data(
     Parameters
     ----------
     root_path : Path
-        Experiment root directory.
+        Directory containing scan_metadata.csv and the raw NDTiff folders.
     use_illuminations : bool, default=False
         Apply illumination correction from ``illuminations.ome.tif`` when present.
     save_illuminations : bool, default=True
@@ -295,7 +295,7 @@ def convert_data(
         Dye names in ascending wavelength order. When omitted, use the qi2lab
         defaults.
     hot_pixel_image_path : Path | None, default=None
-        Hot-pixel map path. When omitted, use a zero-valued camera offset map.
+        Hot-pixel map path. When omitted, use the camera offset from acquisition.
     output_path : Path | None, default=None
         Datastore output directory. When omitted, write ``istdatastore``
         under ``root_path``.
