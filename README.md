@@ -8,9 +8,9 @@ registration, decoding and transcript filtering.
 
 **Breaking change in 0.16.0.** Regenerate datastores from acquisition data.
 Processing commands look for `istdatastore/` in the experiment directory.
-In Python, use `import ist3d` and open the datastore with
-`ist3d.istDatastore(path)`.
-See the [datastore guide](docs/datastore.md) for the layout and API.
+In Python, open the acquisition with `ist3d.istDatastore(path)` and pass it to
+`ist3d.istPreprocess(datastore)`. See the [datastore guide](docs/datastore.md)
+and [preprocessing example](docs/api.md#preprocessing).
 
 ## Associated preprint publication
 [GPU-accelerated, self-optimizing processing for 3D multiplexed iterative RNA-FISH experiments](https://www.biorxiv.org/content/10.1101/2025.10.10.681751v1).
@@ -187,6 +187,12 @@ uv run pytest -m integration
 
 See the [testing guidelines](docs/contributing.md#testing) for the required
 assertions and how to classify tests.
+
+Run the standalone registration integration test on an NVIDIA GPU with
+`uv run pytest tests/test_preprocess_integration.py -v`. It builds a calibrated
+two-tile datastore locally, runs `istPreprocess.register_all_tiles()`, and checks
+the saved transforms, readouts, and fused volumes. The two-GPU case runs when
+both devices are available.
 
 The simulation tests require an NVIDIA GPU and the extracted Zenodo sample data.
 Pass the dataset directory with `--simulation-data-root`. See the
