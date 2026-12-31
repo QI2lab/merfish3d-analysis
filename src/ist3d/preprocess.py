@@ -338,11 +338,11 @@ class istPreprocess:
             )
         decon = result.clip(0, 65535).astype(np.uint16)
         store.save_local_deconvolved_image(decon, tile, **selection)
-        _registration_diag(
-            f"decon tile={tile} {selection} "
-            f"image_shape={image.shape} elapsed_s={perf_counter() - start:.2f}",
-            enabled=self.registration_diagnostics,
-        )
+        if self.registration_diagnostics:
+            _registration_diag(
+                f"decon tile={tile} {selection} "
+                f"image_shape={image.shape} elapsed_s={perf_counter() - start:.2f}"
+            )
         return decon
 
     def _register_fiducials(self, *, refit: bool) -> None:
@@ -467,12 +467,12 @@ class istPreprocess:
                 sofima_status=metadata["status"],
                 valid_flow_vectors=metadata["valid_flow_vectors"],
             )
-            _registration_diag(
-                f"fiducial_sofima_done tile={tile} round={store.round_ids[r]} "
-                f"status={metadata['status']} valid_flow_vectors={metadata['valid_flow_vectors']} "
-                f"elapsed_s={perf_counter() - start:.2f}",
-                enabled=self.registration_diagnostics,
-            )
+            if self.registration_diagnostics:
+                _registration_diag(
+                    f"fiducial_sofima_done tile={tile} round={store.round_ids[r]} "
+                    f"status={metadata['status']} valid_flow_vectors={metadata['valid_flow_vectors']} "
+                    f"elapsed_s={perf_counter() - start:.2f}"
+                )
             del warped, flow
 
     @property
@@ -536,11 +536,11 @@ class istPreprocess:
             spots, prediction = model.predict(
                 image, axes="zyx", blend_3d=False, batch_size=1
             )
-            _registration_diag(
-                f"bit_ufish tile={tile} bit={store.bit_ids[bit]} image_shape={image.shape} "
-                f"spots={len(spots)} elapsed_s={perf_counter() - start:.2f}",
-                enabled=self.registration_diagnostics,
-            )
+            if self.registration_diagnostics:
+                _registration_diag(
+                    f"bit_ufish tile={tile} bit={store.bit_ids[bit]} image_shape={image.shape} "
+                    f"spots={len(spots)} elapsed_s={perf_counter() - start:.2f}"
+                )
             spots = readout_spots(spots, image, prediction, tile_index, bit)
             store.save_local_feature_predictor_image(
                 prediction, tile, bit, source_image=self._readout_source

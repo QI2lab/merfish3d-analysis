@@ -1,9 +1,9 @@
 """Register acquisition rounds within a tile and resample images on the GPU."""
 
-import timeit
 from collections.abc import Sequence
 from itertools import product
 from math import ceil, prod
+from time import perf_counter
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -15,18 +15,15 @@ if TYPE_CHECKING:
     import cupy as cp
 
 
-def _registration_diag(message: str, *, enabled: bool) -> None:
-    """Print a timestamped registration diagnostic when enabled.
+def _registration_diag(message: str) -> None:
+    """Print a timestamped registration diagnostic.
 
     Parameters
     ----------
     message : str
         Diagnostic message body.
-    enabled : bool
-        If True, print the diagnostic message.
     """
-    if enabled:
-        print(time_stamp(), f"[registration-diagnostics] {message}", flush=True)
+    print(time_stamp(), f"[registration-diagnostics] {message}", flush=True)
 
 
 def _overlap_slices(
@@ -110,9 +107,7 @@ def _select_phase_correlation_pull_shift_px(
             )
     best = max(scores, key=scores.__getitem__, default=(0.0,) * fixed.ndim)
     if diagnostics:
-        _registration_diag(
-            f"phase_candidates ssim={scores} selected={best}", enabled=True
-        )
+        _registration_diag(f"phase_candidates ssim={scores} selected={best}")
     return np.asarray(best, dtype=np.float32)
 
 
@@ -188,14 +183,13 @@ def register_pair_to_fixed(
     """
     import cupy as cp
 
-    _registration_diag(
-        "register_pair_to_fixed_start "
-        f"fixed_shape={fixed.shape} "
-        f"moving_shape={moving.shape} "
-        f"spacing_zyx_um={tuple(float(v) for v in spacing_zyx_um)}",
-        enabled=diagnostics,
-    )
-    start_time = timeit.default_timer()
+    if diagnostics:
+        _registration_diag(
+            "register_pair_to_fixed_start "
+            f"fixed_shape={fixed.shape} moving_shape={moving.shape} "
+            f"spacing_zyx_um={tuple(map(float, spacing_zyx_um))}"
+        )
+    start_time = perf_counter()
     spacing = round_spacing_um(spacing_zyx_um).astype(np.float32)
     fixed_gpu = cp.asarray(fixed, dtype=cp.float32)
     moving_gpu = cp.asarray(moving)
@@ -229,14 +223,14 @@ def register_pair_to_fixed(
     total_shift_px = residual_pull_shift_px + lateral_shift_px
 
     transform[:3, 3] = total_shift_px * spacing
-    _registration_diag(
-        "register_pair_to_fixed_done "
-        f"xy_pull_shift_px={tuple(float(v) for v in lateral_shift_px)} "
-        f"residual_pull_shift_px={tuple(float(v) for v in residual_pull_shift_px)} "
-        f"total_pull_shift_px={tuple(float(v) for v in total_shift_px)} "
-        f"elapsed_s={timeit.default_timer() - start_time:.2f}",
-        enabled=diagnostics,
-    )
+    if diagnostics:
+        _registration_diag(
+            "register_pair_to_fixed_done "
+            f"xy_pull_shift_px={tuple(map(float, lateral_shift_px))} "
+            f"residual_pull_shift_px={tuple(map(float, residual_pull_shift_px))} "
+            f"total_pull_shift_px={tuple(map(float, total_shift_px))} "
+            f"elapsed_s={perf_counter() - start_time:.2f}"
+        )
     return transform
 
 
@@ -311,18 +305,14 @@ def warp_array_to_reference_gpu(
     offset_px = (linear_um @ origin + translation_um - origin) / spacing
 
     ref_shape = tuple(reference_shape)
-    _registration_diag(
-        "warp_array_to_reference_gpu_start "
-        f"image_shape={image.shape} "
-        f"reference_shape={ref_shape} "
-        f"spacing_zyx_um={tuple(float(v) for v in spacing_zyx_um)} "
-        f"mode={mode} "
-        f"cval={float(cval)} "
-        f"order={order} "
-        f"gpu_id={gpu_id}",
-        enabled=diagnostics,
-    )
-    start_time = timeit.default_timer()
+    if diagnostics:
+        _registration_diag(
+            "warp_array_to_reference_gpu_start "
+            f"image_shape={image.shape} reference_shape={ref_shape} "
+            f"spacing_zyx_um={tuple(map(float, spacing_zyx_um))} "
+            f"mode={mode} cval={cval} order={order} gpu_id={gpu_id}"
+        )
+    start_time = perf_counter()
     with cp.cuda.Device(gpu_id):
         image_gpu = cp.asarray(image)
         warped_gpu = ndimage.affine_transform(
@@ -340,11 +330,11 @@ def warp_array_to_reference_gpu(
         if not return_gpu:
             cp.get_default_memory_pool().free_all_blocks()
             cp.get_default_pinned_memory_pool().free_all_blocks()
-    _registration_diag(
-        "warp_array_to_reference_gpu_done "
-        f"elapsed_s={timeit.default_timer() - start_time:.2f}",
-        enabled=diagnostics,
-    )
+    if diagnostics:
+        _registration_diag(
+            "warp_array_to_reference_gpu_done "
+            f"elapsed_s={perf_counter() - start_time:.2f}"
+        )
     return warped
 
 
@@ -476,19 +466,15 @@ def warp_array_to_reference_with_affine_and_sofima_flow_gpu(
     from cupyx.scipy import ndimage
 
     ref_shape = tuple(reference_shape)
-    _registration_diag(
-        "warp_array_to_reference_with_affine_and_sofima_flow_gpu_start "
-        f"image_shape={image.shape} "
-        f"reference_shape={ref_shape} "
-        f"flow_field_shape={sofima_flow_field_xyz_px.shape} "
-        f"mode={mode} "
-        f"cval={float(cval)} "
-        f"order={order} "
-        f"gpu_id={gpu_id} "
-        f"z_batch_size={int(z_batch_size)}",
-        enabled=diagnostics,
-    )
-    start_time = timeit.default_timer()
+    if diagnostics:
+        _registration_diag(
+            "warp_array_to_reference_with_affine_and_sofima_flow_gpu_start "
+            f"image_shape={image.shape} reference_shape={ref_shape} "
+            f"flow_field_shape={sofima_flow_field_xyz_px.shape} "
+            f"mode={mode} cval={cval} order={order} gpu_id={gpu_id} "
+            f"z_batch_size={z_batch_size}"
+        )
+    start_time = perf_counter()
 
     with cp.cuda.Device(gpu_id):
         spacing = cp.asarray(round_spacing_um(spacing_zyx_um), dtype=cp.float32)
@@ -532,9 +518,9 @@ def warp_array_to_reference_with_affine_and_sofima_flow_gpu(
             cp.get_default_memory_pool().free_all_blocks()
             cp.get_default_pinned_memory_pool().free_all_blocks()
 
-    _registration_diag(
-        "warp_array_to_reference_with_affine_and_sofima_flow_gpu_done "
-        f"elapsed_s={timeit.default_timer() - start_time:.2f}",
-        enabled=diagnostics,
-    )
+    if diagnostics:
+        _registration_diag(
+            "warp_array_to_reference_with_affine_and_sofima_flow_gpu_done "
+            f"elapsed_s={perf_counter() - start_time:.2f}"
+        )
     return warped
