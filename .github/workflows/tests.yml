@@ -62,6 +62,7 @@ jobs:
             tests/test_process_ndtiff_positions.py \
             tests/test_datastore*.py \
             tests/test_data_registration.py \
+            tests/test_gpu_workers.py \
             tests/test_dataio.py \
             tests/test_bulkseq_correlation.py \
             tests/test_chromatic_calibration.py \

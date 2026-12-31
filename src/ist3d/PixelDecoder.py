@@ -1,8 +1,6 @@
 """Select the ist3d decoder and share transcript postprocessing."""
 
 import itertools
-import multiprocessing as mp
-import os
 import warnings
 from collections.abc import Iterable, Sequence
 from random import sample
@@ -56,63 +54,7 @@ DEFAULT_DECODE_LOWPASS_SIGMA = (3.0, 1.0, 1.0)
 DEFAULT_DECODE_MAGNITUDE_THRESHOLD = (1.5, 10.0)
 DEFAULT_2D_MINIMUM_PIXELS = 7
 DEFAULT_3D_MINIMUM_PIXELS = 16
-_SPAWN_CONTEXT = mp.get_context("spawn")
 DecoderMethod = Literal["iterative", "cosid"]
-
-
-def _start_gpu_worker_process(
-    *,
-    target: object,
-    args: tuple,
-    physical_gpu_id: int,
-) -> mp.Process:
-    """Start a worker with only its assigned physical GPU visible.
-
-    Worker arguments use local GPU index 0.
-
-    Parameters
-    ----------
-    target : object
-        Worker function passed to :class:`multiprocessing.Process`.
-    args : tuple
-        Worker arguments. These should use local GPU index 0 because the child
-        process sees only ``physical_gpu_id``.
-    physical_gpu_id : int
-        Physical GPU index to expose to the child process.
-    """
-    previous_visible_devices = os.environ.get("CUDA_VISIBLE_DEVICES")
-    os.environ["CUDA_VISIBLE_DEVICES"] = str(int(physical_gpu_id))
-    try:
-        process = _SPAWN_CONTEXT.Process(target=target, args=args)
-        process.start()
-    finally:
-        if previous_visible_devices is None:
-            os.environ.pop("CUDA_VISIBLE_DEVICES", None)
-        else:
-            os.environ["CUDA_VISIBLE_DEVICES"] = previous_visible_devices
-    return process
-
-
-def _join_gpu_workers(processes: Sequence[mp.Process], label: str) -> None:
-    """Join GPU workers and raise RuntimeError if any worker failed.
-
-    Parameters
-    ----------
-    processes : Sequence[multiprocessing.Process]
-        Worker processes to join.
-    label : str
-        Human-readable worker group name used in the error message.
-    """
-    errors = []
-    for process in processes:
-        process.join()
-        if process.exitcode not in (0, None):
-            errors.append(
-                f"{label} worker pid={process.pid} failed with "
-                f"exitcode={process.exitcode}."
-            )
-    if errors:
-        raise RuntimeError(f"{label} failed:\n" + "\n".join(errors))
 
 
 class PixelDecoder:

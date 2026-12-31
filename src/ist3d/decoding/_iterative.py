@@ -5,7 +5,7 @@ import os
 import tempfile
 import warnings
 from collections.abc import Sequence
-from functools import cached_property
+from functools import cached_property, partial
 from pathlib import Path
 from random import sample
 from typing import Literal, cast
@@ -25,13 +25,12 @@ from skimage.measure import regionprops_table
 from tqdm.auto import tqdm, trange
 
 from ist3d import istDatastore
+from ist3d._gpu import run_gpu_workers
 from ist3d.PixelDecoder import (
     DEFAULT_DECODE_DISTANCE_THRESHOLD,
     DEFAULT_DECODE_LOWPASS_SIGMA,
     DEFAULT_DECODE_MAGNITUDE_THRESHOLD,
     PixelDecoder,
-    _join_gpu_workers,
-    _start_gpu_worker_process,
 )
 from ist3d.utils.cosine import CosineOptimizationConfig
 from ist3d.utils.dataio import time_stamp
@@ -1874,8 +1873,6 @@ class _IterativeDecoder(PixelDecoder):
             tile_indices=random_tiles,
             lowpass_sigma=lowpass_sigma,
         )
-        # split the same set of tiles each iteration
-        chunk_size = (len(random_tiles) + self._num_gpus - 1) // self._num_gpus
 
         if self._verbose >= 1:
             iterator = trange(n_iterations, desc="Iterative normalization")
@@ -1885,35 +1882,22 @@ class _IterativeDecoder(PixelDecoder):
         for iteration in iterator:
             # Each GPU writes its tiles for this fit only.
             with tempfile.TemporaryDirectory() as temp_dir:
-                processes = []
-                for gpu in range(self._num_gpus):
-                    start = gpu * chunk_size
-                    end = min(start + chunk_size, len(random_tiles))
-                    subset = random_tiles[start:end]
-                    if not subset:
-                        continue
-                    p = _start_gpu_worker_process(
-                        target=_optimize_norm_worker,
-                        args=(
-                            self._datastore.datastore_path,
-                            subset,
-                            0,
-                            self._n_merfish_bits,
-                            self._decode_mode,
-                            Path(temp_dir),
-                            iteration,
-                            lowpass_sigma,
-                            magnitude_threshold,
-                            minimum_pixels,
-                            self._optimization_excluded_gene_ids,
-                            self._decode_run_key,
-                            self._normalization_features,
-                        ),
-                        physical_gpu_id=gpu,
-                    )
-                    processes.append(p)
-
-                _join_gpu_workers(processes, "Iterative normalization")
+                run_gpu_workers(
+                    partial(_optimize_norm_worker, self._datastore.datastore_path),
+                    random_tiles,
+                    self._num_gpus,
+                    0,
+                    self._n_merfish_bits,
+                    self._decode_mode,
+                    Path(temp_dir),
+                    iteration,
+                    lowpass_sigma,
+                    magnitude_threshold,
+                    minimum_pixels,
+                    self._optimization_excluded_gene_ids,
+                    self._decode_run_key,
+                    self._normalization_features,
+                )
 
                 tables = sorted(Path(temp_dir).glob("*.parquet"))
                 barcodes = pd.concat(map(pd.read_parquet, tables), ignore_index=True)
@@ -2006,36 +1990,21 @@ class _IterativeDecoder(PixelDecoder):
         if normalization_method == "iterative":
             self._load_iterative_normalization_vectors(gpu_id=0)
         all_tiles = list(range(len(self._datastore.tile_ids)))
-        chunk_size = (len(all_tiles) + self._num_gpus - 1) // self._num_gpus
-
-        processes = []
-        for gpu in range(self._num_gpus):
-            start = gpu * chunk_size
-            end = min(start + chunk_size, len(all_tiles))
-            subset = all_tiles[start:end]
-            if not subset:
-                continue
-            p = _start_gpu_worker_process(
-                target=decode_tiles_worker,
-                args=(
-                    self._datastore.datastore_path,
-                    subset,
-                    0,
-                    self._n_merfish_bits,
-                    self._verbose,
-                    self._decode_mode,
-                    lowpass_sigma,
-                    magnitude_threshold,
-                    minimum_pixels,
-                    normalization_method,
-                    self._decode_run_key,
-                    getattr(self, "_normalization_features", "cells"),
-                ),
-                physical_gpu_id=gpu,
-            )
-            processes.append(p)
-
-        _join_gpu_workers(processes, "Tile decoding")
+        run_gpu_workers(
+            partial(decode_tiles_worker, self._datastore.datastore_path),
+            all_tiles,
+            self._num_gpus,
+            0,
+            self._n_merfish_bits,
+            self._verbose,
+            self._decode_mode,
+            lowpass_sigma,
+            magnitude_threshold,
+            minimum_pixels,
+            normalization_method,
+            self._decode_run_key,
+            getattr(self, "_normalization_features", "cells"),
+        )
 
         self.optimize_filtering(
             assign_to_cells=assign_to_cells,

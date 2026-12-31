@@ -5,6 +5,7 @@ import hashlib
 import os
 from collections.abc import Sequence
 from dataclasses import asdict
+from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Literal
@@ -17,11 +18,8 @@ from cuvs.distance import pairwise_distance
 from tqdm.auto import trange
 
 from ist3d import istDatastore
-from ist3d.PixelDecoder import (
-    PixelDecoder,
-    _join_gpu_workers,
-    _start_gpu_worker_process,
-)
+from ist3d._gpu import run_gpu_workers
+from ist3d.PixelDecoder import PixelDecoder
 from ist3d.utils.chromatic import ChromaticAffineEstimationConfig
 from ist3d.utils.cosine import (
     DEFAULT_DECODE_DISTANCE_THRESHOLD,
@@ -379,37 +377,25 @@ class _CoSiDDecoder(PixelDecoder):
             Zero-based normalization iteration.
         """
         self._cleanup()
-        processes = []
-        chunk_size = (len(tiles) + self._num_gpus - 1) // self._num_gpus
         with TemporaryDirectory(prefix="ist3d-cosid-") as temp:
             directory = Path(temp)
-            for gpu in range(self._num_gpus):
-                indices = tiles[gpu * chunk_size : (gpu + 1) * chunk_size]
-                if not indices:
-                    continue
-                processes.append(
-                    _start_gpu_worker_process(
-                        target=_cosine_fit_worker,
-                        args=(
-                            self._datastore.datastore_path,
-                            indices,
-                            0,
-                            self._n_merfish_bits,
-                            self._verbose,
-                            self._z_range if self._z_crop else None,
-                            self._ufish_threshold,
-                            self._cosine_config,
-                            self._chromatic_affine_config,
-                            getattr(self, "_histogram_divisors", None),
-                            getattr(self, "_cosine_divisors", None),
-                            stage,
-                            iteration,
-                            directory,
-                        ),
-                        physical_gpu_id=gpu,
-                    )
-                )
-            _join_gpu_workers(processes, f"Cosine {stage}")
+            run_gpu_workers(
+                partial(_cosine_fit_worker, self._datastore.datastore_path),
+                tiles,
+                self._num_gpus,
+                0,
+                self._n_merfish_bits,
+                self._verbose,
+                self._z_range if self._z_crop else None,
+                self._ufish_threshold,
+                self._cosine_config,
+                self._chromatic_affine_config,
+                getattr(self, "_histogram_divisors", None),
+                getattr(self, "_cosine_divisors", None),
+                stage,
+                iteration,
+                directory,
+            )
             results = {}
             for tile in tiles:
                 with np.load(directory / f"tile_{tile:03d}.npz") as data:
@@ -1248,33 +1234,21 @@ class _CoSiDDecoder(PixelDecoder):
         self._load_cosine_normalization_vectors()
         tiles = list(range(len(self._datastore.tile_ids)))
         self._cleanup()
-        processes = []
-        chunk_size = (len(tiles) + self._num_gpus - 1) // self._num_gpus
-        for gpu in range(self._num_gpus):
-            indices = tiles[gpu * chunk_size : (gpu + 1) * chunk_size]
-            if not indices:
-                continue
-            processes.append(
-                _start_gpu_worker_process(
-                    target=_cosine_decode_worker,
-                    args=(
-                        self._datastore.datastore_path,
-                        indices,
-                        0,
-                        self._n_merfish_bits,
-                        self._verbose,
-                        self._decode_mode,
-                        magnitude_threshold,
-                        distance_threshold,
-                        minimum_pixels,
-                        self._ufish_threshold,
-                        self._decode_run_key,
-                        self._z_range if self._z_crop else None,
-                    ),
-                    physical_gpu_id=gpu,
-                )
-            )
-        _join_gpu_workers(processes, "Tile decoding")
+        run_gpu_workers(
+            partial(_cosine_decode_worker, self._datastore.datastore_path),
+            tiles,
+            self._num_gpus,
+            0,
+            self._n_merfish_bits,
+            self._verbose,
+            self._decode_mode,
+            magnitude_threshold,
+            distance_threshold,
+            minimum_pixels,
+            self._ufish_threshold,
+            self._decode_run_key,
+            self._z_range if self._z_crop else None,
+        )
         self.optimize_filtering(
             assign_to_cells=assign_to_cells,
             duplicate_radius_xy=duplicate_radius_xy,
