@@ -506,9 +506,9 @@ def _check_staging(layouts: list[_Chunk], volume_size: int) -> None:
     probe.binomial(1, 0.5, size=1)
     random_bytes = probe.bit_generator._state.nbytes + probe._binomial_state.nbytes
     del probe
-    required = (sum(padded_sizes) + 3 * volume_size + 3 * max(padded_sizes)) * 4 + len(
-        layouts
-    ) * random_bytes
+    # The output holds accepted pixels. Only the next iterate needs a second volume.
+    voxels = sum(padded_sizes) + 2 * volume_size + 3 * max(padded_sizes)
+    required = voxels * 4 + len(layouts) * random_bytes
     try:
         memory = Path("/proc/meminfo").read_text().splitlines()
     except OSError:
@@ -526,7 +526,7 @@ def _check_staging(layouts: list[_Chunk], volume_size: int) -> None:
 
 
 class _Checkpoint:
-    """Keep a chunk's rollback candidates and random stream in host memory.
+    """Keep a chunk's pending estimates and random stream in host memory.
 
     CuPy 14 does not serialize a Generator. Copy its XORWOW and binomial
     buffers so resuming a chunk draws the same half exposures.
@@ -537,7 +537,6 @@ class _Checkpoint:
         iterations: int,
         recon: cp.ndarray,
         rng: cp.random.Generator,
-        accepted: np.ndarray,
         provisional: np.ndarray,
     ) -> None:
         """Park the estimate after completing the already sampled update.
@@ -550,12 +549,11 @@ class _Checkpoint:
             Latest padded reconstruction.
         rng : cupy.random.Generator
             Split-count generator after the completed update.
-        accepted, provisional : numpy.ndarray
-            Owned voxels at rollback and one iteration later.
+        provisional : numpy.ndarray
+            Owned voxels one iteration past rollback.
         """
         self.iterations = iterations
         self.estimate = cp.asnumpy(recon)
-        self.accepted = accepted
         self.provisional = provisional
         self.rng = rng
         self.state = cp.asnumpy(rng.bit_generator._state)
@@ -747,7 +745,7 @@ class _Reconstruction:
         if use_kl:
             previous_recon = cp.empty_like(recon)
             previous_scores = (np.inf, np.inf)
-        candidates = None
+        provisional = None
         reason = "max_iterations"
         while budget is None or completed < budget:
             prediction = forward(recon)
@@ -765,10 +763,8 @@ class _Reconstruction:
                         completed -= 1
                         reason = "split_kl"
                         break
-                    candidates = (
-                        cp.asnumpy(previous_recon[retained]),
-                        cp.asnumpy(recon[retained]),
-                    )
+                    output[chunk.destination] = cp.asnumpy(previous_recon[retained])
+                    provisional = cp.asnumpy(recon[retained])
                 previous_scores = scores
 
             prediction += self.variance
@@ -824,10 +820,10 @@ class _Reconstruction:
             self.started = True
             if self.callback is not None:
                 self.callback(completed, recon)
-            if candidates is not None:
+            if provisional is not None:
                 # The halves are already drawn. Finish their update before
                 # parking to preserve the random stream on resume.
-                return _Checkpoint(completed, recon, rng, *candidates)
+                return _Checkpoint(completed, recon, rng, provisional)
             if reason != "max_iterations":
                 break
 
@@ -898,7 +894,7 @@ class _Reconstruction:
         while pending:
             chunk, state = pending.popleft()
             if common_stop == state.stop:
-                output[chunk.destination] = state.accepted
+                continue
             elif common_stop == state.stop + 1:
                 output[chunk.destination] = state.provisional
             elif common_stop == state.iterations:
