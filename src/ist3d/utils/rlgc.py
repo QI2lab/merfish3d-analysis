@@ -36,7 +36,6 @@ filter_update = ElementwiseKernel(
 
 GC_UPDATED_FRACTION_LIMIT = 0.001
 GC_RELATIVE_CHANGE_LIMIT = 0.001
-_Slices = tuple[slice, slice, slice]
 _IterationObserver = Callable[[int, cp.ndarray], None]
 
 
@@ -49,10 +48,7 @@ def clear_rlgc_caches(clear_memory_pool: bool = False) -> None:
         If True, synchronize the current CUDA stream and release CuPy device
         and pinned memory pools in addition to clearing CuPy FFT plans.
     """
-    try:
-        cp.fft.config.get_plan_cache().clear()
-    except Exception:
-        pass
+    cp.fft.config.get_plan_cache().clear()
     if clear_memory_pool:
         gc.collect()
         cp.cuda.Stream.null.synchronize()
@@ -60,63 +56,27 @@ def clear_rlgc_caches(clear_memory_pool: bool = False) -> None:
         cp.get_default_pinned_memory_pool().free_all_blocks()
 
 
-def _axis_linear_fft_padding(
-    length: int,
-    psf_support: int,
-) -> tuple[int, int]:
-    """Calculate symmetric linear-convolution padding for one axis.
-
-    Parameters
-    ----------
-    length : int
-        Input image length along the axis.
-    psf_support : int
-        PSF support length along the same axis.
-
-    Returns
-    -------
-    tuple[int, int]
-        Padding before and after the axis. The padding includes the PSF halo
-        and any extra samples needed to reach an FFT-friendly length.
-    """
-    halo = psf_support // 2
-    length_with_halo = length + 2 * halo
-    new_length = next_gpu_fft_size(length_with_halo)
-    fft_extra = new_length - length_with_halo
-    pad_before = halo + fft_extra // 2
-    pad_after = halo + fft_extra - fft_extra // 2
-    return pad_before, pad_after
-
-
 def _linear_fft_pad_width(
-    image_shape: tuple[int, int, int],
-    psf_shape: tuple[int, int, int],
-    pad_yx: bool = True,
-) -> tuple[tuple[int, int], tuple[int, int], tuple[int, int]]:
-    """Calculate per-axis linear FFT padding without allocating an image.
+    image_shape: tuple[int, ...], psf_shape: tuple[int, ...], pad_yx: bool
+) -> tuple[tuple[int, int], ...]:
+    """Split the PSF halo and fast FFT padding around each observed axis.
 
     Parameters
     ----------
-    image_shape : tuple[int, int, int]
-        Input image dimensions in Z, Y, X order.
-    psf_shape : tuple[int, int, int]
-        Point-spread function support dimensions in Z, Y, X order.
+    image_shape, psf_shape : tuple of int
+        Native image and centered PSF dimensions in ZYX pixels.
     pad_yx : bool
-        Pad the lateral axes in addition to Z.
-
-    Returns
-    -------
-    tuple
-        Per-axis reflected boundary and FFT expansion widths.
+        Pad the lateral axes as well as Z.
     """
-    pad_z = _axis_linear_fft_padding(image_shape[0], psf_shape[0])
-    if pad_yx:
-        pad_y = _axis_linear_fft_padding(image_shape[1], psf_shape[1])
-        pad_x = _axis_linear_fft_padding(image_shape[2], psf_shape[2])
-    else:
-        pad_y = (0, 0)
-        pad_x = (0, 0)
-    return pad_z, pad_y, pad_x
+    pads = []
+    for axis, (length, support) in enumerate(zip(image_shape, psf_shape, strict=True)):
+        extra = (
+            next_gpu_fft_size(length + 2 * (support // 2)) - length
+            if axis == 0 or pad_yx
+            else 0
+        )
+        pads.append((extra // 2, extra - extra // 2))
+    return tuple(pads)
 
 
 def pad_psf(
@@ -129,7 +89,7 @@ def pad_psf(
     Parameters
     ----------
     psf_temp : cupy.ndarray
-        Original PSF (Z, Y, X).
+        Centered YX or ZYX kernel.
     image_shape : tuple of int
         Target shape (Z, Y, X).
     normalize : bool, default=True
@@ -142,27 +102,21 @@ def pad_psf(
         Padded, centered, nonnegative PSF.
     """
     if psf_temp.ndim == 2:
-        psf_temp = cp.expand_dims(psf_temp, axis=0)
+        psf_temp = psf_temp[None]
 
     psf = cp.zeros(image_shape, dtype=cp.float32)
-    psf[: psf_temp.shape[0], : psf_temp.shape[1], : psf_temp.shape[2]] = psf_temp
+    psf[tuple(slice(n) for n in psf_temp.shape)] = psf_temp
 
     psf = cp.roll(psf, tuple(-(size // 2) for size in psf_temp.shape), axis=(0, 1, 2))
     if normalize:
-        s = cp.sum(psf)
-        psf = psf / (s if s != 0 else 1.0)
-    return psf.astype(cp.float32, copy=False)
+        psf /= psf.sum()
+    return psf
 
 
 def fft_conv(
     image: cp.ndarray, H: cp.ndarray, shape: tuple[int, int, int]
 ) -> cp.ndarray:
-    """
-    Convolution using the transform output as its frequency workspace.
-
-    This computes ``irfftn(rfftn(image) * H, s=shape)`` without a redundant
-    spectrum buffer or copy. No clipping is applied here-this matches the reference
-    implementation used to compute predictions, ratios and consensus.
+    """Convolve on the FFT grid, reusing the forward spectrum.
 
     Parameters
     ----------
@@ -184,28 +138,16 @@ def fft_conv(
 
 
 def _observed_region_slices(
-    shape: tuple[int, int, int],
-    pad_width: tuple[tuple[int, int], tuple[int, int], tuple[int, int]],
-) -> tuple[slice, slice, slice]:
-    """Return slices selecting the unpadded observed image region.
+    pad_width: tuple[tuple[int, int], ...],
+) -> tuple[slice, ...]:
+    """Select the acquired pixels within a padded volume.
 
     Parameters
     ----------
-    shape : tuple[int, int, int]
-        Full padded image shape.
-    pad_width : tuple[tuple[int, int], tuple[int, int], tuple[int, int]]
-        Per-axis padding widths.
-
-    Returns
-    -------
-    tuple[slice, slice, slice]
-        Slices selecting the original image inside the padded volume.
+    pad_width : tuple of pairs of int
+        Padding before and after each axis in pixels.
     """
-    slices = []
-    for axis, (pad_before, pad_after) in enumerate(pad_width):
-        stop = shape[axis] - pad_after if pad_after > 0 else None
-        slices.append(slice(pad_before, stop))
-    return tuple(slices)
+    return tuple(slice(before, -after or None) for before, after in pad_width)
 
 
 def _read_noise_variance(read_noise: float) -> np.float32:
@@ -268,7 +210,7 @@ def pad_for_linear_fft(
     image: np.ndarray,
     psf_shape: tuple[int, int, int],
     pad_yx: bool = True,
-) -> tuple[np.ndarray, tuple[tuple[int, int], tuple[int, int], tuple[int, int]]]:
+) -> tuple[np.ndarray, tuple[tuple[int, int], ...]]:
     """
     Pad a 3D image for linear FFT convolution with ``ndimage(..., mode="reflect")`` edges.
 
@@ -286,7 +228,7 @@ def pad_for_linear_fft(
 
     Returns
     -------
-    tuple[numpy.ndarray, tuple[tuple[int, int], tuple[int, int], tuple[int, int]]]
+    tuple[numpy.ndarray, tuple[tuple[int, int], ...]]
         Padded image and the per-axis padding widths needed to remove padding
         after deconvolution.
     """
@@ -300,7 +242,7 @@ def pad_for_linear_fft(
 
 def remove_padding_zyx(
     padded_image: cp.ndarray | np.ndarray,
-    pad_width: tuple[tuple[int, int], tuple[int, int], tuple[int, int]],
+    pad_width: tuple[tuple[int, int], ...],
 ) -> cp.ndarray | np.ndarray:
     """
     Remove per-axis padding added by :func:`pad_for_linear_fft`.
@@ -309,7 +251,7 @@ def remove_padding_zyx(
     ----------
     padded_image : cupy.ndarray or numpy.ndarray
         Padded image in Z, Y, X order.
-    pad_width : tuple[tuple[int, int], tuple[int, int], tuple[int, int]]
+    pad_width : tuple[tuple[int, int], ...]
         Per-axis padding widths returned by :func:`pad_for_linear_fft`.
 
     Returns
@@ -317,39 +259,12 @@ def remove_padding_zyx(
     cupy.ndarray or numpy.ndarray
         View of the input with padding removed.
     """
-    return padded_image[_observed_region_slices(padded_image.shape, pad_width)]
-
-
-def _symmetric_padded_axis_indices(
-    length: int,
-    pad_before: int,
-    pad_after: int,
-) -> tuple[np.ndarray, np.ndarray]:
-    """
-    Return source indices for a symmetric extension of one padded axis.
-
-    Parameters
-    ----------
-    length : int
-        Full padded axis length.
-    pad_before : int
-        Number of samples padded before the observed region.
-    pad_after : int
-        Number of samples padded after the observed region.
-
-    Returns
-    -------
-    tuple[numpy.ndarray, numpy.ndarray]
-        Source indices for the left and right padded regions.
-    """
-    observed = np.arange(pad_before, length - pad_after, dtype=np.int64)
-    padded = np.pad(observed, (pad_before, pad_after), mode="symmetric")
-    return padded[:pad_before], padded[length - pad_after :]
+    return padded_image[_observed_region_slices(pad_width)]
 
 
 def enforce_symmetric_boundary(
     image: cp.ndarray,
-    pad_width: tuple[tuple[int, int], tuple[int, int], tuple[int, int]],
+    pad_width: tuple[tuple[int, int], ...],
 ) -> None:
     """Constrain padded samples to be a symmetric extension of observed samples.
 
@@ -357,33 +272,17 @@ def enforce_symmetric_boundary(
     ----------
     image : cupy.ndarray
         Padded 3D image in Z, Y, X order. The array is modified in place.
-    pad_width : tuple[tuple[int, int], tuple[int, int], tuple[int, int]]
+    pad_width : tuple[tuple[int, int], ...]
         Per-axis padding widths returned by :func:`pad_for_linear_fft`.
     """
-    for axis, (pad_before, pad_after) in enumerate(pad_width):
-        if pad_before == 0 and pad_after == 0:
+    for axis, (before, after) in enumerate(pad_width):
+        if not (before or after):
             continue
-        left_indices, right_indices = _symmetric_padded_axis_indices(
-            image.shape[axis],
-            pad_before,
-            pad_after,
-        )
-        if pad_before > 0:
-            destination = [slice(None)] * image.ndim
-            destination[axis] = slice(0, pad_before)
-            image[tuple(destination)] = cp.take(
-                image,
-                cp.asarray(left_indices),
-                axis=axis,
-            )
-        if pad_after > 0:
-            destination = [slice(None)] * image.ndim
-            destination[axis] = slice(image.shape[axis] - pad_after, None)
-            image[tuple(destination)] = cp.take(
-                image,
-                cp.asarray(right_indices),
-                axis=axis,
-            )
+        view = image.swapaxes(0, axis)
+        stop = view.shape[0] - after
+        indices = np.pad(np.arange(before, stop), (before, after), mode="symmetric")
+        view[:before] = view[cp.asarray(indices[:before])]
+        view[stop:] = view[cp.asarray(indices[stop:])]
 
 
 def kl_div(p: cp.ndarray, q: cp.ndarray, mask: cp.ndarray | None = None) -> float:
@@ -405,64 +304,20 @@ def kl_div(p: cp.ndarray, q: cp.ndarray, mask: cp.ndarray | None = None) -> floa
     float
         Sum over all elements of ``p * (log(p) - log(q))``, with NaNs set to 0.
     """
-    eps = cp.float32(1e-4)
+    p = p + cp.float32(1e-4)
+    q = q + cp.float32(1e-4)
     if mask is not None:
-        p = (p + eps) * mask
-        q = (q + eps) * mask
-    else:
-        p = p + eps
-        q = q + eps
-    p = p / cp.sum(p)
-    q = q / cp.sum(q)
-    kldiv = p * (cp.log(p) - cp.log(q))
-    kldiv[cp.isnan(kldiv)] = 0
-    return float(cp.sum(kldiv))
-
-
-def _axis_retained_bounds(retained_size: int, image_size: int) -> list[tuple[int, int]]:
-    """Return half-open tile bounds covering [0, image_size) without overlap.
-
-    Parameters
-    ----------
-    retained_size : int
-        Number of output samples retained from each tile along the axis.
-    image_size : int
-        Full image size along the axis.
-    """
-    if retained_size <= 0:
-        raise ValueError("retained_size must be greater than 0.")
-    bounds = []
-    start = 0
-    while start < image_size:
-        stop = min(start + retained_size, image_size)
-        bounds.append((start, stop))
-        start = stop
-    return bounds
-
-
-def _kl_div_into(
-    prediction: cp.ndarray, half: cp.ndarray, scratch: cp.ndarray
-) -> float:
-    """Score prediction-to-half KL on the acquired grid.
-
-    Parameters
-    ----------
-    prediction : cupy.ndarray
-        Nonnegative camera prediction.
-    half : cupy.ndarray
-        Nonnegative measurements from one random half exposure.
-    scratch : cupy.ndarray
-        Float32 workspace with the same shape as the acquired grid.
-    """
-    probability_p = prediction + cp.float32(1e-4)
-    probability_q = half + cp.float32(1e-4)
-    probability_p /= probability_p.sum()
-    probability_q /= probability_q.sum()
-    cp.log(probability_p, out=scratch)
-    cp.log(probability_q, out=probability_q)
-    scratch -= probability_q
-    scratch *= probability_p
-    return float(scratch.sum())
+        p = p * mask
+        q = q * mask
+    p /= p.sum()
+    q /= q.sum()
+    cp.log(q, out=q)
+    score = cp.log(p)
+    score -= q
+    score *= p
+    if mask is not None:
+        score[cp.isnan(score)] = 0
+    return float(score.sum())
 
 
 def _split_counts(
@@ -548,15 +403,15 @@ class _Chunk:
         Owned ZYX output window in the native volume.
     """
 
-    source: _Slices
-    destination: _Slices
+    source: tuple[slice, ...]
+    destination: tuple[slice, ...]
 
     @property
     def shape(self) -> tuple[int, int, int]:
         """Unpadded shape of the source window including halos."""
         return tuple(axis.stop - axis.start for axis in self.source)
 
-    def retained(self, pads: tuple[tuple[int, int], ...]) -> _Slices:
+    def retained(self, pads: tuple[tuple[int, int], ...]) -> tuple[slice, ...]:
         """Find the owned window in the padded processing grid.
 
         Parameters
@@ -638,8 +493,8 @@ class _RlgcCheckpoint:
 
 def _iterate(
     observed: cp.ndarray,
-    region: _Slices,
-    retained: _Slices,
+    region: tuple[slice, ...],
+    retained: tuple[slice, ...],
     optics: _Optics,
     field: cp.ndarray | None,
     sensitivity: cp.ndarray,
@@ -740,7 +595,6 @@ def _iterate(
 
     # Reserve the second iterate before starting so an allocation failure can
     # select a smaller chunk before any completed work.
-    scratch = cp.empty(observed[region].shape, dtype=cp.float32) if use_kl else None
     rollback_reserve = cp.empty_like(recon) if use_kl else None
     previous_scores = (np.inf, np.inf)
     previous_recon = None
@@ -752,9 +606,7 @@ def _iterate(
         if use_kl:
             clipped = cp.maximum(prediction[region], 0)
             scores = tuple(
-                _kl_div_into(
-                    clipped, cp.maximum(half[region] - 0.5 * variance, 0), scratch
-                )
+                kl_div(clipped, cp.maximum(half[region] - 0.5 * variance, 0))
                 for half in (split1, split2)
             )
             del clipped
@@ -843,7 +695,7 @@ def _solve_chunk(
     image: np.ndarray,
     psf: np.ndarray,
     pads: tuple[tuple[int, int], ...],
-    retained: _Slices,
+    retained: tuple[slice, ...],
     optics: _Optics,
     *,
     detector_response: np.ndarray | None,
@@ -875,7 +727,7 @@ def _solve_chunk(
         Iteration, convergence and checkpoint options for the reconstruction.
     """
     shape = tuple(size + sum(pad) for size, pad in zip(image.shape, pads, strict=True))
-    region = _observed_region_slices(shape, pads)
+    region = _observed_region_slices(pads)
     optics.prepare(psf, shape, normalize_psf)
     observed = cp.asarray(np.pad(image, pads, mode="symmetric"), dtype=cp.float32)
     field = None
@@ -919,20 +771,22 @@ def _chunk_layouts(
         Maximum retained lateral extent per chunk.
     """
     nz, height, width = shape
-    y_bounds = _axis_retained_bounds(crop_yx, height)
-    x_bounds = _axis_retained_bounds(crop_yx, width)
-    halo_y = psf_shape[1] if len(y_bounds) > 1 else 0
-    halo_x = psf_shape[2] if len(x_bounds) > 1 else 0
+    starts = product(range(0, width, crop_yx), range(0, height, crop_yx))
+    halo_y, halo_x = psf_shape[1:]
     return [
         _Chunk(
             (
                 slice(0, nz),
-                slice(max(0, y0 - halo_y), min(height, y1 + halo_y)),
-                slice(max(0, x0 - halo_x), min(width, x1 + halo_x)),
+                slice(max(0, y0 - halo_y), min(height, y0 + crop_yx + halo_y)),
+                slice(max(0, x0 - halo_x), min(width, x0 + crop_yx + halo_x)),
             ),
-            (slice(0, nz), slice(y0, y1), slice(x0, x1)),
+            (
+                slice(0, nz),
+                slice(y0, min(y0 + crop_yx, height)),
+                slice(x0, min(x0 + crop_yx, width)),
+            ),
         )
-        for (x0, x1), (y0, y1) in product(x_bounds, y_bounds)
+        for x0, y0 in starts
     ]
 
 
