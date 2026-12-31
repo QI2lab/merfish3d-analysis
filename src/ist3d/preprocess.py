@@ -3,10 +3,8 @@
 from __future__ import annotations
 
 import gc
-import multiprocessing as mp
 import os
 import timeit
-from concurrent.futures import ProcessPoolExecutor
 from dataclasses import KW_ONLY, dataclass, field
 from itertools import batched
 from math import ceil
@@ -15,7 +13,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 
-from ist3d._gpu import run_gpu_workers
+from ist3d._gpu import SPAWN, run_gpu_workers
 from ist3d.storage import PREDICTOR_IMAGE
 from ist3d.utils.dataio import time_stamp
 from ist3d.utils.local_registration import (
@@ -32,6 +30,7 @@ from ist3d.utils.spacing import round_pixel_size_um
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
+    from multiprocessing.sharedctypes import Synchronized
     from typing import TypedDict, Unpack
 
     import pandas as pd
@@ -80,9 +79,6 @@ class GlobalRegistrationConfig:
     affine_round_decimals: int | None = 2
 
 
-_SPAWN_CONTEXT = mp.get_context("spawn")
-
-
 def _restrict_worker_to_assigned_gpu(gpu_id: int) -> int:
     """Expose one physical GPU to the worker and return its local index, 0.
 
@@ -93,91 +89,6 @@ def _restrict_worker_to_assigned_gpu(gpu_id: int) -> int:
     """
     os.environ["CUDA_VISIBLE_DEVICES"] = str(int(gpu_id))
     return 0
-
-
-def _release_worker_gpu_memory() -> None:
-    """Release CuPy FFT plans and GPU pools between worker stages."""
-    import torch
-
-    from ist3d.utils.rlgc import clear_rlgc_caches
-
-    clear_rlgc_caches(clear_memory_pool=True)
-    if torch.cuda.is_initialized():
-        torch.cuda.synchronize()
-        torch.cuda.empty_cache()
-
-
-def _process_fiducial_rounds_on_gpu(
-    dr: "istPreprocess",
-    round_list: Sequence[str],
-    reference_image: np.ndarray,
-    gpu_id: int,
-) -> int:
-    """Save round-to-reference affines and return the RLGC crop size in pixels.
-
-    Parameters
-    ----------
-    dr : istPreprocess
-        Registration object pickled into the worker process. The worker uses its
-        datastore, PSF list, deconvolution settings, and current tile id.
-    round_list : sequence of str
-        Moving fiducial round identifiers assigned to this worker.
-    reference_image : numpy.ndarray
-        First-round fiducial in ZYX order, deconvolved when enabled.
-    gpu_id : int
-        Physical CUDA device index assigned to this worker.
-    """
-    local_gpu_id = _restrict_worker_to_assigned_gpu(gpu_id)
-
-    import cupy as cp
-    import torch
-
-    tile_id = cast("str", dr._tile_id)
-    torch.cuda.set_device(local_gpu_id)
-    cp.cuda.Device(local_gpu_id).use()
-
-    spacing_zyx_um = dr.datastore.voxel_size_zyx_um
-    reference_float = reference_image.astype(np.float32, copy=False)
-    for round_id in round_list:
-        decon = dr._load_image(round=round_id)
-        _release_worker_gpu_memory()
-
-        _registration_diag(
-            "fiducial_phase_registration_start "
-            f"tile={tile_id} round={round_id} "
-            f"fixed_shape={tuple(int(v) for v in reference_image.shape)} "
-            f"moving_shape={tuple(int(v) for v in decon.shape)} "
-            f"spacing_zyx_um={tuple(float(v) for v in spacing_zyx_um)}",
-            enabled=dr.registration_diagnostics,
-        )
-        start_time = timeit.default_timer()
-        local_transform_zyx_um = register_pair_to_fixed(
-            reference_float,
-            decon.astype(np.float32, copy=False),
-            spacing_zyx_um=spacing_zyx_um,
-            diagnostics=dr.registration_diagnostics,
-        )
-        dr.datastore.save_local_round_transform_zyx_um(
-            transform_zyx_um=local_transform_zyx_um,
-            tile=tile_id,
-            round=round_id,
-        )
-        _registration_diag(
-            "fiducial_phase_registration_done "
-            f"tile={tile_id} round={round_id} "
-            f"elapsed_s={timeit.default_timer() - start_time:.2f}",
-            enabled=dr.registration_diagnostics,
-        )
-
-        if dr.verbose >= 1:
-            print(
-                time_stamp(),
-                f"Finished fiducial tile id: {tile_id}; round id: {round_id}.",
-            )
-        del decon
-        _release_worker_gpu_memory()
-
-    return dr.crop_yx_decon
 
 
 def max_projection_from_fused_array(array: TensorStore) -> np.ndarray:
@@ -404,6 +315,52 @@ class istPreprocess:
         if self.verbose >= 1:
             print(time_stamp(), message)
 
+    def register_all_tiles(self, *, process_readouts: bool = True) -> None:
+        """Register all tiles, reusing saved local results unless overwritten.
+
+        A complete run including readouts sets the LocalRegistered flag.
+
+        Parameters
+        ----------
+        process_readouts : bool, default True
+            Preprocess barcode and segmentation images. False limits the run
+            to fiducials, including any requested global fusion.
+        """
+        store = self.datastore
+        for tile in store.tile_ids:
+            self.tile_id = tile
+            self._register_fiducials(refit=self.overwrite_outputs)
+            if process_readouts:
+                self._apply_registration_to_bits()
+
+        if self.global_registration:
+            self.global_register(fuse_segmentation=process_readouts)
+        if process_readouts:
+            store.datastore_state = {"LocalRegistered": True}
+
+    def register_one_tile(self, tile_id: int | str) -> None:
+        """Fit local transforms and preprocess the readouts of one tile.
+
+        Parameters
+        ----------
+        tile_id : int or str
+            Zero-based tile index or stored tile name.
+        """
+        self.tile_id = tile_id
+        self._register_fiducials(refit=True)
+        self._apply_registration_to_bits()
+
+    def apply_registration_to_one_tile(self, tile_id: int | str) -> None:
+        """Prepare native readouts without estimating local transforms.
+
+        Parameters
+        ----------
+        tile_id : int or str
+            Zero-based tile index or stored tile name.
+        """
+        self.tile_id = tile_id
+        self._apply_registration_to_bits()
+
     def _load_image(self, **selection: Unpack[_ImageSelection]) -> np.ndarray:
         """Read native pixels and run RLGC when requested.
 
@@ -474,60 +431,38 @@ class istPreprocess:
         )
         return decon
 
-    def register_all_tiles(self, *, process_readouts: bool = True) -> None:
-        """Register the tiles and optionally preprocess their readouts.
+    def _register_fiducials(self, *, refit: bool) -> None:
+        """Fit round affines before estimating residuals from the saved images.
 
         Parameters
         ----------
-        process_readouts : bool, default True
-            Run readout deconvolution and U-FISH. False limits processing to
-            fiducial registration and any requested global fiducial fusion.
+        refit : bool
+            Fit transforms even when a registered reference is available.
         """
+        tile = cast("str", self.tile_id)
         store = self.datastore
-        for tile_id in self.datastore.tile_ids:
-            self.tile_id = tile_id
-            # Round 1 is the reference for all local registrations in this tile.
-            if (
-                self.overwrite_outputs
-                or store.load_local_round_transform_zyx_um(tile_id, 0) is None
-                or (
-                    self.decon_fiducial
-                    and store.local_image_path(tile_id, "decon_data", round=0) is None
-                )
-            ):
-                self._generate_registrations()
-            if process_readouts:
-                self._apply_registration_to_bits()
+        prepare_reference = self.decon_fiducial and (
+            self.overwrite_outputs
+            or store.local_image_path(tile, "decon_data", round=0) is None
+        )
+        if (
+            not (refit or prepare_reference)
+            and store.load_local_round_transform_zyx_um(tile, 0) is not None
+        ):
+            return
 
-        if self.global_registration:
-            self.global_register(fuse_segmentation=process_readouts)
-
-    def register_one_tile(self, tile_id: int | str) -> None:
-        """Register one tile.
-
-        Parameters
-        ----------
-        tile_id : int or str
-            Tile id
-        """
-        self.tile_id = tile_id
-        self._generate_registrations()
-        self._apply_registration_to_bits()
-
-    def apply_registration_to_one_tile(self, tile_id: int | str) -> None:
-        """
-        Apply existing local registrations to readout bits for one tile.
-
-        This uses the local transforms already stored in the datastore. It does
-        not estimate or overwrite fiducial registrations.
-
-        Parameters
-        ----------
-        tile_id : int or str
-            Tile identifier.
-        """
-        self.tile_id = tile_id
-        self._apply_registration_to_bits()
+        crop = SPAWN.Value("i", self.crop_yx_decon)
+        if prepare_reference:
+            run_gpu_workers(self._register_rounds, (0,), self.num_gpus, crop)
+            self.crop_yx_decon = crop.value
+        rounds = range(1, store.num_rounds)
+        run_gpu_workers(self._register_rounds, rounds, self.num_gpus, crop)
+        self.crop_yx_decon = crop.value
+        if self.perform_deformable_registration:
+            run_gpu_workers(self._estimate_residuals, rounds, self.num_gpus)
+        # register_all_tiles uses the reference affine to resume completed tiles.
+        store.save_local_round_transform_zyx_um(np.eye(4), tile, 0)
+        self._progress(f"Registered {tile} to {store.round_ids[0]}.")
 
     def _fiducial(self, round: int) -> np.ndarray:
         """Read a previously prepared fiducial for affine or SOFIMA registration.
@@ -546,6 +481,43 @@ class istPreprocess:
             "np.ndarray",
             load(cast("str", self.tile_id), round=round, return_future=False),
         )
+
+    def _register_rounds(self, rounds: Sequence[int], crop: Synchronized[int]) -> None:
+        """Prepare the reference or fit its affines to later rounds.
+
+        Parameters
+        ----------
+        rounds : sequence of int
+            The reference alone, or the moving rounds assigned to this GPU.
+        crop : multiprocessing.sharedctypes.Synchronized
+            Smallest successful RLGC crop across workers, in pixels.
+        """
+        from ist3d.utils.rlgc import clear_rlgc_caches
+
+        if rounds[0] == 0:
+            self._load_image(round=0)
+            crop.value = self.crop_yx_decon
+            return
+
+        store = self.datastore
+        tile = cast("str", self.tile_id)
+        fixed = self._fiducial(0)
+        if not self.decon_fiducial:
+            fixed = fixed.astype(np.uint16, copy=False)
+        for r in rounds:
+            moving = self._load_image(round=r)
+            transform = register_pair_to_fixed(
+                fixed,
+                moving.astype(np.float32, copy=False),
+                spacing_zyx_um=store.voxel_size_zyx_um,
+                diagnostics=self.registration_diagnostics,
+            )
+            store.save_local_round_transform_zyx_um(transform, tile, r)
+            self._progress(f"Registered {tile} {store.round_ids[r]}.")
+            del moving
+            clear_rlgc_caches(clear_memory_pool=True)
+        with crop.get_lock():
+            crop.value = min(crop.value, self.crop_yx_decon)
 
     def _estimate_residuals(self, rounds: Sequence[int]) -> None:
         """Estimate SOFIMA displacements on the affine-aligned reference grid.
@@ -594,6 +566,53 @@ class istPreprocess:
             )
             del warped, flow
             clear_rlgc_caches(clear_memory_pool=True)
+
+    def _apply_registration_to_bits(self) -> None:
+        """Optionally deconvolve readouts and save native-frame U-FISH outputs."""
+        tile_id = cast("str", self._tile_id)
+        source = "decon_data" if self.decon_readout else "corrected_data"
+        tasks: list[str | tuple[int, int]] = []
+        for bit in self.datastore.bit_ids:
+            if not self.overwrite_outputs:
+                metadata = self.datastore.load_local_image_metadata(
+                    tile_id, bit=bit, image_name=PREDICTOR_IMAGE
+                )
+                if metadata.get("source_image") == source:
+                    continue
+            tasks.append(bit)
+        if self.decon_readout:
+            for r, channel in self.datastore.auxiliary_channels:
+                if (
+                    self.overwrite_outputs
+                    or self.datastore.local_image_path(
+                        tile_id, "decon_data", round=r, channel=channel
+                    )
+                    is None
+                ):
+                    tasks.append((r, channel))
+        if not tasks:
+            return
+
+        processes = []
+        chunk_size = ceil(len(tasks) / self.num_gpus)
+        for gpu_id, subset in enumerate(batched(tasks, chunk_size)):
+            bits = [task for task in subset if isinstance(task, str)]
+            auxiliary = [task for task in subset if isinstance(task, tuple)]
+            p = SPAWN.Process(
+                target=_apply_bits_on_gpu, args=(self, bits, gpu_id, auxiliary)
+            )
+            p.start()
+            processes.append(p)
+
+        errors = []
+        for p in processes:
+            p.join()
+            if p.exitcode not in (0, None):
+                errors.append(
+                    f"Readout worker pid={p.pid} failed with exitcode={p.exitcode}."
+                )
+        if errors:
+            raise RuntimeError("Readout preprocessing failed:\n" + "\n".join(errors))
 
     def load_global_fiducial_views(
         self, *, use_stored_global_transforms: bool = False
@@ -852,119 +871,3 @@ class istPreprocess:
                 batch_options=batch_options,
                 verbose=self.verbose >= 1,
             )
-
-    def _generate_registrations(self) -> None:
-        """Register fiducials to the first round and save local transforms.
-
-        Optionally deconvolve each round. Distribute later rounds across GPU
-        workers and estimate SOFIMA residuals when enabled.
-        """
-        if self.num_gpus == 0:
-            raise RuntimeError(
-                "No GPUs detected. Cannot run _generate_registrations()."
-            )
-
-        start_time = timeit.default_timer()
-        reference_round_id = self.datastore.round_ids[0]
-
-        import cupy as cp
-
-        from ist3d.utils.rlgc import clear_rlgc_caches
-
-        cp.cuda.Device(0).use()
-        reference_image = self._load_image(round=0)
-        self.datastore.save_local_round_transform_zyx_um(
-            np.eye(4, dtype=np.float32),
-            tile=self._tile_id,
-            round=reference_round_id,
-        )
-        if self.verbose >= 1:
-            print(
-                time_stamp(),
-                f"Finished fiducial tile id: {self._tile_id}; round id: {reference_round_id}.",
-            )
-
-        clear_rlgc_caches(clear_memory_pool=True)
-
-        moving_rounds = list(self.datastore.round_ids[1:])
-        if not moving_rounds:
-            del reference_image
-            gc.collect()
-            return
-
-        rounds_per_gpu = ceil(len(moving_rounds) / self.num_gpus)
-        batches = list(batched(moving_rounds, rounds_per_gpu))
-        # Each process binds CUDA to one GPU. SOFIMA reads the saved affines.
-        with ProcessPoolExecutor(
-            max_workers=len(batches), mp_context=_SPAWN_CONTEXT, max_tasks_per_child=1
-        ) as workers:
-            registrations = [
-                workers.submit(
-                    _process_fiducial_rounds_on_gpu, self, rounds, reference_image, gpu
-                )
-                for gpu, rounds in enumerate(batches)
-            ]
-            self.crop_yx_decon = min(job.result() for job in registrations)
-            del reference_image
-
-        if self.perform_deformable_registration:
-            run_gpu_workers(
-                self._estimate_residuals,
-                range(1, self.datastore.num_rounds),
-                self.num_gpus,
-            )
-
-        _registration_diag(
-            "fiducial_registration_all_done "
-            f"tile={self._tile_id} rounds={len(self.datastore.round_ids)} "
-            f"elapsed_s={timeit.default_timer() - start_time:.2f}",
-            enabled=self.registration_diagnostics,
-        )
-        gc.collect()
-
-    def _apply_registration_to_bits(self) -> None:
-        """Optionally deconvolve readouts and save native-frame U-FISH outputs."""
-        tile_id = cast("str", self._tile_id)
-        source = "decon_data" if self.decon_readout else "corrected_data"
-        tasks: list[str | tuple[int, int]] = []
-        for bit in self.datastore.bit_ids:
-            if not self.overwrite_outputs:
-                metadata = self.datastore.load_local_image_metadata(
-                    tile_id, bit=bit, image_name=PREDICTOR_IMAGE
-                )
-                if metadata.get("source_image") == source:
-                    continue
-            tasks.append(bit)
-        if self.decon_readout:
-            for r, channel in self.datastore.auxiliary_channels:
-                if (
-                    self.overwrite_outputs
-                    or self.datastore.local_image_path(
-                        tile_id, "decon_data", round=r, channel=channel
-                    )
-                    is None
-                ):
-                    tasks.append((r, channel))
-        if not tasks:
-            return
-
-        processes = []
-        chunk_size = ceil(len(tasks) / self.num_gpus)
-        for gpu_id, subset in enumerate(batched(tasks, chunk_size)):
-            bits = [task for task in subset if isinstance(task, str)]
-            auxiliary = [task for task in subset if isinstance(task, tuple)]
-            p = _SPAWN_CONTEXT.Process(
-                target=_apply_bits_on_gpu, args=(self, bits, gpu_id, auxiliary)
-            )
-            p.start()
-            processes.append(p)
-
-        errors = []
-        for p in processes:
-            p.join()
-            if p.exitcode not in (0, None):
-                errors.append(
-                    f"Readout worker pid={p.pid} failed with exitcode={p.exitcode}."
-                )
-        if errors:
-            raise RuntimeError("Readout preprocessing failed:\n" + "\n".join(errors))
