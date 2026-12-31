@@ -10,82 +10,16 @@ from typing import Literal
 import typer
 
 from ist3d import istDatastore, istDecode
-from ist3d.decode import (
-    DEFAULT_DECODE_MAGNITUDE_THRESHOLD,
-    DecoderMethod,
-)
+from ist3d.decode import DEFAULT_MINIMUM_PIXELS, DecoderMethod
 from ist3d.utils.cosine import (
     DEFAULT_DECODE_DISTANCE_THRESHOLD,
+    DEFAULT_DECODE_MAGNITUDE_THRESHOLD,
     DEFAULT_UFISH_THRESHOLD,
     CosineOptimizationConfig,
-)
-from ist3d.utils.cosine import (
-    DEFAULT_DECODE_MAGNITUDE_THRESHOLD as COSID_DECODE_MAGNITUDE_THRESHOLD,
 )
 from ist3d.utils.dataio import resolve_datastore_path
 
 app = typer.Typer(pretty_exceptions_enable=False)
-
-MAGNITUDE_THRESHOLD_2D_BY_NYQUIST = {
-    3.0: 0.7,
-    5.0: 0.2,
-}
-AXIAL_NYQUIST_STEP_UM = 0.315
-
-
-def _nearest_nyquist_multiple(
-    thresholds_by_multiple: dict[float, float],
-    nyquist_multiple: float,
-) -> float:
-    """
-    Return the configured Nyquist multiple nearest to a measured multiple.
-
-    Parameters
-    ----------
-    thresholds_by_multiple : dict[float, float]
-        Threshold table keyed by Nyquist sampling multiple.
-    nyquist_multiple : float
-        Measured axial step divided by the axial Nyquist step.
-
-    Returns
-    -------
-    float
-        Key from ``thresholds_by_multiple`` nearest to ``nyquist_multiple``.
-    """
-    return min(
-        thresholds_by_multiple,
-        key=lambda multiple: abs(multiple - nyquist_multiple),
-    )
-
-
-def _default_magnitude_threshold(
-    datastore: istDatastore, decode_mode: str, simulation: bool
-) -> tuple[float, float]:
-    """Select iterative limits from the acquisition and axial sampling.
-
-    Parameters
-    ----------
-    datastore : istDatastore
-        Open acquisition with native Z spacing in micrometers.
-    decode_mode : {'auto', '2d', '3d'}
-        Final connected-component mode.
-    simulation : bool
-        Use the simulated microscope geometry for the training preset.
-    """
-    planar = (
-        datastore.microscope_type == "2D"
-        if simulation or decode_mode == "auto"
-        else decode_mode == "2d"
-    )
-    if not planar:
-        return (0.9, 10.0) if simulation else DEFAULT_DECODE_MAGNITUDE_THRESHOLD
-    multiple = _nearest_nyquist_multiple(
-        MAGNITUDE_THRESHOLD_2D_BY_NYQUIST,
-        float(datastore.voxel_size_zyx_um[0]) / AXIAL_NYQUIST_STEP_UM,
-    )
-    return MAGNITUDE_THRESHOLD_2D_BY_NYQUIST[
-        multiple
-    ], DEFAULT_DECODE_MAGNITUDE_THRESHOLD[1]
 
 
 def _load_optimization_exclusions_file(path: Path) -> list[str]:
@@ -117,8 +51,8 @@ def _load_optimization_exclusions_file(path: Path) -> list[str]:
     return gene_ids
 
 
-def default_cosid_magnitude_threshold(axial_spacing_um: float) -> float:
-    """Return the final CoSiD magnitude cutoff for a simulated acquisition.
+def default_simulation_magnitude_threshold(axial_spacing_um: float) -> float:
+    """Return the final magnitude cutoff for a simulated acquisition.
 
     Parameters
     ----------
@@ -131,7 +65,7 @@ def default_cosid_magnitude_threshold(axial_spacing_um: float) -> float:
         Minimum scaled pixel magnitude for the final decode.
     """
     # At 1.5 µm, emitters between focal planes have weaker pixel traces.
-    return 0.20 if axial_spacing_um == 1.5 else COSID_DECODE_MAGNITUDE_THRESHOLD
+    return 0.20 if axial_spacing_um == 1.5 else DEFAULT_DECODE_MAGNITUDE_THRESHOLD
 
 
 def _decode_command(*, simulation: bool) -> Callable:
@@ -146,18 +80,18 @@ def _decode_command(*, simulation: bool) -> Callable:
     def decode_pixels(
         root_path: Path,
         num_gpus: int = 1,
-        minimum_pixels_per_RNA: int | None = None,
+        minimum_pixels_per_RNA: int = DEFAULT_MINIMUM_PIXELS,
         *,
         decoder: DecoderMethod = "iterative",
-        magnitude_threshold: tuple[float, float] | None = None,
-        cosid_magnitude_threshold: float | None = None,
+        maximum_pixels_per_RNA: int | None = None,
+        magnitude_threshold: float | None = None,
         normalization_method: Literal["iterative", "global", "none"] = "iterative",
         normalization_features: Literal["all", "cells"] | None = None,
         optimization_exclusions_file: Path | None = None,
         distance_threshold: float = DEFAULT_DECODE_DISTANCE_THRESHOLD,
         ufish_threshold: float = DEFAULT_UFISH_THRESHOLD,
         normalization_tiles: int = 1 if simulation else 20,
-        normalization_iterations: int | None = None,
+        normalization_iterations: int = 10,
         histogram_quantile: float = CosineOptimizationConfig.histogram_quantile,
         fit_magnitude_threshold: float = CosineOptimizationConfig.magnitude_threshold,
         fit_distance_threshold: float = CosineOptimizationConfig.distance_threshold,
@@ -187,38 +121,38 @@ def _decode_command(*, simulation: bool) -> Callable:
             Experiment or datastore directory.
         num_gpus : int, default 1
             Number of GPUs.
-        minimum_pixels_per_RNA : int or None
-            Minimum final component size. None uses the extraction-mode default.
+        minimum_pixels_per_RNA : int, default 5
+            Smallest final XY area in pixels or 3D volume in voxels.
         decoder : {'iterative', 'cosid'}, default 'iterative'
-            Decoding strategy.
-        magnitude_threshold : tuple[float, float] or None, default None
-            ist3d-iterative magnitude interval. None uses the acquisition sampling preset.
-        cosid_magnitude_threshold : float or None
-            CoSiD minimum magnitude. Defaults to 0.75, or 0.20 for simulations at 1.5 µm.
+            Normalization strategy.
+        maximum_pixels_per_RNA : int or None, default None
+            Largest final component in pixels or voxels. None has no upper bound.
+        magnitude_threshold : float or None, default None
+            Minimum final magnitude. Defaults to 0.75, or 0.20 for simulations at 1.5 µm.
         normalization_method : {'iterative', 'global', 'none'}, default 'iterative'
             ist3d-iterative normalization source.
         normalization_features : {'all', 'cells'} or None, default None
             Iterative fit population. None uses cells when available, otherwise all features.
         optimization_exclusions_file : pathlib.Path or None, default None
             ist3d-iterative gene IDs excluded during normalization, one per line.
-        distance_threshold : float, default 0.5176
-            CoSiD final distance cutoff; ist3d-iterative retains the fixed HW4/HD4 cutoff.
+        distance_threshold : float, default 0.5177
+            Maximum final distance to a unit codeword.
         ufish_threshold : float, default 0.05
             Strict U-FISH cutoff for normalization, decoding and chromatic localization.
         normalization_tiles : int, default 20 (1 for simulations)
             Number of signal-containing training tiles.
-        normalization_iterations : int or None, default None
-            Fit iterations; defaults to 5 for iterative (3 for simulations) and 10 for CoSiD.
+        normalization_iterations : int, default 10
+            Number of refinement rounds. CoSiD may converge earlier.
         histogram_quantile : float, default 0.9
             Quantile of positive integer intensity bins for prescaling.
         fit_magnitude_threshold : float, default 1.0
             Minimum magnitude of a training pixel.
-        fit_distance_threshold : float, default 0.5176
+        fit_distance_threshold : float, default 0.5177
             Maximum distance of a training pixel.
         fit_min_area : int, default 5
-            Minimum XY training component area, in pixels.
+            Minimum training component size in pixels or voxels.
         fit_max_area : int, default 12
-            Maximum XY training component area, in pixels.
+            Maximum training component size in pixels or voxels.
         fit_max_pixels_per_plane : int or None, default 100000
             Maximum number of training pixels sampled per plane.
         penalty_entropy : float, default 2.0
@@ -260,42 +194,20 @@ def _decode_command(*, simulation: bool) -> Callable:
                     param_hint="--optimization-exclusions-file",
                 )
         datastore = istDatastore(resolve_datastore_path(root_path))
-        fit_options: dict = {}
+        if magnitude_threshold is None:
+            magnitude_threshold = (
+                default_simulation_magnitude_threshold(datastore.voxel_size_zyx_um[0])
+                if simulation
+                else DEFAULT_DECODE_MAGNITUDE_THRESHOLD
+            )
+        cosine_config = None
         if decoder == "cosid":
-            if magnitude_threshold is not None:
-                raise typer.BadParameter(
-                    "Use --cosid-magnitude-threshold for CoSiD.",
-                    param_hint="--magnitude-threshold",
-                )
-            threshold = cosid_magnitude_threshold
-            if threshold is None:
-                threshold = (
-                    default_cosid_magnitude_threshold(datastore.voxel_size_zyx_um[0])
-                    if simulation
-                    else COSID_DECODE_MAGNITUDE_THRESHOLD
-                )
             cosine_config = CosineOptimizationConfig(
                 histogram_quantile=histogram_quantile,
-                magnitude_threshold=fit_magnitude_threshold,
-                distance_threshold=fit_distance_threshold,
-                min_area=fit_min_area,
-                max_area=fit_max_area,
                 max_pixels_per_plane=fit_max_pixels_per_plane,
                 penalty_entropy=penalty_entropy,
                 penalty_l2=penalty_l2,
-                random_seed=fit_seed,
             )
-            iterations = 10
-        else:
-            threshold = magnitude_threshold or _default_magnitude_threshold(
-                datastore, decode_mode, simulation
-            )
-            cosine_config = None
-            fit_options.update(
-                minimum_pixels=minimum_pixels_per_RNA,
-                magnitude_threshold=threshold,
-            )
-            iterations = 3 if simulation else 5
         processor = istDecode(
             datastore=datastore,
             decoder=decoder,
@@ -308,17 +220,17 @@ def _decode_command(*, simulation: bool) -> Callable:
             normalization_features=normalization_features,
             cosine_config=cosine_config,
         )
+        excluded_gene_ids = None
         if optimization_exclusions_file is not None:
             excluded_gene_ids = _load_optimization_exclusions_file(
                 datastore.datastore_path / optimization_exclusions_file
             )
             try:
-                resolved, _ = processor._resolve_excluded_gene_ids(excluded_gene_ids)
+                processor._resolve_excluded_gene_ids(excluded_gene_ids)
             except ValueError as error:
                 raise typer.BadParameter(
                     str(error), param_hint="--optimization-exclusions-file"
                 ) from error
-            fit_options["excluded_gene_ids"] = list(resolved)
         filtering = {
             "assign_to_cells": assign_to_cells,
             "duplicate_radius_xy": duplicate_radius_xy,
@@ -331,15 +243,19 @@ def _decode_command(*, simulation: bool) -> Callable:
         if not skip_optimization:
             processor.optimize_normalization_by_decoding(
                 n_random_tiles=normalization_tiles,
-                n_iterations=iterations
-                if normalization_iterations is None
-                else normalization_iterations,
-                **fit_options,
+                n_iterations=normalization_iterations,
+                minimum_pixels=fit_min_area,
+                maximum_pixels=fit_max_area,
+                magnitude_threshold=fit_magnitude_threshold,
+                distance_threshold=fit_distance_threshold,
+                random_seed=fit_seed,
+                excluded_gene_ids=excluded_gene_ids,
             )
         processor.decode_all_tiles(
-            magnitude_threshold=threshold,
+            magnitude_threshold=magnitude_threshold,
             distance_threshold=distance_threshold,
             minimum_pixels=minimum_pixels_per_RNA,
+            maximum_pixels=maximum_pixels_per_RNA,
             normalization_method=normalization_method,
             **filtering,
         )

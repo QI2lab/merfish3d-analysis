@@ -73,8 +73,6 @@ def sweep_decode_params(
                 "mag_lower_thresh": round(mag, 2),
             }
 
-            if decoder == "iterative":
-                params["mag_upper_thresh"] = 2.0
             try:
                 print(
                     time_stamp(),
@@ -83,12 +81,9 @@ def sweep_decode_params(
                 decode_pixels(
                     root_path=root_path / "sim_acquisition",
                     decoder=decoder,
-                    magnitude_threshold=(round(mag, 2), 2.0)
-                    if decoder == "iterative"
-                    else None,
-                    cosid_magnitude_threshold=round(mag, 2),
+                    magnitude_threshold=round(mag, 2),
                     minimum_pixels_per_RNA=int(pixels),
-                    skip_optimization=fit_complete and decoder == "cosid",
+                    skip_optimization=fit_complete,
                     normalization_iterations=10,
                     target_gross_misid_rate=params["target_gross_misid_rate"],
                 )

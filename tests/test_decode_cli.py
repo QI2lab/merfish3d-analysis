@@ -12,7 +12,6 @@ from ist3d.cli.statphysbio_simulation.decode import app as simulation
 @pytest.mark.parametrize(
     "options, message",
     [
-        (["--decoder", "cosid", "--magnitude-threshold", "1", "2"], "CoSiD"),
         (["--decoder", "cosid", "--optimization-exclusions-file", "list"], "iterative"),
         (["--optimization-exclusions-file", "absent"], "Could not read"),
         (["--optimization-exclusions-file", "unknown"], "case-sensitive"),
@@ -20,7 +19,7 @@ from ist3d.cli.statphysbio_simulation.decode import app as simulation
 )
 @pytest.mark.parametrize("image_datastore", ["six_bits_one_tile"], indirect=True)
 def test_invalid_fit_inputs(image_datastore, options, message):
-    """Report incompatible thresholds and codeword exclusions before fitting.
+    """Report incompatible codeword exclusions before fitting.
 
     Parameters
     ----------
