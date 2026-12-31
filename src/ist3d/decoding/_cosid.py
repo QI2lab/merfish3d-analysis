@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import os
 from dataclasses import asdict
+from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Literal
@@ -30,7 +31,7 @@ from ist3d.utils.decode_warping import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Sequence
 
     import cupy as cp
 
@@ -79,9 +80,7 @@ def _cosine_fit_worker(
         for index, tile_idx in enumerate(tile_indices, start=1):
             decoder._tile_idx = tile_idx
             decoder._load_bit_data(gpu_id=gpu_id)
-            value = decoder._host_stage_result(
-                stage, decoder._collect_fit_tile(stage, iteration, gpu_id)
-            )
+            value = decoder._collect_fit_tile(stage, iteration)
             output = output_dir / f"tile_{tile_idx:03d}.npz"
             if stage == "histograms":
                 np.savez(output, *value)
@@ -94,7 +93,6 @@ def _cosine_fit_worker(
             else:
                 np.savez(output, **{str(key): pairs for key, pairs in value.items()})
             del value
-            decoder._cleanup()
             if verbose:
                 print(
                     time_stamp(),
@@ -160,39 +158,36 @@ class _CoSiDDecoder(istDecode):
         self._cosine_divisors = divisors
         self._normalization_loaded = True
 
-    def _use_host_tile(self) -> None:
-        """Move the current FOV to the existing host-buffer fallback."""
-        import cupy as cp
-
-        self._release_tile_arrays(keep_image=True)
-        self._image_data = cp.asnumpy(self._image_data)
-        cp.get_default_memory_pool().free_all_blocks()
-        cp.get_default_pinned_memory_pool().free_all_blocks()
-
-    def _fit_tile_result(self, stage: FitStage, iteration: int, gpu_id: int) -> object:
-        """Collect native training data from the currently loaded tile.
+    def _retry_on_memory_error[T](
+        self, operation: Callable[[], T], *, keep_image: bool = False
+    ) -> T:
+        """Retry once after releasing GPU buffers held by the decoder.
 
         Parameters
         ----------
-        stage : {'histograms', 'chromatic', 'training'}
-            Native training operation.
-        iteration : int
-            Zero-based normalization iteration.
-        gpu_id : int
-            Local CUDA device index.
+        operation : callable
+            Fit or decode step to repeat from the same inputs.
+        keep_image : bool, default False
+            Keep the readouts in host memory for plane-wise processing.
         """
-        if stage == "histograms":
-            return readout_histograms(self._image_data)
-        if stage == "chromatic":
-            final_3d = self._is_3D
-            self._is_3D = self._datastore.microscope_type != "2D"
-            try:
-                return self._collect_chromatic_pairs(gpu_id)
-            finally:
-                self._is_3D = final_3d
-        return self._collect_cosine_training_pixels(
-            iteration, gpu_id, return_signature=True
-        )
+        import cupy as cp
+
+        if keep_image:
+            self._release_tile_arrays(keep_image=True)
+        try:
+            return operation()
+        except Exception as exc:
+            if not _is_gpu_memory_error(exc):
+                raise
+
+        # Leave the exception scope so the traceback can release device arrays.
+        if keep_image:
+            image = cp.asnumpy(self._image_data)
+            self._cleanup()
+            self._image_data = image
+        else:
+            self._cleanup()
+        return operation()
 
     def _collect_fit_tile(
         self, stage: FitStage, iteration: int, gpu_id: int = 0
@@ -208,36 +203,30 @@ class _CoSiDDecoder(istDecode):
         gpu_id : int, default 0
             Local CUDA device index.
         """
-        self._release_tile_arrays(keep_image=True)
-        try:
-            return self._fit_tile_result(stage, iteration, gpu_id)
-        except Exception as exc:
-            if not _is_gpu_memory_error(exc):
-                raise
-        self._use_host_tile()
-        return self._fit_tile_result(stage, iteration, gpu_id)
-
-    @staticmethod
-    def _host_stage_result(stage: FitStage, value: object) -> object:
-        """Transfer a fit result to the existing host-buffer path.
-
-        Parameters
-        ----------
-        stage : {'histograms', 'chromatic', 'training'}
-            Fit operation that produced the result.
-        value : object
-            Histograms, training traces and assignments, or paired centers.
-        """
         import cupy as cp
 
-        if stage == "histograms":
-            return [cp.asnumpy(counts) for counts in value]
-        if stage == "training":
-            traces, assignments, signature = value
-            return cp.asnumpy(traces), cp.asnumpy(assignments), signature
-        if stage == "chromatic":
-            return {key: cp.asnumpy(pairs) for key, pairs in value.items()}
-        return value
+        def collect() -> object:
+            """Collect one tile's measurements in host memory."""
+            if stage == "histograms":
+                return [
+                    cp.asnumpy(counts)
+                    for counts in readout_histograms(self._image_data)
+                ]
+            if stage == "training":
+                traces, assignments, signature = self._collect_cosine_training_pixels(
+                    iteration, gpu_id, return_signature=True
+                )
+                return cp.asnumpy(traces), cp.asnumpy(assignments), signature
+
+            final_3d = self._is_3D
+            self._is_3D = self._datastore.microscope_type != "2D"
+            try:
+                pairs = self._collect_chromatic_pairs(gpu_id)
+                return {key: cp.asnumpy(value) for key, value in pairs.items()}
+            finally:
+                self._is_3D = final_3d
+
+        return self._retry_on_memory_error(collect, keep_image=True)
 
     def _run_fit_workers(
         self,
@@ -367,27 +356,16 @@ class _CoSiDDecoder(istDecode):
                 ):
                     self._update_chromatic_affines({})
                 batches = self._run_fit_workers(tiles, "histograms")
-                try:
-                    self._histogram_divisors = self._fit_histogram_divisors(batches)
-                    retry = False
-                except Exception as exc:
-                    if not _is_gpu_memory_error(exc):
-                        raise
-                    retry = True
-                if retry:
-                    self._cleanup()
-                    self._histogram_divisors = self._fit_histogram_divisors(batches)
+                self._histogram_divisors = self._retry_on_memory_error(
+                    partial(self._fit_histogram_divisors, batches)
+                )
                 del batches
                 self._cosine_divisors = np.ones(self._n_merfish_bits, dtype=np.float64)
                 iterations = []
                 previous_signature = None
-                iterator = (
-                    trange(n_iterations, desc="Cosine normalization")
-                    if self._verbose
-                    else range(n_iterations)
-                )
-                for iteration in iterator:
-                    chromatic_changed = False
+                for iteration in trange(
+                    n_iterations, desc="Cosine normalization", disable=not self._verbose
+                ):
                     if estimate_chromatic:
                         offsets = {}
                         batches = self._run_fit_workers(
@@ -397,16 +375,9 @@ class _CoSiDDecoder(istDecode):
                             for wavelength, pairs in batches[tile].items():
                                 offsets.setdefault(wavelength, []).append(pairs)
                         del batches
-                        try:
-                            chromatic_changed = self._update_chromatic_affines(offsets)
-                            retry = False
-                        except Exception as exc:
-                            if not _is_gpu_memory_error(exc):
-                                raise
-                            retry = True
-                        if retry:
-                            self._cleanup()
-                            chromatic_changed = self._update_chromatic_affines(offsets)
+                        chromatic_changed = self._retry_on_memory_error(
+                            partial(self._update_chromatic_affines, offsets)
+                        )
                         del offsets
                         if chromatic_changed:
                             previous_signature = None
@@ -418,43 +389,22 @@ class _CoSiDDecoder(istDecode):
                     assignments = [batches[tile][1] for tile in tiles]
                     signature = tuple(batches[tile][2] for tile in tiles)
                     del batches
-                    assignments_stable = signature == previous_signature
                     diagnostics = {}
-                    with cp.cuda.Device(0):
-                        try:
-                            self._cosine_divisors = cp.asnumpy(
-                                fit_cosine_divisors(
-                                    self._cosine_divisors,
-                                    traces,
-                                    assignments,
-                                    self._decoding_matrix,
-                                    config,
-                                    diagnostics=diagnostics,
-                                )
+                    self._cosine_divisors = cp.asnumpy(
+                        self._retry_on_memory_error(
+                            partial(
+                                fit_cosine_divisors,
+                                self._cosine_divisors,
+                                traces,
+                                assignments,
+                                self._decoding_matrix,
+                                config,
+                                diagnostics=diagnostics,
                             )
-                            retry = False
-                        except Exception as exc:
-                            if not _is_gpu_memory_error(exc):
-                                raise
-                            retry = True
-                        if retry:
-                            # Use the existing streamed optimizer fallback after
-                            # releasing resident tile and training allocations.
-                            self._cleanup()
-                            self._cosine_divisors = cp.asnumpy(
-                                fit_cosine_divisors(
-                                    self._cosine_divisors,
-                                    traces,
-                                    assignments,
-                                    self._decoding_matrix,
-                                    config,
-                                    diagnostics=diagnostics,
-                                )
-                            )
+                        )
+                    )
                     converged = (
-                        assignments_stable
-                        and diagnostics["stationary"]
-                        and not chromatic_changed
+                        signature == previous_signature and diagnostics["stationary"]
                     )
                     n_pixels = sum(len(value) for value in assignments)
                     del traces, assignments
@@ -882,16 +832,11 @@ class _CoSiDDecoder(istDecode):
         gpu_id : int, default 0
             Local CUDA device index.
         """
-        self._release_tile_arrays(keep_image=True)
-        self._barcodes_filtered = False
-        try:
+
+        def decode() -> None:
+            """Extract components from the current tile's assignments."""
             self._decode_pixels(magnitude_threshold, distance_threshold, gpu_id)
             self._extract_barcodes(minimum_pixels, gpu_id)
-        except Exception as exc:
-            if not _is_gpu_memory_error(exc):
-                raise
-        else:
-            return
-        self._use_host_tile()
-        self._decode_pixels(magnitude_threshold, distance_threshold, gpu_id)
-        self._extract_barcodes(minimum_pixels, gpu_id)
+
+        self._barcodes_filtered = False
+        self._retry_on_memory_error(decode, keep_image=True)

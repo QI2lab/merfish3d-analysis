@@ -65,9 +65,7 @@ def train(
                 decoder._cosine_divisors = vectors[pair]
                 key = tuple(vectors[pair])
                 if key not in cache:
-                    value = decoder._collect_fit_tile("training", iteration)
-                    cache[key] = decoder._host_stage_result("training", value)
-                    del value
+                    cache[key] = decoder._collect_fit_tile("training", iteration)
                 batches[pair].append(cache[key])
             del cache
             if training is not None:
