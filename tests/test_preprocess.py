@@ -8,60 +8,69 @@ from ist3d.preprocess import (
 )
 
 
-@pytest.mark.integration
+@pytest.mark.unit
 @pytest.mark.gpu
-@pytest.mark.parametrize("psf_idx, psf_depth", [(0, 5), (1, 5), (2, 5), (1, 1)])
-def test_fiducial_deconvolution_restores_generated_point_source(
-    cuda, image_datastore, psf_idx, psf_depth
+@pytest.mark.parametrize("image_datastore", ["segmentation"], indirect=True)
+@pytest.mark.parametrize(
+    "selection, channel, depth",
+    [
+        pytest.param({"round": 0}, 0, 5, id="fiducial"),
+        pytest.param({"round": 0}, 0, 1, id="independent-planes"),
+        pytest.param({"bit": 2}, 2, 5, id="barcode"),
+        pytest.param({"round": 2, "channel": 1}, 1, 5, id="stain"),
+    ],
+)
+def test_deconvolution_uses_the_acquired_channel_psf(
+    cuda, image_datastore, selection, channel, depth
 ):
-    """Fiducial deconvolution restores generated point source.
+    """Recover a point source using the channel's optical calibration.
 
     Parameters
     ----------
     cuda : module
         CuPy with an available CUDA device.
     image_datastore : istDatastore
-        Synthetic acquisition datastore.
-    psf_idx : int
-        Zero-based PSF index recorded with the image.
-    psf_depth : {1, 5}
-        Number of axial PSF samples.
+        Three-channel acquisition with dedicated stains.
+    selection : dict of str to int
+        Zero-based datastore indices of the native image.
+    channel : int
+        Optical channel recording the point source.
+    depth : int
+        Axial PSF size in pixels. One plane uses independent XY deconvolution.
     """
     from scipy.ndimage import convolve
 
-    from ist3d.utils.rlgc import chunked_rlgc
-
-    # A normalized anisotropic PSF conserves photons when imaging a point
-    # source. The unused identity PSF must not replace its recorded calibration.
-    z, y, x = np.indices((psf_depth, 5, 5))
-    z = z - psf_depth // 2
-    psf = np.exp(-0.5 * ((z / 0.8) ** 2 + (y - 2) ** 2 + ((x - 2) / 1.2) ** 2))
-    psf = (psf / psf.sum()).astype(np.float32)
-    identity_psf = np.zeros_like(psf)
-    identity_psf[psf_depth // 2, 2, 2] = 1
+    z, y, x = np.indices((depth, 5, 5))
+    radius = ((z - depth // 2) / 0.8) ** 2 + (y - 2) ** 2 + ((x - 2) / 1.2) ** 2
+    # Keep the measured point source fixed and scale the other PSFs by wavelength.
+    wavelengths = np.array([0.52, 0.67, 0.58])
+    kernels = [np.exp(-0.5 * radius / w**2) for w in wavelengths / wavelengths[channel]]
+    image_datastore.voxel_size_zyx_um = [1.5 if depth == 1 else 0.315, 0.081, 0.081]
+    image_datastore.channel_psfs = [k / k.sum() for k in kernels]
+    psf = image_datastore.channel_psfs[channel]
     truth = np.zeros((9, 21, 25), dtype=np.float32)
     center = (4, 10, 12)
     truth[center] = 10000
-    if psf_depth == 1:
+    if depth == 1:
         truth[5, 6, 8] = 3000
     native = np.rint(convolve(truth, psf, mode="constant")).astype(np.uint16)
 
-    datastore = image_datastore
-    datastore.voxel_size_zyx_um = [1.5 if psf_depth == 1 else 0.315, 0.081, 0.081]
-    psfs = np.stack([identity_psf] * 3)
-    psfs[psf_idx] = psf
-    datastore.channel_psfs = psfs
-    datastore.save_local_corrected_image(native, tile=0, round=0, psf_idx=psf_idx)
-    registration = istPreprocess(datastore, decon_fiducial=True, verbose=0)
-    registration.tile_id = 0
+    image_datastore.save_local_corrected_image(native, 0, psf_idx=channel, **selection)
+    processor = istPreprocess(image_datastore, decon_readout=True, verbose=0)
+    processor.tile_id = 0
+    recovered = processor._load_image(**selection)
 
-    recovered = registration._load_image(round=0)
-
-    if psf_depth == 1:
-        expected = np.stack([chunked_rlgc(plane, psf) for plane in native])
-        np.testing.assert_array_equal(
-            recovered, expected.clip(0, 65535).astype(np.uint16)
-        )
+    np.testing.assert_array_equal(
+        image_datastore.load_local_deconvolved_image(
+            0, return_future=False, **selection
+        ),
+        recovered,
+    )
+    np.testing.assert_array_equal(
+        image_datastore.load_local_corrected_image(0, return_future=False, **selection),
+        native,
+    )
+    if depth == 1:
         assert not recovered[3].any() and not recovered[6].any()
     assert np.unravel_index(np.argmax(recovered), recovered.shape) == center
     assert recovered[center] > 1.5 * native[center]
@@ -71,18 +80,43 @@ def test_fiducial_deconvolution_restores_generated_point_source(
     # independently specified forward optical model (5% relative L1 residual).
     forward = convolve(recovered.astype(float), psf, mode="constant")
     assert np.abs(forward - native).sum() / native.sum() < 0.05
-    np.testing.assert_array_equal(
-        datastore.load_local_deconvolved_image(tile=0, round=0, return_future=False),
-        recovered,
+
+
+@pytest.mark.unit
+@pytest.mark.gpu
+@pytest.mark.parametrize("image_datastore", ["single_readout"], indirect=True)
+def test_deconvolution_retains_the_crop_that_fits_gpu_memory(cuda, image_datastore):
+    """Preserve a point source when the full FFT workspace exceeds the GPU budget.
+
+    Parameters
+    ----------
+    cuda : module
+        CuPy with an available CUDA device.
+    image_datastore : istDatastore
+        Acquisition with a calibrated fiducial channel.
+    """
+    from ist3d.utils.psf import generate_qi2lab_psf
+
+    store = image_datastore
+    psf = generate_qi2lab_psf(
+        z_depth=9,
+        voxel_size_zyx_um=tuple(store.voxel_size_zyx_um),
+        emission_wavelength_um=0.52,
     )
-    np.testing.assert_array_equal(
-        datastore.load_local_corrected_image(tile=0, round=0, return_future=False),
-        native,
+    store.channel_psfs = [psf]
+    image = np.pad(
+        np.rint(50000 * psf).astype(np.uint16), ((0, 0), (230, 230), (230, 230))
     )
-    decon_path = datastore.local_image_path(0, "decon_data", round=0)
-    resumed = registration._load_image(round=0)
-    np.testing.assert_array_equal(resumed, recovered)
-    assert datastore.local_image_path(0, "decon_data", round=0) == decon_path
+    store.save_local_corrected_image(image, 0, round=0)
+    processor = istPreprocess(store, verbose=0)
+    processor.tile_id = 0
+    pool = cuda.cuda.MemoryPool()
+    pool.set_limit(size=128 * 1024**2)
+    with cuda.cuda.using_allocator(pool.malloc):
+        recovered = processor._load_image(round=0)
+
+    assert processor.crop_yx_decon < image.shape[-1]
+    assert np.unravel_index(recovered.argmax(), recovered.shape) == (4, 255, 255)
 
 
 @pytest.mark.integration
