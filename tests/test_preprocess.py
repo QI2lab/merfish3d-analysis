@@ -388,27 +388,25 @@ def test_reuse_local_registration_with_optional_global_fusion(
         assert fused is None
 
 
-@pytest.mark.integration
+@pytest.mark.unit
 @pytest.mark.gpu
 @pytest.mark.parametrize("image_datastore", ["six_bits_one_tile"], indirect=True)
-def test_fiducial_worker_saves_physical_transform_that_restores_generated_image(
-    image_datastore,
-    gpu_count,
+@pytest.mark.parametrize("deformable", [False, True], ids=["affine", "sofima"])
+def test_fiducial_only_saves_round_pulls_in_micrometers(
+    cuda, image_datastore, deformable
 ):
-    """Recover two known round-to-reference translations.
+    """Fit opposite shifts without predicting readout spots or fusing tiles.
 
     Parameters
     ----------
+    cuda : module
+        CuPy with an available CUDA device.
     image_datastore : istDatastore
         Single-tile, three-round acquisition.
-    gpu_count : int
-        Number of physical GPUs registering the moving rounds.
+    deformable : bool
+        Estimate residual flow after the rigid shift.
     """
     from scipy.ndimage import gaussian_filter, shift
-
-    from ist3d.utils.local_registration import (
-        warp_array_to_reference_gpu,
-    )
 
     fixed = np.zeros((31, 64, 64), dtype=np.float32)
     fixed[8, 18, 20] = 1
@@ -416,41 +414,41 @@ def test_fiducial_worker_saves_physical_transform_that_restores_generated_image(
     fixed[23, 30, 50] = 3
     fixed = np.rint(gaussian_filter(fixed, sigma=(1, 2, 2)) * 10000).astype(np.uint16)
     translations = [(0, 0, 0), (2, 3, -4), (-2, -3, 4)]
-    images = [
-        shift(fixed, translation, order=0, mode="constant", prefilter=False)
-        for translation in translations
-    ]
-    for r, image in enumerate(images):
-        image_datastore.save_local_stage_position_zyx_um([0, 0, 0], np.eye(4), 0, r)
-        image_datastore.save_local_corrected_image(image, 0, round=r)
-    registration = istPreprocess(
-        image_datastore,
+    store = image_datastore
+    store.voxel_size_zyx_um = [0.315, 0.081, 0.081]
+    for r, translation in enumerate(translations):
+        image = shift(fixed, translation, order=0)
+        store.save_local_stage_position_zyx_um([0, 0, 0], np.eye(4), 0, r)
+        for c in range(len(store.channels_in_data)):
+            store.save_local_corrected_image(image, 0, round=r, channel=c, psf_idx=c)
+    store.datastore_state = {"Corrected": True}
+    processor = istPreprocess(
+        store,
         decon_fiducial=False,
-        perform_deformable_registration=False,
-        num_gpus=gpu_count,
+        perform_deformable_registration=deformable,
         verbose=0,
     )
-    registration.register_all_tiles(process_readouts=False)
+    processor.register_all_tiles(process_readouts=False)
 
-    spacing = np.asarray(image_datastore.voxel_size_zyx_um)
-    for r in range(1, len(images)):
-        transform = registration.datastore.load_local_round_transform_zyx_um(
-            tile=0, round=r
-        )
-        np.testing.assert_allclose(transform[:3, :3], np.eye(3), rtol=0, atol=1e-7)
+    for r, translation in enumerate(translations):
+        expected = np.eye(4)
+        expected[:3, 3] = np.multiply(translation, store.voxel_size_zyx_um)
         np.testing.assert_allclose(
-            transform[:3, 3], translations[r] * spacing, rtol=0, atol=0.05
+            store.load_local_round_transform_zyx_um(0, r), expected, atol=0.01
         )
-        np.testing.assert_array_equal(transform[3], [0, 0, 0, 1])
-        restored = warp_array_to_reference_gpu(
-            images[r],
-            transform_zyx_um=transform,
-            spacing_zyx_um=spacing,
-            reference_shape=fixed.shape,
-        )
-        np.testing.assert_allclose(
-            restored[4:-4, 6:-6, 8:-8], fixed[4:-4, 6:-6, 8:-8], atol=1
-        )
+    field = store.load_local_sofima_flow_field(tile=0, round=1, return_future=False)
+    if deformable:
+        flow, metadata = field
+        # The known translations leave no residual displacement.
+        np.testing.assert_allclose(flow, 0, atol=0.1)
+        assert metadata["map_stride_zyx_px"] == [5, 16, 16]
+        assert metadata["map_box_start_xyz_px"] == [16, 16, 5]
+    else:
+        assert field is None
+    assert store.load_local_feature_predictor_image(0, 0) is None
+    assert not store.datastore_state["LocalRegistered"]
+    assert not store.datastore_state["GlobalRegistered"]
+    assert not store.datastore_state["Fused"]
 
 
 @pytest.mark.unit
