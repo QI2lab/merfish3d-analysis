@@ -104,10 +104,15 @@ def test_deconvolution_retains_the_crop_that_fits_gpu_memory(cuda, calibrated_re
     store.save_local_corrected_image(image, 0, round=0)
     processor = istPreprocess(store, verbose=0)
     processor.tile_id = 0
-    pool = cuda.cuda.MemoryPool()
-    pool.set_limit(size=128 * 1024**2)
-    with cuda.cuda.using_allocator(pool.malloc):
+    pool = cuda.get_default_memory_pool()
+    previous_limit = pool.get_limit()
+    budget = 128 * 1024**2
+    try:
+        pool.set_limit(size=budget)
         recovered = processor._load_image(round=0)
+        assert pool.get_limit() == budget
+    finally:
+        pool.set_limit(size=previous_limit)
 
     assert processor.crop_yx_decon < image.shape[-1]
     assert np.unravel_index(recovered.argmax(), recovered.shape) == (4, 255, 255)

@@ -83,9 +83,10 @@ def _record_worker_device(paths: Sequence[Path], probe_cuda: bool = False) -> No
         (None, ["0", "0", "1", "2"]),
         ("5,2,7", ["5", "5", "2", "7"]),
         ("5,2", ["5", "5", "2", "2"]),
+        pytest.param("5,2,7", ["5"], id="reference-round"),
     ],
 )
-def test_workers_split_uneven_batches_and_restore_mask(
+def test_workers_split_batches_and_restore_mask(
     monkeypatch, tmp_path, initial_visible, expected
 ):
     """Assign every item once within the parent's visible device order.
@@ -105,7 +106,7 @@ def test_workers_split_uneven_batches_and_restore_mask(
         monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
     else:
         monkeypatch.setenv("CUDA_VISIBLE_DEVICES", initial_visible)
-    paths = [tmp_path / str(i) for i in range(4)]
+    paths = [tmp_path / str(i) for i in range(len(expected))]
     run_gpu_workers(_record_worker_device, paths, 3)
     assert os.environ.get("CUDA_VISIBLE_DEVICES") == initial_visible
     assert [path.read_text() for path in paths] == expected
@@ -129,6 +130,7 @@ def test_worker_failure_reaches_parent_after_other_workers_finish(
     paths[0].touch()
     with pytest.raises(RuntimeError, match="GPU 0 worker"):
         run_gpu_workers(_record_worker_device, paths, 2)
+    assert os.environ["CUDA_VISIBLE_DEVICES"] == "0,1"
     assert paths[1].read_text() == "1"
 
 
