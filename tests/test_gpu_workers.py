@@ -10,6 +10,7 @@ import pytest
 
 from ist3d._gpu import run_gpu_workers
 
+# Capture this before the spawned process invokes its target.
 _MASK_AT_IMPORT = os.environ.get("CUDA_VISIBLE_DEVICES")
 
 
@@ -76,9 +77,12 @@ def _record_worker_device(paths: Sequence[Path], probe_cuda: bool = False) -> No
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("initial_visible", [None, "0,1,2"])
+@pytest.mark.parametrize(
+    "initial_visible, expected",
+    [(None, ["0", "0", "1", "2"]), ("5,2,7", ["5", "5", "2", "7"])],
+)
 def test_workers_split_uneven_batches_and_restore_mask(
-    monkeypatch, tmp_path, initial_visible
+    monkeypatch, tmp_path, initial_visible, expected
 ):
     """Assign every item once and use all three requested devices.
 
@@ -90,6 +94,8 @@ def test_workers_split_uneven_batches_and_restore_mask(
         Directory for the worker outputs.
     initial_visible : str or None
         Parent mask before spawning the workers.
+    expected : list of str
+        Physical device assigned to each item in input order.
     """
     if initial_visible is None:
         monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
@@ -98,18 +104,23 @@ def test_workers_split_uneven_batches_and_restore_mask(
     paths = [tmp_path / str(i) for i in range(4)]
     run_gpu_workers(_record_worker_device, paths, 3)
     assert os.environ.get("CUDA_VISIBLE_DEVICES") == initial_visible
-    assert [path.read_text() for path in paths] == ["0", "0", "1", "2"]
+    assert [path.read_text() for path in paths] == expected
 
 
 @pytest.mark.unit
-def test_worker_failure_reaches_parent_after_other_workers_finish(tmp_path):
+def test_worker_failure_reaches_parent_after_other_workers_finish(
+    tmp_path, monkeypatch
+):
     """An output collision on one device must fail the whole stage.
 
     Parameters
     ----------
     tmp_path : Path
         Directory containing one existing worker output.
+    monkeypatch : pytest.MonkeyPatch
+        Select two worker devices independently of the host mask.
     """
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0,1")
     paths = [tmp_path / "first", tmp_path / "second"]
     paths[0].touch()
     with pytest.raises(RuntimeError, match="GPU 0 worker"):
@@ -134,4 +145,4 @@ def test_workers_use_distinct_physical_devices(cuda, tmp_path, gpu_count):
     paths = [tmp_path / str(i) for i in range(gpu_count)]
     run_gpu_workers(_record_worker_device, paths, gpu_count, True)
     for gpu, path in enumerate(paths):
-        assert path.read_text() == f"{gpu}\n{cuda.cuda.Device(gpu).pci_bus_id}"
+        assert path.read_text().splitlines()[1] == cuda.cuda.Device(gpu).pci_bus_id

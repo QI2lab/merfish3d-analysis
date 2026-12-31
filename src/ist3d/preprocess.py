@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
-import os
+import multiprocessing as mp
 from dataclasses import KW_ONLY, dataclass, field
 from time import perf_counter
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 import numpy as np
 
-from ist3d._gpu import SPAWN, run_gpu_workers
+from ist3d._gpu import run_gpu_workers
 from ist3d.storage import PREDICTOR_IMAGE
 from ist3d.utils.dataio import time_stamp
 from ist3d.utils.local_registration import (
@@ -369,7 +369,7 @@ class istPreprocess:
         ):
             return
 
-        crop = SPAWN.Value("i", self.crop_yx_decon)
+        crop = mp.get_context("spawn").Value("i", self.crop_yx_decon)
         if prepare_reference:
             run_gpu_workers(self._register_rounds, (0,), self.num_gpus, crop)
             self.crop_yx_decon = crop.value
@@ -528,7 +528,6 @@ class istPreprocess:
             bit = task
             image = self._load_image(bit=bit)
             if model is None:
-                os.environ["ORT_LOG_SEVERITY_LEVEL"] = "3"
                 import onnxruntime as ort
                 from ufish.api import UFish
 

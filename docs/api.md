@@ -84,9 +84,10 @@ reused when their recorded input matches the selected corrected or
 deconvolved image.
 
 Set `num_gpus` or `--num-gpus` to distribute moving rounds and readouts.
-Each stage uses up to one spawned process per physical GPU, starting at
-GPU 0. Each process sees only its assigned GPU as CUDA device 0. Reference
-deconvolution finishes on GPU 0 before the moving rounds start.
+Each stage uses one spawned process per active GPU in the order set by
+`CUDA_VISIBLE_DEVICES`, or starting at GPU 0 when unset. Each process sees
+only its assigned GPU as CUDA device 0. Reference deconvolution finishes
+on the first visible GPU before the moving rounds start.
 
 `qi2lab-preprocess --fiducial-decon-only` uses corrected readouts.
 `--no-decon` disables deconvolution for all channels. `sim-preprocess`

@@ -4,8 +4,6 @@ import multiprocessing as mp
 import os
 from collections.abc import Callable, Sequence
 
-SPAWN = mp.get_context("spawn")
-
 
 def run_gpu_workers(
     worker: Callable[..., None], items: Sequence, num_gpus: int, *args: object
@@ -19,7 +17,7 @@ def run_gpu_workers(
     items : sequence
         Acquisition rounds, readouts or tiles to divide between devices.
     num_gpus : int
-        Number of physical GPUs available, starting at device zero.
+        Maximum number of GPUs to use in the parent's visible device order.
     *args : object
         Remaining arguments to pass to each worker.
     """
@@ -28,17 +26,23 @@ def run_gpu_workers(
     if num_gpus < 1:
         raise RuntimeError("Processing requires a GPU.")
 
+    spawn = mp.get_context("spawn")
+    previous = os.environ.get("CUDA_VISIBLE_DEVICES")
     count = min(num_gpus, len(items))
-    size, extra = divmod(len(items), count)
+    devices = (
+        previous.split(",")[:count]
+        if previous is not None
+        else list(map(str, range(count)))
+    )
+    size, extra = divmod(len(items), len(devices))
     processes = []
     start = 0
-    previous = os.environ.get("CUDA_VISIBLE_DEVICES")
     try:
-        for gpu in range(count):
-            stop = start + size + (gpu < extra)
-            process = SPAWN.Process(target=worker, args=(items[start:stop], *args))
+        for index, device in enumerate(devices):
+            stop = start + size + (index < extra)
+            process = spawn.Process(target=worker, args=(items[start:stop], *args))
             # Spawn reimports the caller, which can initialize CUDA before worker().
-            os.environ["CUDA_VISIBLE_DEVICES"] = str(gpu)
+            os.environ["CUDA_VISIBLE_DEVICES"] = device
             process.start()
             processes.append(process)
             start = stop
@@ -50,6 +54,6 @@ def run_gpu_workers(
         for process in processes:
             process.join()
 
-    for gpu, process in enumerate(processes):
+    for gpu, process in zip(devices, processes, strict=True):
         if process.exitcode:
             raise RuntimeError(f"GPU {gpu} worker exited with code {process.exitcode}.")
