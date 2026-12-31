@@ -1,9 +1,11 @@
 import numpy as np
+import pandas as pd
 import pytest
 
 from ist3d.preprocess import (
     GlobalRegistrationConfig,
     istPreprocess,
+    readout_spots,
 )
 
 
@@ -271,20 +273,22 @@ def test_fiducial_only_saves_round_pulls_in_micrometers(
 @pytest.mark.unit
 def test_spot_roi_sums_clip_at_image_boundaries():
     """Check exact native ROI sums at the center and two volume corners."""
-    import pandas as pd
-
-    from ist3d.preprocess import _sum_pixels_in_roi
 
     z, y, x = np.indices((9, 9, 9))
     native = (100 * z + 10 * y + x + 1).astype(np.uint16)
     probabilities = np.full(native.shape, 0.25, dtype=np.float32)
-    spots = pd.DataFrame({"z": [4, 0, 8], "y": [4, 0, 8], "x": [4, 0, 8]})
-    for image, expected in (
-        (native, [77875, 5832, 26208]),
-        (probabilities, [43.75, 9, 9]),
-    ):
-        sums = spots.apply(_sum_pixels_in_roi, axis=1, image=image, roi_dims=(7, 5, 5))
-        np.testing.assert_array_equal(sums, expected)
+    coords = [(4, 3, 5), (0, 0, 0), (8, 8, 8)]
+    probabilities[tuple(zip(*coords, strict=True))] = 0.75
+    spots = pd.DataFrame(coords, columns=["axis-0", "axis-1", "axis-2"])
+    table = readout_spots(spots, native, probabilities, tile=2, bit=3)
+    np.testing.assert_array_equal(table[["z", "y", "x"]], coords)
+    np.testing.assert_array_equal(
+        table[["tile_z_px", "tile_y_px", "tile_x_px"]], coords
+    )
+    np.testing.assert_array_equal(table["sum_decon_pixels"], [76300, 5832, 26208])
+    np.testing.assert_array_equal(table["sum_prob_pixels"], [44.25, 9.5, 9.5])
+    np.testing.assert_array_equal(table["tile_idx"], 2)
+    np.testing.assert_array_equal(table["bit_idx"], 4)
 
 
 @pytest.mark.unit

@@ -7,10 +7,9 @@ import numpy as np
 import pandas as pd
 from spot_data import readouts
 
-from ist3d import istDatastore
-from ist3d.preprocess import _sum_pixels_in_roi, istPreprocess
+from ist3d import istDatastore, istPreprocess
+from ist3d.preprocess import readout_spots
 from ist3d.storage import DEFAULT_DATASTORE_DIR
-from ist3d.storage.ome import edit_scene
 from ist3d.utils.rlgc import chunked_rlgc
 
 
@@ -47,7 +46,7 @@ def convert(folder: Path, output: Path) -> istDatastore:
     ds.ri = None
     ds.channel_psfs = [np.load(folder.parent / "psf_yx.npy")[None]]
     ds.initialize_acquisition()
-    with edit_scene(ds.tile_scene_path):
+    with ds.edit_tile_scene():
         for r, pair in enumerate(order.to_numpy()):
             images = counts[pair - 1]
             ds.save_local_stage_position_zyx_um(np.zeros(3), np.eye(4), tile=0, round=r)
@@ -79,24 +78,14 @@ def predict_fine_tuned(ds: istDatastore, weights: Path) -> None:
 
     model = UFish(device="cuda:0").load_weights(weights_path=str(weights))
     psf = ds.channel_psfs[0]
-    for index, bit in enumerate(ds.bit_ids, start=1):
+    for index, bit in enumerate(ds.bit_ids):
         image = ds.load_local_deconvolved_image(0, bit=bit, return_future=False)
         if image is None:
             raw = ds.load_local_corrected_image(0, bit=bit, return_future=False)
             image = chunked_rlgc(raw, psf).clip(0, 65535).astype(np.uint16)
             ds.save_local_deconvolved_image(image, tile=0, bit=bit)
         spots, response = model.predict(image, axes="zyx", blend_3d=False, batch_size=1)
-        spots = spots.rename(columns={"axis-0": "z", "axis-1": "y", "axis-2": "x"})
-        for column, values in (
-            ("sum_prob_pixels", response),
-            ("sum_decon_pixels", image),
-        ):
-            spots[column] = spots.apply(
-                _sum_pixels_in_roi, axis=1, image=values, roi_dims=(7, 5, 5)
-            )
-        spots["tile_idx"] = 0
-        spots["bit_idx"] = index
-        spots[["tile_z_px", "tile_y_px", "tile_x_px"]] = spots[["z", "y", "x"]]
+        spots = readout_spots(spots, image, response, tile=0, bit=index)
         ds.save_local_feature_predictor_image(
             response, tile=0, bit=bit, source_image="decon_data"
         )
@@ -111,7 +100,7 @@ def save_references(ds: istDatastore) -> None:
     ds : istDatastore
         Single field with aligned readouts and no acquired fiducials.
     """
-    with edit_scene(ds.tile_scene_path):
+    with ds.edit_tile_scene():
         for r, pair in enumerate(ds.experiment_order.to_numpy()[:, 1:]):
             predictions = [
                 ds.load_local_feature_predictor_image(
@@ -150,14 +139,8 @@ if __name__ == "__main__":
     if args.model == "ufish-fine-tuned":
         predict_fine_tuned(ds, weights)
     else:
-        registration = istPreprocess(
-            ds,
-            decon_fiducial=False,
-            decon_readout=True,
-            perform_deformable_registration=False,
-            overwrite_outputs=True,
-        )
-        registration.apply_registration_to_one_tile(0)
+        processor = istPreprocess(ds, decon_readout=True, overwrite_outputs=True)
+        processor.apply_registration_to_one_tile(0)
     save_references(ds)
     ds.datastore_state = {
         "Corrected": True,

@@ -2,14 +2,10 @@
 
 from __future__ import annotations
 
-import gc
 import os
-import timeit
 from dataclasses import KW_ONLY, dataclass, field
-from itertools import batched
-from math import ceil
 from time import perf_counter
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 import numpy as np
 
@@ -79,18 +75,6 @@ class GlobalRegistrationConfig:
     affine_round_decimals: int | None = 2
 
 
-def _restrict_worker_to_assigned_gpu(gpu_id: int) -> int:
-    """Expose one physical GPU to the worker and return its local index, 0.
-
-    Parameters
-    ----------
-    gpu_id : int
-        Physical GPU index assigned by the parent process.
-    """
-    os.environ["CUDA_VISIBLE_DEVICES"] = str(int(gpu_id))
-    return 0
-
-
 def max_projection_from_fused_array(array: TensorStore) -> np.ndarray:
     """Project a lazy fused volume along Z in bounded lateral blocks.
 
@@ -112,127 +96,42 @@ def max_projection_from_fused_array(array: TensorStore) -> np.ndarray:
     return projection
 
 
-def _sum_pixels_in_roi(
-    row: "pd.Series", image: np.ndarray, roi_dims: tuple[int, int, int]
-) -> np.number:
-    """Sum image intensities in the clipped ZYX ROI centered on a spot.
+def readout_spots(
+    spots: pd.DataFrame, image: np.ndarray, prediction: np.ndarray, tile: int, bit: int
+) -> pd.DataFrame:
+    """Measure U-FISH spots on the native readout grid.
 
     Parameters
     ----------
-    row : pandas.Series
-        Feature predictor spot row containing ``z``, ``y``, and
-        ``x`` coordinates.
+    spots : pandas.DataFrame
+        U-FISH detections with axis-0, axis-1 and axis-2 in ZYX pixels.
     image : numpy.ndarray
-        ZYX image from which to sample intensities.
-    roi_dims : tuple[int, int, int]
-        ROI shape in ZYX pixels.
+        Corrected or deconvolved ZYX input to U-FISH.
+    prediction : numpy.ndarray
+        Corresponding ZYX probability image.
+    tile : int
+        Zero-based tile index.
+    bit : int
+        Zero-based readout index. The stored bit_idx is one-based.
     """
-    z, y, x = row["z"], row["y"], row["x"]
-    rz, ry, rx = roi_dims
-    zmin = max(0, z - rz // 2)
-    ymin = max(0, y - ry // 2)
-    xmin = max(0, x - rx // 2)
-    zmax = min(image.shape[0], z - rz // 2 + rz)
-    ymax = min(image.shape[1], y - ry // 2 + ry)
-    xmax = min(image.shape[2], x - rx // 2 + rx)
-    roi = image[
-        int(zmin) : int(zmax),
-        int(ymin) : int(ymax),
-        int(xmin) : int(xmax),
-    ]
-    return np.sum(roi)
-
-
-def _apply_bits_on_gpu(
-    dr: "istPreprocess",
-    bit_list: Sequence[str],
-    gpu_id: int = 0,
-    auxiliary_channels: Sequence[tuple[int, int]] = (),
-) -> bool:
-    """Process readout bits and optional nonbarcoded channels on one GPU.
-
-    Bind the worker to physical ``gpu_id`` and optionally deconvolve readouts.
-    Return True after all assigned bits have been processed.
-
-    Parameters
-    ----------
-    dr : istPreprocess
-        istPreprocess instance pickled into this process.
-    bit_list : sequence of str
-        Bit identifiers to process on this GPU.
-    gpu_id : int
-        Physical CUDA device index assigned to this worker.
-    auxiliary_channels : sequence of tuple of int, default ()
-        Nonbarcoded round/channel pairs assigned to this worker.
-    """
-    local_gpu_id = _restrict_worker_to_assigned_gpu(gpu_id)
-
-    import cupy as cp
-    import torch
-
-    torch.cuda.set_device(local_gpu_id)
-    cp.cuda.Device(local_gpu_id).use()
-
-    os.environ["ORT_LOG_SEVERITY_LEVEL"] = "3"
-    import onnxruntime as ort
-
-    ort.set_default_logger_severity(3)
-    from ufish.api import UFish
-
-    from ist3d.utils.rlgc import clear_rlgc_caches
-
-    datastore = dr.datastore
-    tile_id = cast("str", dr._tile_id)
-    for bit_id in bit_list:
-        image = dr._load_image(bit=bit_id)
-        # Each worker sees only its assigned GPU as cuda:0.
-        ufish = UFish(device="cuda").load_weights()
-        start_time = timeit.default_timer()
-        spots, prediction = ufish.predict(
-            image, axes="zyx", blend_3d=False, batch_size=1
-        )
-        _registration_diag(
-            f"bit_ufish tile={tile_id} bit={bit_id} image_shape={image.shape} "
-            f"spots={len(spots)} elapsed_s={timeit.default_timer() - start_time:.2f}",
-            enabled=dr.registration_diagnostics,
-        )
-        del ufish
-        torch.cuda.empty_cache()
-        gc.collect()
-
-        spots = spots.rename(columns={"axis-0": "z", "axis-1": "y", "axis-2": "x"})
-        # Both sums use the same 7 x 5 x 5 voxel ROI on the native ZYX grid.
-        for column, pixels in (
-            ("sum_prob_pixels", prediction),
-            ("sum_decon_pixels", image),
-        ):
-            spots[column] = spots.apply(
-                _sum_pixels_in_roi, axis=1, image=pixels, roi_dims=(7, 5, 5)
-            )
-        spots["tile_idx"] = dr.datastore.tile_ids.index(tile_id)
-        spots["bit_idx"] = dr.datastore.bit_ids.index(bit_id) + 1
-        spots[["tile_z_px", "tile_y_px", "tile_x_px"]] = spots[["z", "y", "x"]]
-        datastore.save_local_feature_predictor_image(
-            prediction,
-            tile=tile_id,
-            bit=bit_id,
-            source_image="decon_data" if dr.decon_readout else "corrected_data",
-        )
-        datastore.save_local_feature_predictor_spots(spots, tile=tile_id, bit=bit_id)
-        if dr.verbose >= 1:
-            print(
-                time_stamp(),
-                f"Finished readout tile id: {tile_id}; bit id: {bit_id}.",
-            )
-        del image, pixels, prediction, spots
-        gc.collect()
-
-    if dr.decon_readout:
-        for r, channel in auxiliary_channels:
-            dr._load_image(round=r, channel=channel)
-
-    clear_rlgc_caches(clear_memory_pool=True)
-    return True
+    spots = spots.rename(columns={"axis-0": "z", "axis-1": "y", "axis-2": "x"})
+    coordinates = spots[["z", "y", "x"]]
+    # Both sums use a 7 x 5 x 5 voxel ROI clipped to the native image.
+    centers = coordinates.to_numpy(dtype=np.intp)
+    for column, pixels in (
+        ("sum_prob_pixels", prediction),
+        ("sum_decon_pixels", image),
+    ):
+        spots[column] = [
+            pixels[
+                max(z - 3, 0) : z + 4, max(y - 2, 0) : y + 3, max(x - 2, 0) : x + 3
+            ].sum()
+            for z, y, x in centers
+        ]
+    spots["tile_idx"] = tile
+    spots["bit_idx"] = bit + 1
+    spots[["tile_z_px", "tile_y_px", "tile_x_px"]] = coordinates
+    return spots
 
 
 @dataclass(eq=False)
@@ -331,7 +230,7 @@ class istPreprocess:
             self.tile_id = tile
             self._register_fiducials(refit=self.overwrite_outputs)
             if process_readouts:
-                self._apply_registration_to_bits()
+                self._process_readouts()
 
         if self.global_registration:
             self.global_register(fuse_segmentation=process_readouts)
@@ -348,7 +247,7 @@ class istPreprocess:
         """
         self.tile_id = tile_id
         self._register_fiducials(refit=True)
-        self._apply_registration_to_bits()
+        self._process_readouts()
 
     def apply_registration_to_one_tile(self, tile_id: int | str) -> None:
         """Prepare native readouts without estimating local transforms.
@@ -359,7 +258,7 @@ class istPreprocess:
             Zero-based tile index or stored tile name.
         """
         self.tile_id = tile_id
-        self._apply_registration_to_bits()
+        self._process_readouts()
 
     def _load_image(self, **selection: Unpack[_ImageSelection]) -> np.ndarray:
         """Read native pixels and run RLGC when requested.
@@ -567,52 +466,77 @@ class istPreprocess:
             del warped, flow
             clear_rlgc_caches(clear_memory_pool=True)
 
-    def _apply_registration_to_bits(self) -> None:
-        """Optionally deconvolve readouts and save native-frame U-FISH outputs."""
-        tile_id = cast("str", self._tile_id)
-        source = "decon_data" if self.decon_readout else "corrected_data"
-        tasks: list[str | tuple[int, int]] = []
-        for bit in self.datastore.bit_ids:
-            if not self.overwrite_outputs:
-                metadata = self.datastore.load_local_image_metadata(
-                    tile_id, bit=bit, image_name=PREDICTOR_IMAGE
-                )
-                if metadata.get("source_image") == source:
-                    continue
-            tasks.append(bit)
+    @property
+    def _readout_source(self) -> Literal["decon_data", "corrected_data"]:
+        """Native input used for U-FISH and subsequent decoding."""
+        return "decon_data" if self.decon_readout else "corrected_data"
+
+    def _process_readouts(self) -> None:
+        """Schedule missing predictions and deconvolutions of dedicated stains."""
+        store = self.datastore
+        tile = cast("str", self.tile_id)
+        tasks: list[int | tuple[int, int]] = [
+            bit
+            for bit in range(store.num_bits)
+            if self.overwrite_outputs
+            or store.load_local_image_metadata(
+                tile, bit=bit, image_name=PREDICTOR_IMAGE
+            ).get("source_image")
+            != self._readout_source
+        ]
         if self.decon_readout:
-            for r, channel in self.datastore.auxiliary_channels:
-                if (
-                    self.overwrite_outputs
-                    or self.datastore.local_image_path(
-                        tile_id, "decon_data", round=r, channel=channel
-                    )
-                    is None
-                ):
-                    tasks.append((r, channel))
-        if not tasks:
-            return
-
-        processes = []
-        chunk_size = ceil(len(tasks) / self.num_gpus)
-        for gpu_id, subset in enumerate(batched(tasks, chunk_size)):
-            bits = [task for task in subset if isinstance(task, str)]
-            auxiliary = [task for task in subset if isinstance(task, tuple)]
-            p = SPAWN.Process(
-                target=_apply_bits_on_gpu, args=(self, bits, gpu_id, auxiliary)
+            tasks.extend(
+                (r, c)
+                for r, c in store.auxiliary_channels
+                if self.overwrite_outputs
+                or store.local_image_path(tile, "decon_data", round=r, channel=c)
+                is None
             )
-            p.start()
-            processes.append(p)
+        run_gpu_workers(self._prepare_readouts, tasks, self.num_gpus)
 
-        errors = []
-        for p in processes:
-            p.join()
-            if p.exitcode not in (0, None):
-                errors.append(
-                    f"Readout worker pid={p.pid} failed with exitcode={p.exitcode}."
-                )
-        if errors:
-            raise RuntimeError("Readout preprocessing failed:\n" + "\n".join(errors))
+    def _prepare_readouts(self, tasks: Sequence[int | tuple[int, int]]) -> None:
+        """Deconvolve selected channels and predict barcode spots on one GPU.
+
+        Parameters
+        ----------
+        tasks : sequence of int or (int, int)
+            Zero-based bits followed by dedicated stain (round, channel) pairs.
+        """
+        store = self.datastore
+        tile = cast("str", self.tile_id)
+        tile_index = store.tile_ids.index(tile)
+        model = None
+        for task in tasks:
+            if isinstance(task, tuple):
+                r, channel = task
+                self._load_image(round=r, channel=channel)
+                continue
+
+            bit = task
+            image = self._load_image(bit=bit)
+            if model is None:
+                os.environ["ORT_LOG_SEVERITY_LEVEL"] = "3"
+                import onnxruntime as ort
+                from ufish.api import UFish
+
+                ort.set_default_logger_severity(3)
+                model = UFish(device="cuda").load_weights()
+            start = perf_counter()
+            spots, prediction = model.predict(
+                image, axes="zyx", blend_3d=False, batch_size=1
+            )
+            _registration_diag(
+                f"bit_ufish tile={tile} bit={store.bit_ids[bit]} image_shape={image.shape} "
+                f"spots={len(spots)} elapsed_s={perf_counter() - start:.2f}",
+                enabled=self.registration_diagnostics,
+            )
+            spots = readout_spots(spots, image, prediction, tile_index, bit)
+            store.save_local_feature_predictor_image(
+                prediction, tile, bit, source_image=self._readout_source
+            )
+            store.save_local_feature_predictor_spots(spots, tile, bit)
+            self._progress(f"Processed {tile} {store.bit_ids[bit]}.")
+            del image, prediction, spots
 
     def load_global_fiducial_views(
         self, *, use_stored_global_transforms: bool = False
