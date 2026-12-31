@@ -370,22 +370,22 @@ def test_two_tile_registration_fuses_directly_to_zarr(
 
 
 @pytest.mark.unit
-def test_single_tile_fiducial_publication_preserves_world_grid(image_datastore):
-    """Single tile fiducial publication preserves world grid.
+@pytest.mark.parametrize("image_datastore", ["one_tile"], indirect=True)
+def test_single_tile_fiducial_publication_preserves_world_grid(preprocessor):
+    """Publish a native tile with its stage origin on an isotropic grid.
 
     Parameters
     ----------
-    image_datastore : istDatastore
-        Synthetic acquisition datastore.
+    preprocessor : istPreprocess
+        Processor using the corrected fiducial as its fusion input.
     """
-
-    datastore = image_datastore
+    datastore = preprocessor.datastore
+    origin = [10, 20, 30]
+    datastore.voxel_size_zyx_um = [0.5, 0.5, 0.5]
+    datastore.save_local_stage_position_zyx_um(origin, np.eye(4), tile=0, round=0)
     pixels = np.random.default_rng(7).poisson(100, (4, 12, 16)).astype(np.uint16)
     datastore.save_local_corrected_image(pixels, tile=0, round=0)
-    fiducial = datastore.load_local_fiducial_image(tile=0, round=0, return_future=False)
-    origin = [10, 20, 30]
-    spacing = datastore.voxel_size_zyx_um
-    datastore.save_global_fused_image(fiducial, np.eye(4), origin, spacing)
+    preprocessor.fuse_global_registered(create_max_proj_tiff=False)
 
     path = datastore.fused_image_path()
     image = open_group(path).validate(strict=True).ome_metadata(strict=True)
@@ -395,9 +395,9 @@ def test_single_tile_fiducial_publication_preserves_world_grid(image_datastore):
     edge = read_scene(scene_path).transforms["fused/fiducial"]
     assert edge.output == v06.CoordinateSystemRef(name="world")
     assert isinstance(edge, v06.AffineTransformation)
-    np.testing.assert_array_equal(edge.affine, np.eye(4)[:3])
+    np.testing.assert_array_equal(edge.affine, np.column_stack((np.eye(3), origin)))
     loaded, attrs = datastore.load_global_fused_image(return_future=False)
     np.testing.assert_array_equal(loaded, pixels)
     np.testing.assert_array_equal(attrs["affine_zyx_um"], np.eye(4))
     np.testing.assert_array_equal(attrs["origin_zyx_um"], origin)
-    np.testing.assert_array_equal(attrs["spacing_zyx_um"], spacing)
+    np.testing.assert_array_equal(attrs["spacing_zyx_um"], datastore.voxel_size_zyx_um)

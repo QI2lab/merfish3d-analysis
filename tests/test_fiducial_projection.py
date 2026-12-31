@@ -66,6 +66,49 @@ def test_fiducial_view_preserves_generated_pixels_and_physical_coordinates(
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize(
+    "image_datastore", ["segmentation", "segmentation_cell_first_round"], indirect=True
+)
+def test_stain_view_places_the_native_peak_in_world_coordinates(preprocessor):
+    """Undo round drift before applying camera reflection and tile refinement.
+
+    Parameters
+    ----------
+    preprocessor : istPreprocess
+        Acquisition with a cell stain in the first or last round.
+    """
+    from multiview_stitcher import msi_utils, spatial_image_utils
+
+    store = preprocessor.datastore
+    store.voxel_size_zyx_um = [0.5, 0.25, 0.25]
+    stage = [10, 20, 30]
+    camera = np.diag([1, -1, 1, 1])
+    camera[1, 3] = 100
+    store.save_local_stage_position_zyx_um(stage, camera, 0, 0)
+    correction = np.eye(4)
+    correction[:3, 3] = [0.5, 1.5, -1]
+    store.save_global_coord_xforms_um(correction, stage, store.voxel_size_zyx_um, 0)
+
+    r, c = store.segmentation_sources["cell"]
+    stain = np.zeros((8, 12, 16), dtype=np.uint16)
+    stain[4, 6 if r else 2, 8] = 5000
+    store.save_local_corrected_image(stain, 0, round=r, channel=c)
+    if r:
+        pull = np.eye(4)
+        pull[1, 3] = 1  # Four native pixels in Y.
+        store.save_local_round_transform_zyx_um(pull, 0, r)
+
+    (view,) = preprocessor._tile_views("cell")
+    sim = msi_utils.get_sim_from_msim(view)
+    peak = np.unravel_index(np.argmax(sim.data[0, 0]), stain.shape)
+    position = [sim[axis].values[i] for axis, i in zip("zyx", peak, strict=True)]
+    affine = spatial_image_utils.get_affine_from_sim(sim, "global_registered")
+    np.testing.assert_allclose(
+        affine.values.squeeze() @ [*position, 1], [12.5, 81, 31, 1]
+    )
+
+
+@pytest.mark.unit
 def test_projection_spans_full_and_partial_blocks(image_datastore):
     """Recover peaks from different planes across the 1024-pixel block boundary.
 
