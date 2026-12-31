@@ -122,9 +122,6 @@ class istDecode:
         Shared U-FISH centroid localization and 3D RANSAC parameters.
     excluded_gene_ids : Sequence[str] or None, default None
         ist3d-iterative codeword exclusions during normalization.
-    normalization_features : {'all', 'cells'} or None, default None
-        Both methods use all features by default. Iterative fitting can be
-        restricted to segmented cells.
     cosine_config : CosineOptimizationConfig or None, default None
         CoSiD histogram, training selection, and regularization parameters.
     ufish_threshold : float
@@ -180,7 +177,6 @@ class istDecode:
         estimate_chromatic_affines: bool = False,
         chromatic_affine_config: ChromaticAffineEstimationConfig | None = None,
         excluded_gene_ids: Sequence[str] | None = None,
-        normalization_features: Literal["all", "cells"] | None = None,
         cosine_config: CosineOptimizationConfig | None = None,
         ufish_threshold: float = DEFAULT_UFISH_THRESHOLD,
         decode_run_key: str | None = None,
@@ -209,8 +205,6 @@ class istDecode:
             Shared U-FISH centroid and RANSAC settings.
         excluded_gene_ids : Sequence[str] or None, default None
             ist3d-iterative codeword exclusions during normalization.
-        normalization_features : {'all', 'cells'} or None, default None
-            Use all features by default. Only iterative fitting supports cells.
         cosine_config : CosineOptimizationConfig or None, default None
             CoSiD normalization settings.
         ufish_threshold : float
@@ -257,9 +251,7 @@ class istDecode:
         ]
         self._on_bit_columns = [f"on_bit_{i}" for i in range(1, 5)]
         self._load_codebook()
-        self._initialize_decoder(
-            excluded_gene_ids, normalization_features, cosine_config
-        )
+        self._initialize_decoder(excluded_gene_ids, cosine_config)
 
     def _load_codebook(self) -> None:
         """Select the MERFISH bits and keep gene IDs in decoding order."""
@@ -576,11 +568,21 @@ class istDecode:
             "decode_mode": self._decode_mode,
             "decode_run_key": self._decode_run_key,
             "ufish_threshold": self._ufish_threshold,
-            "normalization_features": getattr(self, "_normalization_features", None),
             "cosine_config": getattr(self, "_cosine_config", None),
             "chromatic_affine_config": self._chromatic_affine_config,
             "verbose": max(self._verbose - 1, 0),
         }
+
+    def _normalization_matches(self, metadata: dict[str, object] | None) -> bool:
+        """Check the U-FISH cutoff used to fit cached normalization vectors.
+
+        Parameters
+        ----------
+        metadata : dict or None
+            Saved fit settings. An omitted cutoff uses the current threshold.
+        """
+        threshold = (metadata or {}).get("ufish_threshold", self._ufish_threshold)
+        return threshold == self._ufish_threshold
 
     def _select_normalization_tiles(
         self,
@@ -620,12 +622,7 @@ class istDecode:
             image = self._datastore.load_local_fiducial_image(
                 tile=tile_id, round=0, return_future=False
             )[self._z_slice]
-            mask = None
-            if self._decoder == "iterative":
-                mask = self._normalization_cell_mask_for_tile(
-                    tile_id=tile_id, image_shape_zyx=image.shape
-                )
-            if image_has_signal(cp.asarray(image), mask=mask):
+            if image_has_signal(cp.asarray(image)):
                 selected.append(tile)
             if len(selected) == target:
                 break
@@ -1220,7 +1217,7 @@ class istDecode:
     def _tile_grid(
         self, tile: int | str
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-        """Read the grid shared by decoding and cell-mask rasterization.
+        """Read the tile grid for mapping decoded spots to world coordinates.
 
         Parameters
         ----------

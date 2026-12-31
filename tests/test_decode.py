@@ -872,11 +872,10 @@ def test_bits_decode_in_round_one_before_world_mapping(
     if decoder_method == "iterative":
         kinds = ("global", "iterative")
         vectors = (np.full(6, 100.0), np.zeros(6))
-        metadata = {"normalization_features": "cells"}
     else:
         kinds = ("cosid",)
         vectors = (np.ones(6), np.ones(6))
-        metadata = {"source": "synthetic intensities"}
+    metadata = {"source": "synthetic intensities"}
     for kind in kinds:
         datastore.save_decode_normalization_vectors(
             "coordinate_check", kind, *vectors, metadata=metadata
@@ -889,7 +888,6 @@ def test_bits_decode_in_round_one_before_world_mapping(
         verbose=0,
         decode_mode="3d",
         decode_run_key="coordinate_check",
-        normalization_features="all" if decoder_method == "iterative" else None,
         decoder=decoder_method,
     )
     named_decoder.decode_all_tiles(
@@ -977,9 +975,8 @@ def test_blank_fraction_uses_collapsed_transcript_population(
         ({"merfish_bits": 7}, "available readout"),
         ({"ufish_threshold": np.nan}, "ufish_threshold"),
         ({"decode_mode": "volume"}, "decode_mode"),
-        ({"normalization_features": "nuclei"}, "normalization_features"),
         ({"cosine_config": CosineOptimizationConfig()}, "cosine_config"),
-        ({"decoder": "cosid", "normalization_features": "cells"}, "native training"),
+        ({"decoder": "cosid", "excluded_gene_ids": ["A"]}, "exclusions"),
         ({"decoder": "cosid", "merfish_bits": 3}, "weight-four"),
     ],
 )

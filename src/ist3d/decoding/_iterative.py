@@ -4,16 +4,12 @@ from __future__ import annotations
 
 import tempfile
 import warnings
-from functools import cached_property
 from pathlib import Path
 from random import sample
 from typing import TYPE_CHECKING, Literal, cast
 
 import numpy as np
 import pandas as pd
-import shapely
-from shapely.geometry import Polygon
-from skimage.draw import polygon as rasterize_polygon
 from tqdm.auto import tqdm, trange
 
 from ist3d import istDecode
@@ -35,7 +31,6 @@ class _IterativeDecoder(istDecode):
     def _initialize_decoder(
         self,
         excluded_gene_ids: Sequence[str] | None,
-        normalization_features: Literal["all", "cells"] | None,
         cosine_config: CosineOptimizationConfig | None,
     ) -> None:
         """Initialize foreground and background normalization.
@@ -44,179 +39,17 @@ class _IterativeDecoder(istDecode):
         ----------
         excluded_gene_ids : Sequence[str] or None
             Codewords suppressed during optimization.
-        normalization_features : {'all', 'cells'} or None
-            Training population. None selects all features.
         cosine_config : CosineOptimizationConfig or None
             CoSiD-only settings; must be None.
         """
         if cosine_config is not None:
             raise ValueError("cosine_config requires decoder='cosid'.")
-        if normalization_features is None:
-            normalization_features = "all"
-        if normalization_features not in {"all", "cells"}:
-            raise ValueError("normalization_features must be 'all' or 'cells'.")
-        self._normalization_features = normalization_features
         (
             self._optimization_excluded_gene_ids,
             self._excluded_codeword_indices,
         ) = self._resolve_excluded_gene_ids(excluded_gene_ids)
         self._global_normalization_loaded = False
         self._iterative_normalization_loaded = False
-        self._normalization_cell_mask_cache: dict[
-            tuple[str, tuple[int, ...], int], np.ndarray
-        ] = {}
-
-    @cached_property
-    def _normalization_cell_polygons(self) -> list[Polygon] | None:
-        """Return None for unrestricted normalization and [] for an empty mask."""
-        if self._normalization_features == "all":
-            return None
-        outlines = self._datastore.load_global_cellpose_boundaries()
-        if outlines is None:
-            return None
-
-        polygons = []
-        for coordinates in outlines.values():
-            coordinate_array = np.asarray(coordinates, dtype=np.float64)
-            if coordinate_array.ndim != 2 or coordinate_array.shape[1] < 2:
-                continue
-            polygon = Polygon(coordinate_array[:, :2])
-            if not polygon.is_empty and polygon.is_valid and polygon.area > 0:
-                polygons.append(polygon)
-
-        return polygons
-
-    def _normalization_cell_mask_for_tile(
-        self,
-        *,
-        tile_id: str,
-        image_shape_zyx: Sequence[int],
-    ) -> np.ndarray | None:
-        """Rasterize global cell polygons into one tile's round-1 YX grid.
-
-        Parameters
-        ----------
-        tile_id : str
-            Datastore tile identifier whose first-round grid receives the mask.
-        image_shape_zyx : Sequence[int]
-            Decoding volume shape in ZYX pixels, after selecting the Z range.
-        """
-        polygons = self._normalization_cell_polygons
-        if polygons is None:
-            return None
-
-        shape_zyx = tuple(int(value) for value in image_shape_zyx)
-        cache_key = (str(tile_id), shape_zyx, self._z_slice.start)
-        mask_cache = self._normalization_cell_mask_cache
-        if cache_key in mask_cache:
-            return mask_cache[cache_key]
-
-        affine, origin, spacing, camera_to_stage = self._tile_grid(tile_id)
-        pixel_to_physical = np.eye(4, dtype=np.float64)
-        pixel_to_physical[:3, :3] = np.diag(spacing)
-        pixel_to_physical[:3, 3] = origin
-        pixel_to_global = (
-            affine.astype(np.float64) @ camera_to_stage @ pixel_to_physical
-        )
-        global_to_pixel = np.linalg.inv(pixel_to_global)
-
-        source_z = self._z_slice.start + (shape_zyx[0] - 1) / 2.0
-        global_z = float((pixel_to_global @ np.asarray([source_z, 0.0, 0.0, 1.0]))[0])
-        mask = np.zeros(shape_zyx[-2:], dtype=bool)
-        for polygon in polygons:
-            coordinates_xy = np.asarray(polygon.exterior.coords, dtype=np.float64)
-            global_points = np.column_stack(
-                (
-                    np.full(coordinates_xy.shape[0], global_z),
-                    coordinates_xy[:, 1],
-                    coordinates_xy[:, 0],
-                    np.ones(coordinates_xy.shape[0]),
-                )
-            )
-            local_points = (global_to_pixel @ global_points.T).T
-            rows, columns = rasterize_polygon(
-                local_points[:, 1],
-                local_points[:, 2],
-                shape=mask.shape,
-            )
-            mask[rows, columns] = True
-
-        mask_cache[cache_key] = mask
-        return mask
-
-    @staticmethod
-    def _points_within_cell_polygons(
-        global_x: np.ndarray,
-        global_y: np.ndarray,
-        polygons: Sequence[Polygon],
-    ) -> np.ndarray:
-        """Return whether each global XY point is covered by any cell polygon.
-
-        Parameters
-        ----------
-        global_x : numpy.ndarray
-            One-dimensional world X coordinates in micrometers.
-        global_y : numpy.ndarray
-            World Y coordinates in micrometers, matching ``global_x``.
-        polygons : Sequence[Polygon]
-            Cell outlines in the same world XY coordinate system.
-        """
-        inside = np.zeros(len(global_x), dtype=bool)
-        finite = np.flatnonzero(np.isfinite(global_x) & np.isfinite(global_y))
-        matches = shapely.STRtree(polygons).query(
-            shapely.points(global_x[finite], global_y[finite]), predicate="covered_by"
-        )
-        inside[finite[matches[0]]] = True
-        return inside
-
-    @staticmethod
-    def _normalization_pixels(
-        image: np.ndarray | cp.ndarray, cell_mask: np.ndarray | cp.ndarray | None
-    ) -> np.ndarray | cp.ndarray:
-        """Flatten all voxels, or only voxels whose YX center lies in a cell.
-
-        Parameters
-        ----------
-        image : numpy.ndarray or cupy.ndarray
-            Image data in ZYX order.
-        cell_mask : numpy.ndarray or cupy.ndarray or None
-            Boolean YX mask selecting normalization pixels across all Z planes;
-            None selects every voxel.
-        """
-        if cell_mask is None:
-            return image.reshape(-1)
-        return image[:, cell_mask].reshape(-1)
-
-    def _restrict_barcodes_to_segmented_cells(
-        self,
-        barcodes: pd.DataFrame,
-    ) -> pd.DataFrame:
-        """Keep normalization barcodes inside cells when segmentation exists.
-
-        Parameters
-        ----------
-        barcodes : pandas.DataFrame
-            Normalization transcripts with ``global_x`` and ``global_y`` columns
-            in micrometers.
-        """
-        polygons = self._normalization_cell_polygons
-        if polygons is None or barcodes.empty:
-            return barcodes
-        if not polygons:
-            return barcodes.iloc[0:0].copy()
-        required_columns = {"global_x", "global_y"}
-        if not required_columns.issubset(barcodes.columns):
-            missing = sorted(required_columns.difference(barcodes.columns))
-            raise ValueError(
-                "Cell-restricted iterative normalization requires global "
-                f"coordinates; missing columns: {missing}."
-            )
-        inside = self._points_within_cell_polygons(
-            barcodes["global_x"].to_numpy(dtype=np.float64),
-            barcodes["global_y"].to_numpy(dtype=np.float64),
-            polygons,
-        )
-        return barcodes.loc[inside].copy()
 
     def _resolve_excluded_gene_ids(
         self,
@@ -254,32 +87,6 @@ class _IterativeDecoder(istDecode):
 
         resolved = tuple(gene for gene in index_by_gene if gene in requested)
         return resolved, excluded_indices
-
-    def _iterative_normalization_metadata(self) -> dict[str, object]:
-        """Return provenance for the current iterative-normalization fit."""
-        return {
-            "scope": "iterative_optimization",
-            "excluded_gene_ids": list(self._optimization_excluded_gene_ids),
-            "normalization_features": self._normalization_features,
-            "ufish_threshold": self._ufish_threshold,
-        }
-
-    def _normalization_matches(self, metadata: dict[str, object] | None) -> bool:
-        """Check the feature population and native readout cutoff.
-
-        Parameters
-        ----------
-        metadata : dict or None
-            Saved normalization metadata. Missing ``normalization_features``
-            identifies cell-based normalization.
-        """
-        metadata = metadata or {}
-        return (
-            metadata.get("normalization_features", "cells")
-            == self._normalization_features
-            and metadata.get("ufish_threshold", self._ufish_threshold)
-            == self._ufish_threshold
-        )
 
     def _validated_normalization_vectors(
         self, normalization_vector: np.ndarray, background_vector: np.ndarray
@@ -352,10 +159,9 @@ class _IterativeDecoder(istDecode):
                     tile_indices=tile_indices,
                 )
 
+    @staticmethod
     def _normalization_tail_median(
-        self,
         images: Sequence[np.ndarray | cp.ndarray],
-        cell_masks: Sequence[np.ndarray | None],
         percentile: float,
         *,
         background: cp.ndarray | None = None,
@@ -365,9 +171,7 @@ class _IterativeDecoder(istDecode):
         Parameters
         ----------
         images : sequence of numpy.ndarray or cupy.ndarray
-            Filtered ZYX intensities for one bit per tile.
-        cell_masks : sequence of numpy.ndarray or None
-            Boolean YX mask for each tile, or None to use every voxel.
+            U-FISH-gated ZYX intensities for one bit per tile.
         percentile : float
             Per-tile cutoff percentile, from 0 to 100.
         background : cupy.ndarray or None, default None
@@ -379,22 +183,16 @@ class _IterativeDecoder(istDecode):
 
         lower = background is None
         tails = []
-        for index in range(len(images)):
-            image = cp.asarray(images[index], dtype=cp.float32)
-            if not lower:
-                image = image - background
-                image[image < 0] = 0
-            mask = cell_masks[index]
-            pixels = self._normalization_pixels(
-                image, None if mask is None else cp.asarray(mask)
-            )
-            if pixels.size == 0:
-                del image, pixels
+        for image in images:
+            if not image.size:
                 continue
+            pixels = cp.asarray(image, dtype=cp.float32).reshape(-1)
+            if not lower:
+                pixels = pixels - background
+                pixels[pixels < 0] = 0
             cutoff = cp.percentile(pixels, percentile)
-            tail = pixels[pixels < cutoff] if lower else pixels[pixels > cutoff]
-            tails.append(tail)
-            del image, pixels, tail
+            tails.append(pixels[pixels < cutoff] if lower else pixels[pixels > cutoff])
+            del pixels
 
         if tails:
             pooled = cp.concatenate(tails, axis=0)
@@ -448,7 +246,6 @@ class _IterativeDecoder(istDecode):
             )
             for bit_idx, bit_id in enumerate(bits):
                 all_images = []
-                all_cell_masks = []
                 for tile in tile_indices:
                     tile_id = self._datastore.tile_ids[tile]
                     image = self._load_registered_bit(tile_id, bit_id, gpu_id)[
@@ -466,12 +263,6 @@ class _IterativeDecoder(istDecode):
                         if tile in cache:
                             cache[tile][bit_idx] = image
                             image = cache[tile][bit_idx]
-                    all_cell_masks.append(
-                        self._normalization_cell_mask_for_tile(
-                            tile_id=tile_id,
-                            image_shape_zyx=image.shape,
-                        )
-                    )
                     # Reserve space for percentile selection and the next readout.
                     all_images.append(
                         image
@@ -481,12 +272,11 @@ class _IterativeDecoder(istDecode):
                     del image
 
                 background_vector[bit_idx] = self._normalization_tail_median(
-                    all_images, all_cell_masks, low_percentile_cut
+                    all_images, low_percentile_cut
                 )
 
                 normalization_vector[bit_idx] = self._normalization_tail_median(
                     all_images,
-                    all_cell_masks,
                     high_percentile_cut,
                     background=background_vector[bit_idx],
                 )
@@ -497,10 +287,7 @@ class _IterativeDecoder(istDecode):
                 cp.asnumpy(normalization_vector),
                 cp.asnumpy(background_vector),
                 decode_mode=self._effective_decode_mode,
-                metadata={
-                    "normalization_features": self._normalization_features,
-                    "ufish_threshold": self._ufish_threshold,
-                },
+                metadata={"ufish_threshold": self._ufish_threshold},
             )
 
             self._global_background_vector = background_vector
@@ -531,9 +318,8 @@ class _IterativeDecoder(istDecode):
                 )
             if not self._normalization_matches(metadata):
                 raise ValueError(
-                    "Cached iterative normalization uses a different "
-                    "normalization_features or ufish_threshold setting. Re-run ist3d-decode "
-                    "without --skip-optimization to fit the selected features."
+                    "Cached iterative normalization uses a different U-FISH threshold. "
+                    "Re-run ist3d-decode without --skip-optimization."
                 )
             (
                 self._iterative_normalization_vector,
@@ -545,10 +331,6 @@ class _IterativeDecoder(istDecode):
 
     def _iterative_normalization_vectors(self, gpu_id: int = 0) -> None:
         """Calculate iterative normalization and background vectors.
-
-        With normalization_features='cells' and Cellpose segmentation present,
-        the loaded temporary transcript table is restricted to global XY
-        positions inside cells. The 'all' setting uses the full transcript table.
 
         Parameters
         ----------
@@ -593,7 +375,11 @@ class _IterativeDecoder(istDecode):
             normalization,
             background,
             decode_mode=self._effective_decode_mode,
-            metadata=self._iterative_normalization_metadata(),
+            metadata={
+                "scope": "iterative_optimization",
+                "excluded_gene_ids": list(self._optimization_excluded_gene_ids),
+                "ufish_threshold": self._ufish_threshold,
+            },
         )
         self._iterative_normalization_vector = normalization
         self._iterative_background_vector = background
@@ -714,11 +500,10 @@ class _IterativeDecoder(istDecode):
                 leave=False,
                 disable=None if self._verbose else True,
             ):
-                barcodes = self._training_barcodes(tiles, cache, iteration, options)
-                self._barcodes_filtered = False
-                self._df_barcodes_loaded = self._restrict_barcodes_to_segmented_cells(
-                    barcodes
+                self._df_barcodes_loaded = self._training_barcodes(
+                    tiles, cache, iteration, options
                 )
+                self._barcodes_filtered = False
                 # Count each transcript once across adjacent training planes.
                 self._remove_duplicates_within_tile(
                     radius_xy=self._datastore.voxel_size_zyx_um[-1]

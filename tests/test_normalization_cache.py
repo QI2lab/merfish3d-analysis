@@ -1,3 +1,5 @@
+"""Normalization vectors for independent decoder runs and GPU workers."""
+
 import numpy as np
 import pytest
 
@@ -53,7 +55,6 @@ def test_named_run_workers_share_one_normalization_cache(
             np.ones(4),
             np.zeros(4),
             decode_mode="3d",
-            metadata={"normalization_features": "cells"},
         )
     decoder = istDecode(
         datastore,
@@ -62,13 +63,11 @@ def test_named_run_workers_share_one_normalization_cache(
         verbose=1,
         decode_mode="3d",
         decode_run_key=run,
-        normalization_features="all",
     )
     if normalization_method == "iterative":
         decoder.optimize_normalization_by_decoding(
             n_random_tiles=2,
             n_iterations=2,
-            minimum_pixels=1,
             maximum_pixels=50,
             magnitude_threshold=(0.1, 20),
         )
@@ -80,7 +79,6 @@ def test_named_run_workers_share_one_normalization_cache(
     options = {
         "assign_to_cells": False,
         "magnitude_threshold": (0.1, 20),
-        "minimum_pixels": 1,
         "normalization_method": normalization_method,
     }
     decoder.decode_all_tiles(**options)
@@ -127,55 +125,35 @@ def test_named_run_workers_share_one_normalization_cache(
 
 @pytest.mark.unit
 @pytest.mark.gpu
-def test_decode_requires_iterative_normalization_for_new_run(image_datastore):
-    """Decode requires iterative normalization for new run.
+@pytest.mark.parametrize("fitted", [False, True])
+def test_decode_requires_matching_iterative_normalization(image_datastore, fitted):
+    """Require an iterative fit for the selected run and U-FISH threshold.
 
     Parameters
     ----------
     image_datastore : istDatastore
         Synthetic acquisition datastore.
+    fitted : bool
+        Save an iterative fit at a different U-FISH threshold.
     """
     datastore = image_datastore
-    run = "not_optimized"
+    run = "comparison"
     datastore.save_decode_normalization_vectors(
         run,
         "global",
         np.ones(4),
         np.zeros(4),
         decode_mode="3d",
-        metadata={"normalization_features": "all"},
     )
-    decoder = istDecode(
-        datastore,
-        merfish_bits=4,
-        num_gpus=1,
-        verbose=0,
-        decode_mode="3d",
-        decode_run_key=run,
-        normalization_features="all",
-    )
-    with pytest.raises(ValueError, match="Run iterative optimization"):
+    if fitted:
+        datastore.save_decode_normalization_vectors(
+            run, "iterative", np.ones(4), np.zeros(4), metadata={"ufish_threshold": 0.4}
+        )
+    decoder = istDecode(datastore, merfish_bits=4, decode_run_key=run)
+    message = "U-FISH threshold" if fitted else "Run iterative optimization"
+    with pytest.raises(ValueError, match=message):
         decoder.decode_all_tiles(normalization_method="iterative")
     assert datastore.load_local_decoded_spots(0, decode_run_key=run) is None
-
-
-@pytest.fixture
-def normalization_cache(image_datastore):
-    """Create a decoder for normalization persistence tests.
-
-    Parameters
-    ----------
-    image_datastore : istDatastore
-        Synthetic acquisition datastore.
-    """
-    return istDecode(
-        image_datastore,
-        merfish_bits=4,
-        num_gpus=0,
-        verbose=0,
-        normalization_features="cells",
-        ufish_threshold=0.05,
-    )
 
 
 @pytest.mark.unit
@@ -194,14 +172,14 @@ def normalization_cache(image_datastore):
     ],
 )
 def test_invalid_cached_normalization_cannot_remain_loaded(
-    normalization_cache, kind, norm, background
+    image_datastore, kind, norm, background
 ):
     """Invalid cached normalization cannot remain loaded.
 
     Parameters
     ----------
-    normalization_cache : istDecode
-        Decoder used to load stored normalization vectors.
+    image_datastore : istDatastore
+        Synthetic four-bit acquisition.
     kind : str
         Global or iterative normalization vectors.
     norm : array-like
@@ -209,14 +187,9 @@ def test_invalid_cached_normalization_cannot_remain_loaded(
     background : array-like
         Bit-wise background vector paired with the invalid divisor.
     """
-    decoder = normalization_cache
-    decoder._n_merfish_bits = 4
-    decoder._datastore.save_decode_normalization_vectors(
-        None,
-        kind,
-        np.asarray(norm),
-        np.asarray(background),
-        metadata={"normalization_features": "cells"},
+    decoder = istDecode(image_datastore, merfish_bits=4)
+    image_datastore.save_decode_normalization_vectors(
+        None, kind, np.asarray(norm), np.asarray(background)
     )
     setattr(decoder, f"_{kind}_normalization_loaded", True)
 

@@ -339,13 +339,7 @@ def test_decode_cropped_field_in_source_coordinates(image_datastore, method):
         z_range=(1, 2),
     )
     if method == "iterative":
-        ds.save_decode_normalization_vectors(
-            None,
-            "iterative",
-            gains,
-            np.zeros(6),
-            metadata={"normalization_features": "all"},
-        )
+        ds.save_decode_normalization_vectors(None, "iterative", gains, np.zeros(6))
     else:
         ds.save_decode_normalization_vectors(None, "cosid", gains, np.ones(6))
     decoder.decode_all_tiles()
@@ -375,9 +369,7 @@ def test_iterative_diagnostics(image_datastore, mode, qt_app):
 
     ds = image_datastore
     gains, raw = _populate_masked_acquisition(ds)
-    ds.save_decode_normalization_vectors(
-        None, "global", gains, np.zeros(6), metadata={"normalization_features": "all"}
-    )
+    ds.save_decode_normalization_vectors(None, "global", gains, np.zeros(6))
     decoder = istDecode(ds, merfish_bits=6, decode_mode=mode)
     QTimer.singleShot(0, qt_app.quit)
     gated, scaled, magnitude, distance, decoded = decoder.decode_one_tile(
@@ -444,10 +436,8 @@ def test_reject_dim_components(image_datastore, method):
 @pytest.mark.gpu
 @pytest.mark.parametrize("image_datastore", ["one_tile_with_blank"], indirect=True)
 @pytest.mark.parametrize("num_gpus", [1, 2])
-def test_iterative_fit_in_cells_with_sparse_chromatic_support(
-    image_datastore, num_gpus
-):
-    """Use coding calls inside an outline and retain the underdetermined affine.
+def test_iterative_fit_with_sparse_chromatic_support(image_datastore, num_gpus):
+    """Retain the initial affine when coding calls provide too few landmarks.
 
     Parameters
     ----------
@@ -458,9 +448,6 @@ def test_iterative_fit_in_cells_with_sparse_chromatic_support(
     """
     ds = image_datastore
     gains, _ = _populate_masked_acquisition(ds)
-    outlines = ds.cellpose_global_rois_path
-    outlines.parent.mkdir(parents=True, exist_ok=True)
-    roiwrite(outlines, [ImagejRoi.frompoints([[-1, -1], [14, -1], [14, 14], [-1, 14]])])
     for bit, active in enumerate(ds.codebook.iloc[0, 1:]):
         if active:
             spots = pd.DataFrame([[0, 6, 6], [1, 21, 21]], columns=["z", "y", "x"])
@@ -471,7 +458,6 @@ def test_iterative_fit_in_cells_with_sparse_chromatic_support(
         merfish_bits=6,
         num_gpus=num_gpus,
         estimate_chromatic_affines=True,
-        normalization_features="cells",
         verbose=2,
     )
     with pytest.warns(UserWarning, match="Blank codewords"):
@@ -482,7 +468,6 @@ def test_iterative_fit_in_cells_with_sparse_chromatic_support(
         )
     reopened = istDatastore(ds.datastore_path)
     scales, _, metadata = reopened.load_decode_normalization_vectors(None, "iterative")
-    assert metadata["normalization_features"] == "cells"
     assert metadata["excluded_gene_ids"] == ["Blank1"]
     initial, _, _ = reopened.load_decode_normalization_vectors(None, "global")
     np.testing.assert_allclose(initial[:4], gains[:4])

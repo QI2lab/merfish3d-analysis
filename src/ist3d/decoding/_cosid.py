@@ -91,7 +91,6 @@ class _CoSiDDecoder(istDecode):
     def _initialize_decoder(
         self,
         excluded_gene_ids: Sequence[str] | None,
-        normalization_features: Literal["all", "cells"] | None,
         cosine_config: CosineOptimizationConfig | None,
     ) -> None:
         """Initialize histogram and cosine normalization.
@@ -99,14 +98,12 @@ class _CoSiDDecoder(istDecode):
         Parameters
         ----------
         excluded_gene_ids : Sequence[str] or None
-            Gene exclusions for ist3d-iterative; must be empty.
-        normalization_features : {'all', 'cells'} or None
-            CoSiD uses all features. Cell-restricted fitting is iterative only.
+            Only ist3d-iterative supports gene exclusions.
         cosine_config : CosineOptimizationConfig or None
             CoSiD normalization parameters.
         """
-        if excluded_gene_ids or normalization_features not in (None, "all"):
-            raise ValueError("CoSiD uses its native training selection.")
+        if excluded_gene_ids:
+            raise ValueError("Codeword exclusions require ist3d-iterative.")
         self._normalization_loaded = False
         self._cosine_config = cosine_config or CosineOptimizationConfig()
 
@@ -135,11 +132,7 @@ class _CoSiDDecoder(istDecode):
             raise ValueError("Fit cosine normalization before decoding.")
         validate_cosine_divisors(prescaling, self._n_merfish_bits)
         validate_cosine_divisors(divisors, self._n_merfish_bits)
-        if (
-            metadata
-            and metadata.get("ufish_threshold", self._ufish_threshold)
-            != self._ufish_threshold
-        ):
+        if not self._normalization_matches(metadata):
             raise ValueError(
                 "Refit cosine normalization for the requested U-FISH threshold."
             )
