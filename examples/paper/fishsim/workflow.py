@@ -27,8 +27,8 @@ def plan(job: Analysis) -> None:
         job.jobs,
         "--include-training",
     )
-    for window in ("defocused", "focused"):
-        root = job.output / window
+    focused = job.output / "focused"
+    for root in (focused, job.output / "defocused"):
         for name in scenarios:
             field = root / name
             job.add(
@@ -47,13 +47,14 @@ def plan(job: Analysis) -> None:
                 job.add(HERE / "evaluate_ufish.py", root)
             for name in scenarios:
                 job.add(HERE / "preprocess.py", root / name, model)
-            for stage in ("penalties", "magnitudes", "ufish"):
-                job.add(HERE / "tune.py", root, model, stage)
+            if root == focused:
+                for stage in ("penalties", "magnitudes", "ufish"):
+                    job.add(HERE / "tune.py", focused, model, stage)
             for name in scenarios:
                 job.add(
                     HERE / "decode_field.py",
                     root / model / name,
                     "--cosid-settings",
-                    root / model / "cosid-tuning/ufish_summary.csv",
+                    focused / model / "cosid-tuning/ufish_summary.csv",
                 )
     job.add(HERE / "scoring.py", job.output)
