@@ -122,14 +122,13 @@ def test_register_pair_to_fixed_rejects_known_one_plane_alias(cuda) -> None:
 @pytest.mark.parametrize(
     "shift_zyx, tolerance",
     [
+        pytest.param((0, 3, -4), 0.25, id="single-plane"),
         pytest.param((2, 0, 0), 0.25, id="axial"),
         pytest.param((1, 8, -7), 0.35, id="lateral-overlap"),
     ],
 )
-def test_register_pair_to_fixed_recovers_axial_motion(
-    cuda, fiducials, shift_zyx, tolerance
-):
-    """Estimate axial motion in the overlap after lateral alignment.
+def test_register_pair_to_fixed_recovers_motion(cuda, fiducials, shift_zyx, tolerance):
+    """Recover motion in single-plane and volumetric acquisitions.
 
     Parameters
     ----------
@@ -142,6 +141,8 @@ def test_register_pair_to_fixed_recovers_axial_motion(
     tolerance : float
         Maximum shift error per axis in pixels.
     """
+    if shift_zyx[0] == 0:
+        fiducials = fiducials.max(axis=0, keepdims=True)
     moving = shift(fiducials, shift_zyx, order=1)
     with warnings.catch_warnings():
         warnings.simplefilter("error", UserWarning)

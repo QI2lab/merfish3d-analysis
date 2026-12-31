@@ -76,6 +76,109 @@ def _save_sofima_recovery_png(
 
 @pytest.mark.unit
 @pytest.mark.gpu
+def test_warp_samples_reference_flow_before_the_physical_pull(cuda):
+    """Interpolate from patch centers and use only the affine outside the map.
+
+    Parameters
+    ----------
+    cuda : module
+        CuPy with an available CUDA device.
+    """
+    from ist3d.utils.local_registration import (
+        warp_array_to_reference_with_affine_and_sofima_flow_gpu,
+    )
+
+    image = np.arange(20 * 64 * 80, dtype=np.float32).reshape(20, 64, 80)
+    flow = np.empty((3, 3, 3, 4), dtype=np.float32)
+    flow[0], flow[1], flow[2] = [1, 3, 5, 7], -1, 0.5
+    pull = np.eye(4)
+    pull[:3, 3] = [-0.5, 0.25, -0.125]
+    warped = warp_array_to_reference_with_affine_and_sofima_flow_gpu(
+        image,
+        transform_zyx_um=pull,
+        spacing_zyx_um=(0.5, 0.125, 0.125),
+        reference_shape=image.shape,
+        sofima_flow_field_xyz_px=flow,
+        flow_field_stride_zyx_px=(5, 16, 16),
+        flow_field_box_start_xyz_px=(16, 16, 5),
+        return_gpu=True,
+    )
+    # At X=24 the interpolated XYZ residual is (2, -1, 0.5) pixels.
+    assert float(warped[10, 32, 24]) == (image[9, 33, 25] + image[10, 33, 25]) / 2
+    assert float(warped[4, 32, 24]) == image[3, 34, 23]
+
+
+@pytest.mark.unit
+@pytest.mark.gpu
+def test_residual_composition_preserves_edge_displacements(cuda):
+    """Sample the base flow half a stride beyond the last patch center.
+
+    Parameters
+    ----------
+    cuda : module
+        CuPy with an available CUDA device.
+    """
+    pytest.importorskip("jax")
+    from ist3d.utils.sofima_registration import _compose_flow_fields_same_grid
+
+    base = np.zeros((3, 3, 3, 4), dtype=np.float32)
+    base[1] = [1, 3, 5, 7]
+    residual = np.zeros_like(base)
+    residual[0] = 8
+    composed = _compose_flow_fields_same_grid(
+        base, residual, stride_zyx=(5, 16, 16), box_start_xyz=(16, 16, 5)
+    )
+    np.testing.assert_array_equal(composed[0], 8)
+    np.testing.assert_array_equal(composed[1, 1, 1], [2, 4, 6, 7])
+
+
+@pytest.mark.unit
+def test_axial_stabilization_limits_excursions_about_the_median():
+    """Clip axial outliers without changing the lateral flow."""
+    from ist3d.utils.sofima_registration import (
+        SofimaRegistrationConfig,
+        _stabilize_axial_flow_component,
+    )
+
+    flow = np.ones((3, 3, 3, 4), dtype=np.float32)
+    flow[2, 1, 1] = [-8, 0, 2, 9]
+    stable, metadata = _stabilize_axial_flow_component(flow, SofimaRegistrationConfig())
+    np.testing.assert_array_equal(stable[:2], 1)
+    np.testing.assert_array_equal(stable[2, 1, 1], [-4, 0, 2, 6])
+    assert metadata["axial_flow_clipped_vectors"] == 2
+
+
+@pytest.mark.unit
+@pytest.mark.gpu
+def test_sofima_keeps_affine_when_no_fiducials_are_visible(cuda, fiducials):
+    """Leave a blank later round unchanged when no patch can be matched.
+
+    Parameters
+    ----------
+    cuda : module
+        CuPy with an available CUDA device.
+    fiducials : numpy.ndarray
+        Three fluorescent beads in the reference round.
+    """
+    pytest.importorskip("jax")
+    from ist3d.utils.sofima_registration import (
+        SofimaRegistrationConfig,
+        estimate_sofima_flow_field_xyz_px,
+    )
+
+    flow, metadata = estimate_sofima_flow_field_xyz_px(
+        fiducials,
+        np.zeros_like(fiducials),
+        config=SofimaRegistrationConfig(residual_iterations=1),
+    )
+    assert metadata["status"] == "identity_fallback_no_valid_vectors"
+    assert metadata["valid_flow_vectors"] == 0
+    assert not metadata["mesh_relaxation"]
+    np.testing.assert_array_equal(flow, 0)
+
+
+@pytest.mark.unit
+@pytest.mark.gpu
 def test_sofima_estimator_recovers_object_model_warp_field(
     cuda,
     request: pytest.FixtureRequest,
