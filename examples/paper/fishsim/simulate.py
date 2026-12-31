@@ -72,19 +72,17 @@ def main() -> None:
         default=SCENARIOS,
         help="Generate only these scenarios in both PSF windows.",
     )
-    replicas = parser.add_mutually_exclusive_group()
-    replicas.add_argument(
-        "--include-training",
-        action="store_true",
-        help="Also generate seeds 1 through 10 for U-FISH training.",
-    )
-    replicas.add_argument(
-        "--seeds", type=int, nargs="+", help="Generate these seeds in both windows."
+    parser.add_argument(
+        "--seeds",
+        type=int,
+        nargs="+",
+        default=[0],
+        help="Seeds to use in both windows.",
     )
     args = parser.parse_args()
     if args.jobs < 1:
         parser.error("--jobs must be positive.")
-    seeds = range(11) if args.include_training else dict.fromkeys(args.seeds or [0])
+    seeds = dict.fromkeys(args.seeds)
     if not all(0 <= seed < 2**32 for seed in seeds):
         parser.error("Seeds must be unsigned 32-bit integers.")
     scenarios = tuple(dict.fromkeys(args.scenarios))

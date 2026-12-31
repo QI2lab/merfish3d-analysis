@@ -11,7 +11,7 @@ The example applies `fishsim.patch` to an isolated copy of FISHsim. It uses two 
 1. Limit the total collected charge to the configured 80,000 electrons per pixel after shot noise and before read noise.
 2. Apply the existing read noise, gain of 1.33 electrons/ADU and bias of 100 ADU. Clip the digital output to 0–65,535 ADU before converting to `uint16`.
 
-A full well corresponds to about 60,250 ADU before read noise. The simulator keeps the original random draws and in-range quantization. The patch also exports each emitter's actual on-bits for spot labels.
+A full well corresponds to about 60,250 ADU before read noise. The simulator keeps the original random draws and in-range quantization.
 
 ## Scenario 4 verification
 
