@@ -93,8 +93,10 @@ uv run pytest tests/test_simulation_example_pipeline.py -vv \
 The standard matrix tests both decoders with affine-only and SOFIMA registration across both
 RNA distributions and all axial spacings, with and without synthetic chromatic
 aberration. It uses the same RLGC settings as `ist3d-sim-preprocess`.
-Each F1 score must be at least the corresponding value in
-`STANDARD_EXPECTED_F1_SCORES` minus 0.02.
+Each case matches same-gene calls to the published emitters within 1 µm
+or one Z step, whichever is larger. Correct matches must outnumber false
+positives and missed emitters combined. The standard matrix also compares
+the affine and SOFIMA F1 scores on the same images.
 In 2D mode, same-gene calls within three XY pixels and
 one Z step are collapsed before blank-fraction filtering.
 

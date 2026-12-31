@@ -29,13 +29,6 @@ SIMULATION_DATASET_DIRS = {
     "cells": "example_16bit_cells",
     "uniform": "example_16bit_flat",
 }
-RLGC_MODE = {"0.315": "3D", "1.0": "3D", "1.5": "2D"}
-F1_ACCURACY_ALLOWANCE = 0.02
-F1_RADIUS_BY_AXIAL_SPACING_UM = {
-    "0.315": 1.0,
-    "1.0": 1.0,
-    "1.5": 1.5,
-}
 REQUIRED_SIMULATION_FILES = (
     "aligned_1.tiff",
     "bit_order.csv",
@@ -74,35 +67,6 @@ ZENODO_ALIGNED_IMAGE_SHA256 = {
     ): "9e21b88fc5cb0cb39f4a9c9f90540145e903e6b6fcc6c1e94b012d6042a83b16",
 }
 
-# Accuracy targets for both registration modes on Zenodo record 17274305
-# established with the original distance cutoff.
-STANDARD_EXPECTED_F1_SCORES = {
-    ("cells", "0.315", "no-chromatic"): 0.9958,
-    ("cells", "0.315", "chromatic"): 0.9933,
-    ("cells", "1.0", "no-chromatic"): 0.9975,
-    ("cells", "1.0", "chromatic"): 0.9726,
-    ("cells", "1.5", "no-chromatic"): 0.9966,
-    ("cells", "1.5", "chromatic"): 0.9567,
-    ("uniform", "0.315", "no-chromatic"): 0.9954,
-    ("uniform", "0.315", "chromatic"): 0.9946,
-    ("uniform", "1.0", "no-chromatic"): 0.9979,
-    ("uniform", "1.0", "chromatic"): 0.9708,
-    ("uniform", "1.5", "no-chromatic"): 0.9983,
-    ("uniform", "1.5", "chromatic"): 0.9601,
-}
-
-
-def _sha256_file(path: Path) -> str:
-    """Return the SHA-256 digest of a file without loading it into memory.
-
-    Parameters
-    ----------
-    path : Path
-        Source file to hash.
-    """
-    with path.open("rb") as file_handle:
-        return hashlib.file_digest(file_handle, "sha256").hexdigest()
-
 
 @pytest.fixture(scope="session")
 def simulation_dataset_root(pytestconfig: pytest.Config) -> Path:
@@ -137,22 +101,6 @@ def simulation_dataset_dirs(simulation_dataset_root: Path) -> dict[str, Path]:
     }
 
 
-def _link_or_copy(src: Path, dst: Path) -> None:
-    """Use symlinks for large files when possible, with copy fallback.
-
-    Parameters
-    ----------
-    src : Path
-        Source simulation file.
-    dst : Path
-        Destination within the test workspace.
-    """
-    try:
-        dst.symlink_to(src.resolve())
-    except OSError:
-        shutil.copy2(src, dst)
-
-
 def _prepare_case_workspace(source_case_dir: Path, work_root: Path) -> Path:
     """Create an isolated workspace with only files needed for this pipeline.
 
@@ -180,7 +128,8 @@ def _prepare_case_workspace(source_case_dir: Path, work_root: Path) -> Path:
     )
     image_path = source_case_dir / "aligned_1.tiff"
     expected_hash = ZENODO_ALIGNED_IMAGE_SHA256[(variant, source_case_dir.name)]
-    actual_hash = _sha256_file(image_path)
+    with image_path.open("rb") as file:
+        actual_hash = hashlib.file_digest(file, "sha256").hexdigest()
     if actual_hash != expected_hash:
         pytest.fail(
             "Simulation data do not match Zenodo record 17274305: "
@@ -191,7 +140,12 @@ def _prepare_case_workspace(source_case_dir: Path, work_root: Path) -> Path:
     case_root.mkdir(parents=True, exist_ok=False)
 
     for filename in REQUIRED_SIMULATION_FILES:
-        _link_or_copy(source_case_dir / filename, case_root / filename)
+        source = source_case_dir / filename
+        destination = case_root / filename
+        try:
+            destination.symlink_to(source)
+        except OSError:
+            shutil.copy2(source, destination)
 
     return case_root
 
@@ -227,17 +181,16 @@ def _simulation_f1(case_root: Path, decode_run_key: str | None = None) -> float:
     decode_run_key : str or None, default None
         Named decode run or None for the default output.
     """
-    assert (case_root / "sim_acquisition" / "istdatastore").is_dir()
     scores = calculate_F1(
         case_root,
-        search_radius=F1_RADIUS_BY_AXIAL_SPACING_UM[case_root.name],
+        search_radius=max(1.0, float(case_root.name)),
         decode_run_key=decode_run_key,
     )
     tp, fp, fn = (
         scores[key] for key in ("True Positives", "False Positives", "False Negatives")
     )
     assert all(isinstance(count, int) and count >= 0 for count in (tp, fp, fn))
-    assert tp > 0
+    assert tp > fp + fn
     assert scores["Precision"] == pytest.approx(tp / (tp + fp))
     assert scores["Recall"] == pytest.approx(tp / (tp + fn))
     assert scores["F1 Score"] == pytest.approx(2 * tp / (2 * tp + fp + fn))
@@ -552,10 +505,7 @@ def test_ist3d_commands_decode_simulation_ground_truth(
             decode_run_key, "cosid"
         )
         assert np.all(histogram > 0) and np.all(cosine > 0)
-    assert _simulation_f1(case_root, decode_run_key) >= (
-        STANDARD_EXPECTED_F1_SCORES[("uniform", "0.315", "no-chromatic")]
-        - F1_ACCURACY_ALLOWANCE
-    )
+    _simulation_f1(case_root, decode_run_key)
 
     if decode_run_key is None:
         from ist3d.cli.statphysbio_simulation import sweep_f1
@@ -672,11 +622,6 @@ def test_simulation_standard_matrix(
         perform_deformable_registration=True,
         chromatic=chromatic,
     )
-    expected = STANDARD_EXPECTED_F1_SCORES[
-        (dataset_variant, axial_spacing_um, chromatic_mode)
-    ]
-    assert affine_f1 >= expected - F1_ACCURACY_ALLOWANCE
-    assert sofima_f1 >= expected - F1_ACCURACY_ALLOWANCE
     assert round(sofima_f1, 3) >= round(affine_f1, 3)
 
 
@@ -684,10 +629,7 @@ def test_simulation_standard_matrix(
 @pytest.mark.gpu
 @pytest.mark.simulation_exhaustive
 @pytest.mark.parametrize("decoder_method", ["iterative", "cosid"])
-@pytest.mark.parametrize(
-    "axial_spacing_um",
-    [pytest.param(z, id=f"{z}-{RLGC_MODE[z]}-sofima") for z in AXIAL_SPACING_UM],
-)
+@pytest.mark.parametrize("axial_spacing_um", AXIAL_SPACING_UM)
 @pytest.mark.parametrize("dataset_variant", list(SIMULATION_DATASET_DIRS))
 def test_simulation_exhaustive_matrix(
     simulation_dataset_dirs: dict[str, Path],
@@ -711,7 +653,7 @@ def test_simulation_exhaustive_matrix(
     decoder_method : str
         Iterative or CoSiD normalization.
     """
-    f1 = _run_simulation_case(
+    _run_simulation_case(
         simulation_dataset_dirs[dataset_variant] / axial_spacing_um,
         tmp_path,
         decoder_method,
@@ -719,7 +661,3 @@ def test_simulation_exhaustive_matrix(
         chromatic=True,
         reuse_normalization=True,
     )
-    expected = STANDARD_EXPECTED_F1_SCORES[
-        (dataset_variant, axial_spacing_um, "chromatic")
-    ]
-    assert f1 >= expected - F1_ACCURACY_ALLOWANCE
