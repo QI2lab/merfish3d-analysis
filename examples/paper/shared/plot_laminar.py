@@ -317,7 +317,7 @@ def render(root: Path, tag: str, output: Path) -> None:
     tag : str
         Manuscript sample prefix, cells, tissue or z.
     output : Path
-        Destination directory for print ONGs and PDFs.
+        Destination directory for print PNGs and PDFs.
     """
     with np.load(root / f"{tag}.npz") as data:
         maps = {k: data[k] for k in data if not k.startswith("rgb")}
