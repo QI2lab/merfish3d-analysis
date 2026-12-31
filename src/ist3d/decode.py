@@ -28,6 +28,7 @@ from ist3d.utils.cosine import (
     validate_decode_thresholds,
 )
 from ist3d.utils.decode_warping import (
+    RNA_ESTIMATOR,
     load_bit_round_transform_zyx_um,
     load_optimizer_chromatic_affine,
     map_reference_points_to_round,
@@ -1516,7 +1517,7 @@ class istDecode:
             {
                 "reference_wavelength_um": reference,
                 "voxel_size_zyx_um": self._datastore.voxel_size_zyx_um,
-                "estimator": "decoded_rna_ufish_centroid_z_translation_yx_radial_scale_ransac",
+                "estimator": RNA_ESTIMATOR,
                 "channels": channels,
             }
         )

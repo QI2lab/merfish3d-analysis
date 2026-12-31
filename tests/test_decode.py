@@ -6,6 +6,7 @@ import pytest
 
 from ist3d import istDecode
 from ist3d.utils.cosine import CosineOptimizationConfig
+from ist3d.utils.decode_warping import RNA_ESTIMATOR
 
 
 @pytest.mark.unit
@@ -496,8 +497,7 @@ def test_readout_prediction_precedes_warp_and_crop(
     chromatic[:3, 3] = [0, 2, -0.25]
     datastore.save_chromatic_affine_transforms_zyx_um(
         {
-            "estimator": "decoded_rna_on_bit_weighted_centroid_yx_affine_graph",
-            "decode_run_key": "previous",
+            "estimator": RNA_ESTIMATOR,
             "channels": {"red": {"wavelength_um": 0.67, "affine_zyx_um": chromatic}},
         }
     )
@@ -769,7 +769,7 @@ def test_bits_decode_in_round_one_before_world_mapping(
     if use_chromatic:
         datastore.save_chromatic_affine_transforms_zyx_um(
             {
-                "estimator": "decoded_rna_on_bit_weighted_centroid_yx_affine_graph",
+                "estimator": RNA_ESTIMATOR,
                 "reference_wavelength_um": 0.6,
                 "channels": {
                     "reference": {"wavelength_um": 0.6, "affine_zyx_um": np.eye(4)},

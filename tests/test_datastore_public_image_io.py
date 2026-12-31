@@ -13,6 +13,7 @@ from yaozarrs import open_group, v06
 
 from ist3d import istDatastore
 from ist3d.storage._scene_update import read_scene
+from ist3d.utils.decode_warping import RNA_ESTIMATOR
 
 
 @pytest.mark.unit
@@ -368,7 +369,7 @@ def test_chromatic_calibration_tracks_each_tile_and_late_wavelengths(
     affine[1, 2] = 0.1
     affine[1, 3] = 1 / 3
     calibration = {
-        "estimator": "decoded_rna_on_bit_weighted_centroid_yx_affine_graph",
+        "estimator": RNA_ESTIMATOR,
         "voxel_size_zyx_um": [0.31561, 0.108, 0.108],
         "reference_wavelength_um": 0.58,
         "channels": {

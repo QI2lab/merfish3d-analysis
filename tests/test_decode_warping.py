@@ -2,6 +2,7 @@ import numpy as np
 import pytest
 
 from ist3d.utils.decode_warping import (
+    RNA_ESTIMATOR,
     warp_bit_image_to_reference,
     warp_image_to_reference_frame,
 )
@@ -62,7 +63,7 @@ def test_decode_samples_persisted_round_chromatic_and_deformable_transforms(
     datastore.save_local_round_transform_zyx_um(round_transform, tile=0, round=1)
     datastore.save_chromatic_affine_transforms_zyx_um(
         {
-            "estimator": "decoded_rna_on_bit_weighted_centroid_z_translation_yx_affine_graph",
+            "estimator": RNA_ESTIMATOR,
             "channels": {
                 "readout": {
                     "wavelength_um": 0.67,
@@ -230,7 +231,7 @@ def test_select_calibration_by_channel_and_wavelength():
     }
     calibration = {
         "channels": channels,
-        "estimator": "decoded_rna_ufish_centroid_z_translation_yx_radial_scale_ransac",
+        "estimator": RNA_ESTIMATOR,
     }
     np.testing.assert_array_equal(
         select_chromatic_affine(calibration, channel_name="red", channel_index=0), red

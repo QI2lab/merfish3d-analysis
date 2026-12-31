@@ -5,6 +5,7 @@ from multiview_stitcher import msi_utils, spatial_image_utils
 from typer.testing import CliRunner
 
 from ist3d.cli import fuseall
+from ist3d.utils.decode_warping import RNA_ESTIMATOR
 
 
 @pytest.mark.integration
@@ -186,8 +187,7 @@ def test_channel_global_transforms_follow_repository_conventions(
     chromatic[2, 3] = 0.25
     datastore.save_chromatic_affine_transforms_zyx_um(
         {
-            "estimator": "decoded_rna_on_bit_weighted_centroid_yx_affine_graph",
-            "decode_run_key": "previous",
+            "estimator": RNA_ESTIMATOR,
             "channels": {"red": {"wavelength_um": 0.67, "affine_zyx_um": chromatic}},
         }
     )
