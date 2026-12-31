@@ -25,8 +25,7 @@ uv sync --group dev
 Run `uv sync` after updating an existing checkout to refresh the installed
 commands. Use `uv run ist3d-preprocess --help` to see the available options.
 
-Choose the converter for the raw input. For [qi2lab NDTiff
-acquisitions](examples/qi2lab_human_olfactory_bulb.md), run
+Choose the converter for the raw input. For qi2lab NDTiff acquisitions, run
 `uv run qi2lab-convert /path/to/experiment`. For [StatPhysBio
 simulations](examples/statphysbio_synthetic.md), use `sim-convert` followed
 by `sim-datastore`. Other acquisition formats can populate an

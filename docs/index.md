@@ -41,7 +41,8 @@ The [paper examples](examples/paper/README.md) include data sources and a
 single command for the StatPhysBio, FISHsim, 4T1 cell culture, 4T1 tissue
 and Zhuang motor cortex analyses.
 
-Multiple examples are provided with the library, including [qi2lab data](examples/qi2lab_human_olfactory_bulb.md), [Zhuang laboratory data](examples/zhuang_lab_mouse_brain.md), and [synthetic data](examples/statphysbio_synthetic.md).
+Step-by-step guides cover [Zhuang laboratory mouse brain data](examples/zhuang_lab_mouse_brain.md)
+and [StatPhysBio synthetic data](examples/statphysbio_synthetic.md).
 
 ## Current API behavior
 
