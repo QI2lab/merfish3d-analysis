@@ -114,12 +114,14 @@ associated publication,
 [Spatially resolved cell atlas of the mouse primary motor cortex by MERFISH](https://www.nature.com/articles/s41586-021-03705-x),
 and camera documentation.
 
-The important conversion settings are:
+The paper names a Nikon CFI Plan Apo Lambda 60× objective. The release
+omits the numerical aperture, so the PSF model uses the 60× oil objective's
+NA of 1.40 from [Nikon's specifications](https://www.microscope.healthcare.nikon.com/products/confocal-microscopes/a1hd25-a1rhd25/objectives).
 
 | Parameter | Value | Purpose |
 | --- | --- | --- |
 | Voxel spacing ZYX | `[1.5, 0.1085, 0.1085]` µm | Physical scaling and sampling-aware processing |
-| Numerical aperture | `1.45` | PSF generation |
+| Numerical aperture | `1.40` | PSF generation |
 | Refractive index | `1.51` | PSF generation |
 | Camera conversion | `0.46` electrons/ADU | Convert camera counts to electrons |
 | Camera offset | `100` ADU | Remove the camera baseline |
