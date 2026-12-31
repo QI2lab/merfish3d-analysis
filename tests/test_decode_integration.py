@@ -203,7 +203,7 @@ def test_cosine_releases_each_fov_before_loading_the_next(image_datastore):
 def test_cosine_decodes_fields_larger_than_the_device_pool(
     image_datastore,
 ):
-    """Decode the correct masked intensities when one FOV exceeds available VRAM.
+    """Fit with space for one active field and decode larger fields from RAM.
 
     Parameters
     ----------
@@ -215,15 +215,16 @@ def test_cosine_decodes_fields_larger_than_the_device_pool(
     datastore = image_datastore
     gains, expected = _populate_masked_acquisition(datastore, (8, 128, 128))
     decoder = istDecode(datastore, merfish_bits=6, verbose=0, decoder="cosid")
-    decoder.optimize_normalization_by_decoding(
-        tile_indices=list(range(datastore.num_tiles)), n_iterations=3
-    )
     pool = cp.get_default_memory_pool()
     original_limit = pool.get_limit()
     pool.free_all_blocks()
-    limit = expected.nbytes - expected[0, 0].nbytes
-    pool.set_limit(size=limit)
     try:
+        pool.set_limit(size=2 * expected.nbytes + 3 * expected[0].nbytes)
+        decoder.optimize_normalization_by_decoding(
+            tile_indices=list(range(datastore.num_tiles)), n_iterations=3
+        )
+        limit = expected.nbytes - expected[0, 0].nbytes
+        pool.set_limit(size=limit)
         for tile in range(datastore.num_tiles):
             decoder.decode_one_tile(tile_idx=tile)
             assert isinstance(decoder._image_data, np.ndarray)
