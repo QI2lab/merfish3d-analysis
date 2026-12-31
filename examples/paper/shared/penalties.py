@@ -10,7 +10,6 @@ import numpy as np
 import pandas as pd
 from cupyx.scipy.spatial import KDTree
 from decode import FIELDS, check_fields, fit, make_decoder
-from figures import grid
 from sweep import WORLD, metrics, reference, retained
 
 from ist3d import istDatastore
@@ -468,7 +467,6 @@ def search(sample: str, output: Path, bulk: Path, area: int) -> None:
     directory = output / f"area{area}"
     directory.mkdir(exist_ok=True)
     table.to_csv(directory / "penalties.tsv", sep="\t", index=False)
-    grid(directory / "penalties.tsv", directory / "optimization.png")
     print(table[table.selected == 1].to_string(index=False))
 
 

@@ -97,7 +97,25 @@ def experiment(
     for area in areas:
         job.add(SHARED / "sweep.py", sample, output, bulk, "--area", area, *merlin)
         job.add(SHARED / "penalties.py", sample, output, bulk, "--area", area)
-        job.add(SHARED / "figures.py", output / f"area{area}")
+        directory = output / f"area{area}"
+        tag = {"culture": "cells", "tissue": "tissue", "zhuang": f"z{area}"}[sample]
+        trained = []
+        if sample == "culture":
+            # The focused FISHsim transfer experiment has its own measurements.
+            table = SHARED.parent / "4t1_cell_culture/fine-tuned-penalties.tsv"
+            job.inputs.append(table)
+            trained = ["--trained-penalties", table]
+        job.add(
+            SHARED / "figures.py",
+            directory,
+            "--tag",
+            tag,
+            "--output",
+            job.figures,
+            "--penalties",
+            directory / "penalties.tsv",
+            *trained,
+        )
     job.add(SHARED / "prepare_laminar.py", sample, source, output)
     for script in (
         "embed_laminar",
