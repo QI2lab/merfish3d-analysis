@@ -1,6 +1,5 @@
 """Public image readers and writers must preserve their documented I/O modes."""
 
-import json
 from pathlib import Path
 from typing import Literal
 
@@ -595,5 +594,5 @@ def test_concurrent_normalization_writers_preserve_both_updates(
         np.testing.assert_array_equal(foreground, first)
         np.testing.assert_array_equal(background, second)
         assert metadata == {"source": kind}
-    path = image_datastore.datastore_path / "codewords/normalization/default.json"
-    assert json.loads(path.read_text())["decode_mode"] == "2d"
+    path = image_datastore._decode_path("normalization", None)
+    assert image_datastore._load_from_json(path)["decode_mode"] == "2d"

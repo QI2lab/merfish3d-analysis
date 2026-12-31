@@ -254,28 +254,13 @@ def test_default_duplicate_radius_allows_lateral_drift_between_planes(
     assert sorted(retained.detection) == list(range(1 if collapse else 0, 12))
 
 
-def _synthetic_decode_options(decoder_method):
-    """Select magnitude bounds for the generated unit-scale readouts.
-
-    Parameters
-    ----------
-    decoder_method : {"iterative", "cosid"}
-        Decoder used for the synthetic acquisition.
-    """
-    if decoder_method == "cosid":
-        return {"magnitude_threshold": 1.0}
-    return {
-        "magnitude_threshold": (1, 2),
-        "normalization_method": "none",
-    }
-
-
 @pytest.mark.integration
 @pytest.mark.gpu
 @pytest.mark.parametrize("image_datastore", ["six_bits_one_tile"], indirect=True)
 @pytest.mark.parametrize("decoder_method", ["iterative", "cosid"])
+@pytest.mark.usefixtures("cuda")
 def test_decode_and_refilter_collapse_shifted_adjacent_plane_copies(
-    decoder_method, cuda, image_datastore
+    decoder_method, image_datastore
 ):
     """Use the same duplicate defaults in worker decoding and re-filtering.
 
@@ -283,8 +268,6 @@ def test_decode_and_refilter_collapse_shifted_adjacent_plane_copies(
     ----------
     decoder_method : {"iterative", "cosid"}
         Decoder used for the synthetic acquisition.
-    cuda : module
-        CuPy module after verifying CUDA availability.
     image_datastore : istDatastore
         Single-tile acquisition populated with six synthetic readout bits.
     """
@@ -327,7 +310,7 @@ def test_decode_and_refilter_collapse_shifted_adjacent_plane_copies(
     decoder.decode_all_tiles(
         assign_to_cells=False,
         minimum_pixels=4,
-        **_synthetic_decode_options(decoder_method),
+        normalization_method="none" if decoder_method == "iterative" else "iterative",
     )
     local = datastore.load_local_decoded_spots(0, decode_run_key=run)
     filtered = datastore.load_global_filtered_decoded_spots(decode_run_key=run)
@@ -572,15 +555,14 @@ def test_unit_codebook_excludes_single_bit_targets(decoder_method, image_datasto
     "target, expected_ids", [(0.1, [0, 1]), (0.5, [0, 1, 2, 3]), (2.0, list(range(5)))]
 )
 @pytest.mark.parametrize("image_datastore", ["with_blank"], indirect=True)
+@pytest.mark.usefixtures("cuda")
 def test_blank_fraction_histogram_includes_upper_edges_and_matches_known_counts(
-    cuda, image_datastore, target, expected_ids
+    image_datastore, target, expected_ids
 ):
     """Include upper edges and exclude invalid or out-of-range calls.
 
     Parameters
     ----------
-    cuda : module
-        CuPy module with CUDA available.
     image_datastore : istDatastore
         Acquisition with one coding and one blank barcode.
     target : float
@@ -622,15 +604,12 @@ def test_blank_fraction_histogram_includes_upper_edges_and_matches_known_counts(
     [(0.05, 8), (0.55, 8), (0.65, 10)],
 )
 @pytest.mark.parametrize("image_datastore", ["with_blank"], indirect=True)
-def test_blank_fraction_groups_equal_bin_scores(
-    cuda, image_datastore, target, retained
-):
+@pytest.mark.usefixtures("cuda")
+def test_blank_fraction_groups_equal_bin_scores(image_datastore, target, retained):
     """Keep equal-score bins together, including at unreachable targets.
 
     Parameters
     ----------
-    cuda : module
-        CuPy module with CUDA available.
     image_datastore : istDatastore
         Acquisition with one coding and one blank barcode.
     target : float
@@ -663,13 +642,12 @@ def test_blank_fraction_groups_equal_bin_scores(
 @pytest.mark.unit
 @pytest.mark.gpu
 @pytest.mark.parametrize("image_datastore", ["with_blank"], indirect=True)
-def test_blank_fraction_handles_constant_features(cuda, image_datastore):
+@pytest.mark.usefixtures("cuda")
+def test_blank_fraction_handles_constant_features(image_datastore):
     """Use one occupied bin when all component features are identical.
 
     Parameters
     ----------
-    cuda : module
-        CuPy module with CUDA available.
     image_datastore : istDatastore
         Acquisition with one coding and one blank barcode.
     """
@@ -694,8 +672,9 @@ def test_blank_fraction_handles_constant_features(cuda, image_datastore):
 @pytest.mark.parametrize("use_chromatic", [False, True])
 @pytest.mark.parametrize("image_datastore", ["six_bits_two_rounds"], indirect=True)
 @pytest.mark.parametrize("decoder_method", ["iterative", "cosid"])
+@pytest.mark.usefixtures("cuda")
 def test_bits_decode_in_round_one_before_world_mapping(
-    decoder_method, cuda, preprocessor, use_flow, use_chromatic
+    decoder_method, preprocessor, use_flow, use_chromatic
 ):
     """Bits decode in round one before world mapping.
 
@@ -703,8 +682,6 @@ def test_bits_decode_in_round_one_before_world_mapping(
     ----------
     decoder_method : {"iterative", "cosid"}
         Decoder used for the synthetic acquisition.
-    cuda : module
-        CuPy with an available CUDA device.
     preprocessor : istPreprocess
         Register and fuse the corrected fiducials.
     use_flow : bool
@@ -793,12 +770,11 @@ def test_bits_decode_in_round_one_before_world_mapping(
         datastore.save_decode_normalization_vectors(
             None, "cosid", np.ones(6), np.ones(6)
         )
+    normalization = "none" if decoder_method == "iterative" else "iterative"
     image_data, _, _, _, decoded_image = decoder.decode_one_tile(
-        tile_idx=0,
-        gpu_id=0,
         return_results=True,
         minimum_pixels=8,
-        **_synthetic_decode_options(decoder_method),
+        normalization_method=normalization,
     )
     np.testing.assert_array_equal(image_data, reference)
     expected_labels = np.full(shape, -1, dtype=np.int16)
@@ -877,7 +853,7 @@ def test_bits_decode_in_round_one_before_world_mapping(
     named_decoder.decode_all_tiles(
         assign_to_cells=True,
         minimum_pixels=8,
-        **_synthetic_decode_options(decoder_method),
+        normalization_method=normalization,
     )
     reopened = istDatastore(datastore.datastore_path)
     local = reopened.load_local_decoded_spots(0, decode_run_key="coordinate_check")
