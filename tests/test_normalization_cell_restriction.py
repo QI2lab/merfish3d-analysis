@@ -509,3 +509,32 @@ def test_invalid_cached_normalization_cannot_remain_loaded(
         getattr(decoder, f"_load_{kind}_normalization_vectors")()
 
     assert not getattr(decoder, f"_{kind}_normalization_loaded")
+
+
+@pytest.mark.integration
+@pytest.mark.gpu
+@pytest.mark.parametrize("image_datastore", ["six_tiles"], indirect=True)
+def test_global_scales_with_empty_cell_masks(image_datastore):
+    """Use neutral scales when all sampled tiles have empty cell masks.
+
+    Parameters
+    ----------
+    image_datastore : istDatastore
+        Six candidate fields for the five-tile global percentile estimate.
+    """
+    ds = image_datastore
+    ds.cellpose_global_rois_path.parent.mkdir(parents=True, exist_ok=True)
+    roiwrite(ds.cellpose_global_rois_path, [], mode="w")
+    field = np.arange(128, dtype=np.uint16).reshape(2, 8, 8)
+    for tile in ds.tile_ids:
+        ds.save_local_round_transform_zyx_um(np.eye(4), tile=tile, round=1)
+        for bit in ds.bit_ids:
+            ds.save_local_corrected_image(field, tile=tile, bit=bit)
+            ds.save_local_feature_predictor_image(
+                np.ones_like(field, dtype=np.float32), tile=tile, bit=bit
+            )
+    decoder = istDecode(ds, merfish_bits=ds.num_bits)
+    decoder._load_global_normalization_vectors(lowpass_sigma=None)
+    scales, offsets, _ = ds.load_decode_normalization_vectors(None, "global")
+    np.testing.assert_array_equal(scales, np.ones(ds.num_bits))
+    np.testing.assert_array_equal(offsets, np.zeros(ds.num_bits))
