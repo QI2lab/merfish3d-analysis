@@ -10,8 +10,7 @@ from typing import Literal
 import pandas as pd
 import typer
 
-from ist3d import istDatastore
-from ist3d.PixelDecoder import PixelDecoder
+from ist3d import istDatastore, istDecode
 from ist3d.utils.dataio import resolve_datastore_path
 from ist3d.utils.metrics import calculate_F1_with_radius
 
@@ -46,7 +45,7 @@ def decode_pixels(
     # initialize decodor class
     if magnitude_threshold is None:
         magnitude_threshold = (0.2, 10.0) if decoder == "iterative" else 0.75
-    pixel_decoder = PixelDecoder(
+    pixel_decoder = istDecode(
         datastore=datastore,
         decoder=decoder,
         decode_mode="2d",  # Required for the 1.5 micron axial spacing.

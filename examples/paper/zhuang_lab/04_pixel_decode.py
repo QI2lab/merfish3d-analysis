@@ -6,7 +6,7 @@ from typing import Literal
 
 import typer
 
-from ist3d.cli.pixeldecode import decode_pixels as _decode_pixels
+from ist3d.cli.decode import decode_pixels as _decode_pixels
 
 decode_pixels = partial(
     _decode_pixels,

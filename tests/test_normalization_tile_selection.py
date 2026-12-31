@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from ist3d.PixelDecoder import PixelDecoder
+from ist3d import istDecode
 
 pytestmark = [
     pytest.mark.gpu,
@@ -27,7 +27,7 @@ def decoder(image_datastore, request):
         if tile in (2, 4, 5):
             image[1, 12:20, 18:26] = 1000
         image_datastore.save_local_corrected_image(image, tile=tile, round=0)
-    return PixelDecoder(
+    return istDecode(
         image_datastore, merfish_bits=4, num_gpus=1, verbose=0, decoder=request.param
     )
 
@@ -38,7 +38,7 @@ def test_normalization_replaces_empty_tiles_using_only_fiducials(decoder):
 
     Parameters
     ----------
-    decoder : PixelDecoder
+    decoder : istDecode
         Decoder of the synthetic four-bit codebook.
     """
     assert len(set(decoder._select_normalization_tiles(2))) == 2
@@ -51,7 +51,7 @@ def test_normalization_exhausts_candidates_without_replacement(decoder):
 
     Parameters
     ----------
-    decoder : PixelDecoder
+    decoder : istDecode
         Decoder of the synthetic four-bit codebook.
     """
     with pytest.warns(UserWarning, match="Only 3 of 5"):
@@ -64,7 +64,7 @@ def test_explicit_normalization_candidates_are_restricted_and_deduplicated(decod
 
     Parameters
     ----------
-    decoder : PixelDecoder
+    decoder : istDecode
         Decoder of the synthetic four-bit codebook.
     """
     assert decoder._select_normalization_tiles(1, [4, 4, 2]) == [4, 2]
@@ -76,7 +76,7 @@ def test_normalization_rejects_no_signal_and_honors_z_range(decoder):
 
     Parameters
     ----------
-    decoder : PixelDecoder
+    decoder : istDecode
         Decoder of the synthetic four-bit codebook.
     """
     decoder._z_slice = slice(0, 1)
@@ -91,7 +91,7 @@ def test_normalization_rejects_empty_or_invalid_candidate_indices(decoder, indic
 
     Parameters
     ----------
-    decoder : PixelDecoder
+    decoder : istDecode
         Decoder of the synthetic four-bit codebook.
     indices : list[int]
         Invalid or empty candidate tile indices.
@@ -107,7 +107,7 @@ def test_normalization_selects_persisted_fiducial_signal(decoder, deconvolved):
 
     Parameters
     ----------
-    decoder : PixelDecoder
+    decoder : istDecode
         Decoder of the synthetic four-bit codebook.
     deconvolved : bool
         Use a saved deconvolved fiducial for signal screening.
@@ -129,7 +129,7 @@ def test_normalization_screens_fiducial_signal_inside_cell_mask(decoder, has_cel
 
     Parameters
     ----------
-    decoder : PixelDecoder
+    decoder : istDecode
         Decoder of the synthetic four-bit codebook.
     has_cell : bool
         Include a cell mask enclosing the fiducial signal.

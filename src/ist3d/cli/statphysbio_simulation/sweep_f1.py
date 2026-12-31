@@ -11,8 +11,8 @@ import numpy as np
 import typer
 
 from ist3d.cli.statphysbio_simulation.calculate_F1 import calculate_F1
-from ist3d.cli.statphysbio_simulation.pixeldecode import decode_pixels
-from ist3d.PixelDecoder import DecoderMethod
+from ist3d.cli.statphysbio_simulation.decode import decode_pixels
+from ist3d.decode import DecoderMethod
 from ist3d.utils.dataio import time_stamp
 
 app = typer.Typer()

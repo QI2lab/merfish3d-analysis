@@ -6,17 +6,17 @@ import pandas as pd
 import pytest
 import typer
 
-from ist3d.cli.pixeldecode import (
+from ist3d import istDecode
+from ist3d.cli.decode import (
     _load_optimization_exclusions_file,
     _optimization_exclusions_path,
     decode_pixels,
 )
 from ist3d.decoding._iterative import _IterativeDecoder
-from ist3d.PixelDecoder import PixelDecoder
 
 
 @pytest.fixture
-def decoder(image_datastore) -> PixelDecoder:
+def decoder(image_datastore) -> istDecode:
     """Create an iterative decoder with a three-gene codebook.
 
     Parameters
@@ -28,7 +28,7 @@ def decoder(image_datastore) -> PixelDecoder:
         [["GeneA", 1, 1, 1, 0], ["GeneB", 1, 1, 0, 1], ["GeneC", 1, 0, 1, 1]],
         columns=["gene_id", "bit01", "bit02", "bit03", "bit04"],
     )
-    return PixelDecoder(image_datastore, merfish_bits=4, num_gpus=1, verbose=0)
+    return istDecode(image_datastore, merfish_bits=4, num_gpus=1, verbose=0)
 
 
 @pytest.mark.unit
@@ -139,7 +139,7 @@ def test_resolve_exclusions_is_exact_deduplicated_and_index_stable(decoder) -> N
 
     Parameters
     ----------
-    decoder : PixelDecoder
+    decoder : istDecode
         Decoder of the synthetic four-bit codebook.
     """
     gene_ids, indices = decoder._resolve_excluded_gene_ids([" GeneB ", "GeneB"])
@@ -157,7 +157,7 @@ def test_resolve_exclusions_rejects_removing_entire_codebook(decoder) -> None:
 
     Parameters
     ----------
-    decoder : PixelDecoder
+    decoder : istDecode
         Decoder of the synthetic four-bit codebook.
     """
     with pytest.raises(ValueError, match="every codeword"):

@@ -143,7 +143,7 @@ uv run ist3d-preprocess /path/to/experiment --global-fusion-only --no-decon
 ## Pixel decoding
 
 Use the same preprocessed datastore for either decoder. The package has one
-`PixelDecoder` API and a `--decoder iterative|cosid` option in both
+`istDecode` API and a `--decoder iterative|cosid` option in both
 `ist3d-decode` and `ist3d-sim-decode`. The default is `iterative`.
 Run the two commands below on a preprocessed acquisition to compare the decoders.
 A distinct `--decode-run-key` keeps each fit and its transcript tables separate.
@@ -184,9 +184,9 @@ available and all features otherwise. Set `--normalization-features all` to
 use the entire field. Codeword exclusions apply only during fitting.
 
 ```python
-from ist3d.PixelDecoder import PixelDecoder
+from ist3d import istDecode
 
-decoder = PixelDecoder(
+decoder = istDecode(
     datastore,
     decoder="iterative",
     normalization_features="all",
@@ -241,9 +241,10 @@ fit. The parent combines compact fit results and performs the joint fit on
 GPU 0.
 
 ```python
-from ist3d.PixelDecoder import CosineOptimizationConfig, PixelDecoder
+from ist3d import istDecode
+from ist3d.utils.cosine import CosineOptimizationConfig
 
-decoder = PixelDecoder(
+decoder = istDecode(
     datastore,
     decoder="cosid",
     cosine_config=CosineOptimizationConfig(),
@@ -254,7 +255,7 @@ decoder.optimize_normalization_by_decoding(n_random_tiles=20, n_iterations=10)
 decoder.decode_all_tiles(magnitude_threshold=0.75, distance_threshold=0.5176)
 ```
 
-Set the fitting options in [`CosineOptimizationConfig`](reference/classes/PixelDecoder.md#cosine-optimization).
+Set the fitting options in [`CosineOptimizationConfig`](reference/classes/istDecode.md#cosine-optimization).
 Training always uses plane-wise XY components. The final component size
 is set separately with `--minimum-pixels-per-RNA`. Fitting exits early only when
 consecutive assignments and training pixels agree, the chromatic transform

@@ -27,11 +27,11 @@ from ist3d.cli.statphysbio_simulation.convert_simulation_to_experiment import (
     convert_simulation,
 )
 from ist3d.cli.statphysbio_simulation.convert_to_datastore import convert_data
-from ist3d.cli.statphysbio_simulation.pixeldecode import (
+from ist3d.cli.statphysbio_simulation.decode import (
     decode_pixels,
     default_cosid_magnitude_threshold,
 )
-from ist3d.PixelDecoder import (
+from ist3d.decode import (
     DEFAULT_2D_MINIMUM_PIXELS,
     DEFAULT_3D_MINIMUM_PIXELS,
     DEFAULT_DECODE_LOWPASS_SIGMA,
@@ -1136,7 +1136,7 @@ def test_ist3d_commands_decode_simulation_ground_truth(
     check_exclusions : bool
         Check cell-restricted fitting with an excluded gene.
     """
-    from ist3d.cli import pixeldecode, preprocess
+    from ist3d.cli import decode, preprocess
 
     acquisition_root = _convert_cli_acquisition(
         simulation_dataset_dirs["uniform"] / "0.315", tmp_path
@@ -1176,7 +1176,7 @@ def test_ist3d_commands_decode_simulation_ground_truth(
         arguments.extend(["--normalization-features", normalization_features])
     if decode_run_key is not None:
         arguments.extend(["--decode-run-key", decode_run_key])
-    result = runner.invoke(pixeldecode.app, arguments)
+    result = runner.invoke(decode.app, arguments)
     assert result.exit_code == 0, (result.output, result.exception)
     datastore = istDatastore(acquisition_root / "istdatastore")
     baseline = datastore.load_local_decoded_spots(tile=0, decode_run_key=decode_run_key)
@@ -1260,7 +1260,7 @@ def test_ist3d_commands_decode_simulation_ground_truth(
         import shapely
         from roifile import ImagejRoi, roiwrite
 
-        from ist3d.PixelDecoder import PixelDecoder
+        from ist3d import istDecode
 
         # Choose a frequent nonblank gene and cover only part of the decoded field.
         genes = baseline["gene_id"].astype("string")
@@ -1284,7 +1284,7 @@ def test_ist3d_commands_decode_simulation_ground_truth(
         ).all()
 
         run = "excluded_cells"
-        decoder = PixelDecoder(
+        decoder = istDecode(
             datastore,
             merfish_bits=datastore.num_bits,
             num_gpus=1,

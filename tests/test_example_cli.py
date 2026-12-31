@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
-from ist3d.cli import pixeldecode as ist3d_decode
+from ist3d.cli import decode as ist3d_decode
 
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLES = ROOT / "examples/paper/zhuang_lab"

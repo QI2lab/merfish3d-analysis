@@ -12,8 +12,7 @@ from cupyx.scipy.spatial import KDTree
 from decode import FIELDS, check_fields, fit, make_decoder
 from sweep import WORLD, metrics, reference, retained
 
-from ist3d import istDatastore
-from ist3d.PixelDecoder import PixelDecoder
+from ist3d import istDatastore, istDecode
 from ist3d.utils.cosine import fit_cosine_divisors
 from ist3d.utils.dataio import resolve_datastore_path
 from ist3d.utils.decode_warping import (
@@ -28,7 +27,7 @@ GRID = tuple(product((0.001, 0.002, 0.005, 0.01), (0.01, 0.1, 0.5, 1, 2)))
 
 
 def train(
-    decoder: PixelDecoder,
+    decoder: istDecode,
     training: list[int] | None = None,
     *,
     grid: tuple[tuple[float, float], ...] = GRID,
@@ -37,7 +36,7 @@ def train(
 
     Parameters
     ----------
-    decoder : PixelDecoder
+    decoder : istDecode
         Calibrated CoSiD decoder with fixed histogram divisors.
     training : list of int or None, default None
         Signal-containing tile indices. None reuses the single loaded field.
@@ -96,12 +95,12 @@ def train(
     return vectors
 
 
-def readout_centers(decoder: PixelDecoder, tile: int) -> list[cp.ndarray]:
+def readout_centers(decoder: istDecode, tile: int) -> list[cp.ndarray]:
     """Register saved U-FISH centers into the round-one frame.
 
     Parameters
     ----------
-    decoder : PixelDecoder
+    decoder : istDecode
         Decoder with the fixed acquisition calibration.
     tile : int
         Zero-based tile index.
@@ -222,7 +221,7 @@ def rank_auc(ranks: cp.ndarray, predicted: cp.ndarray) -> float:
 
 
 def leaveout_inputs(
-    decoder: PixelDecoder,
+    decoder: istDecode,
     centers: list[cp.ndarray],
     trees: list[KDTree | None],
     radius: np.ndarray,
@@ -231,7 +230,7 @@ def leaveout_inputs(
 
     Parameters
     ----------
-    decoder : PixelDecoder
+    decoder : istDecode
         Decoder holding the registered, masked BZYX intensity array.
     centers : list of cupy.ndarray
         Registered U-FISH centers per readout in microns.
@@ -286,7 +285,7 @@ def leaveout_inputs(
 
 
 def evaluate(
-    decoder: PixelDecoder,
+    decoder: istDecode,
     vectors: dict,
     validation: list[int],
     area: int,
@@ -297,7 +296,7 @@ def evaluate(
 
     Parameters
     ----------
-    decoder : PixelDecoder
+    decoder : istDecode
         Calibrated CoSiD decoder with fixed histogram divisors.
     vectors : dict
         Fitted readout divisors indexed by L2 and entropy coefficient.

@@ -24,13 +24,12 @@ from skimage.draw import polygon as rasterize_polygon
 from skimage.measure import regionprops_table
 from tqdm.auto import tqdm, trange
 
-from ist3d import istDatastore
+from ist3d import istDatastore, istDecode
 from ist3d._gpu import run_gpu_workers
-from ist3d.PixelDecoder import (
+from ist3d.decode import (
     DEFAULT_DECODE_DISTANCE_THRESHOLD,
     DEFAULT_DECODE_LOWPASS_SIGMA,
     DEFAULT_DECODE_MAGNITUDE_THRESHOLD,
-    PixelDecoder,
 )
 from ist3d.utils.cosine import CosineOptimizationConfig
 from ist3d.utils.dataio import time_stamp
@@ -106,7 +105,7 @@ def decode_tiles_worker(
     )
 
     local_datastore = istDatastore(datastore_path)
-    local_decoder = PixelDecoder(
+    local_decoder = istDecode(
         datastore=local_datastore,
         merfish_bits=merfish_bits,
         num_gpus=1,
@@ -215,7 +214,7 @@ def _optimize_norm_worker(
     cp.cuda.Stream.null.synchronize()
 
     local_datastore = istDatastore(datastore_path)
-    local_decoder = PixelDecoder(
+    local_decoder = istDecode(
         datastore=local_datastore,
         merfish_bits=merfish_bits,
         num_gpus=1,
@@ -253,7 +252,7 @@ def _optimize_norm_worker(
     cp.get_default_pinned_memory_pool().free_all_blocks()
 
 
-class _IterativeDecoder(PixelDecoder):
+class _IterativeDecoder(istDecode):
     """Decode pixels with iterative median-based normalization."""
 
     def _initialize_decoder(

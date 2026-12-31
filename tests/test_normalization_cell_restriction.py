@@ -6,9 +6,9 @@ import pytest
 from roifile import ImagejRoi, roiwrite
 from typer.testing import CliRunner
 
-from ist3d.cli import pixeldecode
+from ist3d import istDecode
+from ist3d.cli import decode
 from ist3d.decoding._iterative import _IterativeDecoder
-from ist3d.PixelDecoder import PixelDecoder
 
 
 @pytest.mark.integration
@@ -61,7 +61,7 @@ def test_named_run_workers_share_one_normalization_cache(
             decode_mode="3d",
             metadata={"normalization_features": "cells"},
         )
-    decoder = PixelDecoder(
+    decoder = istDecode(
         datastore,
         merfish_bits=4,
         num_gpus=gpu_count,
@@ -153,7 +153,7 @@ def test_decode_requires_iterative_normalization_for_new_run(image_datastore):
         decode_mode="3d",
         metadata={"normalization_features": "all"},
     )
-    decoder = PixelDecoder(
+    decoder = istDecode(
         datastore,
         merfish_bits=4,
         num_gpus=1,
@@ -191,7 +191,7 @@ def test_cell_mask_rasterizes_global_segmentation_into_tile_pixels(
     sign = -1 if reflected else 1
     roi = ImagejRoi.frompoints([[1, sign], [3, sign], [3, 3 * sign], [1, 3 * sign]])
     roiwrite(roi_path, [roi], mode="w")
-    decoder = PixelDecoder(datastore, merfish_bits=4, num_gpus=0, verbose=0)
+    decoder = istDecode(datastore, merfish_bits=4, num_gpus=0, verbose=0)
 
     mask = decoder._normalization_cell_mask_for_tile(
         tile_id="tile0000",
@@ -250,7 +250,7 @@ def test_present_empty_segmentation_does_not_fall_back_to_all_pixels(
         )
     )
     assert image_datastore.load_global_cellpose_outlines()
-    decoder = PixelDecoder(image_datastore, merfish_bits=4, num_gpus=0, verbose=0)
+    decoder = istDecode(image_datastore, merfish_bits=4, num_gpus=0, verbose=0)
 
     mask = decoder._normalization_cell_mask_for_tile(
         tile_id="tile0000",
@@ -298,7 +298,7 @@ def test_iterative_normalization_selects_requested_features(
     roiwrite(
         roi_path, [ImagejRoi.frompoints([[0, 0], [4, 0], [4, 4], [0, 4]])], mode="w"
     )
-    decoder = PixelDecoder(
+    decoder = istDecode(
         image_datastore,
         merfish_bits=4,
         num_gpus=0,
@@ -324,7 +324,7 @@ def test_all_features_bypasses_mask_loading_and_selects_all_voxels(image_datasto
     roiwrite(
         roi_path, [ImagejRoi.frompoints([[0, 0], [1, 0], [1, 1], [0, 1]])], mode="w"
     )
-    decoder = PixelDecoder(
+    decoder = istDecode(
         image_datastore,
         merfish_bits=4,
         num_gpus=0,
@@ -350,7 +350,7 @@ def test_cells_without_segmentation_uses_all_features(image_datastore):
     image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
-    decoder = PixelDecoder(image_datastore, merfish_bits=4, num_gpus=0, verbose=0)
+    decoder = istDecode(image_datastore, merfish_bits=4, num_gpus=0, verbose=0)
     assert (
         decoder._normalization_cell_mask_for_tile(
             tile_id="tile0000", image_shape_zyx=(2, 3, 3)
@@ -372,7 +372,7 @@ def test_cli_rejects_unknown_normalization_features(tmp_path):
     """
     datastore_path = tmp_path / "datastore"
     result = CliRunner().invoke(
-        pixeldecode.app, [str(datastore_path), "--normalization-features", "invalid"]
+        decode.app, [str(datastore_path), "--normalization-features", "invalid"]
     )
     assert result.exit_code == 2
     assert not datastore_path.exists()
@@ -387,7 +387,7 @@ def normalization_cache(image_datastore):
     image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
-    return PixelDecoder(image_datastore, merfish_bits=4, num_gpus=0, verbose=0)
+    return istDecode(image_datastore, merfish_bits=4, num_gpus=0, verbose=0)
 
 
 @pytest.mark.unit
@@ -410,7 +410,7 @@ def test_normalization_cache_respects_feature_selection(
 
     Parameters
     ----------
-    normalization_cache : PixelDecoder
+    normalization_cache : istDecode
         Decoder used to load stored normalization vectors.
     features : str
         Training feature selection: all or cells.
@@ -482,7 +482,7 @@ def test_invalid_cached_normalization_cannot_remain_loaded(
 
     Parameters
     ----------
-    normalization_cache : PixelDecoder
+    normalization_cache : istDecode
         Decoder used to load stored normalization vectors.
     kind : str
         Global or iterative normalization vectors.

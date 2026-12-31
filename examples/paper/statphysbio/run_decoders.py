@@ -10,7 +10,7 @@ from ist3d.cli.statphysbio_simulation.convert_simulation_to_experiment import (
     convert_simulation,
 )
 from ist3d.cli.statphysbio_simulation.convert_to_datastore import convert_data
-from ist3d.cli.statphysbio_simulation.pixeldecode import decode_pixels
+from ist3d.cli.statphysbio_simulation.decode import decode_pixels
 from ist3d.cli.statphysbio_simulation.register_and_deconvolve import (
     preprocess_simulation,
 )

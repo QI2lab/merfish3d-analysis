@@ -22,7 +22,7 @@ _MASK_AT_IMPORT = os.environ.get("CUDA_VISIBLE_DEVICES")
             "from ist3d import istPreprocess\nassert 'cupy' not in sys.modules",
             id="preprocess",
         ),
-        pytest.param("import ist3d.PixelDecoder", marks=pytest.mark.gpu, id="decoder"),
+        pytest.param("import ist3d.decode", marks=pytest.mark.gpu, id="decoder"),
         pytest.param(
             "import ist3d.cli.statphysbio_simulation.convert_to_datastore", id="convert"
         ),

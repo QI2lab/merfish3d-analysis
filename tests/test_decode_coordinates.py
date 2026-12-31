@@ -1,8 +1,7 @@
 import numpy as np
 import pytest
 
-from ist3d import istDatastore
-from ist3d.PixelDecoder import PixelDecoder
+from ist3d import istDatastore, istDecode
 from ist3d.storage._scene_update import read_scene
 
 
@@ -27,7 +26,7 @@ def test_warp_pixel_applies_spacing_origin_camera_and_global_in_order(camera_tra
         [[1, 0, 0, 0.5], [0, 1, 0, 1.25], [0, 0, 1, -2], [0, 0, 0, 1]]
     )
 
-    observed = PixelDecoder._warp_pixel(
+    observed = istDecode._warp_pixel(
         pixel,
         spacing,
         origin,
@@ -78,7 +77,7 @@ def test_persisted_stage_camera_and_global_coordinates(
     datastore.save_global_coord_xforms_um(global_affine, origin, spacing, tile=tile)
 
     reopened = istDatastore(datastore.datastore_path)
-    decoder = PixelDecoder(reopened, merfish_bits=reopened.num_bits, decoder="cosid")
+    decoder = istDecode(reopened, merfish_bits=reopened.num_bits, decoder="cosid")
     affine, grid_origin, grid_spacing, loaded_camera = decoder._tile_grid(tile)
     np.testing.assert_array_equal(grid_origin, origin)
     observed = decoder._warp_pixel(
@@ -124,7 +123,7 @@ def test_distinct_global_grid_and_stage_survive_reopen(image_datastore, global_f
         )
 
     reopened = istDatastore(datastore.datastore_path)
-    decoder = PixelDecoder(reopened, merfish_bits=reopened.num_bits, decoder="cosid")
+    decoder = istDecode(reopened, merfish_bits=reopened.num_bits, decoder="cosid")
     loaded_affine, loaded_origin, loaded_spacing, loaded_camera = decoder._tile_grid(0)
     measured = reopened.load_local_stage_position_zyx_um(0, 0)
     assert measured is not None

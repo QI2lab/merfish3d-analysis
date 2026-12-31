@@ -192,13 +192,12 @@ def test_cosine_fit_and_decode_masked_readout_acquisition(image_datastore, gpu_c
     gpu_count : int
         Number of physical GPUs fitting and decoding the tiles.
     """
-    from ist3d import istDatastore
-    from ist3d.PixelDecoder import PixelDecoder
+    from ist3d import istDatastore, istDecode
 
     datastore = image_datastore
     gains, _ = _populate_masked_acquisition(datastore)
     run = "cosine"
-    decoder = PixelDecoder(
+    decoder = istDecode(
         datastore,
         merfish_bits=6,
         num_gpus=gpu_count,
@@ -229,7 +228,7 @@ def test_cosine_fit_and_decode_masked_readout_acquisition(image_datastore, gpu_c
     assert metadata["iterations"][0]["sampled_pixels"] == 27 * datastore.num_tiles
 
     reopened = istDatastore(datastore.datastore_path)
-    decoder = PixelDecoder(
+    decoder = istDecode(
         reopened, merfish_bits=6, verbose=0, decode_run_key=run, decoder="cosid"
     )
     decoder.decode_one_tile()
@@ -257,10 +256,10 @@ def test_training_pixel_selection_uses_area_magnitude_and_blank_codewords(
     cap : int or None
         Requested maximum number of sampled pixels per plane.
     """
-    from ist3d.PixelDecoder import PixelDecoder
+    from ist3d import istDecode
 
     codebook = image_datastore.codebook.iloc[:, 1:].to_numpy()
-    decoder = PixelDecoder(
+    decoder = istDecode(
         image_datastore,
         merfish_bits=6,
         verbose=0,
@@ -333,10 +332,10 @@ def test_cosine_releases_each_fov_before_loading_the_next(image_datastore):
     """
     from weakref import ref
 
-    from ist3d.PixelDecoder import PixelDecoder
+    from ist3d import istDecode
 
     gains, expected = _populate_masked_acquisition(image_datastore, (8, 128, 128))
-    decoder = PixelDecoder(image_datastore, merfish_bits=6, verbose=0, decoder="cosid")
+    decoder = istDecode(image_datastore, merfish_bits=6, verbose=0, decoder="cosid")
     decoder._tile_idx = 0
     decoder._load_bit_data()
     assert isinstance(decoder._image_data, cp.ndarray)
@@ -371,11 +370,11 @@ def test_cosine_falls_back_to_one_host_fov_under_existing_memory_budget(
     image_datastore : istDatastore
         Real six-bit acquisition.
     """
-    from ist3d.PixelDecoder import PixelDecoder
+    from ist3d import istDecode
 
     datastore = image_datastore
     gains, expected = _populate_masked_acquisition(datastore, (8, 128, 128))
-    decoder = PixelDecoder(datastore, merfish_bits=6, verbose=0, decoder="cosid")
+    decoder = istDecode(datastore, merfish_bits=6, verbose=0, decoder="cosid")
     decoder.optimize_normalization_by_decoding(
         tile_indices=list(range(datastore.num_tiles)), n_iterations=3
     )

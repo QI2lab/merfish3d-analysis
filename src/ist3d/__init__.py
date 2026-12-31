@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from ist3d.datastore import istDatastore
+    from ist3d.decode import istDecode
     from ist3d.preprocess import istPreprocess
 
 __version__ = "0.16.0"
@@ -18,10 +19,11 @@ __author__ = "Douglas Shepherd"
 __email__ = "douglas.shepherd@asu.edu"
 
 __all__ = [
-    "PixelDecoder",
     "datastore",
+    "decode",
     "decoding",
     "istDatastore",
+    "istDecode",
     "istPreprocess",
     "preprocess",
     "storage",
@@ -50,6 +52,10 @@ def __getattr__(name: str) -> ModuleType | type:
         from ist3d.datastore import istDatastore
 
         value = istDatastore
+    elif name == "istDecode":
+        from ist3d.decode import istDecode
+
+        value = istDecode
     elif name == "istPreprocess":
         from ist3d.preprocess import istPreprocess
 

@@ -17,9 +17,8 @@ from cucim.skimage.measure import label
 from cuvs.distance import pairwise_distance
 from tqdm.auto import trange
 
-from ist3d import istDatastore
+from ist3d import istDatastore, istDecode
 from ist3d._gpu import run_gpu_workers
-from ist3d.PixelDecoder import PixelDecoder
 from ist3d.utils.chromatic import ChromaticAffineEstimationConfig
 from ist3d.utils.cosine import (
     DEFAULT_DECODE_DISTANCE_THRESHOLD,
@@ -89,7 +88,7 @@ def _cosine_fit_worker(
         Temporary per-tile fit results.
     """
     cp.cuda.Device(gpu_id).use()
-    decoder = PixelDecoder(
+    decoder = istDecode(
         datastore=istDatastore(datastore_path),
         decoder="cosid",
         merfish_bits=merfish_bits,
@@ -174,7 +173,7 @@ def _cosine_decode_worker(
         Half-open source Z-index range.
     """
     cp.cuda.Device(gpu_id).use()
-    decoder = PixelDecoder(
+    decoder = istDecode(
         datastore=istDatastore(datastore_path),
         decoder="cosid",
         merfish_bits=merfish_bits,
@@ -204,7 +203,7 @@ def _cosine_decode_worker(
             )
 
 
-class _CoSiDDecoder(PixelDecoder):
+class _CoSiDDecoder(istDecode):
     """Retain the native GPU cosine normalization and pixel-calling algorithm."""
 
     def _initialize_decoder(

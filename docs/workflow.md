@@ -132,7 +132,7 @@ the fused image and its pyramid levels.
 
 Select `--decoder iterative` (default) or `--decoder cosid` in
 `ist3d-decode` or `ist3d-sim-decode`. See [decoder settings](api.md#pixel-decoding)
-for the corresponding `PixelDecoder` parameters.
+for the corresponding `istDecode` parameters.
 
 ```bash
 uv run ist3d-decode /path/to/experiment --decoder iterative

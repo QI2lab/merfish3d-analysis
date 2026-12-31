@@ -10,8 +10,7 @@ import tifffile
 from laminar_insets import MOP_TILES, TISSUE_WINDOWS
 from sweep import WORLD, components, registered, retained
 
-from ist3d import istDatastore
-from ist3d.PixelDecoder import PixelDecoder
+from ist3d import istDatastore, istDecode
 from ist3d.utils.dataio import resolve_datastore_path
 from ist3d.utils.local_registration import round_to_world_affine_zyx_um
 
@@ -144,7 +143,7 @@ def prepare(sample: str, source: Path, output: Path, upstream: bool) -> None:
                 calls = registered_merlin(ds, source)
             else:
                 calls = components(ds, sample, name, output, area)
-                decoder = PixelDecoder(
+                decoder = istDecode(
                     ds,
                     merfish_bits=ds.num_bits,
                     num_gpus=0,

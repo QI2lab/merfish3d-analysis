@@ -2,7 +2,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from ist3d.PixelDecoder import PixelDecoder
+from ist3d import istDecode
 
 
 @pytest.mark.unit
@@ -26,7 +26,7 @@ def test_decode_pixels_matches_known_codewords_magnitudes_and_rejections(
     filter_type : str or None
         Optional low-pass filter selection.
     """
-    decoder = PixelDecoder(
+    decoder = istDecode(
         image_datastore, merfish_bits=6, num_gpus=1, verbose=0, excluded_gene_ids=["C"]
     )
     decoder._filter_type = filter_type
@@ -111,7 +111,7 @@ def test_iterative_normalization_saves_and_keeps_memory_consistent(
     empty : bool
         Supply no valid decoded training features.
     """
-    decoder = PixelDecoder(
+    decoder = istDecode(
         image_datastore,
         merfish_bits=6,
         num_gpus=1,

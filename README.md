@@ -104,7 +104,7 @@ uv run ist3d-decode /path/to/experiment --decoder cosid --decode-run-key cosid
 
 Use distinct run keys to keep both sets of learned vectors and transcripts.
 The same `--decoder` choices are available in `ist3d-sim-decode` and through
-`PixelDecoder(datastore, decoder="cosid")`. Both methods share optional
+`istDecode(datastore, decoder="cosid")`. Both methods share optional
 chromatic correction, duplicate removal and blank-fraction filtering.
 See [decoder settings and Python examples](docs/api.md#pixel-decoding).
 

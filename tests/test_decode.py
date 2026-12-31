@@ -4,7 +4,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from ist3d.PixelDecoder import PixelDecoder
+from ist3d import istDecode
 
 
 @pytest.mark.unit
@@ -28,7 +28,7 @@ def test_cosine_pixel_decoding_uses_distance_and_minimum_magnitude(
     resident : bool
         Keep the input and decoding intermediates on the GPU.
     """
-    decoder = PixelDecoder(image_datastore, merfish_bits=6, verbose=0, decoder="cosid")
+    decoder = istDecode(image_datastore, merfish_bits=6, verbose=0, decoder="cosid")
     a, b, c = decoder._codebook_matrix
     traces = np.stack(
         [
@@ -112,7 +112,7 @@ def test_overlap_duplicates_require_same_gene_distinct_tile_and_physical_radius(
     expected : list[int]
         Expected indices of retained detections.
     """
-    decoder = PixelDecoder(
+    decoder = istDecode(
         image_datastore, merfish_bits=4, num_gpus=0, verbose=0, decoder="cosid"
     )
     # A 3-4-5 triangle reaches the inclusive 0.5-micrometer radius.
@@ -144,7 +144,7 @@ def test_within_tile_duplicates_follow_physical_clusters_and_preserve_identity(
     image_datastore : istDatastore
         Synthetic acquisition datastore.
     """
-    decoder = PixelDecoder(
+    decoder = istDecode(
         image_datastore, merfish_bits=4, num_gpus=0, verbose=0, decoder="cosid"
     )
     table = pd.DataFrame(
@@ -252,7 +252,7 @@ def test_default_duplicate_radius_allows_lateral_drift_between_planes(
     table["magnitude_mean"] = 1.0
     for tile in range(2):
         datastore.save_local_decoded_spots(table[table.tile_idx == tile], tile)
-    decoder = PixelDecoder(
+    decoder = istDecode(
         datastore, merfish_bits=6, num_gpus=0, verbose=0, decoder="cosid"
     )
     decoder._load_all_barcodes()
@@ -320,7 +320,7 @@ def test_decode_and_refilter_collapse_shifted_adjacent_plane_copies(
     datastore.save_local_stage_position_zyx_um(np.zeros(3), np.eye(4), tile=0, round=0)
     datastore.save_global_coord_xforms_um(np.eye(4), np.zeros(3), spacing, tile=0)
     run = "duplicate_radius"
-    decoder = PixelDecoder(
+    decoder = istDecode(
         datastore,
         merfish_bits=6,
         num_gpus=1,
@@ -380,7 +380,7 @@ def test_decode_and_extract_generated_transcripts_with_physical_coordinates(
     empty : bool
         Exclude all simulated transcripts from the image.
     """
-    decoder = PixelDecoder(
+    decoder = istDecode(
         image_datastore,
         merfish_bits=6,
         num_gpus=1,
@@ -476,7 +476,7 @@ def test_readout_prediction_precedes_warp_and_crop(
     stored_global : bool
         Save a distinct global transform before loading bits.
     """
-    decoder = PixelDecoder(
+    decoder = istDecode(
         image_datastore,
         merfish_bits=4,
         num_gpus=1,
@@ -567,7 +567,7 @@ def test_unit_codebook_excludes_single_bit_targets(decoder_method, image_datasto
     codebook = image_datastore.codebook.copy()
     codebook.loc[2] = ["single", 1, 0, 0, 0, 0, 0]
     image_datastore.codebook = codebook
-    decoder = PixelDecoder(
+    decoder = istDecode(
         image_datastore, merfish_bits=6, num_gpus=0, verbose=0, decoder=decoder_method
     )
 
@@ -606,7 +606,7 @@ def test_blank_fraction_histogram_includes_upper_edges_and_matches_known_counts(
     expected_ids : list[int]
         Expected retained detection indices.
     """
-    decoder = PixelDecoder(
+    decoder = istDecode(
         image_datastore, merfish_bits=6, num_gpus=1, verbose=0, decoder="cosid"
     )
     decoder._df_barcodes_loaded = pd.DataFrame(
@@ -664,7 +664,7 @@ def test_blank_fraction_groups_equal_bin_scores(
     reached : bool
         Whether the target is achievable.
     """
-    decoder = PixelDecoder(image_datastore, merfish_bits=6, verbose=0, decoder="cosid")
+    decoder = istDecode(image_datastore, merfish_bits=6, verbose=0, decoder="cosid")
     decoder._df_barcodes_loaded = pd.DataFrame(
         {
             "gene_id": ["A", "A", "A", "Blank1"] * 2 + ["A", "Blank1"],
@@ -704,7 +704,7 @@ def test_blank_fraction_handles_constant_features(cuda, image_datastore):
     image_datastore : istDatastore
         Acquisition with one coding and one blank barcode.
     """
-    decoder = PixelDecoder(image_datastore, merfish_bits=6, verbose=0, decoder="cosid")
+    decoder = istDecode(image_datastore, merfish_bits=6, verbose=0, decoder="cosid")
     decoder._df_barcodes_loaded = pd.DataFrame(
         {
             "gene_id": ["A"] * 9 + ["Blank1"],
@@ -815,7 +815,7 @@ def test_bits_decode_in_round_one_before_world_mapping(
         global_affine, [10, 20, 30], [0.5, 0.25, 0.25], tile=0
     )
     datastore = istDatastore(datastore.datastore_path)
-    decoder = PixelDecoder(
+    decoder = istDecode(
         datastore,
         merfish_bits=6,
         num_gpus=1,
@@ -900,7 +900,7 @@ def test_bits_decode_in_round_one_before_world_mapping(
             "coordinate_check", kind, *vectors, metadata=metadata
         )
 
-    named_decoder = PixelDecoder(
+    named_decoder = istDecode(
         datastore,
         merfish_bits=6,
         num_gpus=1,
@@ -974,7 +974,7 @@ def test_blank_fraction_uses_collapsed_transcript_population(
     table["global_y"] = 0.0
     for tile in range(2):
         datastore.save_local_decoded_spots(table.loc[table.tile_idx == tile], tile)
-    decoder = PixelDecoder(datastore, merfish_bits=6, verbose=0, decoder=decoder_method)
+    decoder = istDecode(datastore, merfish_bits=6, verbose=0, decoder=decoder_method)
     decoder.optimize_filtering(assign_to_cells=False)
     diagnostics = decoder._blank_fraction_filter_results
     assert diagnostics["all_histogram"].sum() == 2

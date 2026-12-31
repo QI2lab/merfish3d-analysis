@@ -6,11 +6,10 @@ from pathlib import Path
 
 import pandas as pd
 
-from ist3d import istDatastore
-from ist3d.PixelDecoder import (
+from ist3d import istDatastore, istDecode
+from ist3d.decode import (
     DEFAULT_DECODE_MAGNITUDE_THRESHOLD,
     CosineOptimizationConfig,
-    PixelDecoder,
 )
 from ist3d.utils.cosine import DEFAULT_UFISH_THRESHOLD
 from ist3d.utils.dataio import resolve_datastore_path
@@ -52,7 +51,7 @@ def decode_cosid(
             magnitude_threshold=float(best.fit_magnitude),
         )
         threshold = float(best.ufish_threshold)
-    decoder = PixelDecoder(
+    decoder = istDecode(
         ds,
         decoder="cosid",
         decode_mode="2d",
@@ -103,7 +102,7 @@ def decode_paper(ds: istDatastore) -> None:
     decoder._cleanup()
     decoder.optimize_filtering(assign_to_cells=False)
 
-    decoder = PixelDecoder(
+    decoder = istDecode(
         ds,
         decoder="cosid",
         decode_mode="2d",
@@ -156,7 +155,7 @@ if __name__ == "__main__":
         sys.exit(0)
     if not args.cosid_only:
         print(f"{folder.name} ist3d-iterative", flush=True)
-        decoder = PixelDecoder(
+        decoder = istDecode(
             ds, decoder="iterative", decode_mode="2d", decode_run_key="iterative"
         )
         decoder.optimize_normalization_by_decoding(

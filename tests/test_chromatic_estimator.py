@@ -147,7 +147,7 @@ def test_ufish_ransac_chromatic_fit_from_decoded_volume(
     """
     import pandas as pd
 
-    from ist3d.PixelDecoder import PixelDecoder
+    from ist3d import istDecode
 
     datastore = image_datastore
     spacing = np.array([0.315, 0.108, 0.108])
@@ -199,7 +199,7 @@ def test_ufish_ransac_chromatic_fit_from_decoded_volume(
         spots["sum_decon_pixels"] = float(2000 * volume.sum())
         datastore.save_local_feature_predictor_spots(spots, tile=0, bit=bit)
 
-    decoder = PixelDecoder(
+    decoder = istDecode(
         datastore,
         merfish_bits=6,
         verbose=0,

@@ -57,7 +57,7 @@ DEFAULT_3D_MINIMUM_PIXELS = 16
 DecoderMethod = Literal["iterative", "cosid"]
 
 
-class PixelDecoder:
+class istDecode:
     """Decode a preprocessed ist3d datastore with ist3d-iterative or ist3d-cosid.
 
     Both methods use the same registered acquisition, chromatic estimator,
@@ -101,7 +101,7 @@ class PixelDecoder:
 
     def __new__(
         cls, *args: Any, decoder: DecoderMethod = "iterative", **kwargs: Any
-    ) -> "PixelDecoder":
+    ) -> "istDecode":
         """Select the private decoder implementation.
 
         Parameters
@@ -113,7 +113,7 @@ class PixelDecoder:
         kwargs : dict
             Keyword constructor arguments.
         """
-        if cls is PixelDecoder:
+        if cls is istDecode:
             if decoder == "iterative":
                 from ist3d.decoding._iterative import _IterativeDecoder
 

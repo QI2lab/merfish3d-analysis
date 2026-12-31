@@ -10,11 +10,11 @@ import pandas as pd
 from scoring import SCENARIOS, score_field
 from thresholds import operating_points, sweep
 
-from ist3d import istDatastore
-from ist3d.PixelDecoder import CosineOptimizationConfig, PixelDecoder
+from ist3d import istDatastore, istDecode
 from ist3d.utils.cosine import (
     DEFAULT_DECODE_MAGNITUDE_THRESHOLD,
     DEFAULT_UFISH_THRESHOLD,
+    CosineOptimizationConfig,
 )
 from ist3d.utils.dataio import resolve_datastore_path
 from ist3d.utils.rlgc import _gpu_memory_budget
@@ -86,7 +86,7 @@ def tune(
     elif selected is not None:
         fit_thresholds = (0.5, 0.75, 1.0, 1.25, 1.5)
         decode_thresholds = tuple(i / 4 for i in range(9))
-    decoder = PixelDecoder(
+    decoder = istDecode(
         ds,
         decoder="cosid",
         decode_mode="2d",

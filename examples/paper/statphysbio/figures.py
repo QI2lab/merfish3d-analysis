@@ -7,9 +7,8 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
-from ist3d import istDatastore
+from ist3d import istDatastore, istDecode
 from ist3d.cli.statphysbio_simulation.calculate_F1 import calculate_F1
-from ist3d.PixelDecoder import PixelDecoder
 from ist3d.utils.dataio import resolve_datastore_path
 
 
@@ -39,10 +38,10 @@ def score_serval(source: Path, path: Path, key: str) -> dict:
     )
     affine, origin, spacing = ds.load_global_coord_xforms_um(0)
     _, camera = ds.load_local_stage_position_zyx_um(0, 0)
-    table[["global_z", "global_y", "global_x"]] = PixelDecoder._warp_pixel(
+    table[["global_z", "global_y", "global_x"]] = istDecode._warp_pixel(
         table[["z", "y", "x"]].to_numpy(float), spacing, origin, affine, camera
     )
-    decoder = PixelDecoder(ds, merfish_bits=ds.num_bits, num_gpus=0, verbose=0)
+    decoder = istDecode(ds, merfish_bits=ds.num_bits, num_gpus=0, verbose=0)
     decoder._df_barcodes_loaded = table
     # Include every adjacent pair despite floating-point subtraction at large Z.
     planes = ds.load_local_corrected_image(0, round=0, return_future=None).shape[0]

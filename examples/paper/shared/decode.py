@@ -9,9 +9,9 @@ import cupy as cp
 import numpy as np
 from cucim.skimage.measure import label
 
-from ist3d import istDatastore
+from ist3d import istDatastore, istDecode
 from ist3d.decoding._iterative import _IterativeDecoder
-from ist3d.PixelDecoder import CosineOptimizationConfig, PixelDecoder
+from ist3d.utils.cosine import CosineOptimizationConfig
 from ist3d.utils.dataio import resolve_datastore_path
 
 # Field indices from the comparison, in fitting and independent validation order.
@@ -143,7 +143,7 @@ def make_decoder(
     method: str,
     key: str,
     penalties: tuple[float, float],
-) -> PixelDecoder:
+) -> istDecode:
     """Build a decoder for one named run.
 
     Parameters
@@ -159,7 +159,7 @@ def make_decoder(
     penalties : tuple of float
         CoSiD L2 and entropy coefficients.
     """
-    cls = IterativeDistances if method == "iterative" else PixelDecoder
+    cls = IterativeDistances if method == "iterative" else istDecode
     options = {}
     if method == "iterative":
         options["normalization_features"] = "cells" if sample == "zhuang" else "all"
@@ -180,12 +180,12 @@ def make_decoder(
     )
 
 
-def fit(decoder: PixelDecoder, sample: str, area: int) -> float | tuple[float, float]:
+def fit(decoder: istDecode, sample: str, area: int) -> float | tuple[float, float]:
     """Fit on the screened training fields and return the final magnitude gate.
 
     Parameters
     ----------
-    decoder : PixelDecoder
+    decoder : istDecode
         Named run initialized with the dataset settings.
     sample : str
         Dataset key in FIELDS.

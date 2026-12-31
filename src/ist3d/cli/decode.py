@@ -8,12 +8,11 @@ from typing import Literal
 
 import typer
 
-from ist3d import istDatastore
-from ist3d.PixelDecoder import (
+from ist3d import istDatastore, istDecode
+from ist3d.decode import (
     DEFAULT_DECODE_LOWPASS_SIGMA,
     DEFAULT_DECODE_MAGNITUDE_THRESHOLD,
     DecoderMethod,
-    PixelDecoder,
 )
 from ist3d.utils.cosine import (
     DEFAULT_DECODE_DISTANCE_THRESHOLD,
@@ -330,7 +329,7 @@ def decode_pixels(
             "excluded_gene_ids": excluded_gene_ids,
         }
         iterations = 5 if normalization_iterations is None else normalization_iterations
-    pixel_decoder = PixelDecoder(
+    pixel_decoder = istDecode(
         datastore=datastore,
         decoder=decoder,
         merfish_bits=datastore.num_bits if merfish_bits is None else merfish_bits,

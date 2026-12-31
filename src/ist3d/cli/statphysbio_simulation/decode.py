@@ -9,9 +9,9 @@ from typing import Literal
 import typer
 
 from ist3d import istDatastore
-from ist3d.cli.pixeldecode import _default_magnitude_threshold
-from ist3d.cli.pixeldecode import decode_pixels as decode_ist3d_pixels
-from ist3d.PixelDecoder import (
+from ist3d.cli.decode import _default_magnitude_threshold
+from ist3d.cli.decode import decode_pixels as decode_ist3d_pixels
+from ist3d.decode import (
     DEFAULT_DECODE_LOWPASS_SIGMA,
     DecoderMethod,
 )

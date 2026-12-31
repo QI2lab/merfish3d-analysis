@@ -9,8 +9,7 @@ import numpy as np
 import pandas as pd
 from decode import run_key
 
-from ist3d import istDatastore
-from ist3d.PixelDecoder import PixelDecoder
+from ist3d import istDatastore, istDecode
 from ist3d.utils.dataio import resolve_datastore_path
 
 DISTANCES = (0.25, 0.30, 0.35, 0.40, 0.45, 0.50, 0.5176)
@@ -89,9 +88,7 @@ def registered(ds: istDatastore, tile: int, pixels: np.ndarray) -> np.ndarray:
     affine, origin, spacing = ds.load_global_coord_xforms_um(tile)
     _, camera = ds.load_local_stage_position_zyx_um(tile, 0)
     # Compose in the stored precision before rounding registered coordinates to 0.01 µm.
-    return np.round(
-        PixelDecoder._warp_pixel(pixels, spacing, origin, affine @ camera), 2
-    )
+    return np.round(istDecode._warp_pixel(pixels, spacing, origin, affine @ camera), 2)
 
 
 def components(
@@ -162,13 +159,13 @@ def components(
 
 
 def retained(
-    decoder: PixelDecoder, table: pd.DataFrame, serval: bool, overlap: bool
+    decoder: istDecode, table: pd.DataFrame, serval: bool, overlap: bool
 ) -> pd.DataFrame:
     """Apply the native ist3d collapse and blank filter to a cutoff subset.
 
     Parameters
     ----------
-    decoder : PixelDecoder
+    decoder : istDecode
         Datastore-bound decoder for physical radii and blank frequencies.
     table : pandas.DataFrame
         Components passing the selected mean distance.
@@ -222,7 +219,7 @@ def sweep(
     methods = ["iterative", "cosid", "serval-upstream" if upstream else "serval"]
     for method in methods:
         serval = method.startswith("serval")
-        decoder = PixelDecoder(
+        decoder = istDecode(
             ds, merfish_bits=ds.num_bits, decode_mode="2d", num_gpus=0, verbose=0
         )
         calls = components(ds, sample, method, output, area)
