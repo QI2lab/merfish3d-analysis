@@ -13,7 +13,7 @@ import tifffile
 from joblib import Parallel, delayed
 from published_cosine import PublishedCosineOptimizedPixelDecoder
 from serval.codebook import Codebook
-from serval.decode.pixel import CosineOptimizedPixelDecoder, NearestNeigbourPixelDecoder
+from serval.decode.pixel import NearestNeigbourPixelDecoder
 from serval.decode.utils import get_imgs_hist, get_init_scaling_factors
 from serval.image import ImageStack
 from serval.io.merlin import MerlinDataset
@@ -110,8 +110,6 @@ def run(
     sample: str,
     source: Path,
     output: Path,
-    published: bool,
-    profile: str,
     jobs: int = 1,
 ) -> None:
     """Fit native transforms and decode one experimental sample or simulation.
@@ -124,10 +122,6 @@ def run(
         Original images and released tables.
     output : Path
         Working directory shared with the ist3d example.
-    published : bool
-        Use the comparison's corrected objective instead of the upstream solver.
-    profile : str
-        Simulation profile. Experimental runs use the corresponding paper settings.
     jobs : int, default 1
         CPU workers for independent experimental fields. Reductions keep field order.
     """
@@ -135,11 +129,9 @@ def run(
     np.random.seed(0)
     random.seed(0)
     simulated = sample in ("simulation", "fishsim")
-    if not simulated:
-        profile = "culture" if sample == "culture" else "tissue"
-    folder = output / ("serval" if published else "serval-upstream")
+    folder = output / "serval"
     if simulated:
-        folder /= profile
+        folder /= "synthetic" if sample == "fishsim" else "default"
     folder.mkdir(parents=True, exist_ok=True)
     start = perf_counter()
     workers = Parallel(
@@ -229,34 +221,29 @@ def run(
         return sum(get_imgs_hist(read(fov, z), transforms) for z in range(nz))
 
     options = {}
-    if profile != "default":
+    if sample != "simulation":
         hist = sum(workers(delayed(histogram)(f) for f in fields))
         l2, entropy = {
-            "synthetic": (0.001, 0.01),
+            "fishsim": (0.001, 0.01),
             "culture": (0.01, 2.0),
             "tissue": (0.002, 1.0),
-        }[profile]
+        }["tissue" if sample == "zhuang" else sample]
         options = {
             "pre_scaling_factors": get_init_scaling_factors(hist),
-            "min_area": 2 if profile == "synthetic" else 5,
+            "min_area": 2 if simulated else 5,
             "max_area": 12,
             "penalty_l2": l2,
             "penalty_entropy": entropy,
         }
-        if profile != "synthetic":
+        if not simulated:
             options["max_size"] = 100000
-    cls = (
-        PublishedCosineOptimizedPixelDecoder
-        if published
-        else CosineOptimizedPixelDecoder
-    )
     # The FISHsim synthetic benchmark uses a distinct nearest-neighbor cutoff.
     nearest = (
         NearestNeigbourPixelDecoder(book, max_dist=0.5167, min_norm=1)
         if sample == "fishsim"
         else NearestNeigbourPixelDecoder(book)
     )
-    decoder = cls(book, nearest, **options)
+    decoder = PublishedCosineOptimizedPixelDecoder(book, nearest, **options)
     pipeline = SerialDecodingPipeline(decoder, transforms)
     rng = np.random.default_rng(0)
     schedule = {
@@ -317,7 +304,7 @@ def run(
         del traces
         print(f"Serval fit iteration {iteration + 1}", flush=True)
     np.savetxt(folder / "scaling.txt", decoder.scaling_factors)
-    if profile in ("tissue", "culture"):
+    if not simulated:
         pipeline.img_transforms[-1] = LowPassImageTransform(sigma=0.6)
 
     def predict(f: int) -> int:
@@ -351,18 +338,7 @@ if __name__ == "__main__":
     parser.add_argument("source", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument(
-        "--published",
-        action="store_true",
-        help="Use the corrected comparison objective.",
-    )
-    parser.add_argument(
-        "--profile",
-        choices=["default", "synthetic", "culture"],
-        default="synthetic",
-        help="Simulation only.",
-    )
-    parser.add_argument(
         "--jobs", type=int, default=1, help="Concurrent experimental fields."
     )
     args = parser.parse_args()
-    run(args.sample, args.source, args.output, args.published, args.profile, args.jobs)
+    run(args.sample, args.source, args.output, args.jobs)

@@ -23,15 +23,7 @@ def plan(job: Analysis) -> None:
     for root in (focused, job.output / "defocused"):
         for name in scenarios:
             field = root / name
-            job.add(
-                SHARED / "run_serval.py",
-                "fishsim",
-                field,
-                field,
-                "--published",
-                "--profile",
-                "synthetic",
-            )
+            job.add(SHARED / "run_serval.py", "fishsim", field, field)
             job.add(HERE / "preprocess.py", field)
     job.add(HERE / "scoring.py", job.output)
     job.add(SHARED / "simulation_tables.py", job.output)
