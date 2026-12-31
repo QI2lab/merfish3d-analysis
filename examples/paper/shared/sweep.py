@@ -7,7 +7,6 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
-from decode import run_key
 
 from ist3d import istDatastore, istDecode
 from ist3d.utils.dataio import resolve_datastore_path
@@ -111,11 +110,11 @@ def components(
     tables = []
     columns = ["gene_id", "tile_idx", "area", "distance_min", "distance_mean", *WORLD]
     fields = range(ds.num_tiles)
-    if sample == "zhuang" and method.startswith("serval"):
+    if sample == "zhuang" and method == "serval":
         fields = json.loads((output / "fields.json").read_text())["eligible"]
     targets = ds.codebook["gene_id"]
     for tile in fields:
-        if method.startswith("serval"):
+        if method == "serval":
             path = output / method / f"fov_{tile:03d}_spots.csv.gz"
             table = pd.read_csv(
                 path,
@@ -147,8 +146,7 @@ def components(
                 columns if sample == "zhuang" else [*columns, "z", "y", "x"]
             ].copy()
         else:
-            key = run_key(sample, method, area)
-            table = ds.load_local_decoded_spots(tile, decode_run_key=key)
+            table = ds.load_local_decoded_spots(tile, decode_run_key=method)
             frame = table[[*columns, "magnitude_mean"]].copy()
         frame["gene_id"] = pd.Categorical(frame.gene_id, categories=targets)
         tables.append(frame)
@@ -181,9 +179,8 @@ def sweep(
     sample: str,
     output: Path,
     bulk: Path,
-    area: int,
-    upstream: bool,
     merlin: Path | None,
+    area: int = 2,
 ) -> None:
     """Save curves, full-cutoff gene counts and component sizes for plotting.
 
@@ -195,12 +192,10 @@ def sweep(
         Directory containing the completed method outputs.
     bulk : Path
         Sequencing reference for this panel.
-    area : int
-        Minimum XY component area in pixels.
-    upstream : bool
-        Compare to the unmodified upstream Serval objective.
     merlin : Path or None
         Optional deposited Zhuang calls with no component distances or areas.
+    area : int, default 2
+        Minimum XY component area in pixels.
     """
     ds = istDatastore(resolve_datastore_path(output))
     targets = pd.Index(ds.codebook["gene_id"], name="gene_id")
@@ -208,9 +203,9 @@ def sweep(
     rows, sizes = [], {}
     genes = pd.DataFrame(index=targets)
     distances = (0.25, 0.30, 0.35, 0.40, 0.45, 0.50, 0.5177)
-    methods = ["iterative", "cosid", "serval-upstream" if upstream else "serval"]
+    methods = ["iterative", "cosid", "serval"]
     for method in methods:
-        serval = method.startswith("serval")
+        serval = method == "serval"
         decoder = istDecode(
             ds, merfish_bits=ds.num_bits, decode_mode="2d", num_gpus=0, verbose=0
         )
@@ -251,14 +246,12 @@ def sweep(
                 method="merlin", max_mean_distance=np.nan, **metrics(counts, expression)
             )
         )
-    directory = output / (f"area{area}-upstream" if upstream else f"area{area}")
-    directory.mkdir(exist_ok=True)
-    pd.DataFrame(rows).to_csv(directory / "sweep.csv", index=False)
+    pd.DataFrame(rows).to_csv(output / "sweep.csv", index=False)
     genes.loc[~targets.str.lower().str.startswith("blank")].to_csv(
-        directory / "counts.csv"
+        output / "counts.csv"
     )
     labels = [*(f"{i} px" for i in range(area, 4)), "4-7 px", "8-15 px", ">15 px"]
-    pd.DataFrame(sizes, index=labels).to_csv(directory / "sizes.csv")
+    pd.DataFrame(sizes, index=labels).to_csv(output / "sizes.csv")
 
 
 if __name__ == "__main__":
@@ -266,8 +259,6 @@ if __name__ == "__main__":
     parser.add_argument("sample", choices=["culture", "tissue", "zhuang"])
     parser.add_argument("output", type=Path)
     parser.add_argument("bulk", type=Path)
-    parser.add_argument("--area", type=int, choices=[2, 3], default=3)
     parser.add_argument("--merlin", type=Path)
-    parser.add_argument("--upstream", action="store_true")
     args = parser.parse_args()
-    sweep(args.sample, args.output, args.bulk, args.area, args.upstream, args.merlin)
+    sweep(args.sample, args.output, args.bulk, args.merlin)

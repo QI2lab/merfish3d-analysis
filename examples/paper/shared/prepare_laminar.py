@@ -111,7 +111,7 @@ def projection(ds: istDatastore, source: Path, tile: int, root: Path) -> None:
     )
 
 
-def prepare(sample: str, source: Path, output: Path, upstream: bool) -> None:
+def prepare(sample: str, source: Path, output: Path, area: int = 2) -> None:
     """Export the full comparison and the best available Serval cutoff.
 
     Parameters
@@ -122,25 +122,21 @@ def prepare(sample: str, source: Path, output: Path, upstream: bool) -> None:
         Original release directory.
     output : Path
         Datastore and completed sweep directory.
-    upstream : bool
-        Use the unmodified upstream Serval objective.
+    area : int, default 2
+        Minimum XY component size of the full comparison.
     """
     ds = istDatastore(resolve_datastore_path(output))
-    suffix = "-upstream" if upstream else ""
-    root = output / ("laminar" + suffix) / SAMPLES[sample]
+    root = output / "laminar" / SAMPLES[sample]
     brain = sample == "zhuang"
     rows = []
-    area = 2 if brain else 3
-    directory = output / f"area{area}{suffix}"
-    curves = pd.read_csv(directory / "sweep.csv")
-    counts = pd.read_csv(directory / "counts.csv", index_col=0)
-    for name, curve in curves.groupby("method", sort=False):
-        method = name.removesuffix("-upstream")
+    curves = pd.read_csv(output / "sweep.csv")
+    counts = pd.read_csv(output / "counts.csv", index_col=0)
+    for method, curve in curves.groupby("method", sort=False):
         variants = {"": curve.iloc[-1]}
         if method == "merlin":
             calls = registered_merlin(ds, source)
         else:
-            calls = components(ds, sample, name, output, area)
+            calls = components(ds, sample, method, output, area)
             decoder = istDecode(
                 ds,
                 merfish_bits=ds.num_bits,
@@ -189,7 +185,7 @@ def prepare(sample: str, source: Path, output: Path, upstream: bool) -> None:
             if variant != "cutoff":
                 np.testing.assert_array_equal(
                     genes.gene_id.value_counts().reindex(counts.index, fill_value=0),
-                    counts[name],
+                    counts[method],
                 )
             genes["gene_id"] = genes.gene_id.cat.remove_unused_categories()
             path = Path(METHODS[method]) / f"{area}-pixels" / variant
@@ -219,6 +215,5 @@ if __name__ == "__main__":
     parser.add_argument("sample", choices=SAMPLES)
     parser.add_argument("source", type=Path)
     parser.add_argument("output", type=Path)
-    parser.add_argument("--upstream", action="store_true")
     args = parser.parse_args()
-    prepare(args.sample, args.source, args.output, args.upstream)
+    prepare(args.sample, args.source, args.output)

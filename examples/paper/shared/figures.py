@@ -19,7 +19,6 @@ LABELS = {
     "cosid": "ist3d-CoSiD",
     "serval": "Serval-CoSiD",
     "merlin": "MERlin",
-    "serval-upstream": "Serval-CoSiD (upstream)",
 }
 COLORS = ("#005ca6", "#008451", "#262a30", "#902515")
 MARKERS = ("o", "s", "^", "x")

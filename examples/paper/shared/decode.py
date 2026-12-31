@@ -5,7 +5,6 @@ import json
 from pathlib import Path
 
 from ist3d import istDatastore, istDecode
-from ist3d.utils.cosine import CosineOptimizationConfig
 from ist3d.utils.dataio import resolve_datastore_path
 
 # Field indices from the comparison, in fitting and independent validation order.
@@ -61,99 +60,30 @@ FIELDS = {
 }
 
 
-def make_decoder(
-    ds: istDatastore,
-    sample: str,
-    method: str,
-    key: str,
-    penalties: tuple[float, float] | None = None,
-) -> istDecode:
-    """Build a decoder for one named run.
+def fit(ds: istDatastore, sample: str, method: str) -> istDecode:
+    """Fit normalization and chromatic transforms on the manuscript training fields.
 
     Parameters
     ----------
     ds : istDatastore
-        Preprocessed acquisition.
-    sample : str
-        Culture, tissue or Zhuang profile.
-    method : str
-        Iterative or CoSiD decoding.
-    key : str
-        Datastore run key.
-    penalties : tuple of float or None, default None
-        CoSiD L2 and entropy coefficients. None uses the sample settings.
-    """
-    cosine_config = None
-    if method == "cosid":
-        if penalties is None:
-            penalties = {
-                "culture": (0.001, 1.0),
-                "tissue": (0.01, 0.1),
-                "zhuang": (0.001, 0.01),
-            }[sample]
-        cosine_config = CosineOptimizationConfig(
-            penalty_l2=penalties[0],
-            penalty_entropy=penalties[1],
-            magnitude_threshold=0.25 if sample == "zhuang" else 1.0,
-        )
-    return istDecode(
-        ds,
-        merfish_bits=ds.num_bits,
-        decoder=method,
-        decode_run_key=key,
-        decode_mode="2d",
-        estimate_chromatic_affines=True,
-        cosine_config=cosine_config,
-    )
-
-
-def fit(decoder: istDecode, sample: str, area: int) -> float | tuple[float, float]:
-    """Fit on the screened training fields and return the final magnitude gate.
-
-    Parameters
-    ----------
-    decoder : istDecode
-        Named run initialized with the dataset settings.
-    sample : str
-        Dataset key in FIELDS.
-    area : int
-        Minimum component area used in iterative optimization and prediction.
-    """
-    training = FIELDS[sample][0]
-    iterative = decoder.decoder == "iterative"
-    magnitude = (
-        (0.25 if sample == "zhuang" else 0.7, 10.0)
-        if iterative
-        else (0.25 if sample == "zhuang" else 0.75)
-    )
-    options = (
-        {"minimum_pixels": area, "magnitude_threshold": magnitude} if iterative else {}
-    )
-    decoder.optimize_normalization_by_decoding(
-        n_random_tiles=len(training),
-        tile_indices=training,
-        n_iterations=3 if iterative else 10,
-        **options,
-    )
-    return magnitude
-
-
-def run_key(sample: str, method: str, area: int) -> str:
-    """Name a set of local calls for the measurement and plotting steps.
-
-    Parameters
-    ----------
+        Registered acquisition with independent readout channels.
     sample : str
         Acquisition key in FIELDS.
     method : str
-        Iterative or CoSiD decoder.
-    area : int
-        Minimum XY component size.
+        Iterative or CoSiD normalization.
     """
-    if sample == "zhuang":
-        suffix = "fitmag0.25-mag0.25" if method == "cosid" else "mag0.25"
-        return f"zhuang-{method}-area{area}-xy-rlgc-{suffix}"
-    return f"ist3d-4t1-{sample}-{method}-area-{area}"
+    training = FIELDS[sample][0]
+    decoder = istDecode(
+        ds,
+        merfish_bits=ds.num_bits,
+        decoder=method,
+        decode_run_key=method,
+        estimate_chromatic_affines=True,
+    )
+    decoder.optimize_normalization_by_decoding(
+        n_random_tiles=len(training), tile_indices=training
+    )
+    return decoder
 
 
 def check_fields(ds: istDatastore, sample: str) -> list[int]:
@@ -175,7 +105,7 @@ def check_fields(ds: istDatastore, sample: str) -> list[int]:
     return eligible
 
 
-def run(sample: str, output: Path, method: str, area: int) -> None:
+def run(sample: str, output: Path, method: str) -> None:
     """Decode fields serially, preserving separate profiles and the shared calibration.
 
     Parameters
@@ -186,8 +116,6 @@ def run(sample: str, output: Path, method: str, area: int) -> None:
         Directory containing the preprocessed datastore.
     method : str
         Name of the decoder to fit.
-    area : int
-        Inclusive minimum XY component size.
     """
     ds = istDatastore(resolve_datastore_path(output))
     eligible = check_fields(ds, sample)
@@ -197,20 +125,14 @@ def run(sample: str, output: Path, method: str, area: int) -> None:
             {"eligible": eligible, "training": training, "validation": validation}
         )
     )
-    key = run_key(sample, method, area)
     previous = ds.load_chromatic_affine_transforms_zyx_um()
     try:
         ds.save_chromatic_affine_transforms_zyx_um({})
-        decoder = make_decoder(ds, sample, method, key)
-        magnitude = fit(decoder, sample, area)
-        (output / f"{key}-chromatic.json").write_text(
+        decoder = fit(ds, sample, method)
+        (output / f"{method}-chromatic.json").write_text(
             json.dumps(ds.load_chromatic_affine_transforms_zyx_um())
         )
-        decoder.decode_all_tiles(
-            assign_to_cells=False,
-            minimum_pixels=area,
-            magnitude_threshold=magnitude,
-        )
+        decoder.decode_all_tiles(assign_to_cells=False)
     finally:
         ds.save_chromatic_affine_transforms_zyx_um(previous)
 
@@ -220,6 +142,5 @@ if __name__ == "__main__":
     parser.add_argument("sample", choices=FIELDS)
     parser.add_argument("output", type=Path)
     parser.add_argument("method", choices=("iterative", "cosid"))
-    parser.add_argument("--area", type=int, choices=(2, 3), default=3)
     args = parser.parse_args()
-    run(args.sample, args.output, args.method, args.area)
+    run(args.sample, args.output, args.method)
