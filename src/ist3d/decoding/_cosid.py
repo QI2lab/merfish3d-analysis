@@ -1,17 +1,16 @@
 """Perform GPU-accelerated cosine pixel decoding for MERFISH data."""
 
+from __future__ import annotations
+
 import hashlib
 import os
-from collections.abc import Sequence
 from dataclasses import asdict
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
-import cupy as cp
 import numpy as np
 import pandas as pd
-from cucim.skimage.measure import label
 from tqdm.auto import trange
 
 from ist3d import istDatastore, istDecode
@@ -29,6 +28,11 @@ from ist3d.utils.dataio import time_stamp
 from ist3d.utils.decode_warping import (
     optimizer_calibration_is_applicable,
 )
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+    import cupy as cp
 
 FitStage = Literal["histograms", "chromatic", "training"]
 
@@ -123,8 +127,6 @@ class _CoSiDDecoder(istDecode):
             raise ValueError("CoSiD uses its native training selection.")
         self._normalization_loaded = False
         self._cosine_config = cosine_config or CosineOptimizationConfig()
-        matrix = self._codebook_matrix.astype(np.float32)
-        self._decoding_matrix = matrix / np.linalg.norm(matrix, axis=1, keepdims=True)
 
     def _load_cosine_normalization_vectors(self) -> None:
         """Load the learned histogram and cosine divisors."""
@@ -160,6 +162,8 @@ class _CoSiDDecoder(istDecode):
 
     def _use_host_tile(self) -> None:
         """Move the current FOV to the existing host-buffer fallback."""
+        import cupy as cp
+
         self._release_tile_arrays(keep_image=True)
         self._image_data = cp.asnumpy(self._image_data)
         cp.get_default_memory_pool().free_all_blocks()
@@ -224,6 +228,8 @@ class _CoSiDDecoder(istDecode):
         value : object
             Histograms, training traces and assignments, or paired centers.
         """
+        import cupy as cp
+
         if stage == "histograms":
             return [cp.asnumpy(counts) for counts in value]
         if stage == "training":
@@ -289,6 +295,8 @@ class _CoSiDDecoder(istDecode):
         batches : dict
             Per-tile histograms, in training tile order.
         """
+        import cupy as cp
+
         with cp.cuda.Device(0):
             histograms = [
                 cp.zeros(1, dtype=cp.int64) for _ in range(self._n_merfish_bits)
@@ -335,6 +343,8 @@ class _CoSiDDecoder(istDecode):
         under the inner solver's existing objective or projected-gradient
         tolerance.
         """
+        import cupy as cp
+
         if self._num_gpus < 1 or n_iterations < 1:
             raise ValueError(
                 "Cosine normalization requires at least one GPU and iteration."
@@ -508,6 +518,8 @@ class _CoSiDDecoder(istDecode):
             Scaled BYX intensities, magnitude YX, distance YX, and decoded
             YX codeword indices (-1 for rejected pixels).
         """
+        import cupy as cp
+
         traces = cp.asarray(image, dtype=cp.float32).reshape(self._n_merfish_bits, -1)
         prescaling = cp.asarray(self._histogram_divisors, dtype=cp.float32)
         divisors = cp.asarray(self._cosine_divisors, dtype=cp.float32)
@@ -553,6 +565,8 @@ class _CoSiDDecoder(istDecode):
         gpu_id : int, default 0
             CUDA device index.
         """
+        import cupy as cp
+
         validate_decode_thresholds(magnitude_threshold, distance_threshold)
         shape = self._image_data.shape
         xp = cp if isinstance(self._image_data, cp.ndarray) else np
@@ -606,6 +620,9 @@ class _CoSiDDecoder(istDecode):
         str, optional
             Selection fingerprint when return_signature is True.
         """
+        import cupy as cp
+        from cucim.skimage.measure import label
+
         config = self._cosine_config
         traces = []
         assignments = []
@@ -693,6 +710,9 @@ class _CoSiDDecoder(istDecode):
         gpu_id : int, default 0
             CUDA device index.
         """
+        import cupy as cp
+        from cucim.skimage.measure import label
+
         if minimum_pixels < 1 or int(minimum_pixels) != minimum_pixels:
             raise ValueError("minimum_pixels must be a positive integer.")
         with cp.cuda.Device(gpu_id):
@@ -861,6 +881,8 @@ class _CoSiDDecoder(istDecode):
 
     def _display_results(self) -> None:
         """Display masked images, scaled intensities, and retained assignments."""
+        import cupy as cp
+
         from ist3d.viewer.diagnostics import show_diagnostic_images
 
         decoded = cp.asnumpy(self._decoded_image)
@@ -950,6 +972,8 @@ class _CoSiDDecoder(istDecode):
             when return_results is True. Distances outside retained components
             are NaN.
         """
+        import cupy as cp
+
         self._load_cosine_normalization_vectors()
         self._tile_idx = tile_idx
         self._barcodes_filtered = False

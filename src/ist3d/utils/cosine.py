@@ -4,18 +4,24 @@ The cosine objective and training-region selection follow CoSiD
 (Tsui et al., doi:10.1093/bioinformatics/btag707).
 """
 
-from collections.abc import Callable, Sequence
+from __future__ import annotations
+
 from dataclasses import dataclass
 from math import isfinite
+from typing import TYPE_CHECKING
 
-import cupy as cp
 import numpy as np
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Sequence
+
+    import cupy as cp
 
 DEFAULT_DECODE_DISTANCE_THRESHOLD = 0.5176
 DEFAULT_DECODE_MAGNITUDE_THRESHOLD = 0.75
 DEFAULT_UFISH_THRESHOLD = 0.05
 COSINE_GRADIENT_TOLERANCE = 1e-5
-COSINE_LOSS_TOLERANCE = 1e7 * cp.finfo(cp.float64).eps
+COSINE_LOSS_TOLERANCE = 1e7 * np.finfo(np.float64).eps
 
 
 @dataclass(frozen=True)
@@ -102,6 +108,8 @@ def readout_histograms(images: np.ndarray | cp.ndarray) -> list[cp.ndarray]:
     list of cupy.ndarray
         Integer intensity histogram for each readout, including the zero bin.
     """
+    import cupy as cp
+
     histograms = []
     for image in images:
         image = cp.asarray(image)
@@ -136,6 +144,8 @@ def histogram_divisors(
     cupy.ndarray
         Prescaling divisors in readout order.
     """
+    import cupy as cp
+
     divisors = cp.empty(len(histograms), dtype=cp.float64)
     for bit, counts in enumerate(histograms):
         cumulative = cp.cumsum(cp.asarray(counts), dtype=cp.float64)
@@ -180,6 +190,8 @@ def cosine_loss(
     cupy.ndarray
         Derivative with respect to the readout divisors.
     """
+    import cupy as cp
+
     divisors = cp.asarray(divisors, dtype=cp.float64)
     codebook = cp.asarray(codebook)
     n_bits = divisors.size
@@ -261,6 +273,8 @@ def _bounded_bfgs(
     quasi-Newton search fails, backtrack along the projected gradient until a
     step succeeds or no distinct trial is representable.
     """
+    import cupy as cp
+
     values = cp.maximum(cp.asarray(initial, dtype=cp.float64), lower_bound)
     loss, gradient = objective(values)
     if diagnostics is not None:
@@ -390,6 +404,8 @@ def fit_cosine_divisors(
     cupy.ndarray
         Optimized per-readout divisors.
     """
+    import cupy as cp
+
     codebook = cp.asarray(codebook)
     if not any(len(ids) for ids in assignments):
         raise ValueError("No pixels met the cosine normalization training criteria.")

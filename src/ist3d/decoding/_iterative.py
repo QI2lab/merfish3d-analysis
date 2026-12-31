@@ -1,22 +1,18 @@
 """Foreground/background normalization and soft-decision pixel decoding."""
 
+from __future__ import annotations
+
 import gc
 import tempfile
 import warnings
-from collections.abc import Sequence
 from functools import cached_property
 from pathlib import Path
 from random import sample
-from typing import Literal, cast
+from typing import TYPE_CHECKING, Literal, cast
 
-import cupy as cp
 import numpy as np
 import pandas as pd
 import shapely
-from cucim.skimage.measure import label
-from cucim.skimage.measure import regionprops_table as gpu_regionprops_table
-from cucim.skimage.morphology import remove_small_objects
-from cupyx.scipy.ndimage import gaussian_filter
 from shapely.geometry import Polygon
 from skimage.draw import polygon as rasterize_polygon
 from skimage.measure import regionprops_table
@@ -30,11 +26,17 @@ from ist3d.decode import (
     DEFAULT_DECODE_MAGNITUDE_THRESHOLD,
     _decode_tiles,
 )
-from ist3d.utils.cosine import CosineOptimizationConfig
 from ist3d.utils.dataio import time_stamp
 from ist3d.utils.decode_warping import (
     optimizer_calibration_is_applicable,
 )
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+    import cupy as cp
+
+    from ist3d.utils.cosine import CosineOptimizationConfig
 
 warnings.filterwarnings(
     "ignore",
@@ -76,11 +78,6 @@ class _IterativeDecoder(istDecode):
         ) = self._resolve_excluded_gene_ids(excluded_gene_ids)
         self._pixel_assignment_threshold = DEFAULT_DECODE_DISTANCE_THRESHOLD
         self._transcript_distance_threshold = DEFAULT_DECODE_DISTANCE_THRESHOLD
-        with cp.cuda.Device(0):
-            matrix = cp.asarray(self._codebook_matrix)
-            magnitudes = cp.linalg.norm(matrix, axis=1, keepdims=True)
-            magnitudes[magnitudes == 0] = 1
-            self._decoding_matrix = cp.asnumpy(matrix / magnitudes)
         self._optimize_normalization_weights = False
         self._global_normalization_loaded = False
         self._iterative_normalization_loaded = False
@@ -336,7 +333,10 @@ class _IterativeDecoder(istDecode):
         """
         if not excluded_codeword_indices:
             return
-        array_module = cp.get_array_module(decoded_trace)
+        if isinstance(decoded_trace, np.ndarray):
+            array_module = np
+        else:
+            import cupy as array_module
         excluded_indices = array_module.asarray(
             excluded_codeword_indices,
             dtype=codebook_index_trace.dtype,
@@ -355,6 +355,8 @@ class _IterativeDecoder(istDecode):
         background_vector : numpy.ndarray
             Bit-wise intensity backgrounds.
         """
+        import cupy as cp
+
         normalization_vector = np.asarray(normalization_vector)
         background_vector = np.asarray(background_vector)
         if (
@@ -394,6 +396,8 @@ class _IterativeDecoder(istDecode):
             Lowpass sigma applied to ``data * prediction`` before estimating
             the global background and foreground normalization vectors.
         """
+        import cupy as cp
+
         self._global_normalization_loaded = False
         with cp.cuda.Device(gpu_id):
             normalization_vector, background_vector, metadata = (
@@ -447,6 +451,8 @@ class _IterativeDecoder(istDecode):
             background is subtracted before clipping at zero and selecting
             the upper tail for foreground normalization.
         """
+        import cupy as cp
+
         lower = background is None
         tails = []
         for index in trange(
@@ -510,6 +516,8 @@ class _IterativeDecoder(istDecode):
             percentile samples include only tile pixels inside those cells
             (extruded across Z). The 'all' setting uses all tile pixels.
         """
+        import cupy as cp
+
         with cp.cuda.Device(gpu_id):
             effective_lowpass_sigma = self._effective_lowpass_sigma(lowpass_sigma)
             if tile_indices is not None:
@@ -611,6 +619,8 @@ class _IterativeDecoder(istDecode):
         gpu_id : int, default = 0
             CUDA device index used for this operation.
         """
+        import cupy as cp
+
         self._iterative_normalization_loaded = False
         with cp.cuda.Device(gpu_id):
             normalization_vector, background_vector, metadata = (
@@ -656,6 +666,8 @@ class _IterativeDecoder(istDecode):
         gpu_id : int, default = 0
             CUDA device index used for this operation.
         """
+        import cupy as cp
+
         with cp.cuda.Device(gpu_id):
             if self._iterative_normalization_vector is None:
                 bits = slice(self._n_merfish_bits)
@@ -733,6 +745,9 @@ class _IterativeDecoder(istDecode):
         cupy.ndarray
             Filtered image. No post-filter intensity rescaling is applied.
         """
+        import cupy as cp
+        from cupyx.scipy.ndimage import gaussian_filter
+
         if sigma is None or np.any(np.asarray(sigma, dtype=float) == 0):
             return image
         if self._is_3D:
@@ -775,6 +790,8 @@ class _IterativeDecoder(istDecode):
         gpu_id : int, default 0
             Local CUDA device index.
         """
+        import cupy as cp
+
         bits, planes, height, width = self._image_data.shape
         shape = (planes, height, width)
         self._decoded_image = np.empty(shape, dtype=np.int16)
@@ -849,6 +866,11 @@ class _IterativeDecoder(istDecode):
         ``distance_min`` from the voxelwise distance image and filtered locally
         against the exact transcript-distance threshold before saving.
         """
+        import cupy as cp
+        from cucim.skimage.measure import label
+        from cucim.skimage.measure import regionprops_table as gpu_regionprops_table
+        from cucim.skimage.morphology import remove_small_objects
+
         with cp.cuda.Device(gpu_id):
             if self._verbose > 1:
                 print("extract barcodes")
@@ -1189,6 +1211,8 @@ class _IterativeDecoder(istDecode):
             4. Distance image.
             5. Decoded image.
         """
+        import cupy as cp
+
         with cp.cuda.Device(gpu_id):
             magnitude_threshold, minimum_pixels = self._decode_thresholds(
                 magnitude_threshold, minimum_pixels
@@ -1273,6 +1297,8 @@ class _IterativeDecoder(istDecode):
             codewords remain in the nearest-neighbor search but their winning
             assignments are marked as background.
         """
+        import cupy as cp
+
         if self._num_gpus < 1:
             raise RuntimeError("No GPUs allocated.")
         magnitude_threshold, minimum_pixels = self._decode_thresholds(

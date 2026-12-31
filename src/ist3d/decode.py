@@ -1,19 +1,17 @@
 """Select the ist3d decoder and share transcript postprocessing."""
 
+from __future__ import annotations
+
 import gc
 import itertools
 import os
 import warnings
-from collections.abc import Iterable, Sequence
-from pathlib import Path
 from random import sample
 from typing import TYPE_CHECKING, Any, Literal, cast
 
-import cupy as cp
 import numpy as np
 import pandas as pd
 import shapely
-from cupyx.scipy.spatial import KDTree
 from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
 from scipy.spatial import cKDTree
@@ -22,25 +20,19 @@ from tqdm import tqdm
 from ist3d import istDatastore
 from ist3d._gpu import _is_gpu_memory_error, run_gpu_workers
 from ist3d.utils.chromatic import (
-    ChromaticAffineEstimationConfig as ChromaticAffineEstimationConfig,
-)
-from ist3d.utils.chromatic import (
+    ChromaticAffineEstimationConfig,
     fit_rna_chromatic_affine,
     ufish_weighted_centroids,
 )
 from ist3d.utils.cosine import (
-    DEFAULT_DECODE_DISTANCE_THRESHOLD as DEFAULT_DECODE_DISTANCE_THRESHOLD,
+    DEFAULT_DECODE_DISTANCE_THRESHOLD,
+    DEFAULT_UFISH_THRESHOLD,
+    CosineOptimizationConfig,
+    validate_decode_thresholds,
 )
 from ist3d.utils.cosine import (
     DEFAULT_DECODE_MAGNITUDE_THRESHOLD as COSID_DECODE_MAGNITUDE_THRESHOLD,
 )
-from ist3d.utils.cosine import (
-    DEFAULT_UFISH_THRESHOLD as DEFAULT_UFISH_THRESHOLD,
-)
-from ist3d.utils.cosine import (
-    CosineOptimizationConfig as CosineOptimizationConfig,
-)
-from ist3d.utils.cosine import validate_decode_thresholds
 from ist3d.utils.dataio import time_stamp
 from ist3d.utils.decode_warping import (
     load_bit_round_transform_zyx_um,
@@ -53,6 +45,10 @@ from ist3d.utils.decode_warping import (
 from ist3d.utils.imageprocessing import image_has_signal
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable, Sequence
+    from pathlib import Path
+
+    import cupy as cp
     from tensorstore import TensorStore
 
 DEFAULT_DECODE_LOWPASS_SIGMA = (3.0, 1.0, 1.0)
@@ -148,7 +144,7 @@ class istDecode:
 
     def __new__(
         cls, *args: Any, decoder: DecoderMethod = "iterative", **kwargs: Any
-    ) -> "istDecode":
+    ) -> istDecode:
         """Select the private decoder implementation.
 
         Parameters
@@ -286,6 +282,12 @@ class istDecode:
             selected = bits.astype(np.int8, copy=False).sum(axis=1) != 1
             self._codebook_matrix = bits[selected].astype(int, copy=False)
 
+        # CoSiD trains on float32 unit vectors. Iterative scaling uses float64.
+        dtype = np.float32 if self._decoder == "cosid" else np.float64
+        matrix = self._codebook_matrix.astype(dtype)
+        lengths = np.linalg.norm(matrix, axis=1, keepdims=True)
+        lengths[lengths == 0] = 1
+        self._decoding_matrix = matrix / lengths
         genes = codebook.loc[selected, "gene_id"]
         self._gene_ids = genes.tolist()
         self._barcode_count = len(genes)
@@ -555,6 +557,8 @@ class istDecode:
         tile_indices : Sequence[int] or None, default None
             Explicit zero-based candidates. Inspect all unique candidates.
         """
+        import cupy as cp
+
         if count < 1:
             raise ValueError("The normalization tile count must be at least one.")
         all_tiles = list(range(len(self._datastore.tile_ids)))
@@ -639,6 +643,8 @@ class istDecode:
         numpy.ndarray or cupy.ndarray
             Registered float32 ZYX intensities.
         """
+        import cupy as cp
+
         readout, prediction = self._datastore.load_local_decode_images(
             tile, bit, return_future=not synchronous
         )
@@ -688,6 +694,8 @@ class istDecode:
 
     def _cleanup(self) -> None:
         """Release the current FOV and CuPy memory pools."""
+        import cupy as cp
+
         self._release_tile_arrays()
         gc.collect()
         with cp.cuda.Device(self._active_gpu_id):
@@ -703,6 +711,8 @@ class istDecode:
         gpu_id : int, default 0
             Local CUDA device used for loading and interpolation.
         """
+        import cupy as cp
+
         self._cleanup()
         self._active_gpu_id = gpu_id
         with cp.cuda.Device(gpu_id):
@@ -726,6 +736,8 @@ class istDecode:
         return_gpu : bool
             Retain the full BZYX array on the device when memory permits.
         """
+        import cupy as cp
+
         images = None
         for bit_index, bit_id in enumerate(self._decoding_bit_ids()):
             warped_data = self._load_registered_bit(
@@ -763,6 +775,7 @@ class istDecode:
         cupy.ndarray
             Nearest zero-based codeword indices.
         """
+        import cupy as cp
         from cuvs.distance import pairwise_distance
 
         matrix = cp.asarray(codebook_matrix, dtype=cp.float32)
@@ -833,6 +846,9 @@ class istDecode:
             Source and reference centers in physical ZYX microns, followed by
             correspondence weight, grouped by alternate wavelength.
         """
+        import cupy as cp
+        from cupyx.scipy.spatial import KDTree
+
         config = self._chromatic_affine_config
         table = table.loc[
             table.area.ge(config.min_area)
@@ -1001,6 +1017,8 @@ class istDecode:
         bool
             Whether any physical correction changed.
         """
+        import cupy as cp
+
         wavelengths = sorted(
             {
                 float(self._datastore.load_local_wavelengths_um(tile=0, bit=bit)[1])
@@ -1163,7 +1181,10 @@ class istDecode:
         transformed_space_point : numpy.ndarray or cupy.ndarray
             Global Z, Y, X coordinates in micrometers.
         """
-        xp = cp.get_array_module(pixel_space_point)
+        if isinstance(pixel_space_point, np.ndarray):
+            xp = np
+        else:
+            import cupy as xp
         physical_space_point = xp.asarray(
             pixel_space_point, dtype=xp.float64
         ) * xp.asarray(spacing) + xp.asarray(origin)
@@ -1213,6 +1234,8 @@ class istDecode:
         vector_distance_bins : Sequence[float] or None
             Minimum unit-codeword distance bin edges. None uses equal-width bins.
         """
+        import cupy as cp
+
         columns = ["magnitude_mean", "area", "distance_min"]
         missing = sorted({"gene_id", *columns} - set(self._df_barcodes_loaded.columns))
         if missing:
@@ -1566,6 +1589,10 @@ class istDecode:
         np.ndarray
             Copy of the latest decoded ZYX label image, or an empty array before decoding.
         """
+        import cupy as cp
+
         if not hasattr(self, "_decoded_image"):
             return np.empty((0,), dtype=np.int16)
-        return cp.asnumpy(self._decoded_image).copy()
+        if isinstance(self._decoded_image, np.ndarray):
+            return self._decoded_image.copy()
+        return cp.asnumpy(self._decoded_image)
