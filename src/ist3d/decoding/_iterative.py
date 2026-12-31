@@ -447,10 +447,8 @@ class _IterativeDecoder(istDecode):
                         self._worker_settings(),
                         excluded_gene_ids=self._optimization_excluded_gene_ids,
                     ),
-                    dict(
-                        options,
-                        normalization_method="iterative" if iteration else "global",
-                    ),
+                    options,
+                    "iterative" if iteration else "global",
                     0,
                     Path(temp_dir),
                 )

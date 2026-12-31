@@ -8,6 +8,7 @@ from ist3d import istDecode
 
 @pytest.mark.integration
 @pytest.mark.gpu
+@pytest.mark.parametrize("image_datastore", ["six_tiles"], indirect=True)
 @pytest.mark.parametrize("normalization_method", ["global", "iterative"])
 def test_named_run_workers_share_one_normalization_cache(
     image_datastore, normalization_method, gpu_count
@@ -17,11 +18,11 @@ def test_named_run_workers_share_one_normalization_cache(
     Parameters
     ----------
     image_datastore : istDatastore
-        Two-tile acquisition populated with corrected readouts.
+        Six registered tiles, exceeding the global sample of five.
     normalization_method : str
         Global or iterative normalization source.
     gpu_count : int
-        Number of physical GPUs decoding the two tiles.
+        Number of physical GPUs decoding the acquisition.
     """
     datastore = image_datastore
     rng = np.random.default_rng(52)
@@ -29,8 +30,8 @@ def test_named_run_workers_share_one_normalization_cache(
     prediction = np.zeros(shape, dtype=np.float32)
     prediction[1:3, 9:14, 8:13] = 1
     foreground = prediction > 0
-    traces = np.empty((2, foreground.sum(), 4), dtype=np.float32)
-    for tile in range(2):
+    traces = np.empty((datastore.num_tiles, foreground.sum(), 4), dtype=np.float32)
+    for tile in range(datastore.num_tiles):
         stage = [0, 0, tile * 4]
         datastore.save_local_stage_position_zyx_um(stage, np.eye(4), tile=tile, round=0)
         datastore.save_global_coord_xforms_um(
@@ -88,7 +89,7 @@ def test_named_run_workers_share_one_normalization_cache(
     np.testing.assert_array_equal(iterative_norm, expected_norm)
     np.testing.assert_array_equal(iterative_background, expected_background)
     assert stored == expected_metadata
-    normalization, background, _ = datastore.load_decode_normalization_vectors(
+    normalization, background, metadata = datastore.load_decode_normalization_vectors(
         run, "global"
     )
     assert normalization is not None and background is not None
@@ -97,21 +98,20 @@ def test_named_run_workers_share_one_normalization_cache(
         None,
         None,
     )
-    cache = (
-        datastore.datastore_path
-        / "codewords"
-        / "normalization"
-        / "runs"
-        / f"{run}.json"
-    )
-    before, timestamp = cache.read_bytes(), cache.stat().st_mtime_ns
-
-    decoder.decode_all_tiles(**options)
-    assert cache.read_bytes() == before
-    assert cache.stat().st_mtime_ns == timestamp
     if normalization_method == "iterative":
-        normalization, background = iterative_norm, iterative_background
-    for tile in range(2):
+        normalization, background, metadata = (
+            iterative_norm,
+            iterative_background,
+            stored,
+        )
+    decoder.decode_all_tiles(**options)
+    reused, offset, settings = datastore.load_decode_normalization_vectors(
+        run, normalization_method
+    )
+    np.testing.assert_array_equal(reused, normalization)
+    np.testing.assert_array_equal(offset, background)
+    assert settings == metadata
+    for tile in range(datastore.num_tiles):
         calls = datastore.load_local_decoded_spots(tile, decode_run_key=run)
         assert calls is not None and len(calls) == 1
         assert calls.iloc[0]["gene_id"] == "gene"

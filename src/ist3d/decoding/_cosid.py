@@ -102,7 +102,8 @@ class _CoSiDDecoder(istDecode):
         """
         if excluded_gene_ids:
             raise ValueError("Codeword exclusions require ist3d-iterative.")
-        self._normalization_loaded = False
+        self._histogram_divisors = None
+        self._cosine_divisors = None
         self._cosine_config = cosine_config or CosineOptimizationConfig()
 
     def _prepare_normalization_state(
@@ -119,8 +120,6 @@ class _CoSiDDecoder(istDecode):
         """
         if normalization_method != "iterative":
             raise ValueError("normalization_method requires ist3d-iterative.")
-        if self._normalization_loaded:
-            return
         prescaling, divisors, metadata = (
             self._datastore.load_decode_normalization_vectors(
                 self._decode_run_key, "cosid"
@@ -136,7 +135,6 @@ class _CoSiDDecoder(istDecode):
             )
         self._histogram_divisors = prescaling
         self._cosine_divisors = divisors
-        self._normalization_loaded = True
 
     def _collect_fit_tile(
         self, stage: FitStage, iteration: int, gpu_id: int = 0
@@ -226,8 +224,8 @@ class _CoSiDDecoder(istDecode):
                 self._num_gpus,
                 self._datastore.datastore_path,
                 self._worker_settings(),
-                getattr(self, "_histogram_divisors", None),
-                getattr(self, "_cosine_divisors", None),
+                self._histogram_divisors,
+                self._cosine_divisors,
                 stage,
                 iteration,
                 directory,
@@ -296,7 +294,6 @@ class _CoSiDDecoder(istDecode):
         import cupy as cp
 
         config = self._cosine_config
-        self._normalization_loaded = False
         batches = self._fit_measurements(tiles, "histograms", cache)
         self._histogram_divisors = self._fit_histogram_divisors(batches)
         del batches
@@ -355,7 +352,6 @@ class _CoSiDDecoder(istDecode):
                 else None,
             },
         )
-        self._normalization_loaded = True
 
     def _scale_traces(self, traces: cp.ndarray) -> cp.ndarray:
         """Apply histogram and cosine divisors to each readout.

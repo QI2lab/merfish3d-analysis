@@ -57,6 +57,7 @@ def _decode_tiles(
     path: Path,
     settings: dict,
     options: dict,
+    normalization_method: Literal["iterative", "global", "none"],
     verbose: int,
     fit_directory: Path | None = None,
 ) -> None:
@@ -71,23 +72,29 @@ def _decode_tiles(
     settings : dict
         Decoder constructor arguments for this acquisition.
     options : dict
-        Single-tile thresholds and normalization settings.
+        Pixel and component thresholds shared by all tiles.
+    normalization_method : {"iterative", "global", "none"}
+        Normalization source for the batch.
     verbose : int
         Progress verbosity in the parent.
     fit_directory : Path or None
         Destination for temporary iterative fit tables. None saves final calls.
     """
     decoder = istDecode(istDatastore(path), **settings)
-    if fit_directory is not None:
-        decoder._fitting_transcripts = True
-    for tile in tqdm(
-        tiles, desc="Decoding tiles", leave=False, disable=None if verbose else True
-    ):
-        decoder.decode_one_tile(tile, **options)
-        if fit_directory is None:
-            decoder.save_decoded_barcodes()
-        else:
-            decoder._df_barcodes.to_parquet(fit_directory / f"tile{tile:04d}.parquet")
+    decoder._fitting_transcripts = fit_directory is not None
+    with _gpu_memory_budget(0):
+        decoder._prepare_normalization_state(normalization_method)
+        for tile in tqdm(
+            tiles, desc="Decoding tiles", leave=False, disable=None if verbose else True
+        ):
+            decoder._load_bit_data(tile)
+            decoder._decode_loaded_tile(**options)
+            if fit_directory is None:
+                decoder.save_decoded_barcodes()
+            else:
+                decoder._df_barcodes.to_parquet(
+                    fit_directory / f"tile{tile:04d}.parquet"
+                )
 
 
 class istDecode:
@@ -539,7 +546,8 @@ class istDecode:
             self._num_gpus,
             self._datastore.datastore_path,
             self._worker_settings(),
-            dict(options, normalization_method=normalization_method),
+            options,
+            normalization_method,
             self._verbose,
         )
         self.optimize_filtering(
