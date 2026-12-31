@@ -12,10 +12,6 @@ from ist3d import istDatastore, istPreprocess
 from ist3d.preprocess import GlobalRegistrationConfig
 from ist3d.utils.chromatic import generate_channel_psfs
 
-SPACING = np.array([0.3, 0.1, 0.1])
-SHIFTS = [(0, 0, 0), (1, 2, -2), (-1, -2, 2)]
-BEADS = np.array([(10, 32, 32), (10, 96, 160)])
-
 
 @pytest.fixture
 def acquisition(image_datastore):
@@ -27,12 +23,14 @@ def acquisition(image_datastore):
         Two tiles with four barcode bits and two stains in the final round.
     """
     store = image_datastore
-    store.voxel_size_zyx_um = SPACING
+    shifts = ((0, 0, 0), (1, 2, -2), (-1, -2, 2))
+    beads = np.array([(10, 32, 32), (10, 96, 160)])
+    store.voxel_size_zyx_um = [0.3, 0.1, 0.1]
     store.tile_overlap = 0.5
     wavelengths = [(0.488, 0.520), (0.635, 0.670), (0.561, 0.580)]
     psfs = generate_channel_psfs(
         num_z=21,
-        voxel_size_zyx_um=tuple(SPACING),
+        voxel_size_zyx_um=tuple(store.voxel_size_zyx_um),
         wavelengths_um=[em for _, em in wavelengths],
     )
     store.channel_psfs = psfs
@@ -42,7 +40,7 @@ def acquisition(image_datastore):
     fiducial[tuple(points.T)] = rng.uniform(10000, 60000, len(points))
     fiducial = gaussian_filter(fiducial, (0.7, 1.5, 1.5))
     emitters = np.zeros_like(fiducial)
-    emitters[tuple(BEADS.T)] = 60000
+    emitters[tuple(beads.T)] = 60000
     stains = [gaussian_filter(emitters * 100, (1, s, s)) for s in (4, 8)]
     angle = np.deg2rad(5)
     camera = np.eye(4)
@@ -51,7 +49,7 @@ def acquisition(image_datastore):
         storage = {"chunks": (7, 64, 64), "shards": (21, 128, 128)} if tile else {}
         # The second stage reading falls eight pixels short of the actual step.
         stage = [10, 20, 30 + tile * 5.6]
-        for r, drift in enumerate(SHIFTS):
+        for r, drift in enumerate(shifts):
             store.save_local_stage_position_zyx_um(stage, camera, tile, r)
             coords = np.indices((21, 128, 128), dtype=np.float32)
             coords -= np.asarray(drift)[:, None, None, None]
@@ -69,7 +67,7 @@ def acquisition(image_datastore):
                     wavelengths[c], tile, round=r, channel=c
                 )
     store.datastore_state = {"Corrected": True}
-    return istDatastore(store.datastore_path)
+    return istDatastore(store.datastore_path), shifts, beads
 
 
 @pytest.mark.integration
@@ -82,15 +80,17 @@ def test_register_all_tiles(gpu_count, acquisition):
     ----------
     gpu_count : int
         Physical GPUs assigned to the spawned workers.
-    acquisition : istDatastore
-        Corrected volumes on the native ZYX grid.
+    acquisition : tuple
+        Corrected datastore, round shifts and bead positions in ZYX pixels.
     """
     from ist3d.PixelDecoder import PixelDecoder
     from ist3d.viewer.models import WarpChainOptions
     from ist3d.viewer.warping import load_local_warped_image_channels
 
+    store, shifts, beads = acquisition
+    native_spacing = store.voxel_size_zyx_um
     processor = istPreprocess(
-        acquisition,
+        store,
         decon_readout=True,
         num_gpus=gpu_count,
         global_registration=True,
@@ -100,7 +100,7 @@ def test_register_all_tiles(gpu_count, acquisition):
     )
     processor.register_all_tiles()
 
-    store = istDatastore(acquisition.datastore_path)
+    store = istDatastore(store.datastore_path)
     decoder = PixelDecoder(store, merfish_bits=store.num_bits, verbose=0)
     open_group(store.tile_scene_path).validate(strict=True)
     for flag in ("LocalRegistered", "GlobalRegistered", "Fused"):
@@ -111,10 +111,10 @@ def test_register_all_tiles(gpu_count, acquisition):
         np.testing.assert_array_equal(
             store.load_local_round_transform_zyx_um(tile, 0), np.eye(4)
         )
-        for r, shift in enumerate(SHIFTS[1:], 1):
+        for r, shift in enumerate(shifts[1:], 1):
             local = store.load_local_round_transform_zyx_um(tile, r)
             assert local is not None
-            np.testing.assert_allclose(local[:3, 3] / SPACING, shift, atol=0.5)
+            np.testing.assert_allclose(local[:3, 3] / native_spacing, shift, atol=0.5)
             field = store.load_local_sofima_flow_field(
                 tile=tile, round=r, return_future=False
             )
@@ -174,7 +174,7 @@ def test_register_all_tiles(gpu_count, acquisition):
             assert prediction.max() > 0.5
             aligned, _ = decoder._load_registered_bit(tile, bit_id, gpu_id=0)
             peak = np.unravel_index(aligned.argmax(), aligned.shape)
-            np.testing.assert_allclose(peak, BEADS[tile] - [0, 0, 64 * tile], atol=1)
+            np.testing.assert_allclose(peak, beads[tile] - [0, 0, 64 * tile], atol=1)
         for r, c in store.auxiliary_channels:
             assert (
                 store.local_image_path(tile, "decon_data", round=r, channel=c)
@@ -211,7 +211,7 @@ def test_register_all_tiles(gpu_count, acquisition):
         assert isinstance(stain, np.ndarray)
         assert stain.shape == fused.shape
         np.testing.assert_allclose(attrs["origin_zyx_um"], origin)
-        for bead in BEADS:
-            world = camera[:3, :3] @ (stage + bead * SPACING)
+        for bead in beads:
+            world = camera[:3, :3] @ (stage + bead * native_spacing)
             z, y, x = np.rint((world - origin) / spacing).astype(int)
             assert stain[z, y, x] > 0.8 * stain.max()

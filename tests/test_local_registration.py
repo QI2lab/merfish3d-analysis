@@ -10,44 +10,18 @@ from ist3d.utils.local_registration import (
     register_pair_to_fixed,
 )
 
-SPACING_ZYX_UM = (0.32, 0.098, 0.098)
 
+def _pull_shift_px(fixed: np.ndarray, moving: np.ndarray) -> np.ndarray:
+    """Measure the registered translation in native ZYX pixels.
 
-def _low_snr_shifted_fiducials() -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Create correlated broad signal with decorrelated high-frequency noise."""
-    shape = (24, 128, 128)
-    true_pull_shift_px = np.asarray((3.0, 8.0, -6.0), dtype=np.float32)
-    rng = np.random.default_rng(0)
-    impulses = np.zeros(shape, dtype=np.float32)
-    for _ in range(30):
-        z, y, x = [rng.integers(3, size - 3) for size in shape]
-        impulses[z, y, x] = rng.uniform(20, 100)
-    signal = gaussian_filter(impulses, (1.5, 3.0, 3.0))
-
-    # Consume the lower-noise realization to preserve the seeded high-noise fixture.
-    for noise_scale in (0.02, 0.05):
-        fixed = signal + rng.normal(0, noise_scale, shape).astype(np.float32)
-        moving = shift(
-            signal,
-            true_pull_shift_px,
-            order=1,
-            mode="constant",
-        ) * np.float32(0.15)
-        moving += rng.normal(0, noise_scale, shape).astype(np.float32)
-    return fixed, moving, true_pull_shift_px
-
-
-def _cucim_tiny_overlap_alias_images() -> tuple[np.ndarray, np.ndarray]:
-    """Create images for which CuCIM prefers a one-plane periodic alias."""
-    rng = np.random.default_rng(20260901)
-    fixed = rng.normal(size=(16, 32, 32)).astype(np.float32)
-    moving = np.empty_like(fixed)
-    moving[0] = fixed[-1]
-    moving[1:] = fixed[:-1] + rng.normal(
-        scale=0.05,
-        size=fixed[:-1].shape,
-    ).astype(np.float32)
-    return fixed, moving
+    Parameters
+    ----------
+    fixed, moving : numpy.ndarray
+        Reference and later-round volumes on the same anisotropic grid.
+    """
+    spacing = (0.32, 0.098, 0.098)
+    transform = register_pair_to_fixed(fixed, moving, spacing_zyx_um=spacing)
+    return transform[:3, 3] / spacing
 
 
 @pytest.mark.unit
@@ -109,32 +83,38 @@ def test_register_pair_to_fixed_recovers_low_signal_fiducials(cuda) -> None:
     cuda : module
         CuPy with an available CUDA device.
     """
-    fixed, moving, true_pull = _low_snr_shifted_fiducials()
-    transform = register_pair_to_fixed(fixed, moving, spacing_zyx_um=SPACING_ZYX_UM)
-    np.testing.assert_allclose(transform[:3, 3] / SPACING_ZYX_UM, true_pull, atol=1.0)
+    shape = (24, 128, 128)
+    true_pull_shift_px = np.asarray((3.0, 8.0, -6.0), dtype=np.float32)
+    rng = np.random.default_rng(0)
+    impulses = np.zeros(shape, dtype=np.float32)
+    for _ in range(30):
+        z, y, x = [rng.integers(3, size - 3) for size in shape]
+        impulses[z, y, x] = rng.uniform(20, 100)
+    signal = gaussian_filter(impulses, (1.5, 3.0, 3.0))
+
+    fixed = signal + rng.normal(0, 0.05, shape).astype(np.float32)
+    moving = shift(signal, true_pull_shift_px, order=1) * 0.15
+    moving += rng.normal(0, 0.05, shape).astype(np.float32)
+    np.testing.assert_allclose(
+        _pull_shift_px(fixed, moving), true_pull_shift_px, atol=1
+    )
 
 
 @pytest.mark.unit
 @pytest.mark.gpu
 def test_register_pair_to_fixed_rejects_known_one_plane_alias(cuda) -> None:
-    """Register pair to fixed rejects known one plane alias.
+    """Reject the periodic alias that aligns only a single Z plane.
 
     Parameters
     ----------
     cuda : module
         CuPy with an available CUDA device.
     """
-    pytest.importorskip("cucim")
-    fixed, moving = _cucim_tiny_overlap_alias_images()
-
-    transform = register_pair_to_fixed(
-        fixed,
-        moving,
-        spacing_zyx_um=SPACING_ZYX_UM,
-    )
-
-    recovered_shift_zyx_px = np.asarray(transform[:3, 3]) / SPACING_ZYX_UM
-    np.testing.assert_allclose(recovered_shift_zyx_px, (1.0, 0.0, 0.0), atol=1e-5)
+    rng = np.random.default_rng(20260901)
+    fixed = rng.normal(size=(16, 32, 32)).astype(np.float32)
+    moving = np.roll(fixed, 1, axis=0)
+    moving[1:] += rng.normal(scale=0.05, size=moving[1:].shape).astype(np.float32)
+    np.testing.assert_allclose(_pull_shift_px(fixed, moving), (1, 0, 0), atol=1e-5)
 
 
 @pytest.mark.unit
@@ -165,9 +145,5 @@ def test_register_pair_to_fixed_recovers_axial_motion(
     moving = shift(fiducials, shift_zyx, order=1)
     with warnings.catch_warnings():
         warnings.simplefilter("error", UserWarning)
-        transform = register_pair_to_fixed(
-            fiducials, moving, spacing_zyx_um=SPACING_ZYX_UM
-        )
-    np.testing.assert_allclose(
-        transform[:3, 3] / SPACING_ZYX_UM, shift_zyx, atol=tolerance
-    )
+        recovered = _pull_shift_px(fiducials, moving)
+    np.testing.assert_allclose(recovered, shift_zyx, atol=tolerance)
