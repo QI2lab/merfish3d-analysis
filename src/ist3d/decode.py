@@ -1008,19 +1008,15 @@ class istDecode:
                         foreground % width,
                     )
                 ).astype(cp.float64)
+                points = cp.column_stack(
+                    [
+                        component_sum(magnitudes * coords[:, axis]) / magnitude_total
+                        for axis in range(3)
+                    ]
+                )
+                # Inertia describes the shape of the binary component.
                 centroids = cp.column_stack(
                     [component_sum(coords[:, axis]) / area for axis in range(3)]
-                )
-                points = (
-                    centroids
-                    if iterative
-                    else cp.column_stack(
-                        [
-                            component_sum(magnitudes * coords[:, axis])
-                            / magnitude_total
-                            for axis in range(3)
-                        ]
-                    )
                 )
                 centered = coords - centroids[component_ids]
                 covariance = cp.empty((n_components, 3, 3), dtype=cp.float64)

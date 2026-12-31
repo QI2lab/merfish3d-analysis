@@ -393,7 +393,7 @@ def test_decode_and_extract_generated_transcripts_with_physical_coordinates(
     decoder._image_data = np.zeros((6, 3, 8, 10), dtype=np.float32)
     if not empty:
         decoder._image_data[:, :2, 1:3, 2:4] = (
-            decoder._codebook_matrix[0, :, None, None, None] * 0.75
+            decoder._codebook_matrix[0, :, None, None, None] * [0.5, 1.0]
         )
         decoder._image_data[:, 2:, 5:7, 6:8] = (
             decoder._codebook_matrix[1, :, None, None, None] * 0.5
@@ -426,17 +426,18 @@ def test_decode_and_extract_generated_transcripts_with_physical_coordinates(
         return
     assert observed["gene_id"].tolist() == (["A", "B"] if is_3d else ["A", "A", "B"])
     np.testing.assert_array_equal(observed["area"], [8, 4] if is_3d else [4, 4, 4])
-    np.testing.assert_array_equal(
+    # The right column of A has twice the magnitude of its left column.
+    np.testing.assert_allclose(
         observed[["z", "y", "x"]],
-        [[2.5, 1.5, 2.5], [4, 5.5, 6.5]]
+        [[2.5, 1.5, 8 / 3], [4, 5.5, 6.5]]
         if is_3d
-        else [[2, 1.5, 2.5], [3, 1.5, 2.5], [4, 5.5, 6.5]],
+        else [[2, 1.5, 8 / 3], [3, 1.5, 8 / 3], [4, 5.5, 6.5]],
     )
     # Centroids include the two cropped source planes before applying spacing.
     expected = (
-        [[12.25, -18.3, 27.5], [13, -19.1, 28.3]]
+        [[12.25, -18.3, 27.53], [13, -19.1, 28.3]]
         if is_3d
-        else [[12, -18.3, 27.5], [12.5, -18.3, 27.5], [13, -19.1, 28.3]]
+        else [[12, -18.3, 27.53], [12.5, -18.3, 27.53], [13, -19.1, 28.3]]
     )
     np.testing.assert_allclose(
         observed[["global_z", "global_y", "global_x"]], expected, rtol=0, atol=1e-10
@@ -446,13 +447,12 @@ def test_decode_and_extract_generated_transcripts_with_physical_coordinates(
     )
     np.testing.assert_array_equal(observed["bkd_mean"], 0)
     np.testing.assert_allclose(observed["distance_min"], 0, atol=1e-7)
-    if decoder_method == "cosid":
-        # Uniform cuboids have variance 1/4 in each two-pixel dimension.
-        inertia = observed[[f"inertia_tensor_eigvals-{i}" for i in range(3)]]
-        expected_inertia = (
-            [[0.5, 0.5, 0.5], [0.5, 0.25, 0.25]] if is_3d else [[0.5, 0.25, 0.25]] * 3
-        )
-        np.testing.assert_allclose(inertia, expected_inertia, atol=1e-12)
+    # The component mask has variance 1/4 in each two-pixel dimension.
+    inertia = observed[[f"inertia_tensor_eigvals-{i}" for i in range(3)]]
+    expected_inertia = (
+        [[0.5, 0.5, 0.5], [0.5, 0.25, 0.25]] if is_3d else [[0.5, 0.25, 0.25]] * 3
+    )
+    np.testing.assert_allclose(inertia, expected_inertia, atol=1e-12)
 
 
 @pytest.mark.unit
