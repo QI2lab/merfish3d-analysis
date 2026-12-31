@@ -32,6 +32,7 @@ class Analysis:
         """
         self.data = data
         self.output = output
+        self.figures = output.parent / "figures"
         self.jobs = jobs
         self.inputs: list[Path] = []
         self.links: dict[Path, Path] = {}
