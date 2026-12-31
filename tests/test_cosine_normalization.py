@@ -168,7 +168,7 @@ def test_training_pixel_selection_uses_area_magnitude_and_blank_codewords(
         merfish_bits=6,
         verbose=0,
         cosine_config=CosineOptimizationConfig(
-            magnitude_threshold=1.0, max_pixels_per_plane=cap
+            min_area=5, max_area=12, magnitude_threshold=1.0, max_pixels_per_plane=cap
         ),
         decoder="cosid",
     )
