@@ -1,4 +1,4 @@
-"""Plot joint Leiden maps, registered nuclear insets and signed Serval counts."""
+"""Plot joint Leiden maps and registered nuclear insets."""
 
 import argparse
 from collections.abc import Mapping
@@ -6,16 +6,9 @@ from pathlib import Path
 
 import matplotlib.pyplot as plt
 import numpy as np
-from cluster_laminar import SAMPLES, call_sets
-from figure_style import EDGE, FULL, apply_style, canvas, save
+from cluster_laminar import SAMPLES
+from figure_style import apply_style, canvas, save
 from laminar_insets import prepare_insets
-from matplotlib.colors import (
-    LinearSegmentedColormap,
-    ListedColormap,
-    SymLogNorm,
-    to_rgba,
-)
-from matplotlib.image import AxesImage
 from matplotlib.patches import Rectangle
 from matplotlib.patheffects import withStroke
 from spot_layer import SpotLayer, save_overlay
@@ -24,31 +17,6 @@ from spot_layer import SpotLayer, save_overlay
 ZHUANG_EXTENT = (96, -4160, 2752, -1200)
 ZHUANG_SECTION = (104, -4160, 2744, -1200)
 SECTION_ASPECT = 2960 / 2640
-
-
-def difference_scale(brain: bool) -> tuple[list[int], SymLogNorm, ListedColormap]:
-    """Return the manuscript's signed full-minus-cutoff transcript scale.
-
-    Parameters
-    ----------
-    brain : bool
-        Extend the upper limit to 3,000 for the larger motor cortex bins.
-    """
-    ticks = [-10, -1, 0, 1, 10, 100, 1000]
-    if brain:
-        ticks.append(3000)
-    norm = SymLogNorm(linthresh=1, linscale=0.9, vmin=ticks[0], vmax=ticks[-1])
-    palette = LinearSegmentedColormap.from_list(
-        "signed",
-        ["#15568f", "#51a3cb", "#ffffff", "#f6c185", "#ee8158", "#c63752", "#651444"],
-        N=601,
-    )
-    colors = palette(np.arange(palette.N))
-    # Only the linear interval changes to put zero at black.
-    lo, mid, hi = np.rint(norm([-1, 0, 1]) * (palette.N - 1)).astype(int)
-    colors[lo : mid + 1] = np.linspace(colors[lo], to_rgba("black"), mid - lo + 1)
-    colors[mid : hi + 1] = np.linspace(to_rgba("black"), colors[hi], hi - mid + 1)
-    return ticks, norm, ListedColormap(colors, name="signed")
 
 
 def scale_bar(ax: plt.Axes, length: float) -> None:
@@ -102,7 +70,7 @@ def map_image(
     values: np.ndarray,
     maps: Mapping[str, np.ndarray],
     section: bool = False,
-) -> AxesImage:
+) -> None:
     """Draw whole lattice cells and clip the section at its registered XY limits.
 
     Parameters
@@ -110,7 +78,7 @@ def map_image(
     ax : matplotlib.axes.Axes
         Image panel at print size.
     values : numpy.ndarray
-        YX count differences or YX RGB values.
+        YX RGB values from the joint Leiden palette.
     maps : Mapping
         Registered maps including the XY origin and bin pitch in µm.
     section : bool, default False
@@ -124,99 +92,35 @@ def map_image(
     ny, nx = values.shape[:2]
     extent = (x, x + pitch * nx, y, y + pitch * ny)
     factor = max(1, int(ax.get_position().width * ax.figure.get_figwidth() * 800 / nx))
-    settings = {}
-    if values.ndim == 2:
-        _, norm, cmap = difference_scale(pitch == 16)
-        settings = {"norm": norm, "cmap": cmap}
-    im = ax.imshow(
+    ax.imshow(
         values.repeat(factor, axis=0).repeat(factor, axis=1),
         interpolation="none",
         origin="lower",
         extent=extent,
         resample=False,
-        **settings,
     )
     if section:
         ax.set(xlim=ZHUANG_SECTION[::2], ylim=ZHUANG_SECTION[1::2])
     scale_bar(ax, 500 if section else (2000 if pitch == 16 else 200))
-    return im
 
 
-def save_overviews(root: Path, tag: str) -> None:
-    """Save each call set at the same magnification as the whole-specimen panels.
-
-    Parameters
-    ----------
-    root : Path
-        Sample directory with the joint partition and call-set directories.
-    tag : str
-        Sample prefix, cells, tissue or z.
-    """
-    width = (FULL / (2 if tag == "z" else 3) - 2 * EDGE) / 72
-    with np.load(root / f"{tag}.npz") as maps:
-        for i, name in enumerate(call_sets(tag)):
-            rgb = maps["palette"][maps[f"cluster{i}"]]
-            ny, nx = rgb.shape[:2]
-            fig = plt.figure(figsize=(width, width * ny / nx), dpi=800)
-            ax = fig.add_axes([0, 0, 1, 1])
-            ax.set_axis_off()
-            map_image(ax, rgb, maps)
-            fig.savefig(root / name / "overview.png")
-            plt.close(fig)
-
-
-def overview(
-    maps: dict,
-    rows: list[list[int]],
-    path: Path,
-    *,
-    cutoff: bool = False,
-    section: bool = False,
-) -> None:
-    """Compare decoder maps or the full and reduced Serval call sets.
+def overview(maps: dict, rows: list[list[int]], path: Path) -> None:
+    """Compare the decoder maps for one specimen.
 
     Parameters
     ----------
     maps : dict
-        Registered counts, Leiden maps and sample palette.
+        Registered Leiden maps and specimen palette.
     rows : list of list of int
         Map indices from the sample manifest, in panel order.
     path : Path
         Figure path without extension.
-    cutoff : bool, default False
-        Append the signed full-minus-cutoff count difference to each row.
-    section : bool, default False
-        Enlarge the lower central Zhuang section.
     """
     ny, nx = maps["cluster0"].shape
-    fig, axes = canvas(
-        len(rows[0]) + int(cutoff),
-        [SECTION_ASPECT if section else ny / nx] * len(rows),
-        footer=0.34 if cutoff else 0,
-    )
+    fig, axes = canvas(len(rows[0]), [ny / nx] * len(rows))
     for order, panels in zip(rows, axes, strict=True):
-        for i, k in enumerate(order):
-            rgb = maps["palette"][maps[f"cluster{k}"]]
-            map_image(panels[i], rgb, maps, section)
-        if cutoff:
-            delta = maps[f"counts{order[0]}"] - maps[f"counts{order[1]}"]
-            im = map_image(panels[-1], delta, maps)
-    if cutoff:
-        brain = maps["pitch_um"] == 16
-        ticks, _, _ = difference_scale(brain)
-        h = fig.get_figheight()
-        left, width = (0.15, 0.70) if brain else (0.265, 0.47)
-        cax = fig.add_axes([left, 0.195 / h, width, 0.057 / h])
-        bar = fig.colorbar(im, cax=cax, orientation="horizontal", ticks=ticks)
-        bar.ax.set_xticklabels(
-            [f"{tick:,}".replace("-", "\N{MINUS SIGN}") for tick in ticks]
-        )
-        bar.outline.set_edgecolor("black")
-        bar.outline.set_linewidth(0.35)
-        bar.ax.minorticks_off()
-        bar.ax.tick_params(colors="black", length=1.8, pad=2, width=0.5, labelsize=7)
-        bar.solids.set_rasterized(False)
-        bar.solids.set_edgecolor("face")
+        for panel, k in zip(panels, order, strict=True):
+            map_image(panel, maps["palette"][maps[f"cluster{k}"]], maps)
     save(fig, path)
 
 
@@ -308,7 +212,7 @@ def overlays(root: Path, maps: dict, tag: str, order: list[int], path: Path) -> 
 
 
 def render(root: Path, tag: str, output: Path) -> None:
-    """Draw the Leiden maps, count differences and nuclear insets for one specimen.
+    """Draw the Leiden maps and nuclear insets for one specimen.
 
     Parameters
     ----------
@@ -320,29 +224,13 @@ def render(root: Path, tag: str, output: Path) -> None:
         Destination directory for print PNGs and PDFs.
     """
     with np.load(root / f"{tag}.npz") as data:
-        maps = {k: data[k] for k in data if not k.startswith("rgb")}
+        maps = dict(data)
     if tag == "z":
-        # Both minimum areas share the deposited two-pixel MERlin reference.
-        for first, area in [(0, 3), (4, 2)]:
-            order = [[first, first + 1], [first + 2, 8]]
-            overview(maps, order, output / f"Zhuang_{area}px_maps")
-            overview(
-                maps,
-                order,
-                output / f"Zhuang_{area}px_section",
-                section=True,
-            )
-            overlays(
-                root,
-                maps,
-                tag,
-                [*order[0], *order[1]],
-                output / f"Zhuang_{area}px_nuclei",
-            )
-        overview(maps, [[2, 3], [6, 7]], output / "Zhuang_Serval", cutoff=True)
+        # Only the two-pixel methods and the deposited MERlin reference.
+        overview(maps, [[0, 1], [2, 4]], output / "Zhuang_2px_maps")
+        overlays(root, maps, tag, [0, 1, 2, 4], output / "Zhuang_2px_nuclei")
     else:
         overview(maps, [[0, 1, 2]], output / f"4T1_{tag}_maps")
-        overview(maps, [[2, 3]], output / f"4T1_{tag}_Serval", cutoff=True)
         if tag == "tissue":
             overlays(root, maps, tag, [0, 1, 2], output / "4T1_tissue_nuclei")
 
@@ -361,4 +249,3 @@ if __name__ == "__main__":
     output = args.output or args.root
     output.mkdir(exist_ok=True, parents=True)
     render(args.root, tag, output)
-    save_overviews(args.root, tag)

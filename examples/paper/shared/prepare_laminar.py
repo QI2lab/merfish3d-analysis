@@ -130,92 +130,85 @@ def prepare(sample: str, source: Path, output: Path, upstream: bool) -> None:
     root = output / ("laminar" + suffix) / SAMPLES[sample]
     brain = sample == "zhuang"
     rows = []
-    for area in [3, 2] if brain else [3]:
-        directory = output / f"area{area}{suffix}"
-        curves = pd.read_csv(directory / "sweep.csv")
-        counts = pd.read_csv(directory / "counts.csv", index_col=0)
-        for name, curve in curves.groupby("method", sort=False):
-            method = name.removesuffix("-upstream")
-            if method == "merlin" and area != 2:
-                continue
-            variants = {"": curve.iloc[-1]}
+    area = 2 if brain else 3
+    directory = output / f"area{area}{suffix}"
+    curves = pd.read_csv(directory / "sweep.csv")
+    counts = pd.read_csv(directory / "counts.csv", index_col=0)
+    for name, curve in curves.groupby("method", sort=False):
+        method = name.removesuffix("-upstream")
+        variants = {"": curve.iloc[-1]}
+        if method == "merlin":
+            calls = registered_merlin(ds, source)
+        else:
+            calls = components(ds, sample, name, output, area)
+            decoder = istDecode(
+                ds,
+                merfish_bits=ds.num_bits,
+                num_gpus=0,
+                verbose=0,
+                decode_mode="2d",
+            )
+        serval = method == "serval"
+        if serval:
+            valid = curve[curve.estimated_fdr_percentage <= 5]
+            choice = (
+                valid.gene_transcripts.idxmax()
+                if len(valid)
+                else curve.estimated_fdr_percentage.idxmin()
+            )
+            variants = {"full": curve.iloc[-1], "cutoff": curve.loc[choice]}
+        for variant, point in variants.items():
             if method == "merlin":
-                calls = registered_merlin(ds, source)
+                kept = calls
+                stage = "registered"
             else:
-                calls = components(ds, sample, name, output, area)
-                decoder = istDecode(
-                    ds,
-                    merfish_bits=ds.num_bits,
-                    num_gpus=0,
-                    verbose=0,
-                    decode_mode="2d",
+                selected = (
+                    calls
+                    if variant != "cutoff"
+                    else calls[calls.distance_mean <= point.max_mean_distance]
                 )
-            serval = method == "serval"
-            if serval:
-                valid = curve[curve.estimated_fdr_percentage <= 5]
-                choice = (
-                    valid.gene_transcripts.idxmax()
-                    if len(valid)
-                    else curve.estimated_fdr_percentage.idxmin()
+                kept = retained(decoder, selected, serval, not serval or brain)
+                stage = "filtered"
+                if serval:
+                    stage = "spatially_collapsed" if brain else "z_collapsed"
+                    if not brain:
+                        # Preserve local distances through the Serval within-FOV collapse.
+                        for tile, idx in kept.groupby("tile_idx").groups.items():
+                            pixels = kept.loc[idx, ["z", "y", "x"]].to_numpy(
+                                dtype=float
+                            )
+                            kept.loc[idx, WORLD] = registered(ds, int(tile), pixels)
+            genes = kept.loc[
+                ~kept.gene_id.str.lower().str.startswith("blank"),
+                ["global_x", "global_y", "gene_id"],
+            ].copy()
+            if len(genes) != point.gene_transcripts or len(kept) != point.transcripts:
+                raise ValueError(
+                    "Recomputed calls differ from the selected sweep endpoint."
                 )
-                variants = {"full": curve.iloc[-1], "cutoff": curve.loc[choice]}
-            for variant, point in variants.items():
-                if method == "merlin":
-                    kept = calls
-                    stage = "registered"
-                else:
-                    selected = (
-                        calls
-                        if variant != "cutoff"
-                        else calls[calls.distance_mean <= point.max_mean_distance]
-                    )
-                    kept = retained(decoder, selected, serval, not serval or brain)
-                    stage = "filtered"
-                    if serval:
-                        stage = "spatially_collapsed" if brain else "z_collapsed"
-                        if not brain:
-                            # Preserve local distances through the Serval within-FOV collapse.
-                            for tile, idx in kept.groupby("tile_idx").groups.items():
-                                pixels = kept.loc[idx, ["z", "y", "x"]].to_numpy(
-                                    dtype=float
-                                )
-                                kept.loc[idx, WORLD] = registered(ds, int(tile), pixels)
-                genes = kept.loc[
-                    ~kept.gene_id.str.lower().str.startswith("blank"),
-                    ["global_x", "global_y", "gene_id"],
-                ].copy()
-                if (
-                    len(genes) != point.gene_transcripts
-                    or len(kept) != point.transcripts
-                ):
-                    raise ValueError(
-                        "Recomputed calls differ from the selected sweep endpoint."
-                    )
-                if variant != "cutoff":
-                    np.testing.assert_array_equal(
-                        genes.gene_id.value_counts().reindex(
-                            counts.index, fill_value=0
-                        ),
-                        counts[name],
-                    )
-                genes["gene_id"] = genes.gene_id.cat.remove_unused_categories()
-                path = Path(METHODS[method]) / f"{area}-pixels" / variant
-                (root / path).mkdir(exist_ok=True, parents=True)
-                genes.to_parquet(root / path / "calls.parquet", index=False)
-                rows.append(
-                    {
-                        "directory": str(path),
-                        "stage": stage,
-                        "distance": point.max_mean_distance,
-                        "fdr_percent": point.estimated_fdr_percentage,
-                        "genes": len(genes),
-                        "blanks": len(kept) - len(genes),
-                    }
+            if variant != "cutoff":
+                np.testing.assert_array_equal(
+                    genes.gene_id.value_counts().reindex(counts.index, fill_value=0),
+                    counts[name],
                 )
-                del kept, genes
-            if method != "merlin":
-                del decoder, selected
-            del calls
+            genes["gene_id"] = genes.gene_id.cat.remove_unused_categories()
+            path = Path(METHODS[method]) / f"{area}-pixels" / variant
+            (root / path).mkdir(exist_ok=True, parents=True)
+            genes.to_parquet(root / path / "calls.parquet", index=False)
+            rows.append(
+                {
+                    "directory": str(path),
+                    "stage": stage,
+                    "distance": point.max_mean_distance,
+                    "fdr_percent": point.estimated_fdr_percentage,
+                    "genes": len(genes),
+                    "blanks": len(kept) - len(genes),
+                }
+            )
+            del kept, genes
+        if method != "merlin":
+            del decoder, selected
+        del calls
     pd.DataFrame(rows).to_csv(root / "index.csv", index=False)
     for tile in {"culture": (), "tissue": TISSUE_WINDOWS, "zhuang": MOP_TILES}[sample]:
         projection(ds, source, tile, root)

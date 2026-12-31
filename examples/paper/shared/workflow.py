@@ -84,31 +84,29 @@ def experiment(
     """
     job.inputs.append(bulk)
     output = job.output
-    areas = (3, 2) if sample == "zhuang" else (3,)
+    area = 2 if sample == "zhuang" else 3
     merlin = []
     if sample == "zhuang":
         spots = source / "zhuang_decoded_codewords/spots_mouse1sample1.csv"
         job.inputs.append(spots)
         merlin = ["--merlin", spots]
-    for area in areas:
-        for method in ("iterative", "cosid"):
-            job.add(SHARED / "decode.py", sample, output, method, "--area", area)
+    for method in ("iterative", "cosid"):
+        job.add(SHARED / "decode.py", sample, output, method, "--area", area)
     job.add(SHARED / "run_serval.py", sample, source, output, "--published")
-    for area in areas:
-        job.add(SHARED / "sweep.py", sample, output, bulk, "--area", area, *merlin)
-        job.add(SHARED / "penalties.py", sample, output, bulk, "--area", area)
-        directory = output / f"area{area}"
-        tag = {"culture": "cells", "tissue": "tissue", "zhuang": f"z{area}"}[sample]
-        job.add(
-            SHARED / "figures.py",
-            directory,
-            "--tag",
-            tag,
-            "--output",
-            job.figures,
-            "--penalties",
-            directory / "penalties.tsv",
-        )
+    job.add(SHARED / "sweep.py", sample, output, bulk, "--area", area, *merlin)
+    job.add(SHARED / "penalties.py", sample, output, bulk, "--area", area)
+    directory = output / f"area{area}"
+    tag = {"culture": "cells", "tissue": "tissue", "zhuang": f"z{area}"}[sample]
+    job.add(
+        SHARED / "figures.py",
+        directory,
+        "--tag",
+        tag,
+        "--output",
+        job.figures,
+        "--penalties",
+        directory / "penalties.tsv",
+    )
     job.add(SHARED / "prepare_laminar.py", sample, source, output)
     laminar = output / "laminar" / laminar_name
     job.add(SHARED / "embed_laminar.py", laminar)

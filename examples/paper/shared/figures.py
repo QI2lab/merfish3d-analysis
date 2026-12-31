@@ -34,14 +34,12 @@ SIZE_COLORS = {
 COMPARISONS = {
     "cells": "4T1_cells",
     "tissue": "4T1_tissue",
-    "z3": "Zhuang_3px",
     "z2": "Zhuang_2px",
 }
 # Calls in millions, Pearson r and FDR in percent, each with its tick interval.
 LIMITS = {
     "cells": (1.81, 0.4, (0.92, 1), 0.02, 7.5, 2),
     "tissue": (4.84, 1, (0.940, 0.968), 0.005, 14, 3),
-    "z3": (18, 4, (0.20, 0.45), 0.05, 8, 2),
     "z2": (30, 6, (0.20, 0.45), 0.05, 45, 10),
 }
 
@@ -112,7 +110,7 @@ def comparison(
     Parameters
     ----------
     tag : str
-        Culture (cells), tissue or motor cortex (z2 or z3).
+        Culture (cells), tissue or motor cortex (z2).
     curves : pandas.DataFrame
         Retained calls, correlations and blank-based FDR by distance.
     counts : pandas.DataFrame

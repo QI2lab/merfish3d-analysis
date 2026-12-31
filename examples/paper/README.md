@@ -134,7 +134,7 @@ uv run --group examples python examples/paper/run.py /data /results --only statp
 | `fishsim` | Paired simulations, preprocessed datastores, decoder settings and `recovery.csv` |
 | `4t1_cell_culture` | Culture datastore, decoder comparison, penalty search and Laminar maps |
 | `4t1_tissue` | Tissue datastore, decoder comparison, penalty search, Laminar maps and nuclear insets |
-| `zhuang_lab` | Motor cortex datastore, two- and three-pixel comparisons, penalty searches, Laminar maps and DAPI insets |
+| `zhuang_lab` | Motor cortex datastore, two-pixel comparison, penalty search, Laminar maps and DAPI insets |
 
 Each selected example requires a new results subdirectory. For a repeat,
 choose a different results root. The workflows share the serial Serval
@@ -147,14 +147,9 @@ sweeps and pairwise correlations.
 
 Each specimen has one shared Leiden partition. The graph includes
 ist3d-iterative, ist3d-CoSiD and both the full and reduced Serval-CoSiD
-call sets. Zhuang includes both pixel minima and a single copy of the
-deposited two-pixel MERlin reference.
-
-| Specimen | Bin side | Call sets | Occupied bins in the paper | Leiden clusters |
-| --- | ---: | ---: | ---: | ---: |
-| 4T1 cell culture | 8 µm | 4 | 59,942 | 13 |
-| 4T1 tissue | 8 µm | 4 | 245,100 | 8 |
-| Zhuang motor cortex | 16 µm | 9 | 599,197 | 23 |
+call sets. The reduced Serval set contributes to the joint graph only.
+The motor cortex uses only two-pixel calls and includes the deposited
+MERlin reference. The bin side is 8 µm for 4T1 and 16 µm for motor cortex.
 
 The workflow centers the 1,024 Laminar-B components within each call set,
 separately for each of the six Zhuang sections. It normalizes each vector
@@ -167,8 +162,7 @@ The specimen palette assigns colors in descending order of cluster abundance
 across all call sets. Empty bins are black. The `laminar/<specimen>/` directory
 contains the call-set order in `index.csv`, cluster colors and occupancies in
 `<specimen>_clusters.csv`, and the registered cluster and count grids in
-`cells.npz`, `tissue.npz` or `z.npz`. The signed difference panels subtract
-reduced-cutoff counts from full Serval counts.
+`cells.npz`, `tissue.npz` or `z.npz`.
 
 To recluster an existing culture run and redraw its maps, reuse the saved
 Laminar fields and `index.csv`.
@@ -180,6 +174,6 @@ uv run --group examples python examples/paper/shared/plot_laminar.py "$sample" -
 ```
 
 The 4T1 tissue insets show two 240 µm nuclear crops from fields 30 and 53
-with 25 µm scale bars. Both Zhuang comparisons use the same 512 µm DAPI
+with 25 µm scale bars. The Zhuang inset uses a 512 µm DAPI
 mosaic from fields 320–323 and 335–339 with a 50 µm scale bar. The PDFs
 preserve 16-bit nuclear images and vector transcript markers.

@@ -113,7 +113,7 @@ def letter(fig: plt.Figure, x: float, top: float) -> None:
 
 
 def canvas(
-    columns: int, aspects: list[float], footer: float = 0, dpi: int = 800
+    columns: int, aspects: list[float], dpi: int = 800
 ) -> tuple[plt.Figure, list]:
     """Place image panels on a full-width print grid.
 
@@ -123,13 +123,11 @@ def canvas(
         Images per row.
     aspects : list of float
         Height-to-width ratio of each row.
-    footer : float, default 0
-        Space below the last row for the color bar, in inches.
     dpi : int, default 800
         Raster resolution in pixels per inch.
     """
     side = FULL / columns - 2 * EDGE
-    height = side * sum(aspects) + 2 * PAD * len(aspects) + footer * 72
+    height = side * sum(aspects) + 2 * PAD * len(aspects)
     fig = plt.figure(figsize=(FULL / 72, height / 72), dpi=dpi)
     fig.suppressComposite = True
     top = height
