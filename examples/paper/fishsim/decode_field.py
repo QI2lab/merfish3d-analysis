@@ -23,15 +23,15 @@ def decode_field(
     normalization_run: str | None = None,
     cosid_only: bool = False,
 ) -> None:
-    """Decode one single-plane validation field with a three-pixel minimum.
+    """Decode one single-plane FISHsim field with a three-pixel minimum.
 
     Parameters
     ----------
     ds : istDatastore
-        Preprocessed FISHsim field with the selected u-fish model.
+        Preprocessed FISHsim field with U-FISH predictions.
     settings : pathlib.Path or None, default None
         Ranked ufish_summary.csv from tune.py. The first row sets the fit
-        magnitude, penalties and u-fish threshold. None uses the package fit.
+        magnitude, penalties and U-FISH threshold. None uses the package fit.
     magnitude_threshold : float
         Minimum scaled magnitude for final decoding, independent of fitting.
     normalization_run : str or None, default None
@@ -141,7 +141,7 @@ if __name__ == "__main__":
     )
     parser.add_argument(
         "--normalization-run",
-        help="Saved CoSiD fit for these same readouts and u-fish responses.",
+        help="Saved CoSiD fit for these same readouts and U-FISH responses.",
     )
     args = parser.parse_args()
     if args.paper and (

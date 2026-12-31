@@ -101,27 +101,19 @@ and shifts the PSF only for the focused fields.
 | Defocused | 494–507 | 500 |
 | Focused | 628–641 | 634 |
 
-Plane indices start at zero. Each window uses ten validation fields
-(seed 0) and 100 training fields (seeds 1–10). The runner trains a separate
-U-FISH model per window, builds independent validation datastores for
-standard and fine-tuned U-FISH, and selects decoder settings for each model
-using only the focused fields.
-All three decoders use a three-pixel minimum. The two ist3d methods share
-the selected U-FISH cutoff, training magnitude and final magnitude minimum
-of 0.20. Transcript scores use one-to-one same-gene
-matches within one XY pixel.
+Plane indices start at zero. The runner simulates ten scenarios per window
+with seed 0. It uses the bundled U-FISH model and saves one datastore per
+scenario under each window's `ufish/` directory.
+
+Only focused fields determine the decoder settings. Both ist3d methods use
+the selected U-FISH cutoff and normalization magnitude for both windows,
+with a final magnitude minimum of 0.20. All three decoders use a three-pixel
+minimum. Transcript scores use one-to-one same-gene matches within one XY pixel.
 
 The camera patch limits collected charge to 80,000 electrons per pixel
-and clips the digital signal before conversion to `uint16`. It also saves
-the emitted bits for U-FISH training. The converter subtracts 100 ADU
+and clips the digital signal before conversion to `uint16`. The converter subtracts 100 ADU
 and uses 1.33 electrons/ADU and nominal XY sampling of 11/60 µm per pixel.
 See `docs/examples/paper/camera_saturation.md` for the effect on scenario 4.
-
-Each window's `ufish/` directory holds the trained model, readout scores
-and validation data. For a separate defocused run, `preprocess.py` accepts
-`ufish-fine-tuned --weights examples/paper/fishsim/ufish-fishsim.pth`
-to use the archived checkpoint. The runner always trains each window's
-model from its own simulations.
 
 ### 4T1 cell culture
 
@@ -167,7 +159,7 @@ uv run --group examples python examples/paper/run.py /data /results --only statp
 | Example and results directory | Outputs |
 | --- | --- |
 | `statphysbio` | Six datastores, decoder scores, `recovery.csv` and `recovery.png` |
-| `fishsim` | Paired simulations, U-FISH models, validation datastores, tuning results and `recovery.csv` |
+| `fishsim` | Paired simulations, preprocessed datastores, decoder settings and `recovery.csv` |
 | `4t1_cell_culture` | Culture datastore, decoder comparison, penalty search and Laminar maps |
 | `4t1_tissue` | Tissue datastore, decoder comparison, penalty search, Laminar maps and nuclear insets |
 | `zhuang_lab` | Motor cortex datastore, segmentation, two- and three-pixel comparisons, penalty searches, Laminar maps and DAPI insets |

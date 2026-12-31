@@ -33,7 +33,7 @@ def score(root: Path) -> pd.DataFrame:
     Parameters
     ----------
     root : pathlib.Path
-        Simulation output containing both PSF windows and both U-FISH models.
+        Simulation output containing both PSF windows.
     """
     rows = []
     for window in ("defocused", "focused"):
@@ -43,31 +43,18 @@ def score(root: Path) -> pd.DataFrame:
             truth = pd.read_csv(folder / "emitters.tsv.gz", sep="\t")
             native = pd.read_csv(folder / "serval/synthetic/fov_000_spots.csv.gz")
             serval = native.loc[native.area >= 3].rename(columns={"target": "gene_id"})
-            field = {"window": window, "scenario": name, "split": "validation"}
+            field = {"window": window, "scenario": name}
             rows.append(
-                {
-                    **field,
-                    "method": "Serval-CoSiD",
-                    "model": "",
-                    **score_field(serval, truth),
-                }
+                {**field, "method": "Serval-CoSiD", **score_field(serval, truth)}
             )
-            for model in ("ufish", "ufish-fine-tuned"):
-                ds = istDatastore(resolve_datastore_path(base / model / name))
-                for key in ("iterative", "cosid"):
-                    calls = ds.load_global_filtered_decoded_spots(decode_run_key=key)
-                    if calls is None:
-                        raise FileNotFoundError(
-                            f"Missing {key} calls for {window}/{model}/{name}"
-                        )
-                    rows.append(
-                        {
-                            **field,
-                            "method": f"ist3d-{key}",
-                            "model": model,
-                            **score_field(calls, truth),
-                        }
-                    )
+            ds = istDatastore(resolve_datastore_path(base / "ufish" / name))
+            for key in ("iterative", "cosid"):
+                calls = ds.load_global_filtered_decoded_spots(decode_run_key=key)
+                if calls is None:
+                    raise FileNotFoundError(f"Missing {key} calls for {window}/{name}")
+                rows.append(
+                    {**field, "method": f"ist3d-{key}", **score_field(calls, truth)}
+                )
     return pd.DataFrame(rows)
 
 

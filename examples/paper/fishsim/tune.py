@@ -41,7 +41,6 @@ UFISH_THRESHOLDS = (
 def tune(
     folder: Path,
     *,
-    model: str,
     three_pixel: bool = True,
     selected: pd.Series | None = None,
     ufish_threshold: float = DEFAULT_UFISH_THRESHOLD,
@@ -52,8 +51,6 @@ def tune(
     ----------
     folder : Path
         Preprocessed scenario with simulated emitters.
-    model : str
-        Directory containing the U-FISH model's validation datastores.
     three_pixel : bool, default True
         Score three-pixel calls at the full cutoff. False selects the optional
         single-pixel-inclusive distance sweep.
@@ -64,7 +61,7 @@ def tune(
     """
     from penalties import GRID, train
 
-    path = resolve_datastore_path(folder.parent / model / folder.name)
+    path = resolve_datastore_path(folder.parent / "ufish" / folder.name)
     ds = istDatastore(path)
     if three_pixel:
         config = CosineOptimizationConfig()
@@ -141,12 +138,11 @@ def tune(
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path)
-    parser.add_argument("model", choices=("ufish", "ufish-fine-tuned"))
     parser.add_argument("stage", choices=("penalties", "magnitudes", "ufish", "paper"))
     args = parser.parse_args()
     root = args.root
     three_pixel = args.stage != "paper"
-    output = root / args.model / ("cosid-tuning" if three_pixel else "paper")
+    output = root / "ufish" / ("cosid-tuning" if three_pixel else "paper")
     refine_ufish = args.stage == "ufish"
     output.mkdir(exist_ok=True)
     selected = None
@@ -173,7 +169,6 @@ if __name__ == "__main__":
                 tables.append(
                     tune(
                         root / name,
-                        model=args.model,
                         three_pixel=three_pixel,
                         selected=selected,
                         ufish_threshold=threshold,
@@ -189,7 +184,7 @@ if __name__ == "__main__":
                 print(f"Skipping {name} at {threshold}. {error}", flush=True)
         table = pd.concat(tables, ignore_index=True)
         table.to_csv(output / scores_file, index=False)
-    # A threshold must support fitting on every validation field.
+    # A threshold must support fitting on every focused field.
     if refine_ufish:
         n = table.groupby("ufish_threshold").scenario.transform("nunique")
         table = table[n == len(SCENARIOS)]

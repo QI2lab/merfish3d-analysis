@@ -1,4 +1,4 @@
-"""Score optional FISHsim distance sweeps on a single model's validation fields."""
+"""Score optional FISHsim distance sweeps within one PSF window."""
 
 import argparse
 from pathlib import Path
@@ -109,7 +109,7 @@ def score(root: Path, paper: bool) -> pd.DataFrame:
     Parameters
     ----------
     root : Path
-        Model directory under a PSF window containing ten validation datastores.
+        U-FISH directory containing the ten preprocessed scenarios.
     paper : bool
         Sweep single-pixel-inclusive runs or score the three-pixel defaults once.
     """
@@ -149,7 +149,7 @@ def score(root: Path, paper: bool) -> pd.DataFrame:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "root", type=Path, help="Model directory inside one PSF window."
+        "root", type=Path, help="U-FISH directory inside one PSF window."
     )
     parser.add_argument(
         "--paper", action="store_true", help="Sweep component mean distance."
