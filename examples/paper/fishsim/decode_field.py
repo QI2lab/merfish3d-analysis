@@ -7,17 +7,19 @@ from pathlib import Path
 import pandas as pd
 
 from ist3d import istDatastore, istDecode
-from ist3d.utils.cosine import DEFAULT_UFISH_THRESHOLD, CosineOptimizationConfig
+from ist3d.utils.cosine import (
+    DEFAULT_DECODE_MAGNITUDE_THRESHOLD,
+    DEFAULT_UFISH_THRESHOLD,
+    CosineOptimizationConfig,
+)
 from ist3d.utils.dataio import resolve_datastore_path
-
-FISHSIM_MAGNITUDE = 0.20
 
 
 def decode_field(
     ds: istDatastore,
     settings: Path | None = None,
     *,
-    magnitude_threshold: float = FISHSIM_MAGNITUDE,
+    magnitude_threshold: float = DEFAULT_DECODE_MAGNITUDE_THRESHOLD,
     normalization_run: str | None = None,
     cosid_only: bool = False,
 ) -> None:
@@ -30,7 +32,7 @@ def decode_field(
     settings : pathlib.Path or None, default None
         Ranked ufish_summary.csv from tune.py. The first row sets the fit
         magnitude, penalties and u-fish threshold. None uses the package fit.
-    magnitude_threshold : float, default 0.20
+    magnitude_threshold : float
         Minimum scaled magnitude for final decoding, independent of fitting.
     normalization_run : str or None, default None
         Reuse a named CoSiD fit on the same images and U-FISH responses. None refits.
@@ -135,7 +137,7 @@ if __name__ == "__main__":
     parser.add_argument(
         "--magnitude-threshold",
         type=float,
-        help="Final magnitude cutoff for both methods (default 0.20).",
+        help="Final magnitude cutoff for both methods.",
     )
     parser.add_argument(
         "--normalization-run",
@@ -160,7 +162,7 @@ if __name__ == "__main__":
         ds,
         args.cosid_settings,
         magnitude_threshold=(
-            FISHSIM_MAGNITUDE
+            DEFAULT_DECODE_MAGNITUDE_THRESHOLD
             if args.magnitude_threshold is None
             else args.magnitude_threshold
         ),

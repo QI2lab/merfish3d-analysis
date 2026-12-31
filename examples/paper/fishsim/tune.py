@@ -59,7 +59,7 @@ def tune(
         single-pixel-inclusive distance sweep.
     selected : pandas.Series or None, default None
         Best settings from the preceding stage. None fits the penalty grid.
-    ufish_threshold : float, default 0.05
+    ufish_threshold : float
         Retain readout intensities above this U-FISH response.
     """
     from penalties import GRID, train
