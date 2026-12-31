@@ -418,6 +418,7 @@ def normalization_cache(image_datastore):
         num_gpus=0,
         verbose=0,
         normalization_features="cells",
+        ufish_threshold=0.05,
     )
 
 

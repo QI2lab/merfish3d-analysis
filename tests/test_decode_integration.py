@@ -90,7 +90,7 @@ def _populate_masked_acquisition(datastore, shape=(2, 32, 32)):
             )
         stage = [0, 0, tile * shape[2] * datastore.voxel_size_zyx_um[2]]
         datastore.save_local_stage_position_zyx_um(stage, np.eye(4), tile=tile, round=0)
-    return gains, np.where(predictions > 0.05, images, 0)
+    return gains, np.where(predictions, images, 0)
 
 
 @pytest.mark.integration

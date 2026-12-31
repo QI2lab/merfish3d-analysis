@@ -476,6 +476,7 @@ def test_readout_prediction_precedes_warp_and_crop(
         decode_mode="3d",
         z_range=[1, 4],
         decode_run_key="current",
+        ufish_threshold=0.05,
         decoder=decoder_method,
     )
     decoder._tile_idx = 0
