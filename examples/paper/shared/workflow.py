@@ -89,11 +89,11 @@ def experiment(
         spots = source / "zhuang_decoded_codewords/spots_mouse1sample1.csv"
         job.inputs.append(spots)
         merlin = ["--merlin", spots]
-    for method in ("iterative", "cosid"):
-        job.add(SHARED / "decode.py", sample, output, method)
+    job.add(SHARED / "decode.py", sample, output, "iterative")
+    job.add(SHARED / "penalties.py", sample, output, bulk)
+    job.add(SHARED / "decode.py", sample, output, "cosid")
     job.add(SHARED / "run_serval.py", sample, source, output, "--jobs", job.jobs)
     job.add(SHARED / "sweep.py", sample, output, bulk, *merlin)
-    job.add(SHARED / "penalties.py", sample, output, bulk)
     tag = {"culture": "cells", "tissue": "tissue", "zhuang": "z"}[sample]
     job.add(
         SHARED / "figures.py",

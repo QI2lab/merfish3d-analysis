@@ -4,7 +4,10 @@ import argparse
 import json
 from pathlib import Path
 
+import pandas as pd
+
 from ist3d import istDatastore, istDecode
+from ist3d.utils.cosine import CosineOptimizationConfig
 from ist3d.utils.dataio import resolve_datastore_path
 
 # Field indices from the comparison, in fitting and independent validation order.
@@ -60,31 +63,6 @@ FIELDS = {
 }
 
 
-def fit(ds: istDatastore, sample: str, method: str) -> None:
-    """Fit normalization and chromatic transforms on the manuscript training fields.
-
-    Parameters
-    ----------
-    ds : istDatastore
-        Registered acquisition with independent readout channels.
-    sample : str
-        Acquisition key in FIELDS.
-    method : str
-        Iterative or CoSiD normalization.
-    """
-    training = FIELDS[sample][0]
-    decoder = istDecode(
-        ds,
-        merfish_bits=ds.num_bits,
-        decoder=method,
-        decode_run_key=method,
-        estimate_chromatic_affines=True,
-    )
-    decoder.optimize_normalization_by_decoding(
-        n_random_tiles=len(training), tile_indices=training
-    )
-
-
 def check_fields(ds: istDatastore, sample: str) -> list[int]:
     """Check the fitting and validation fields against the fiducial signal screen.
 
@@ -104,31 +82,28 @@ def check_fields(ds: istDatastore, sample: str) -> list[int]:
     return eligible
 
 
-def decode_area(ds: istDatastore, method: str, area: int = 3) -> None:
-    """Decode a named area comparison using the method's common fit.
+def selected_penalties(path: Path) -> dict[int, CosineOptimizationConfig]:
+    """Read the single held-out CoSiD selection for each spot area.
 
     Parameters
     ----------
-    ds : istDatastore
-        Registered acquisition with this method's chromatic correction active.
-    method : str
-        Iterative or CoSiD normalization.
-    area : int, default 3
-        Inclusive minimum connected component area in XY pixels.
+    path : Path
+        Specimen's validation table written by penalties.py.
     """
-    key = f"{method}-{area}px"
-    scale, background, metadata = ds.load_decode_normalization_vectors(method, method)
-    ds.save_decode_normalization_vectors(
-        key, method, scale, background, decode_mode="2d", metadata=metadata
-    )
-    decoder = istDecode(
-        ds, merfish_bits=ds.num_bits, decoder=method, decode_run_key=key
-    )
-    decoder.decode_all_tiles(assign_to_cells=False, minimum_pixels=area)
+    table = pd.read_csv(path, sep="\t")
+    selected = table.loc[table.selected == 1]
+    if sorted(selected.area) != [2, 3]:
+        raise ValueError("Expected one CoSiD penalty pair per spot area.")
+    return {
+        row.area: CosineOptimizationConfig(
+            penalty_l2=row.l2, penalty_entropy=row.entropy
+        )
+        for row in selected.itertuples()
+    }
 
 
 def run(sample: str, output: Path, method: str) -> None:
-    """Fit once and decode both component areas under the same calibration.
+    """Fit each selected normalization and decode both component areas.
 
     Parameters
     ----------
@@ -147,15 +122,39 @@ def run(sample: str, output: Path, method: str) -> None:
             {"eligible": eligible, "training": training, "validation": validation}
         )
     )
+    configs = (
+        selected_penalties(output / "penalties.tsv")
+        if method == "cosid"
+        else {3: None, 2: None}
+    )
     previous = ds.load_chromatic_affine_transforms_zyx_um()
     try:
-        ds.save_chromatic_affine_transforms_zyx_um({})
-        fit(ds, sample, method)
-        (output / f"{method}-chromatic.json").write_text(
-            json.dumps(ds.load_chromatic_affine_transforms_zyx_um())
-        )
         for area in (3, 2):
-            decode_area(ds, method, area)
+            key = f"{method}-{area}px"
+            decoder = istDecode(
+                ds,
+                merfish_bits=ds.num_bits,
+                decoder=method,
+                decode_run_key=key,
+                cosine_config=configs[area],
+            )
+            if area == 3 or configs[2] != configs[3]:
+                ds.save_chromatic_affine_transforms_zyx_um({})
+                decoder.optimize_normalization_by_decoding(
+                    tile_indices=training, estimate_chromatic_affines=True
+                )
+            else:
+                # Spot area only affects the final decode. Reuse identical fits.
+                scale, background, metadata = ds.load_decode_normalization_vectors(
+                    f"{method}-3px", method
+                )
+                ds.save_decode_normalization_vectors(
+                    key, method, scale, background, metadata=metadata
+                )
+            (output / f"{key}-chromatic.json").write_text(
+                json.dumps(ds.load_chromatic_affine_transforms_zyx_um())
+            )
+            decoder.decode_all_tiles(assign_to_cells=False, minimum_pixels=area)
     finally:
         ds.save_chromatic_affine_transforms_zyx_um(previous)
 

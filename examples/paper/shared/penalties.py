@@ -1,7 +1,6 @@
 """Evaluate CoSiD penalties on independent training and validation FOVs."""
 
 import argparse
-import json
 from dataclasses import replace
 from itertools import product
 from pathlib import Path
@@ -419,7 +418,7 @@ def select(table: pd.DataFrame) -> None:
 
 
 def search(sample: str, output: Path, bulk: Path) -> None:
-    """Evaluate the penalty grid with the default CoSiD calibration.
+    """Score candidate penalties with a common chromatic calibration.
 
     Parameters
     ----------
@@ -436,13 +435,14 @@ def search(sample: str, output: Path, bulk: Path) -> None:
     expression = reference(bulk, pd.Index(ds.codebook["gene_id"]))
     previous = ds.load_chromatic_affine_transforms_zyx_um()
     try:
-        ds.save_chromatic_affine_transforms_zyx_um(
-            json.loads((output / "cosid-chromatic.json").read_text())
-        )
+        # Only the histogram scales and chromatic transforms are shared by the grid.
+        ds.save_chromatic_affine_transforms_zyx_um({})
         decoder = istDecode(
-            ds, merfish_bits=ds.num_bits, decoder="cosid", decode_run_key="cosid"
+            ds, merfish_bits=ds.num_bits, decoder="cosid", decode_run_key="cosid-search"
         )
-        decoder._prepare_normalization_state("iterative")
+        decoder.optimize_normalization_by_decoding(
+            tile_indices=training, estimate_chromatic_affines=True
+        )
         with _gpu_memory_budget(0):
             vectors = train(decoder, training)
             table = evaluate(decoder, vectors, validation, expression)
