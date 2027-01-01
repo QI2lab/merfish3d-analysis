@@ -148,6 +148,9 @@ def cluster(root: Path) -> None:
     # Preserve the manuscript's tie order for equally abundant clusters.
     order = np.argsort(-np.bincount(labels), kind="quicksort" if brain else "stable")
     colors = COLORS[tag].split()
+    # Give additional clusters unused manuscript colors in their original order.
+    for sequence in COLORS.values():
+        colors.extend(color for color in sequence.split() if color not in colors)
     if len(order) > len(colors):
         raise ValueError("The partition exceeds the manuscript palette.")
     keys = ["#" + colors[k] for k in np.argsort(order)]
