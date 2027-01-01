@@ -33,13 +33,16 @@ SIZE_COLORS = {
 COMPARISONS = {
     "cells": "4T1_cells",
     "tissue": "4T1_tissue",
-    "z2": "Zhuang_2px",
+    "z": "Zhuang_{area}px",
 }
 # Calls in millions, Pearson r and FDR in percent, each with its tick interval.
 LIMITS = {
-    "cells": (3.4, 0.8, (0.92, 1), 0.02, 45, 10),
-    "tissue": (4.84, 1, (0.940, 0.968), 0.005, 14, 3),
-    "z2": (30, 6, (0.20, 0.45), 0.05, 45, 10),
+    ("cells", 2): (3.4, 0.8, (0.92, 1), 0.02, 45, 10),
+    ("cells", 3): (1.81, 0.4, (0.92, 1), 0.02, 7.5, 2),
+    ("tissue", 2): (4.84, 1, (0.940, 0.968), 0.005, 14, 3),
+    ("tissue", 3): (4.84, 1, (0.940, 0.968), 0.005, 14, 3),
+    ("z", 2): (30, 6, (0.20, 0.45), 0.05, 45, 10),
+    ("z", 3): (18, 4, (0.20, 0.45), 0.05, 8, 2),
 }
 
 
@@ -98,6 +101,7 @@ def pairwise(counts: pd.DataFrame) -> pd.DataFrame:
 
 def comparison(
     tag: str,
+    area: int,
     curves: pd.DataFrame,
     counts: pd.DataFrame,
     sizes: pd.DataFrame,
@@ -109,7 +113,9 @@ def comparison(
     Parameters
     ----------
     tag : str
-        Culture (cells), tissue or motor cortex (z2).
+        Culture (cells), tissue or motor cortex (z).
+    area : int
+        Minimum XY spot area in pixels.
     curves : pandas.DataFrame
         Retained calls, correlations and blank-based FDR by distance.
     counts : pandas.DataFrame
@@ -121,7 +127,7 @@ def comparison(
     path : Path
         Output path without extension.
     """
-    rows = 3 if tag.startswith("z") else 2
+    rows = 3 if tag == "z" else 2
     span = FULL / 3
     inner = span - 49
     plot_h = inner * 1.40 / 1.85
@@ -146,7 +152,7 @@ def comparison(
             )
             letter(fig, x + EDGE, top)
 
-    xmax, xstep, yr, ystep, fmax, fstep = LIMITS[tag]
+    xmax, xstep, yr, ystep, fmax, fstep = LIMITS[tag, area]
     for i, (key, title) in enumerate(
         [
             ("pearson_r", "Pearson $r$"),
@@ -350,21 +356,23 @@ if __name__ == "__main__":
     parser.add_argument("--penalties", type=Path)
     args = parser.parse_args()
     apply_style()
-    output = args.output or args.directory
-    output.mkdir(parents=True, exist_ok=True)
-    counts = pd.read_csv(args.directory / "counts.csv", index_col=0)
-    pairs = pairwise(counts)
-    pairs.to_csv(args.directory / "pairwise.csv", index=False)
-    comparison(
-        args.tag,
-        pd.read_csv(args.directory / "sweep.csv"),
-        counts,
-        pd.read_csv(args.directory / "sizes.csv", index_col=0),
-        pairs,
-        output / f"{COMPARISONS[args.tag]}_recovery",
-    )
-    if args.penalties:
-        grid(
-            pd.read_csv(args.penalties, sep="\t"),
-            output / f"{COMPARISONS[args.tag]}_penalties",
+    penalties = pd.read_csv(args.penalties, sep="\t") if args.penalties else None
+    for area in (3, 2):
+        directory = args.directory / f"{area}pixels"
+        output = (args.output or args.directory) / directory.name
+        output.mkdir(parents=True, exist_ok=True)
+        name = COMPARISONS[args.tag].format(area=area)
+        counts = pd.read_csv(directory / "counts.csv", index_col=0)
+        pairs = pairwise(counts)
+        pairs.to_csv(directory / "pairwise.csv", index=False)
+        comparison(
+            args.tag,
+            area,
+            pd.read_csv(directory / "sweep.csv"),
+            counts,
+            pd.read_csv(directory / "sizes.csv", index_col=0),
+            pairs,
+            output / f"{name}_recovery",
         )
+        if penalties is not None:
+            grid(penalties.loc[penalties.area == area], output / f"{name}_penalties")

@@ -94,7 +94,7 @@ def experiment(
     job.add(SHARED / "run_serval.py", sample, source, output, "--jobs", job.jobs)
     job.add(SHARED / "sweep.py", sample, output, bulk, *merlin)
     job.add(SHARED / "penalties.py", sample, output, bulk)
-    tag = {"culture": "cells", "tissue": "tissue", "zhuang": "z2"}[sample]
+    tag = {"culture": "cells", "tissue": "tissue", "zhuang": "z"}[sample]
     job.add(
         SHARED / "figures.py",
         output,

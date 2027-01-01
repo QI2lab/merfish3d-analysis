@@ -8,7 +8,7 @@ HERE = Path(__file__).resolve().parent
 
 
 def plan(job: Analysis) -> None:
-    """Schedule conversion, preprocessing and the two-pixel comparison.
+    """Schedule conversion, preprocessing and both spot area comparisons.
 
     Parameters
     ----------
