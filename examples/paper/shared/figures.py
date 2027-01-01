@@ -244,7 +244,7 @@ def comparison(
         ax.set_yticks(10 ** np.arange(2, end + 1))
         ax.minorticks_off()
         ax.tick_params(axis="both", labelsize=7.75)
-        ax.set_xlabel(LABELS[x])
+        ax.set_xlabel(f"{LABELS[x]}\ntranscripts per gene")
         ax.set_ylabel(f"{LABELS[y]}\ntranscript per gene")
         ax.text(
             0.055,
