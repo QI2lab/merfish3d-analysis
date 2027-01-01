@@ -146,7 +146,9 @@ def components(
                 columns if sample == "zhuang" else [*columns, "z", "y", "x"]
             ].copy()
         else:
-            table = ds.load_local_decoded_spots(tile, decode_run_key=method)
+            table = ds.load_local_decoded_spots(
+                tile, decode_run_key=f"{method}-{area}px"
+            )
             frame = table[[*columns, "magnitude_mean"]].copy()
         frame["gene_id"] = pd.Categorical(frame.gene_id, categories=targets)
         tables.append(frame)
@@ -180,7 +182,7 @@ def sweep(
     output: Path,
     bulk: Path,
     merlin: Path | None,
-    area: int = 2,
+    area: int = 3,
 ) -> None:
     """Save curves, full-cutoff gene counts and component sizes for plotting.
 
@@ -194,7 +196,7 @@ def sweep(
         Sequencing reference for this panel.
     merlin : Path or None
         Optional deposited Zhuang calls with no component distances or areas.
-    area : int, default 2
+    area : int, default 3
         Minimum XY component area in pixels.
     """
     ds = istDatastore(resolve_datastore_path(output))
@@ -246,12 +248,14 @@ def sweep(
                 method="merlin", max_mean_distance=np.nan, **metrics(counts, expression)
             )
         )
-    pd.DataFrame(rows).to_csv(output / "sweep.csv", index=False)
+    directory = output / f"{area}pixels"
+    directory.mkdir(exist_ok=True)
+    pd.DataFrame(rows).to_csv(directory / "sweep.csv", index=False)
     genes.loc[~targets.str.lower().str.startswith("blank")].to_csv(
-        output / "counts.csv"
+        directory / "counts.csv"
     )
     labels = [*(f"{i} px" for i in range(area, 4)), "4-7 px", "8-15 px", ">15 px"]
-    pd.DataFrame(sizes, index=labels).to_csv(output / "sizes.csv")
+    pd.DataFrame(sizes, index=labels).to_csv(directory / "sizes.csv")
 
 
 if __name__ == "__main__":
@@ -261,4 +265,5 @@ if __name__ == "__main__":
     parser.add_argument("bulk", type=Path)
     parser.add_argument("--merlin", type=Path)
     args = parser.parse_args()
-    sweep(args.sample, args.output, args.bulk, args.merlin)
+    for area in (3, 2):
+        sweep(args.sample, args.output, args.bulk, args.merlin, area)

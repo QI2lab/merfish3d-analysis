@@ -60,7 +60,7 @@ FIELDS = {
 }
 
 
-def fit(ds: istDatastore, sample: str, method: str) -> istDecode:
+def fit(ds: istDatastore, sample: str, method: str) -> None:
     """Fit normalization and chromatic transforms on the manuscript training fields.
 
     Parameters
@@ -83,7 +83,6 @@ def fit(ds: istDatastore, sample: str, method: str) -> istDecode:
     decoder.optimize_normalization_by_decoding(
         n_random_tiles=len(training), tile_indices=training
     )
-    return decoder
 
 
 def check_fields(ds: istDatastore, sample: str) -> list[int]:
@@ -105,8 +104,31 @@ def check_fields(ds: istDatastore, sample: str) -> list[int]:
     return eligible
 
 
+def decode_area(ds: istDatastore, method: str, area: int = 3) -> None:
+    """Decode a named area comparison using the method's common fit.
+
+    Parameters
+    ----------
+    ds : istDatastore
+        Registered acquisition with this method's chromatic correction active.
+    method : str
+        Iterative or CoSiD normalization.
+    area : int, default 3
+        Inclusive minimum connected component area in XY pixels.
+    """
+    key = f"{method}-{area}px"
+    scale, background, metadata = ds.load_decode_normalization_vectors(method, method)
+    ds.save_decode_normalization_vectors(
+        key, method, scale, background, decode_mode="2d", metadata=metadata
+    )
+    decoder = istDecode(
+        ds, merfish_bits=ds.num_bits, decoder=method, decode_run_key=key
+    )
+    decoder.decode_all_tiles(assign_to_cells=False, minimum_pixels=area)
+
+
 def run(sample: str, output: Path, method: str) -> None:
-    """Decode fields serially, preserving separate profiles and the shared calibration.
+    """Fit once and decode both component areas under the same calibration.
 
     Parameters
     ----------
@@ -128,11 +150,12 @@ def run(sample: str, output: Path, method: str) -> None:
     previous = ds.load_chromatic_affine_transforms_zyx_um()
     try:
         ds.save_chromatic_affine_transforms_zyx_um({})
-        decoder = fit(ds, sample, method)
+        fit(ds, sample, method)
         (output / f"{method}-chromatic.json").write_text(
             json.dumps(ds.load_chromatic_affine_transforms_zyx_um())
         )
-        decoder.decode_all_tiles(assign_to_cells=False)
+        for area in (3, 2):
+            decode_area(ds, method, area)
     finally:
         ds.save_chromatic_affine_transforms_zyx_um(previous)
 
