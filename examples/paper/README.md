@@ -168,8 +168,9 @@ tissue settings.
 ### Simulation tables
 
 The main tables report F₁ for the installed ist3d defaults and corrected
-Serval-CoSiD. Both ist3d methods use their own normalization fit with the
-same U-FISH gate and cutoffs. The minimum final component size is three
+Serval-CoSiD. Both ist3d methods use the same U-FISH gate and training
+cutoffs. The minimum final magnitude is 0.20 for iterative decoding and
+0.40 for CoSiD. The minimum final component size is three
 pixels in XY or three voxels in 3D. Serval uses a three-pixel minimum
 in each XY plane. StatPhysBio matches
 within the larger of 1 µm and one axial step. Processing times include

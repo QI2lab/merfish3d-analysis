@@ -6,6 +6,17 @@ from pathlib import Path
 import pandas as pd
 from paper_table import write_table
 
+from ist3d.decode import default_magnitude_threshold
+
+
+def ist3d_cutoffs() -> str:
+    """Describe the final pixel gates used in both simulations."""
+    return (
+        "Both ist3d decoders used a U-FISH cutoff of 0.125. "
+        f"The minimum final magnitude was {default_magnitude_threshold('iterative')} "
+        f"for ist3d-iterative and {default_magnitude_threshold('cosid')} for ist3d-CoSiD. "
+    )
+
 
 def statphysbio(scores: pd.DataFrame, output: Path) -> None:
     """Report uniform and cell-distributed recovery by axial spacing.
@@ -64,7 +75,7 @@ def statphysbio(scores: pd.DataFrame, output: Path) -> None:
         "(6.5 µm pixel pitch, 500 ADU offset, 1.0 e⁻/ADU gain). "
         "All decoders used a distance threshold of 0.5177. "
         "Both ist3d decoders required three voxels at 0.315 µm spacing and three pixels at 1.0 and 1.5 µm. "
-        "They used a U-FISH cutoff of 0.125 and a final magnitude threshold of 0.35. "
+        f"{ist3d_cutoffs()}"
         "The L₂ and entropy penalties were 0.01 and 2 for ist3d-CoSiD. "
         "Corrected Serval-CoSiD used a three-pixel minimum, a minimum magnitude of 1 and zero penalties."
     )
@@ -174,7 +185,7 @@ def fishsim(scores: pd.DataFrame, output: Path) -> None:
         "The reference microscope paired a 60\N{MULTIPLICATION SIGN} oil-immersion objective (NA 1.4) with an sCMOS camera "
         "(11 µm pixel pitch, 100 ADU offset, 1.33 e⁻/ADU gain). "
         "All three decoders ran independently on each field with a minimum spot area of 3 pixels and a distance threshold of 0.5177. "
-        "Both ist3d decoders used a U-FISH cutoff of 0.125 and a minimum magnitude of 0.35. "
+        f"{ist3d_cutoffs()}"
         "The L₂ and entropy penalties were 0.01 and 2 for ist3d-CoSiD. "
         "Corrected Serval-CoSiD used a minimum magnitude of 1 and penalties of 0.001 and 0.01."
     )

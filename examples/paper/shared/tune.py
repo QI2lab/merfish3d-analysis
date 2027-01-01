@@ -10,6 +10,7 @@ from paper_table import write_table
 
 from ist3d import istDatastore, istDecode
 from ist3d.cli.statphysbio_simulation.calculate_F1 import calculate_F1
+from ist3d.decode import default_magnitude_threshold
 from ist3d.utils.cosine import CosineOptimizationConfig
 from ist3d.utils.dataio import resolve_datastore_path
 
@@ -59,10 +60,12 @@ def tune(source: Path, method: str, *, fishsim: bool) -> pd.DataFrame:
             source, search_radius=max(float(source.name), 1.0), decode_run_key=key
         )
 
+    magnitude = default_magnitude_threshold(method)
+    alternatives = (0.2, 0.25, 0.3, 0.35, 0.4, 0.5, 0.75, 1.0)
     parameters = {
         "Final magnitude": (
             "magnitude_threshold",
-            [0.35, 0.2, 0.25, 0.3, 0.4, 0.5, 0.75, 1.0],
+            [magnitude, *(v for v in alternatives if v != magnitude)],
         ),
         "Final size": ("minimum_pixels", [3, 2, 4, 5, 7, 9]),
         "Distance": ("distance_threshold", [0.5177, 0.45, 0.5, 0.55]),
