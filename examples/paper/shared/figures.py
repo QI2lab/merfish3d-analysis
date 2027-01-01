@@ -35,7 +35,7 @@ COMPARISONS = {
     "tissue": "4T1_tissue",
     "z": "Zhuang_{area}px",
 }
-# Calls in millions, Pearson r and FDR in percent, each with its tick interval.
+# Recovered codewords in millions, Pearson r and FDR in percent with tick intervals.
 LIMITS = {
     ("cells", 2): (3.4, 0.8, (0.92, 1), 0.02, 45, 10),
     ("cells", 3): (1.81, 0.4, (0.92, 1), 0.02, 7.5, 2),
@@ -169,7 +169,7 @@ def comparison(
         ax.set_xlim(0, xmax)
         ax.set_xticks(np.arange(0, xmax + 0.001, xstep))
         ax.xaxis.set_major_formatter(StrMethodFormatter("{x:g}"))
-        ax.set_xlabel("Calls (millions)")
+        ax.set_xlabel("Recovered codewords (millions)")
         ax.set_ylabel(title)
         if i == 0:
             ax.set_ylim(*yr)
@@ -199,7 +199,7 @@ def comparison(
     ax.set_xlim(-0.55, 2.55)
     ax.set_xticks(np.arange(3), ["ist3d\niterative", "ist3d\nCoSiD", "Serval\nCoSiD"])
     ax.tick_params(axis="x", length=0, pad=4, labelsize=7.0)
-    ax.set_ylabel("Calls (millions)")
+    ax.set_ylabel("Recovered codewords (millions)")
     y = 1 - (row_h + legend_h / 2) / height
     fig.legend(
         lines,
