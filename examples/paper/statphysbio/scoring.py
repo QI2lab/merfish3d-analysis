@@ -11,7 +11,7 @@ from ist3d.cli.statphysbio_simulation.calculate_F1 import calculate_F1
 from ist3d.utils.dataio import resolve_datastore_path
 
 
-def score_serval(source: Path, path: Path, minimum_pixels: int = 2) -> dict:
+def score_serval(source: Path, path: Path, minimum_pixels: int = 3) -> dict:
     """Collapse adjacent-plane calls and use the same matcher as ist3d.
 
     Parameters
@@ -20,7 +20,7 @@ def score_serval(source: Path, path: Path, minimum_pixels: int = 2) -> dict:
         Simulation spacing directory containing the converted acquisition.
     path : Path
         Plane-wise Serval spot table for the field.
-    minimum_pixels : int, default 2
+    minimum_pixels : int, default 3
         Smallest final Serval component area in XY pixels.
     """
     ds = istDatastore(resolve_datastore_path(source / "sim_acquisition"))

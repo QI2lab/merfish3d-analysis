@@ -64,7 +64,7 @@ def tune(source: Path, method: str, *, fishsim: bool) -> pd.DataFrame:
             "magnitude_threshold",
             [0.35, 0.2, 0.25, 0.3, 0.4, 0.5, 0.75, 1.0],
         ),
-        "Final size": ("minimum_pixels", [2, 3, 4, 5, 7, 9]),
+        "Final size": ("minimum_pixels", [3, 2, 4, 5, 7, 9]),
         "Distance": ("distance_threshold", [0.5177, 0.45, 0.5, 0.55]),
         "Fit magnitude": ("magnitude_threshold", [0.75, 0.5, 1.0, 1.5]),
         "Fit minimum": ("minimum_pixels", [5, 2, 3, 7]),

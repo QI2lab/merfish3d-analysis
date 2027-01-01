@@ -62,10 +62,11 @@ def statphysbio(scores: pd.DataFrame, output: Path) -> None:
         "Each of eight imaging rounds encoded two bits at 580 and 640 nm. "
         "The simulated microscope paired an 80\N{MULTIPLICATION SIGN} objective (NA 1.4) with a camera "
         "(6.5 µm pixel pitch, 500 ADU offset, 1.0 e⁻/ADU gain). "
-        "Both ist3d decoders required two voxels at 0.315 µm spacing and two pixels at 1.0 and 1.5 µm. "
-        "They used a U-FISH cutoff of 0.125, a final magnitude threshold of 0.35 and a distance threshold of 0.5177. "
+        "All decoders used a distance threshold of 0.5177. "
+        "Both ist3d decoders required three voxels at 0.315 µm spacing and three pixels at 1.0 and 1.5 µm. "
+        "They used a U-FISH cutoff of 0.125 and a final magnitude threshold of 0.35. "
         "The L₂ and entropy penalties were 0.01 and 2 for ist3d-CoSiD. "
-        "Corrected Serval-CoSiD used a two-pixel minimum, a minimum magnitude of 1 and zero penalties."
+        "Corrected Serval-CoSiD used a three-pixel minimum, a minimum magnitude of 1 and zero penalties."
     )
     write_table(
         output / "StatPhysBio_F1",
@@ -172,8 +173,8 @@ def fishsim(scores: pd.DataFrame, output: Path) -> None:
         "Each of eight imaging rounds encoded two bits at emission wavelengths of 650 and 750 nm. "
         "The reference microscope paired a 60\N{MULTIPLICATION SIGN} oil-immersion objective (NA 1.4) with an sCMOS camera "
         "(11 µm pixel pitch, 100 ADU offset, 1.33 e⁻/ADU gain). "
-        "All three decoders ran independently on each field with a minimum spot area of 2 pixels. "
-        "Both ist3d decoders used a U-FISH cutoff of 0.125, minimum magnitude of 0.35 and distance threshold of 0.5177. "
+        "All three decoders ran independently on each field with a minimum spot area of 3 pixels and a distance threshold of 0.5177. "
+        "Both ist3d decoders used a U-FISH cutoff of 0.125 and a minimum magnitude of 0.35. "
         "The L₂ and entropy penalties were 0.01 and 2 for ist3d-CoSiD. "
         "Corrected Serval-CoSiD used a minimum magnitude of 1 and penalties of 0.001 and 0.01."
     )

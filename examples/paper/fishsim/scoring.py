@@ -49,14 +49,14 @@ def decode_field(ds: istDatastore, method: str, truth: pd.DataFrame) -> dict:
     )
 
 
-def score(root: Path, minimum_pixels: int = 2) -> pd.DataFrame:
+def score(root: Path, minimum_pixels: int = 3) -> pd.DataFrame:
     """Score all three decoders against the same seed-zero emitters.
 
     Parameters
     ----------
     root : pathlib.Path
         Simulation output containing both PSF windows.
-    minimum_pixels : int, default 2
+    minimum_pixels : int, default 3
         Smallest final Serval component area in XY pixels.
     """
     rows = []
