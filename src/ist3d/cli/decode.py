@@ -58,7 +58,7 @@ def _decode_command(*, simulation: bool) -> Callable:
     def decode_pixels(
         root_path: Path,
         num_gpus: int = 1,
-        minimum_pixels_per_RNA: int = 2,
+        minimum_pixels_per_RNA: int = 3,
         *,
         decoder: DecoderMethod = "iterative",
         maximum_pixels_per_RNA: int | None = None,
@@ -98,7 +98,7 @@ def _decode_command(*, simulation: bool) -> Callable:
             Experiment or datastore directory.
         num_gpus : int, default 1
             Number of GPUs.
-        minimum_pixels_per_RNA : int
+        minimum_pixels_per_RNA : int, default 3
             Smallest final XY area in pixels or 3D volume in voxels.
         decoder : {'iterative', 'cosid'}, default 'iterative'
             Normalization strategy.

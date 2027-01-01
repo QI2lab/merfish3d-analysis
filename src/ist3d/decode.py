@@ -431,7 +431,7 @@ class istDecode:
         display_results: bool = False,
         return_results: bool = False,
         magnitude_threshold: float | Sequence[float] = 0.35,
-        minimum_pixels: int = 2,
+        minimum_pixels: int = 3,
         *,
         maximum_pixels: int | None = None,
         normalization_method: Literal["iterative", "global", "none"] = "iterative",
@@ -451,7 +451,7 @@ class istDecode:
             Return diagnostic arrays.
         magnitude_threshold : float or Sequence[float]
             Minimum L2 magnitude or lower and upper limits.
-        minimum_pixels : int
+        minimum_pixels : int, default 3
             Inclusive minimum area in XY pixels or volume in voxels.
         maximum_pixels : int or None, default None
             Inclusive maximum component size. None imposes no upper bound.
@@ -499,7 +499,7 @@ class istDecode:
         self,
         assign_to_cells: bool = True,
         magnitude_threshold: float | Sequence[float] = 0.35,
-        minimum_pixels: int = 2,
+        minimum_pixels: int = 3,
         *,
         maximum_pixels: int | None = None,
         normalization_method: Literal["iterative", "global", "none"] = "iterative",
@@ -516,7 +516,7 @@ class istDecode:
             Assign transcripts to segmented cells.
         magnitude_threshold : float or Sequence[float]
             Minimum L2 magnitude or lower and upper limits.
-        minimum_pixels : int
+        minimum_pixels : int, default 3
             Inclusive minimum area in XY pixels or volume in voxels.
         maximum_pixels : int or None, default None
             Inclusive maximum component size. None imposes no upper bound.
@@ -977,9 +977,9 @@ class istDecode:
 
     def _decode_loaded_tile(
         self,
-        magnitude_threshold: float | Sequence[float],
-        distance_threshold: float,
-        minimum_pixels: int,
+        magnitude_threshold: float | Sequence[float] = 0.35,
+        distance_threshold: float = CosineOptimizationConfig.distance_threshold,
+        minimum_pixels: int = 3,
         maximum_pixels: int | None = None,
         gpu_id: int = 0,
     ) -> None:

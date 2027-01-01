@@ -24,7 +24,7 @@ def sweep_decode_params(
     decoder: DecoderMethod = "iterative",
     mag_threshold_range: tuple[float, float] = (0.35, 2.0),
     mag_threshold_step: float = 0.1,
-    minimum_pixels_range: tuple[float, float] = (2, 11.0),
+    minimum_pixels_range: tuple[float, float] = (3, 11.0),
     minimum_pixels_step: float = 2.0,
 ) -> None:
     """Sweep through decoding parameters and calculate F1 scores.
