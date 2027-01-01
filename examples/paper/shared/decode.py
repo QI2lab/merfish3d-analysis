@@ -82,8 +82,8 @@ def check_fields(ds: istDatastore, sample: str) -> list[int]:
     return eligible
 
 
-def selected_penalties(path: Path) -> dict[int, CosineOptimizationConfig]:
-    """Read the single held-out CoSiD selection for each spot area.
+def selected_penalties(path: Path) -> CosineOptimizationConfig:
+    """Read the specimen's CoSiD penalties selected on held-out fields.
 
     Parameters
     ----------
@@ -92,18 +92,14 @@ def selected_penalties(path: Path) -> dict[int, CosineOptimizationConfig]:
     """
     table = pd.read_csv(path, sep="\t")
     selected = table.loc[table.selected == 1]
-    if sorted(selected.area) != [2, 3]:
-        raise ValueError("Expected one CoSiD penalty pair per spot area.")
-    return {
-        row.area: CosineOptimizationConfig(
-            penalty_l2=row.l2, penalty_entropy=row.entropy
-        )
-        for row in selected.itertuples()
-    }
+    if len(selected) != 1:
+        raise ValueError("Expected one selected CoSiD penalty pair per specimen.")
+    row = selected.iloc[0]
+    return CosineOptimizationConfig(penalty_l2=row.l2, penalty_entropy=row.entropy)
 
 
 def run(sample: str, output: Path, method: str) -> None:
-    """Fit each selected normalization and decode both component areas.
+    """Fit normalization once and decode at the default and two-pixel minima.
 
     Parameters
     ----------
@@ -122,39 +118,41 @@ def run(sample: str, output: Path, method: str) -> None:
             {"eligible": eligible, "training": training, "validation": validation}
         )
     )
-    configs = (
-        selected_penalties(output / "penalties.tsv")
-        if method == "cosid"
-        else {3: None, 2: None}
-    )
+    config = selected_penalties(output / "penalties.tsv") if method == "cosid" else None
     previous = ds.load_chromatic_affine_transforms_zyx_um()
     try:
-        for area in (3, 2):
-            key = f"{method}-{area}px"
-            decoder = istDecode(
-                ds,
-                merfish_bits=ds.num_bits,
-                decoder=method,
-                decode_run_key=key,
-                cosine_config=configs[area],
-            )
-            if area == 3 or configs[2] != configs[3]:
-                ds.save_chromatic_affine_transforms_zyx_um({})
-                decoder.optimize_normalization_by_decoding(
-                    tile_indices=training, estimate_chromatic_affines=True
-                )
-            else:
-                # Spot area only affects the final decode. Reuse identical fits.
-                scale, background, metadata = ds.load_decode_normalization_vectors(
-                    f"{method}-3px", method
-                )
-                ds.save_decode_normalization_vectors(
-                    key, method, scale, background, metadata=metadata
-                )
-            (output / f"{key}-chromatic.json").write_text(
-                json.dumps(ds.load_chromatic_affine_transforms_zyx_um())
-            )
-            decoder.decode_all_tiles(assign_to_cells=False, minimum_pixels=area)
+        ds.save_chromatic_affine_transforms_zyx_um({})
+        primary = f"{method}-3px"
+        decoder = istDecode(
+            ds,
+            merfish_bits=ds.num_bits,
+            decoder=method,
+            decode_run_key=primary,
+            cosine_config=config,
+        )
+        decoder.optimize_normalization_by_decoding(
+            tile_indices=training, estimate_chromatic_affines=True
+        )
+        (output / f"{method}-chromatic.json").write_text(
+            json.dumps(ds.load_chromatic_affine_transforms_zyx_um())
+        )
+        decoder.decode_all_tiles()
+
+        # Only the final component cutoff changes between the two named runs.
+        comparison = f"{method}-2px"
+        scale, background, metadata = ds.load_decode_normalization_vectors(
+            primary, method
+        )
+        ds.save_decode_normalization_vectors(
+            comparison, method, scale, background, metadata=metadata
+        )
+        istDecode(
+            ds,
+            merfish_bits=ds.num_bits,
+            decoder=method,
+            decode_run_key=comparison,
+            cosine_config=config,
+        ).decode_all_tiles(minimum_pixels=2)
     finally:
         ds.save_chromatic_affine_transforms_zyx_um(previous)
 

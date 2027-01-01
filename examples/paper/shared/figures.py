@@ -375,4 +375,4 @@ if __name__ == "__main__":
             output / f"{name}_recovery",
         )
         if penalties is not None:
-            grid(penalties.loc[penalties.area == area], output / f"{name}_penalties")
+            grid(penalties, output / f"{name}_penalties")
