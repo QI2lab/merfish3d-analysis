@@ -62,7 +62,7 @@ def _decode_command(*, simulation: bool) -> Callable:
         *,
         decoder: DecoderMethod = "iterative",
         maximum_pixels_per_RNA: int | None = None,
-        magnitude_threshold: float = 0.35,
+        magnitude_threshold: float | None = None,
         normalization_method: Literal["iterative", "global", "none"] = "iterative",
         optimization_exclusions_file: Path | None = None,
         distance_threshold: float = CosineOptimizationConfig.distance_threshold,
@@ -104,8 +104,8 @@ def _decode_command(*, simulation: bool) -> Callable:
             Normalization strategy.
         maximum_pixels_per_RNA : int or None, default None
             Largest final component in pixels or voxels. None has no upper bound.
-        magnitude_threshold : float
-            Minimum final magnitude.
+        magnitude_threshold : float or None, default None
+            Minimum final magnitude. None uses 0.2 for iterative and 0.4 for CoSiD.
         normalization_method : {'iterative', 'global', 'none'}, default 'iterative'
             ist3d-iterative normalization source.
         optimization_exclusions_file : pathlib.Path or None, default None

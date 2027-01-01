@@ -12,7 +12,7 @@ import typer
 
 from ist3d.cli.statphysbio_simulation.calculate_F1 import calculate_F1
 from ist3d.cli.statphysbio_simulation.decode import decode_pixels
-from ist3d.decode import DecoderMethod
+from ist3d.decode import DecoderMethod, default_magnitude_threshold
 
 app = typer.Typer(pretty_exceptions_enable=False)
 
@@ -22,7 +22,7 @@ def sweep_decode_params(
     root_path: Path,
     *,
     decoder: DecoderMethod = "iterative",
-    mag_threshold_range: tuple[float, float] = (0.35, 2.0),
+    mag_threshold_range: tuple[float, float] | None = None,
     mag_threshold_step: float = 0.1,
     minimum_pixels_range: tuple[float, float] = (3, 11.0),
     minimum_pixels_step: float = 2.0,
@@ -35,8 +35,8 @@ def sweep_decode_params(
         Condition directory containing ``GT_spots.csv`` and ``sim_acquisition/``.
     decoder : {'iterative', 'cosid'}, default 'iterative'
         Decoding strategy.
-    mag_threshold_range : tuple[float, float]
-        Start and exclusive stop for the minimum magnitude.
+    mag_threshold_range : tuple[float, float] or None, default None
+        Start and exclusive stop. None sweeps from the decoder's minimum to 2.
     mag_threshold_step : float, default 0.1
         The step size for the magnitude threshold.
     minimum_pixels_range : tuple[float, float]
@@ -44,6 +44,8 @@ def sweep_decode_params(
     minimum_pixels_step : float, default = 2.0
         The step size for the minimum pixel threshold.
     """
+    if mag_threshold_range is None:
+        mag_threshold_range = (default_magnitude_threshold(decoder), 2.0)
     mag_values = np.arange(
         mag_threshold_range[0],
         mag_threshold_range[1],

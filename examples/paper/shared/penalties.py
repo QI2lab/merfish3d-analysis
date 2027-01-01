@@ -296,6 +296,7 @@ def evaluate(
         ]
     )
     tables = {k: [] for k in vectors}
+    options = decoder._decode_options()
     scores = np.zeros((len(vectors), len(validation), matrix.shape[1]))
     predicted = np.zeros((len(vectors), matrix.shape[1]), dtype=np.int64)
     sites = np.zeros(matrix.shape[1], dtype=np.int64)
@@ -324,7 +325,7 @@ def evaluate(
         del inputs, centers, traces, ranks, unit, scaled, on, nearest
         for pair, vector in vectors.items():
             decoder._cosine_divisors = vector
-            decoder._decode_loaded_tile()
+            decoder._decode_loaded_tile(**options)
             table = decoder.decoded_barcodes
             points = cp.asarray(table[LOCAL_COORDS].to_numpy()) * cp.asarray(spacing)
             observed = bit_support(points, trees, radius)

@@ -52,6 +52,23 @@ if TYPE_CHECKING:
 DecoderMethod = Literal["iterative", "cosid"]
 
 
+def default_magnitude_threshold(
+    decoder: DecoderMethod, *, iterative: float = 0.2, cosid: float = 0.4
+) -> float:
+    """Return the final magnitude cutoff for the selected normalization.
+
+    Parameters
+    ----------
+    decoder : {'iterative', 'cosid'}
+        Method used to scale the readout intensities.
+    iterative : float, default 0.2
+        Minimum L2 norm after background subtraction and clipping.
+    cosid : float, default 0.4
+        Minimum L2 norm after histogram and cosine scaling.
+    """
+    return {"iterative": iterative, "cosid": cosid}[decoder]
+
+
 def _decode_tiles(
     tiles: Sequence[int],
     path: Path,
@@ -280,19 +297,19 @@ class istDecode:
         """Selected decoding strategy."""
         return self._decoder
 
-    @staticmethod
     def _decode_options(
-        magnitude_threshold: float | Sequence[float],
-        distance_threshold: float,
-        minimum_pixels: int,
-        maximum_pixels: int | None,
+        self,
+        magnitude_threshold: float | Sequence[float] | None = None,
+        distance_threshold: float = CosineOptimizationConfig.distance_threshold,
+        minimum_pixels: int = 3,
+        maximum_pixels: int | None = None,
     ) -> dict:
         """Resolve and validate inclusive pixel and component cutoffs.
 
         Parameters
         ----------
-        magnitude_threshold : float or sequence of float
-            Minimum L2 magnitude or lower and upper limits.
+        magnitude_threshold : float, sequence of float or None, default None
+            Minimum L2 magnitude or interval. None uses the decoder's final cutoff.
         distance_threshold : float
             Maximum unit-codeword distance.
         minimum_pixels : int
@@ -300,6 +317,8 @@ class istDecode:
         maximum_pixels : int or None
             Maximum component size, or None for no upper bound.
         """
+        if magnitude_threshold is None:
+            magnitude_threshold = default_magnitude_threshold(self._decoder)
         validate_decode_thresholds(magnitude_threshold, distance_threshold)
         if minimum_pixels < 1 or int(minimum_pixels) != minimum_pixels:
             raise ValueError("minimum_pixels must be a positive integer.")
@@ -430,7 +449,7 @@ class istDecode:
         gpu_id: int = 0,
         display_results: bool = False,
         return_results: bool = False,
-        magnitude_threshold: float | Sequence[float] = 0.35,
+        magnitude_threshold: float | Sequence[float] | None = None,
         minimum_pixels: int = 3,
         *,
         maximum_pixels: int | None = None,
@@ -449,8 +468,8 @@ class istDecode:
             Display diagnostic images.
         return_results : bool, default False
             Return diagnostic arrays.
-        magnitude_threshold : float or Sequence[float]
-            Minimum L2 magnitude or lower and upper limits.
+        magnitude_threshold : float, Sequence[float] or None, default None
+            Minimum L2 norm or interval. None uses 0.2 for iterative and 0.4 for CoSiD.
         minimum_pixels : int, default 3
             Inclusive minimum area in XY pixels or volume in voxels.
         maximum_pixels : int or None, default None
@@ -498,7 +517,7 @@ class istDecode:
     def decode_all_tiles(
         self,
         assign_to_cells: bool = True,
-        magnitude_threshold: float | Sequence[float] = 0.35,
+        magnitude_threshold: float | Sequence[float] | None = None,
         minimum_pixels: int = 3,
         *,
         maximum_pixels: int | None = None,
@@ -514,8 +533,8 @@ class istDecode:
         ----------
         assign_to_cells : bool, default True
             Assign transcripts to segmented cells.
-        magnitude_threshold : float or Sequence[float]
-            Minimum L2 magnitude or lower and upper limits.
+        magnitude_threshold : float, Sequence[float] or None, default None
+            Minimum L2 norm or interval. None uses 0.2 for iterative and 0.4 for CoSiD.
         minimum_pixels : int, default 3
             Inclusive minimum area in XY pixels or volume in voxels.
         maximum_pixels : int or None, default None
@@ -977,9 +996,9 @@ class istDecode:
 
     def _decode_loaded_tile(
         self,
-        magnitude_threshold: float | Sequence[float] = 0.35,
-        distance_threshold: float = CosineOptimizationConfig.distance_threshold,
-        minimum_pixels: int = 3,
+        magnitude_threshold: float | Sequence[float],
+        distance_threshold: float,
+        minimum_pixels: int,
         maximum_pixels: int | None = None,
         gpu_id: int = 0,
     ) -> None:

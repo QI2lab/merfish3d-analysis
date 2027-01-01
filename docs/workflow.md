@@ -146,7 +146,8 @@ stopping for CoSiD.
 | Stage | Minimum L2 magnitude | Maximum unit-vector distance | Component size |
 | --- | ---: | ---: | --- |
 | Normalization | 0.75 | 0.5177 | 5–12 pixels per XY plane |
-| Decoding | 0.35 | 0.5177 | At least 3 pixels in 2D or 3 voxels in 3D |
+| Iterative decoding | 0.20 | 0.5177 | At least 3 pixels in 2D or 3 voxels in 3D |
+| CoSiD decoding | 0.40 | 0.5177 | At least 3 pixels in 2D or 3 voxels in 3D |
 
 On one GPU, both methods reserve working memory and use the remaining VRAM
 to cache registered fields as dense or sparse arrays. They clear the cache
