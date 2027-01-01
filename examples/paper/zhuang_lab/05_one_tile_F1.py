@@ -4,6 +4,7 @@ Decode one tile with ist3d and compare its transcripts with MERlin.
 Contributor: Shepherd.
 """
 
+import json
 from pathlib import Path
 from typing import Literal
 
@@ -19,47 +20,43 @@ app = typer.Typer(pretty_exceptions_enable=False)
 
 def decode_pixels(
     root_path: Path,
-    minimum_pixels_per_RNA: int = 2,
+    minimum_pixels: int = 3,
     *,
     decoder: Literal["iterative", "cosid"] = "iterative",
-    magnitude_threshold: float | tuple[float, float] = 0.35,
 ) -> None:
-    """Perform pixel decoding.
+    """Inspect one field with the comparison's normalization and chromatic fit.
 
     Parameters
     ----------
     root_path : Path
         Zhuang experiment or datastore directory.
-    minimum_pixels_per_RNA : int
-        Minimum XY component area.
+    minimum_pixels : int, default 3
+        Minimum XY area of the saved comparison in pixels.
     decoder : {'iterative', 'cosid'}, default 'iterative'
         Decoding strategy.
-    magnitude_threshold : float or tuple
-        Minimum trace magnitude or inclusive interval for either decoder.
     """
     datastore_path = resolve_datastore_path(root_path)
     datastore = istDatastore(datastore_path)
-    merfish_bits = 22
-
     pixel_decoder = istDecode(
         datastore=datastore,
         decoder=decoder,
-        decode_mode="2d",  # Required for the 1.5 micron axial spacing.
-        merfish_bits=merfish_bits,
-        num_gpus=1,
-        verbose=1,
+        merfish_bits=datastore.num_bits,
+        decode_run_key=f"{decoder}-{minimum_pixels}px",
     )
 
     tile_idx = 0
-
-    _image, _scaled, mag, distance, decoded = pixel_decoder.decode_one_tile(
-        tile_idx=tile_idx,
-        display_results=False,
-        return_results=True,
-        magnitude_threshold=magnitude_threshold,
-        minimum_pixels=minimum_pixels_per_RNA,
-    )
-    file_name = root_path / (
+    calibration = datastore_path.parent / f"{decoder}-chromatic.json"
+    previous = datastore.load_chromatic_affine_transforms_zyx_um()
+    try:
+        datastore.save_chromatic_affine_transforms_zyx_um(
+            json.loads(calibration.read_text())
+        )
+        _image, _scaled, mag, distance, decoded = pixel_decoder.decode_one_tile(
+            tile_idx=tile_idx, return_results=True, minimum_pixels=minimum_pixels
+        )
+    finally:
+        datastore.save_chromatic_affine_transforms_zyx_um(previous)
+    file_name = datastore_path.parent / (
         "mop/mouse_sample1_raw/zhuang_decoded_codewords/spots_mouse1sample1.csv"
     )
     df_RNA = pd.read_csv(file_name)
@@ -121,7 +118,11 @@ def decode_pixels(
 
 
 @app.command()
-def main(root_path: Path, decoder: Literal["iterative", "cosid"] = "iterative") -> None:
+def main(
+    root_path: Path,
+    decoder: Literal["iterative", "cosid"] = "iterative",
+    minimum_pixels: int = 3,
+) -> None:
     """Decode and compare one Zhuang tile with MERLIN.
 
     Parameters
@@ -130,9 +131,11 @@ def main(root_path: Path, decoder: Literal["iterative", "cosid"] = "iterative") 
         Zhuang experiment or datastore directory used for the single-tile comparison.
     decoder : {'iterative', 'cosid'}, default 'iterative'
         Decoding strategy.
+    minimum_pixels : int, default 3
+        Minimum XY area of the saved comparison in pixels.
     """
     root_path = root_path.expanduser().resolve()
-    decode_pixels(root_path=root_path, decoder=decoder)
+    decode_pixels(root_path, minimum_pixels, decoder=decoder)
 
 
 if __name__ == "__main__":

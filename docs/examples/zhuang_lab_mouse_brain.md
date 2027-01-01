@@ -30,7 +30,7 @@ Clone the repository and create its `uv` environment:
 ```bash
 git clone https://github.com/qi2lab/ist3d
 cd ist3d
-uv sync --group dev
+uv sync --group examples --group dev
 ```
 
 Download the `additional_files`, `mouse1_sample1_raw`, and processed transcript
@@ -40,6 +40,7 @@ The example scripts expect this layout beneath a top-level data directory:
 
 ```text
 zhuang-data/
+├── elife-90029-fig2-data1-v1.xlsx
 └── mop/
     └── mouse_sample1_raw/
         ├── additional_files/
@@ -129,8 +130,8 @@ NA of 1.40 from [Nikon's specifications](https://www.microscope.healthcare.nikon
 | Microscope type | `2D` | Select plane-wise processing defaults |
 
 The example retains the 1.5 µm axial spacing for global registration and
-chromatic estimation. It sets `microscope_type="2D"` and `decode_mode="2d"`
-to extract components in individual XY planes. The converter generates one
+chromatic estimation. The decoder uses `microscope_type="2D"` to extract
+components in individual XY planes. The converter generates one
 in-focus PSF per optical channel. Use `--decon-readouts` for plane-wise XY RLGC before U-FISH. SOFIMA stays off.
 
 ## Convert to an ist3d datastore
@@ -198,16 +199,21 @@ exports ImageJ ROIs in pixel and global coordinates. The shared
 
 ## Decode transcripts
 
-Run cosine normalization, pixel decoding, duplicate collapse, blank-fraction
-filtering, and cell assignment:
+For CoSiD, save the [Fang et al. RNA-seq workbook](https://cdn.elifesciences.org/articles/90029/elife-90029-fig2-data1-v1.xlsx)
+beside the datastore. The sweep reports the correlation with RNA-seq and
+selects the penalties using held-out readouts and blank-adjusted counts.
+The script fits normalization with the selected pair and reuses it for
+the three-pixel and two-pixel decodes.
 
 ```bash
-uv run ist3d-decode /path/to/zhuang-data --decoder cosid \
-  --merfish-bits 22 --decode-mode 2d --estimate-chromatic-affines
+uv run --group examples python examples/paper/zhuang_lab/04_pixel_decode.py \
+  /path/to/zhuang-data --decoder cosid
 ```
 
-The example script `examples/paper/zhuang_lab/04_pixel_decode.py`
-calls this same decoder with the 22-bit, 2D and chromatic options preset.
+Use `--decoder iterative` for the same two comparisons with iterative
+normalization. Both methods use all 22 bits and estimate chromatic
+transforms. The decoder assigns filtered transcripts to cells when the
+segmentation outlines are available.
 
 ## Compare with deposited transcripts
 
@@ -216,7 +222,7 @@ the F1 score for filtered ist3d transcripts assigned to cells.
 
 ```bash
 uv run python examples/paper/zhuang_lab/05_calculate_f1_score.py \
-  /path/to/zhuang-data
+  /path/to/zhuang-data --decode-run-key cosid-2px
 ```
 
 The example uses a 3 µm matching radius, requires matching gene identities,
@@ -227,5 +233,5 @@ For interactive inspection of a one-tile decode and its matched coordinates:
 
 ```bash
 uv run python examples/paper/zhuang_lab/05_one_tile_F1.py \
-  /path/to/zhuang-data
+  /path/to/zhuang-data --decoder cosid --minimum-pixels 2
 ```
