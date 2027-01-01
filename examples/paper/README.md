@@ -146,20 +146,32 @@ by [Tsui et al. (2026)](https://doi.org/10.1093/bioinformatics/btag707).
 The experimental workflows also save gene counts, component sizes, distance
 sweeps and pairwise correlations.
 
-For each specimen, both ist3d methods fit normalization with the library
-defaults and estimate chromatic transforms on the same fixed training fields.
-The two area comparisons share that method's fit. The minimum XY spot area
-is three pixels for the primary 4T1 comparison and two for motor cortex.
-The supplemental CoSiD grids score each area on held-out fields. These
-measurements do not change the parameters used for the main comparisons.
+For each specimen, the ist3d-CoSiD sweep scores 20 L₂ and entropy pairs
+on held-out fields with the default three-pixel minimum. The grid uses
+common histogram scales and chromatic transforms. The selection uses
+withheld readouts, supported spot counts and blank rates. RNA-seq is
+reported separately and does not determine the selection.
+
+Both ist3d methods fit normalization and estimate chromatic transforms
+on the same training fields. CoSiD fits from scratch with the selected
+pair. Training uses 5–12 pixels per XY component. Each method decodes
+with the default three-pixel minimum, then reuses the same fit for the
+two-pixel comparison. Both figure directories show the same selection
+grid. The primary comparison uses three pixels for 4T1 and two for
+motor cortex.
+
+All decoders use a pixel distance threshold of 0.5177. For Serval, the
+L₂ and entropy penalties follow [Supplementary Note 3](https://doi.org/10.1093/bioinformatics/btag707)
+for 4T1 culture (0.01, 2) and tissue (0.002, 1). Motor cortex uses the
+tissue settings.
 
 ### Simulation tables
 
 The main tables report F₁ for the installed ist3d defaults and corrected
 Serval-CoSiD. Both ist3d methods use their own normalization fit with the
-same U-FISH gate and cutoffs. The minimum final component size is two
-pixels in XY or two voxels in 3D. Serval retains its published fitting
-profile and uses the same two-pixel final area. StatPhysBio matches
+same U-FISH gate and cutoffs. The minimum final component size is three
+pixels in XY or three voxels in 3D. Serval uses a three-pixel minimum
+in each XY plane. StatPhysBio matches
 within the larger of 1 µm and one axial step. Processing times include
 shared preprocessing for each ist3d method and exclude conversion and scoring.
 
