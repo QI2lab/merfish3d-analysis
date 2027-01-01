@@ -271,7 +271,6 @@ def evaluate(
     vectors: dict,
     validation: list[int],
     expression: pd.Series,
-    area: int = 2,
     magnitude: float = 0.35,
 ) -> pd.DataFrame:
     """Test withheld bits and score blank-adjusted supported calls.
@@ -286,8 +285,6 @@ def evaluate(
         Held-out field indices.
     expression : pandas.Series
         Matched bulk measurements for independent reporting.
-    area : int, default 2
-        Inclusive minimum component area in pixels.
     magnitude : float, default 0.35
         Final scaled L2 magnitude threshold.
     """
@@ -334,7 +331,7 @@ def evaluate(
             decoder._decode_loaded_tile(
                 magnitude_threshold=magnitude,
                 distance_threshold=decoder._cosine_config.distance_threshold,
-                minimum_pixels=area,
+                minimum_pixels=2,
             )
             table = decoder.decoded_barcodes
             points = cp.asarray(table[LOCAL_COORDS].to_numpy()) * cp.asarray(spacing)
@@ -367,22 +364,30 @@ def evaluate(
             "se": by_tile.std(ddof=1) / np.sqrt(len(validation)),
             "variable": ((predicted[i] > 0) & (predicted[i] < sites)).all(),
         }
-        collapsed = retained(
-            decoder, pd.concat(tables.pop(pair), ignore_index=True), True, True
-        )
-        for prefix, table in [
-            ("collapsed_", collapsed),
-            ("", decoder._filter_all_barcodes_blank_fraction(collapsed)),
-        ]:
-            calls = table.gene_id.value_counts().reindex(targets, fill_value=0)
-            result = metrics(calls, expression)
-            supported = table.loc[table.supported, "gene_id"]
-            blank = supported.str.lower().str.startswith("blank").sum()
-            factor = len(targets) / targets.str.lower().str.startswith("blank").sum()
-            row[prefix + "supported_estimated_true"] = len(supported) - blank * factor
-            row[prefix + "fdr_percent"] = result["estimated_fdr_percentage"]
-        row["pearson_r"] = result["pearson_r"]
-        rows.append(row)
+        # Apply the size cutoff before duplicate removal and blank filtering.
+        components = pd.concat(tables.pop(pair), ignore_index=True)
+        for area in (3, 2):
+            result_row = dict(row, area=area)
+            collapsed = retained(
+                decoder, components.loc[components.area >= area], True, True
+            )
+            for prefix, table in [
+                ("collapsed_", collapsed),
+                ("", decoder._filter_all_barcodes_blank_fraction(collapsed)),
+            ]:
+                calls = table.gene_id.value_counts().reindex(targets, fill_value=0)
+                result = metrics(calls, expression)
+                supported = table.loc[table.supported, "gene_id"]
+                blank = supported.str.lower().str.startswith("blank").sum()
+                factor = (
+                    len(targets) / targets.str.lower().str.startswith("blank").sum()
+                )
+                result_row[prefix + "supported_estimated_true"] = (
+                    len(supported) - blank * factor
+                )
+                result_row[prefix + "fdr_percent"] = result["estimated_fdr_percentage"]
+            result_row["pearson_r"] = result["pearson_r"]
+            rows.append(result_row)
     return pd.DataFrame(rows)
 
 
@@ -443,7 +448,11 @@ def search(sample: str, output: Path, bulk: Path) -> None:
             table = evaluate(decoder, vectors, validation, expression)
     finally:
         ds.save_chromatic_affine_transforms_zyx_um(previous)
-    select(table)
+    comparisons = []
+    for _, subset in table.groupby("area", sort=False):
+        select(subset)
+        comparisons.append(subset)
+    table = pd.concat(comparisons, ignore_index=True)
     table.to_csv(output / "penalties.tsv", sep="\t", index=False)
     print(table[table.selected == 1].to_string(index=False))
 
