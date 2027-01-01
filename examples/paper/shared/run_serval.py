@@ -27,6 +27,8 @@ from serval.transform import (
 )
 from skimage.transform import SimilarityTransform
 
+from ist3d.utils.cosine import CosineOptimizationConfig
+
 
 def read_4t1(source: Path, output: Path, tissue: bool) -> MerlinDataset:
     """Adapt released target names to Serval's MERlin reader.
@@ -237,11 +239,8 @@ def run(
         }
         if not simulated:
             options["max_size"] = 100000
-    # The FISHsim synthetic benchmark uses a distinct nearest-neighbor cutoff.
-    nearest = (
-        NearestNeigbourPixelDecoder(book, max_dist=0.5167, min_norm=1)
-        if sample == "fishsim"
-        else NearestNeigbourPixelDecoder(book)
+    nearest = NearestNeigbourPixelDecoder(
+        book, max_dist=CosineOptimizationConfig.distance_threshold
     )
     decoder = PublishedCosineOptimizedPixelDecoder(book, nearest, **options)
     pipeline = SerialDecodingPipeline(decoder, transforms)

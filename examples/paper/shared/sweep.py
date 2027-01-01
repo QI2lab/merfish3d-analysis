@@ -9,6 +9,7 @@ import numpy as np
 import pandas as pd
 
 from ist3d import istDatastore, istDecode
+from ist3d.utils.cosine import CosineOptimizationConfig
 from ist3d.utils.dataio import resolve_datastore_path
 
 WORLD = ["global_z", "global_y", "global_x"]
@@ -204,7 +205,15 @@ def sweep(
     expression = reference(bulk, targets)
     rows, sizes = [], {}
     genes = pd.DataFrame(index=targets)
-    distances = (0.25, 0.30, 0.35, 0.40, 0.45, 0.50, 0.5177)
+    distances = (
+        0.25,
+        0.30,
+        0.35,
+        0.40,
+        0.45,
+        0.50,
+        CosineOptimizationConfig.distance_threshold,
+    )
     methods = ["iterative", "cosid", "serval"]
     for method in methods:
         serval = method == "serval"
