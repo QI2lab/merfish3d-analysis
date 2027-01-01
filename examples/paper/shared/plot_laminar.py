@@ -225,14 +225,21 @@ def render(root: Path, tag: str, output: Path) -> None:
     """
     with np.load(root / f"{tag}.npz") as data:
         maps = dict(data)
-    if tag == "z":
-        # Only the two-pixel methods and the deposited MERlin reference.
-        overview(maps, [[0, 1], [2, 4]], output / "Zhuang_2px_maps")
-        overlays(root, maps, tag, [0, 1, 2, 4], output / "Zhuang_2px_nuclei")
-    else:
-        overview(maps, [[0, 1, 2]], output / f"4T1_{tag}_maps")
-        if tag == "tissue":
-            overlays(root, maps, tag, [0, 1, 2], output / "4T1_tissue_nuclei")
+    for first, area in ((0, 3), (4, 2)):
+        directory = output / f"{area}pixels"
+        directory.mkdir(exist_ok=True)
+        order = [first, first + 1, first + 2]
+        if tag == "z":
+            # Both area comparisons share the deposited MERlin reference.
+            order.append(8)
+            rows = [order[:2], order[2:]]
+            name = f"Zhuang_{area}px"
+        else:
+            rows = [order]
+            name = f"4T1_{tag}"
+        overview(maps, rows, directory / f"{name}_maps")
+        if tag != "cells":
+            overlays(root, maps, tag, order, directory / f"{name}_nuclei")
 
 
 if __name__ == "__main__":

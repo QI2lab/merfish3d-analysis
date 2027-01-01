@@ -33,12 +33,16 @@ def call_sets(tag: str) -> list[str]:
     tag : str
         Manuscript sample prefix, cells, tissue or z.
     """
-    names = [
-        "ist3d-iterative/2-pixels",
-        "ist3d-cosid/2-pixels",
-        "Serval-CoSiD/2-pixels/full",
-        "Serval-CoSiD/2-pixels/cutoff",
-    ]
+    names = []
+    for area in (3, 2):
+        names.extend(
+            [
+                f"ist3d-iterative/{area}-pixels",
+                f"ist3d-cosid/{area}-pixels",
+                f"Serval-CoSiD/{area}-pixels/full",
+                f"Serval-CoSiD/{area}-pixels/cutoff",
+            ]
+        )
     if tag == "z":
         names.append("MERlin/2-pixels")
     return names
