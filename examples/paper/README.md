@@ -1,9 +1,9 @@
 # Paper analyses
 
 `examples/paper/run.py` processes the five datasets in order from raw inputs.
-It writes simulation tables to `/results/tables/` and experimental figures to
-`/results/figures/`. The print-resolution PNG and PDF filenames identify the
-specimen and plot type.
+It writes simulation tables to `/results/tables/`. Each experimental specimen
+has print-resolution PNGs and PDFs in `/results/figures/2pixels/` and
+`/results/figures/3pixels/`.
 
 ## Environment
 
@@ -137,7 +137,7 @@ uv run --group examples python examples/paper/run.py /data /results --only statp
 | `fishsim` | Paired defocused and focused F₁ and full scores, and focused ist3d tuning |
 | `4t1_cell_culture` | Culture datastore, decoder comparison, penalty search and Laminar maps |
 | `4t1_tissue` | Tissue datastore, decoder comparison, penalty search, Laminar maps and nuclear insets |
-| `zhuang_lab` | Motor cortex datastore, two-pixel comparison, penalty search, Laminar maps and DAPI insets |
+| `zhuang_lab` | Motor cortex datastore, decoder comparison, penalty search, Laminar maps and DAPI insets |
 
 Each selected example requires a new results subdirectory. For a repeat,
 choose a different results root. The workflows use the native Serval
@@ -145,6 +145,13 @@ pipeline for each plane with the corrected implementation of the CoSiD objective
 by [Tsui et al. (2026)](https://doi.org/10.1093/bioinformatics/btag707).
 The experimental workflows also save gene counts, component sizes, distance
 sweeps and pairwise correlations.
+
+For each specimen, both ist3d methods fit normalization with the library
+defaults and estimate chromatic transforms on the same fixed training fields.
+The two area comparisons share that method's fit. The minimum XY spot area
+is three pixels for the primary 4T1 comparison and two for motor cortex.
+The supplemental CoSiD grids score each area on held-out fields. These
+measurements do not change the parameters used for the main comparisons.
 
 ### Simulation tables
 
@@ -164,11 +171,13 @@ outputs. The tuning CSV includes every parameter value and field score.
 
 ### Laminar maps
 
-Each specimen has one shared Leiden partition. The graph includes
+Each specimen has one shared Leiden partition across both minimum areas.
+For each area, the graph includes
 ist3d-iterative, ist3d-CoSiD and both the full and reduced Serval-CoSiD
 call sets. The reduced Serval set contributes to the joint graph only.
-The motor cortex uses only two-pixel calls and includes the deposited
-MERlin reference. The bin side is 8 µm for 4T1 and 16 µm for motor cortex.
+Both motor cortex comparisons use the same deposited MERlin reference.
+The bin side is 8 µm for 4T1 and 16 µm for motor cortex. Each plotted
+square has the Leiden color of one bin.
 
 The workflow centers the 1,024 Laminar-B components within each call set,
 separately for each of the six Zhuang sections. It normalizes each vector
