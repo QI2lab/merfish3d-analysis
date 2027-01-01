@@ -37,7 +37,7 @@ COMPARISONS = {
 }
 # Calls in millions, Pearson r and FDR in percent, each with its tick interval.
 LIMITS = {
-    "cells": (1.81, 0.4, (0.92, 1), 0.02, 7.5, 2),
+    "cells": (3.4, 0.8, (0.92, 1), 0.02, 45, 10),
     "tissue": (4.84, 1, (0.940, 0.968), 0.005, 14, 3),
     "z2": (30, 6, (0.20, 0.45), 0.05, 45, 10),
 }
