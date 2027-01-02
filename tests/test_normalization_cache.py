@@ -1,0 +1,187 @@
+"""Normalization vectors for independent decoder runs and GPU workers."""
+
+import numpy as np
+import pytest
+
+from ist3d import istDecode
+
+
+@pytest.mark.integration
+@pytest.mark.gpu
+@pytest.mark.parametrize("image_datastore", ["six_tiles"], indirect=True)
+@pytest.mark.parametrize("normalization_method", ["global", "iterative"])
+def test_named_run_workers_share_one_normalization_cache(
+    image_datastore, normalization_method, gpu_count
+):
+    """Share fitted normalization vectors across tiles in a named run.
+
+    Parameters
+    ----------
+    image_datastore : istDatastore
+        Six registered tiles, exceeding the global sample of five.
+    normalization_method : str
+        Global or iterative normalization source.
+    gpu_count : int
+        Number of physical GPUs decoding the acquisition.
+    """
+    datastore = image_datastore
+    rng = np.random.default_rng(52)
+    shape = (4, 24, 24)
+    prediction = np.zeros(shape, dtype=np.float32)
+    prediction[1:3, 9:14, 8:13] = 1
+    foreground = prediction > 0
+    traces = np.empty((datastore.num_tiles, foreground.sum(), 4), dtype=np.float32)
+    for tile in range(datastore.num_tiles):
+        stage = [0, 0, tile * 4]
+        datastore.save_local_stage_position_zyx_um(stage, np.eye(4), tile=tile, round=0)
+        datastore.save_global_coord_xforms_um(
+            np.eye(4), stage, datastore.voxel_size_zyx_um, tile=tile
+        )
+        datastore.save_local_round_transform_zyx_um(np.eye(4), tile=tile, round=1)
+        fiducial = rng.poisson(50, shape).astype(np.uint16)
+        fiducial[1:3, 9:14, 8:13] += 400
+        datastore.save_local_corrected_image(fiducial, tile=tile, round=0)
+        for bit in range(4):
+            image = rng.poisson(30, shape).astype(np.uint16)
+            image[1:3, 9:14, 8:13] += 200 + 5 * bit
+            traces[tile, :, bit] = image[foreground]
+            datastore.save_local_corrected_image(image, tile=tile, bit=bit)
+            datastore.save_local_feature_predictor_image(prediction, tile=tile, bit=bit)
+
+    run = f"parallel_{normalization_method}"
+    if normalization_method == "global":
+        datastore.save_decode_normalization_vectors(
+            run,
+            "iterative",
+            np.ones(4),
+            np.zeros(4),
+            decode_mode="3d",
+        )
+    decoder = istDecode(
+        datastore,
+        merfish_bits=4,
+        num_gpus=gpu_count,
+        verbose=1,
+        decode_mode="3d",
+        decode_run_key=run,
+    )
+    if normalization_method == "iterative":
+        decoder.optimize_normalization_by_decoding(
+            n_random_tiles=2,
+            n_iterations=2,
+            maximum_pixels=50,
+            magnitude_threshold=(0.1, 20),
+        )
+    expected_norm, expected_background, expected_metadata = (
+        datastore.load_decode_normalization_vectors(run, "iterative")
+    )
+    assert np.all(np.isfinite(expected_norm) & (expected_norm > 0))
+    assert np.all(np.isfinite(expected_background))
+    options = {
+        "assign_to_cells": False,
+        "magnitude_threshold": (0.1, 20),
+        "normalization_method": normalization_method,
+    }
+    decoder.decode_all_tiles(**options)
+    iterative_norm, iterative_background, stored = (
+        datastore.load_decode_normalization_vectors(run, "iterative")
+    )
+    np.testing.assert_array_equal(iterative_norm, expected_norm)
+    np.testing.assert_array_equal(iterative_background, expected_background)
+    assert stored == expected_metadata
+    normalization, background, metadata = datastore.load_decode_normalization_vectors(
+        run, "global"
+    )
+    assert normalization is not None and background is not None
+    assert datastore.load_decode_normalization_vectors(None, "global") == (
+        None,
+        None,
+        None,
+    )
+    if normalization_method == "iterative":
+        normalization, background, metadata = (
+            iterative_norm,
+            iterative_background,
+            stored,
+        )
+    decoder.decode_all_tiles(**options)
+    reused, offset, settings = datastore.load_decode_normalization_vectors(
+        run, normalization_method
+    )
+    np.testing.assert_array_equal(reused, normalization)
+    np.testing.assert_array_equal(offset, background)
+    assert settings == metadata
+    for tile in range(datastore.num_tiles):
+        calls = datastore.load_local_decoded_spots(tile, decode_run_key=run)
+        assert calls is not None and len(calls) == 1
+        assert calls.iloc[0]["gene_id"] == "gene"
+        assert calls.iloc[0]["area"] == 50
+        scaled = np.clip((traces[tile] - background) / normalization, 0, 1)
+        center = np.average(
+            np.argwhere(foreground), axis=0, weights=np.linalg.norm(scaled, axis=1)
+        )
+        np.testing.assert_allclose(calls[["z", "y", "x"]], [center])
+
+
+@pytest.mark.unit
+@pytest.mark.gpu
+@pytest.mark.parametrize("fitted", [False, True])
+def test_decode_requires_matching_iterative_normalization(image_datastore, fitted):
+    """Require an iterative fit for the selected run and U-FISH threshold.
+
+    Parameters
+    ----------
+    image_datastore : istDatastore
+        Synthetic acquisition datastore.
+    fitted : bool
+        Save an iterative fit at a different U-FISH threshold.
+    """
+    datastore = image_datastore
+    run = "comparison"
+    if fitted:
+        datastore.save_decode_normalization_vectors(
+            run, "iterative", np.ones(4), np.zeros(4), metadata={"ufish_threshold": 0.4}
+        )
+    decoder = istDecode(datastore, merfish_bits=4, decode_run_key=run)
+    message = "U-FISH threshold" if fitted else "Run iterative optimization"
+    with pytest.raises(ValueError, match=message):
+        decoder.decode_all_tiles(normalization_method="iterative")
+    assert datastore.load_local_decoded_spots(0, decode_run_key=run) is None
+
+
+@pytest.mark.unit
+@pytest.mark.gpu
+@pytest.mark.parametrize("kind", ["global", "iterative"])
+@pytest.mark.parametrize(
+    "norm, background",
+    [
+        ([1, 0, 1, 1], [0, 0, 0, 0]),
+        ([1, np.nan, 1, 1], [0, 0, 0, 0]),
+        ([1, np.inf, 1, 1], [0, 0, 0, 0]),
+        ([1, -1, 1, 1], [0, 0, 0, 0]),
+        ([1, 1, 1, 1], [0, np.nan, 0, 0]),
+        ([[1, 1, 1, 1]], [0, 0, 0, 0]),
+        ([1, 1, 1], [0, 0, 0, 0]),
+    ],
+)
+def test_reject_invalid_normalization_vectors(image_datastore, kind, norm, background):
+    """Validate cached divisors and backgrounds before reading any pixels.
+
+    Parameters
+    ----------
+    image_datastore : istDatastore
+        Synthetic four-bit acquisition.
+    kind : str
+        Global or iterative normalization vectors.
+    norm : array-like
+        Invalid bit-wise normalization divisor.
+    background : array-like
+        Bit-wise background vector paired with the invalid divisor.
+    """
+    decoder = istDecode(image_datastore, merfish_bits=4)
+    image_datastore.save_decode_normalization_vectors(
+        None, kind, np.asarray(norm), np.asarray(background)
+    )
+
+    with pytest.raises(ValueError, match="normalization vectors"):
+        decoder.decode_one_tile(normalization_method=kind)

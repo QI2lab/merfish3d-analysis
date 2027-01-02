@@ -11,8 +11,8 @@ import torch
 from laminar import store
 
 
-def embed(model: laminar.Laminar, directory: Path, count: int) -> None:
-    """Save the native field and 16 µm bin embeddings for a single arm.
+def embed(model: laminar.Laminar, directory: Path, count: int, pitch: int) -> None:
+    """Save the native field and the bin embeddings used for Leiden clustering.
 
     Parameters
     ----------
@@ -22,9 +22,11 @@ def embed(model: laminar.Laminar, directory: Path, count: int) -> None:
         Output directory containing registered transcript positions in µm.
     count : int
         Number of nonblank calls in the original sweep.
+    pitch : int
+        Side length of the specimen's square query bins in µm.
     """
     path = directory / "field.npz"
-    bins = directory / "bins.h5ad"
+    bins = directory / f"bins_{pitch}um.h5ad"
     source = directory / "calls.parquet"
     print(directory, flush=True)
     if not path.exists():
@@ -39,7 +41,7 @@ def embed(model: laminar.Laminar, directory: Path, count: int) -> None:
     if not bins.exists():
         field = laminar.Field.load(path)
         assert field.n_embedded == field.n_transcripts == count
-        units = field.query(bins=16)
+        units = field.query(bins=pitch)
         assert units.obs.n_transcripts.sum() == count
         assert np.isfinite(units.obsm["X_laminar"]).all()
         units.write_h5ad(directory / ".bins.h5ad", compression="lzf")
@@ -61,5 +63,10 @@ if __name__ == "__main__":
         store.SPAN_STEPS = 4096
     encoder = laminar.Laminar.from_pretrained("Elihei/laminar-b", device="cuda")
     for row in plan.itertuples(index=False):
-        embed(encoder, root / row.directory, row.genes)
+        embed(
+            encoder,
+            root / row.directory,
+            row.genes,
+            16 if root.name == "Zhuang-MOp" else 8,
+        )
         torch.cuda.empty_cache()

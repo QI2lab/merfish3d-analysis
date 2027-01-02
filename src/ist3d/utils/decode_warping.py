@@ -16,30 +16,25 @@ import numpy as np
 if TYPE_CHECKING:
     import cupy as cp
 
-_OPTIMIZER_ESTIMATORS = {
-    "decoded_rna_ufish_centroid_z_translation_yx_radial_scale_ransac",
-    "decoded_rna_radial_symmetry_z_translation_yx_similarity",
-    "decoded_rna_on_bit_weighted_centroid_z_translation_yx_affine_graph",
-    "decoded_rna_on_bit_weighted_centroid_yx_affine_graph",
-}
+RNA_ESTIMATOR = "decoded_rna_ufish_centroid_z_translation_yx_radial_scale_ransac"
 
 
 def optimizer_calibration_is_applicable(calibration: Any) -> bool:
-    """Identify corrections produced by the iterative decoder.
+    """Identify the RNA-derived chromatic correction from decoder optimization.
 
     Parameters
     ----------
     calibration : Any
-        Calibration metadata to inspect.
+        Saved chromatic calibration.
 
     Returns
     -------
     bool
-        Whether the metadata identifies an iterative decoder estimator.
+        Whether the correction was estimated from decoded RNA.
     """
     return (
         isinstance(calibration, Mapping)
-        and calibration.get("estimator") in _OPTIMIZER_ESTIMATORS
+        and calibration.get("estimator") == RNA_ESTIMATOR
     )
 
 
@@ -133,7 +128,7 @@ def optimizer_chromatic_affine(
     Parameters
     ----------
     calibration : Mapping[str, Any]
-        Chromatic calibration from the iterative decoder.
+        Chromatic calibration from decoder optimization.
     wavelength_um : float
         Emission wavelength in micrometers.
 
@@ -265,19 +260,14 @@ def compose_optional_warp_transform_zyx_um(
         Physical transform mapping reference-frame output coordinates to the
         native moving image coordinates.
     """
-    round_transform = (
-        np.eye(4, dtype=np.float32)
-        if round_transform_zyx_um is None
-        else np.asarray(round_transform_zyx_um, dtype=np.float32)
-    )
-    chromatic_transform = (
-        np.eye(4, dtype=np.float32)
-        if chromatic_transform_zyx_um is None
-        else np.asarray(chromatic_transform_zyx_um, dtype=np.float32)
-    )
+    identity = np.eye(4, dtype=np.float32)
     return compose_decode_warp_transform_zyx_um(
-        round_transform_zyx_um=round_transform,
-        chromatic_transform_zyx_um=chromatic_transform,
+        round_transform_zyx_um=identity
+        if round_transform_zyx_um is None
+        else round_transform_zyx_um,
+        chromatic_transform_zyx_um=identity
+        if chromatic_transform_zyx_um is None
+        else chromatic_transform_zyx_um,
     )
 
 
@@ -372,11 +362,13 @@ def map_round_points_to_reference(
     affine_inverse = cp.linalg.inv(cp.asarray(round_transform_zyx_um, dtype=cp.float64))
     points = cp.asarray(points_zyx_um, dtype=cp.float64)
     target = points @ affine_inverse[:3, :3].T + affine_inverse[:3, 3]
-    if loaded_flow_field is None or str(
-        loaded_flow_field[1].get("sofima_status", "")
-    ).startswith("identity_fallback"):
-        return target
-    if not len(target):
+    if (
+        not len(target)
+        or loaded_flow_field is None
+        or str(loaded_flow_field[1].get("sofima_status", "")).startswith(
+            "identity_fallback"
+        )
+    ):
         return target
     spacing = cp.asarray(spacing_zyx_um, dtype=cp.float64)
     flow = (cp.asarray(loaded_flow_field[0]), loaded_flow_field[1])
@@ -579,6 +571,7 @@ def warp_bit_image_to_reference(
 
 
 __all__ = [
+    "RNA_ESTIMATOR",
     "compose_decode_warp_transform_zyx_um",
     "compose_optional_warp_transform_zyx_um",
     "load_bit_round_transform_zyx_um",

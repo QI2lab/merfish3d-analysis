@@ -5,19 +5,17 @@
 uses [yaozarrs](https://imaging-formats.github.io/yaozarrs/) for metadata,
 TensorStore for array I/O and [Parquet](https://parquet.apache.org/) for tables.
 
-## Datastore version
+## Creating and opening a datastore
 
-Regenerate earlier datastores from the original acquisition data, including
-development stores created before the 0.16.0 channel metadata layout changed.
+Regenerate datastores with an older storage layout from the original acquisition data.
 For qi2lab microscopes, run `uv run qi2lab-convert /path/to/experiment`.
 The default output is `/path/to/experiment/istdatastore/`. Use
 `--output-path` for a different destination and pass that directory directly
 to subsequent commands.
 
-ist3d records its version at creation in `datastore_state/state.json`.
-Opening the datastore checks `Version` against the installed package version
-and reads the processing flags and acquisition metadata. Each Scene declares
-OME-NGFF version `0.6`. yaozarrs reads its metadata on first use.
+Opening a datastore reads the processing flags in `datastore_state/state.json`
+and the acquisition metadata. yaozarrs reads each Scene's OME-NGFF 0.6
+metadata on first use.
 
 The codebook, images, PSFs and processing results are read on demand. Each
 product has one path. Saving it again overwrites it. Replacing the fiducial
@@ -371,7 +369,7 @@ foreground, background, metadata = datastore.load_decode_normalization_vectors(
 
 Reading `datastore.datastore_state` returns a copy. Assign a dictionary such
 as `datastore.datastore_state = {"Corrected": True}` to update the specified
-flags. The datastore version is fixed at creation.
+flags.
 
 Each Scene's `zarr.json` stores image paths in the inputs of named NGFF
 coordinate transformations. For example, `fusion_type="all_channels"` selects

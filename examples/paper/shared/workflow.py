@@ -15,7 +15,7 @@ class Analysis:
     output : pathlib.Path
         Fresh output directory for this example.
     jobs : int
-        Maximum number of simultaneous FISHsim simulations.
+        Maximum number of simultaneous CPU field workers.
     """
 
     def __init__(self, data: Path, output: Path, jobs: int) -> None:
@@ -28,12 +28,11 @@ class Analysis:
         output : pathlib.Path
             Destination for the new datastores and results.
         jobs : int
-            Number of concurrent FISHsim simulations.
+            Number of concurrent CPU field workers.
         """
         self.data = data
         self.output = output
         self.figures = output.parent / "figures"
-        self.laminar: Path | None = None
         self.jobs = jobs
         self.inputs: list[Path] = []
         self.links: dict[Path, Path] = {}
@@ -85,41 +84,29 @@ def experiment(
     """
     job.inputs.append(bulk)
     output = job.output
-    areas = (3, 2) if sample == "zhuang" else (3,)
     merlin = []
     if sample == "zhuang":
         spots = source / "zhuang_decoded_codewords/spots_mouse1sample1.csv"
         job.inputs.append(spots)
         merlin = ["--merlin", spots]
-    for area in areas:
-        for method in ("iterative", "cosid"):
-            job.add(SHARED / "decode.py", sample, output, method, "--area", area)
-    job.add(SHARED / "run_serval.py", sample, source, output, "--published")
-    for area in areas:
-        job.add(SHARED / "sweep.py", sample, output, bulk, "--area", area, *merlin)
-        job.add(SHARED / "penalties.py", sample, output, bulk, "--area", area)
-        directory = output / f"area{area}"
-        tag = {"culture": "cells", "tissue": "tissue", "zhuang": f"z{area}"}[sample]
-        trained = []
-        if sample == "culture":
-            # The focused FISHsim transfer experiment has its own measurements.
-            table = SHARED.parent / "4t1_cell_culture/fine-tuned-penalties.tsv"
-            job.inputs.append(table)
-            trained = ["--trained-penalties", table]
-        job.add(
-            SHARED / "figures.py",
-            directory,
-            "--tag",
-            tag,
-            "--output",
-            job.figures,
-            "--penalties",
-            directory / "penalties.tsv",
-            *trained,
-        )
+    job.add(SHARED / "decode.py", sample, output, "iterative")
+    job.add(SHARED / "penalties.py", sample, output, bulk)
+    job.add(SHARED / "decode.py", sample, output, "cosid")
+    job.add(SHARED / "run_serval.py", sample, source, output, "--jobs", job.jobs)
+    job.add(SHARED / "sweep.py", sample, output, bulk, *merlin)
+    tag = {"culture": "cells", "tissue": "tissue", "zhuang": "z"}[sample]
+    job.add(
+        SHARED / "figures.py",
+        output,
+        "--tag",
+        tag,
+        "--output",
+        job.figures,
+        "--penalties",
+        output / "penalties.tsv",
+    )
     job.add(SHARED / "prepare_laminar.py", sample, source, output)
-    job.laminar = output / "laminar" / laminar_name
-    job.add(SHARED / "embed_laminar.py", job.laminar)
-    job.add(SHARED / "cluster_laminar.py", job.laminar)
-    job.add(SHARED / "plot_laminar.py", job.laminar, "--output", job.figures)
-    job.add(SHARED / "laminar_spatial.py", job.laminar)
+    laminar = output / "laminar" / laminar_name
+    job.add(SHARED / "embed_laminar.py", laminar)
+    job.add(SHARED / "cluster_laminar.py", laminar)
+    job.add(SHARED / "plot_laminar.py", laminar, "--output", job.figures)

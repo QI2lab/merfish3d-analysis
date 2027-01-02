@@ -1,8 +1,9 @@
-"""Spawn isolated GPU workers for preprocessing and decoding."""
+"""Isolate CUDA workers and respect device memory limits."""
 
 import multiprocessing as mp
 import os
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Generator, Sequence
+from contextlib import contextmanager
 
 
 def run_gpu_workers(
@@ -57,3 +58,56 @@ def run_gpu_workers(
     for gpu, process in zip(devices, processes, strict=True):
         if process.exitcode:
             raise RuntimeError(f"GPU {gpu} worker exited with code {process.exitcode}.")
+
+
+@contextmanager
+def _gpu_memory_budget(gpu_id: int) -> Generator[None]:
+    """Limit CuPy to physical memory and restore any tighter caller limit.
+
+    Parameters
+    ----------
+    gpu_id : int
+        Local CUDA device index.
+    """
+    import cupy as cp
+
+    with cp.cuda.Device(gpu_id):
+        pool = cp.get_default_memory_pool()
+        original_limit = pool.get_limit()
+        free_bytes, total_bytes = cp.cuda.runtime.memGetInfo()
+        budget = max(1, min(total_bytes, free_bytes + pool.total_bytes()))
+        if original_limit:
+            budget = min(budget, original_limit)
+        pool.set_limit(size=budget)
+        try:
+            yield
+        finally:
+            pool.set_limit(size=original_limit)
+
+
+def _available_gpu_bytes() -> int:
+    """Return reusable and free bytes within the current CuPy device limit."""
+    import cupy as cp
+
+    free, _ = cp.cuda.runtime.memGetInfo()
+    pool = cp.get_default_memory_pool()
+    available = free + pool.free_bytes()
+    if limit := pool.get_limit():
+        return min(available, limit - pool.used_bytes())
+    return available
+
+
+def _is_gpu_memory_error(exc: BaseException) -> bool:
+    """Identify CUDA allocation failures eligible for a smaller working set.
+
+    Parameters
+    ----------
+    exc : BaseException
+        Exception raised during GPU processing.
+    """
+    import cupy as cp
+
+    return isinstance(exc, cp.cuda.memory.OutOfMemoryError) or any(
+        code in str(exc).lower()
+        for code in ("out of memory", "out_of_memory", "alloc_failed")
+    )

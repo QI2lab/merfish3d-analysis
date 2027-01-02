@@ -7,13 +7,11 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
-from decode import run_key
 
-from ist3d import istDatastore
-from ist3d.PixelDecoder import PixelDecoder
+from ist3d import istDatastore, istDecode
+from ist3d.utils.cosine import CosineOptimizationConfig
 from ist3d.utils.dataio import resolve_datastore_path
 
-DISTANCES = (0.25, 0.30, 0.35, 0.40, 0.45, 0.50, 0.5176)
 WORLD = ["global_z", "global_y", "global_x"]
 
 
@@ -89,9 +87,7 @@ def registered(ds: istDatastore, tile: int, pixels: np.ndarray) -> np.ndarray:
     affine, origin, spacing = ds.load_global_coord_xforms_um(tile)
     _, camera = ds.load_local_stage_position_zyx_um(tile, 0)
     # Compose in the stored precision before rounding registered coordinates to 0.01 µm.
-    return np.round(
-        PixelDecoder._warp_pixel(pixels, spacing, origin, affine @ camera), 2
-    )
+    return np.round(istDecode._warp_pixel(pixels, spacing, origin, affine @ camera), 2)
 
 
 def components(
@@ -115,11 +111,11 @@ def components(
     tables = []
     columns = ["gene_id", "tile_idx", "area", "distance_min", "distance_mean", *WORLD]
     fields = range(ds.num_tiles)
-    if sample == "zhuang" and method.startswith("serval"):
+    if sample == "zhuang" and method == "serval":
         fields = json.loads((output / "fields.json").read_text())["eligible"]
     targets = ds.codebook["gene_id"]
     for tile in fields:
-        if method.startswith("serval"):
+        if method == "serval":
             path = output / method / f"fov_{tile:03d}_spots.csv.gz"
             table = pd.read_csv(
                 path,
@@ -151,10 +147,9 @@ def components(
                 columns if sample == "zhuang" else [*columns, "z", "y", "x"]
             ].copy()
         else:
-            key = run_key(sample, method, area)
-            table = ds.load_local_decoded_spots(tile, decode_run_key=key)
-            if "distance_mean" not in table:
-                table = table.rename(columns={"mean_distance": "distance_mean"})
+            table = ds.load_local_decoded_spots(
+                tile, decode_run_key=f"{method}-{area}px"
+            )
             frame = table[[*columns, "magnitude_mean"]].copy()
         frame["gene_id"] = pd.Categorical(frame.gene_id, categories=targets)
         tables.append(frame)
@@ -162,13 +157,13 @@ def components(
 
 
 def retained(
-    decoder: PixelDecoder, table: pd.DataFrame, serval: bool, overlap: bool
+    decoder: istDecode, table: pd.DataFrame, serval: bool, overlap: bool
 ) -> pd.DataFrame:
     """Apply the native ist3d collapse and blank filter to a cutoff subset.
 
     Parameters
     ----------
-    decoder : PixelDecoder
+    decoder : istDecode
         Datastore-bound decoder for physical radii and blank frequencies.
     table : pandas.DataFrame
         Components passing the selected mean distance.
@@ -177,25 +172,18 @@ def retained(
     overlap : bool
         Also collapse same-gene detections across overlapping tiles.
     """
-    # optimize_filtering reloads every local table. Operate on the selected rows here.
-    decoder._df_barcodes_loaded = table.reset_index(drop=True)
-    decoder._barcodes_filtered = False
-    decoder._remove_duplicates_within_tile()
+    table = decoder._remove_duplicates_within_tile(table)
     if overlap:
-        decoder._remove_duplicates_in_tile_overlap()
-    if serval:
-        return decoder._df_barcodes_loaded
-    decoder._filter_all_barcodes_blank_fraction(target_gross_misid_rate=0.05)
-    return decoder._df_filtered_barcodes
+        table = decoder._remove_duplicates_in_tile_overlap(table)
+    return table if serval else decoder._filter_all_barcodes_blank_fraction(table)
 
 
 def sweep(
     sample: str,
     output: Path,
     bulk: Path,
-    area: int,
-    upstream: bool,
     merlin: Path | None,
+    area: int = 3,
 ) -> None:
     """Save curves, full-cutoff gene counts and component sizes for plotting.
 
@@ -207,29 +195,36 @@ def sweep(
         Directory containing the completed method outputs.
     bulk : Path
         Sequencing reference for this panel.
-    area : int
-        Minimum XY component area in pixels.
-    upstream : bool
-        Compare to the unmodified upstream Serval objective.
     merlin : Path or None
         Optional deposited Zhuang calls with no component distances or areas.
+    area : int, default 3
+        Minimum XY component area in pixels.
     """
     ds = istDatastore(resolve_datastore_path(output))
     targets = pd.Index(ds.codebook["gene_id"], name="gene_id")
     expression = reference(bulk, targets)
     rows, sizes = [], {}
     genes = pd.DataFrame(index=targets)
-    methods = ["iterative", "cosid", "serval-upstream" if upstream else "serval"]
+    distances = (
+        0.25,
+        0.30,
+        0.35,
+        0.40,
+        0.45,
+        0.50,
+        CosineOptimizationConfig.distance_threshold,
+    )
+    methods = ["iterative", "cosid", "serval"]
     for method in methods:
-        serval = method.startswith("serval")
-        decoder = PixelDecoder(
+        serval = method == "serval"
+        decoder = istDecode(
             ds, merfish_bits=ds.num_bits, decode_mode="2d", num_gpus=0, verbose=0
         )
         calls = components(ds, sample, method, output, area)
-        for limit in DISTANCES:
+        for limit in distances:
             selected = (
                 calls
-                if limit == DISTANCES[-1]
+                if limit == distances[-1]
                 else calls.loc[calls.distance_mean <= limit]
             )
             final = retained(
@@ -262,7 +257,7 @@ def sweep(
                 method="merlin", max_mean_distance=np.nan, **metrics(counts, expression)
             )
         )
-    directory = output / (f"area{area}-upstream" if upstream else f"area{area}")
+    directory = output / f"{area}pixels"
     directory.mkdir(exist_ok=True)
     pd.DataFrame(rows).to_csv(directory / "sweep.csv", index=False)
     genes.loc[~targets.str.lower().str.startswith("blank")].to_csv(
@@ -277,8 +272,7 @@ if __name__ == "__main__":
     parser.add_argument("sample", choices=["culture", "tissue", "zhuang"])
     parser.add_argument("output", type=Path)
     parser.add_argument("bulk", type=Path)
-    parser.add_argument("--area", type=int, choices=[2, 3], default=3)
     parser.add_argument("--merlin", type=Path)
-    parser.add_argument("--upstream", action="store_true")
     args = parser.parse_args()
-    sweep(args.sample, args.output, args.bulk, args.area, args.upstream, args.merlin)
+    for area in (3, 2):
+        sweep(args.sample, args.output, args.bulk, args.merlin, area)

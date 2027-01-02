@@ -1,4 +1,4 @@
-"""Calibrate single-plane FISHsim readouts for decoding and U-FISH training."""
+"""Calibrate single-plane FISHsim readouts for decoding."""
 
 from fractions import Fraction
 from pathlib import Path

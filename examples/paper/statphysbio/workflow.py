@@ -30,13 +30,7 @@ def plan(job: Analysis) -> None:
             # The converter writes sim_acquisition beside its five input files.
             job.links.update({output / name: raw / name for name in INPUTS})
             job.add(HERE / "run_decoders.py", output)
-            job.add(
-                SHARED / "run_serval.py",
-                "simulation",
-                raw,
-                output,
-                "--profile",
-                "default",
-                "--published",
-            )
-    job.add(HERE / "figures.py", job.output)
+            job.add(SHARED / "run_serval.py", "simulation", raw, output)
+    job.add(HERE / "scoring.py", job.output)
+    job.add(SHARED / "simulation_tables.py", job.output)
+    job.add(SHARED / "tune.py", job.output)

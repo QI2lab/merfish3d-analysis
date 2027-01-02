@@ -1,4 +1,4 @@
-"""Repeat the optional CoSiD search on independent training and validation FOVs."""
+"""Evaluate CoSiD penalties on independent training and validation FOVs."""
 
 import argparse
 from dataclasses import replace
@@ -9,11 +9,11 @@ import cupy as cp
 import numpy as np
 import pandas as pd
 from cupyx.scipy.spatial import KDTree
-from decode import FIELDS, check_fields, fit, make_decoder
+from decode import FIELDS, check_fields
 from sweep import WORLD, metrics, reference, retained
 
-from ist3d import istDatastore
-from ist3d.PixelDecoder import PixelDecoder
+from ist3d import istDatastore, istDecode
+from ist3d._gpu import _gpu_memory_budget
 from ist3d.utils.cosine import fit_cosine_divisors
 from ist3d.utils.dataio import resolve_datastore_path
 from ist3d.utils.decode_warping import (
@@ -21,87 +21,67 @@ from ist3d.utils.decode_warping import (
     load_optimizer_chromatic_affine,
     map_round_points_to_reference,
 )
-from ist3d.utils.rlgc import _gpu_memory_budget
 
 LOCAL_COORDS = ["z", "y", "x"]
-GRID = tuple(product((0.001, 0.002, 0.005, 0.01), (0.01, 0.1, 0.5, 1, 2)))
 
 
-def train(
-    decoder: PixelDecoder,
-    training: list[int] | None = None,
-    *,
-    grid: tuple[tuple[float, float], ...] = GRID,
-) -> dict:
-    """Fit the same registered traces under each pair of penalties.
+def train(decoder: istDecode, training: list[int]) -> dict:
+    """Fit the penalty grid on the same registered readouts and histogram scales.
 
     Parameters
     ----------
-    decoder : PixelDecoder
-        Calibrated CoSiD decoder with fixed histogram divisors.
-    training : list of int or None, default None
-        Signal-containing tile indices. None reuses the single loaded field.
-    grid : tuple of pairs, default GRID
-        L2 and entropy coefficients to fit independently.
+    decoder : istDecode
+        CoSiD decoder using the specimen's default chromatic calibration.
+    training : list of int
+        Signal-containing training field indices.
     """
-    # The public optimizer also fits the histogram and chromatic transform.
-    # Here those are fixed and only one FOV is held at a time.
-    tiles = [decoder._tile_idx] if training is None else training
+    grid = product((0.001, 0.002, 0.005, 0.01), (0.01, 0.1, 0.5, 1, 2))
+    fields = {}
     vectors = {pair: np.ones(decoder._datastore.num_bits) for pair in grid}
     previous = {}
     active = list(vectors)
     for iteration in range(10):
         if not active:
             break
-        print(
-            f"Iteration {iteration + 1}, fitting {len(active)} combinations", flush=True
-        )
         batches = {key: [] for key in active}
-        for tile in tiles:
-            if training is not None:
-                decoder._tile_idx = tile
-                decoder._load_bit_data()
+        for tile in training:
+            decoder._load_fit_tile(tile, len(training), fields)
             cache = {}
             for pair in active:
                 decoder._cosine_divisors = vectors[pair]
                 key = tuple(vectors[pair])
                 if key not in cache:
-                    value = decoder._collect_fit_tile("training", iteration)
-                    cache[key] = decoder._host_stage_result("training", value)
-                    del value
+                    cache[key] = decoder._collect_fit_tile("training", iteration)
                 batches[pair].append(cache[key])
             del cache
-            if training is not None:
-                decoder._cleanup()
+            decoder._release_tile_arrays()
         for pair in active.copy():
             traces, labels, signature = zip(*batches.pop(pair), strict=True)
             config = replace(
                 decoder._cosine_config, penalty_l2=pair[0], penalty_entropy=pair[1]
             )
-            diagnostics = {}
-            vectors[pair] = cp.asnumpy(
-                fit_cosine_divisors(
-                    vectors[pair],
-                    traces,
-                    labels,
-                    decoder._decoding_matrix,
-                    config,
-                    diagnostics=diagnostics,
-                )
+            divisors, stationary = fit_cosine_divisors(
+                vectors[pair],
+                traces,
+                labels,
+                decoder._decoding_matrix,
+                config,
+                return_stationary=True,
             )
-            if previous.get(pair) == signature and diagnostics["stationary"]:
+            vectors[pair] = cp.asnumpy(divisors)
+            if stationary and previous.get(pair) == signature:
                 active.remove(pair)
             previous[pair] = signature
             del traces, labels
     return vectors
 
 
-def readout_centers(decoder: PixelDecoder, tile: int) -> list[cp.ndarray]:
+def readout_centers(decoder: istDecode, tile: int) -> list[cp.ndarray]:
     """Register saved U-FISH centers into the round-one frame.
 
     Parameters
     ----------
-    decoder : PixelDecoder
+    decoder : istDecode
         Decoder with the fixed acquisition calibration.
     tile : int
         Zero-based tile index.
@@ -222,7 +202,7 @@ def rank_auc(ranks: cp.ndarray, predicted: cp.ndarray) -> float:
 
 
 def leaveout_inputs(
-    decoder: PixelDecoder,
+    decoder: istDecode,
     centers: list[cp.ndarray],
     trees: list[KDTree | None],
     radius: np.ndarray,
@@ -231,7 +211,7 @@ def leaveout_inputs(
 
     Parameters
     ----------
-    decoder : PixelDecoder
+    decoder : istDecode
         Decoder holding the registered, masked BZYX intensity array.
     centers : list of cupy.ndarray
         Registered U-FISH centers per readout in microns.
@@ -286,27 +266,21 @@ def leaveout_inputs(
 
 
 def evaluate(
-    decoder: PixelDecoder,
+    decoder: istDecode,
     vectors: dict,
     validation: list[int],
-    area: int,
-    magnitude: float,
     expression: pd.Series,
 ) -> pd.DataFrame:
     """Test withheld bits and score blank-adjusted supported calls.
 
     Parameters
     ----------
-    decoder : PixelDecoder
+    decoder : istDecode
         Calibrated CoSiD decoder with fixed histogram divisors.
     vectors : dict
         Fitted readout divisors indexed by L2 and entropy coefficient.
     validation : list of int
         Held-out field indices.
-    area : int
-        Inclusive minimum component area in pixels.
-    magnitude : float
-        Final scaled L2 magnitude threshold.
     expression : pandas.Series
         Matched bulk measurements for independent reporting.
     """
@@ -322,12 +296,12 @@ def evaluate(
         ]
     )
     tables = {k: [] for k in vectors}
+    options = decoder._decode_options()
     scores = np.zeros((len(vectors), len(validation), matrix.shape[1]))
     predicted = np.zeros((len(vectors), matrix.shape[1]), dtype=np.int64)
     sites = np.zeros(matrix.shape[1], dtype=np.int64)
     for j, tile in enumerate(validation):
-        decoder._tile_idx = tile
-        decoder._load_bit_data()
+        decoder._load_bit_data(tile)
         centers = readout_centers(decoder, tile)
         trees = [
             KDTree(points / cp.asarray(radius)) if len(points) else None
@@ -351,11 +325,7 @@ def evaluate(
         del inputs, centers, traces, ranks, unit, scaled, on, nearest
         for pair, vector in vectors.items():
             decoder._cosine_divisors = vector
-            decoder._decode_loaded_tile(
-                magnitude_threshold=magnitude,
-                distance_threshold=0.5176,
-                minimum_pixels=area,
-            )
+            decoder._decode_loaded_tile(**options)
             table = decoder.decoded_barcodes
             points = cp.asarray(table[LOCAL_COORDS].to_numpy()) * cp.asarray(spacing)
             observed = bit_support(points, trees, radius)
@@ -390,10 +360,9 @@ def evaluate(
         collapsed = retained(
             decoder, pd.concat(tables.pop(pair), ignore_index=True), True, True
         )
-        decoder._filter_all_barcodes_blank_fraction(target_gross_misid_rate=0.05)
         for prefix, table in [
             ("collapsed_", collapsed),
-            ("", decoder._df_filtered_barcodes),
+            ("", decoder._filter_all_barcodes_blank_fraction(collapsed)),
         ]:
             calls = table.gene_id.value_counts().reindex(targets, fill_value=0)
             result = metrics(calls, expression)
@@ -434,8 +403,8 @@ def select(table: pd.DataFrame) -> None:
     raise ValueError("No eligible combination reached the FDR target.")
 
 
-def search(sample: str, output: Path, bulk: Path, area: int) -> None:
-    """Calibrate once and evaluate the optional penalty grid.
+def search(sample: str, output: Path, bulk: Path) -> None:
+    """Score candidate penalties with a common chromatic calibration.
 
     Parameters
     ----------
@@ -445,8 +414,6 @@ def search(sample: str, output: Path, bulk: Path, area: int) -> None:
         Directory containing the preprocessed datastore.
     bulk : Path
         Independent sequencing reference.
-    area : int
-        Inclusive minimum component area in validation.
     """
     ds = istDatastore(resolve_datastore_path(output))
     check_fields(ds, sample)
@@ -454,19 +421,21 @@ def search(sample: str, output: Path, bulk: Path, area: int) -> None:
     expression = reference(bulk, pd.Index(ds.codebook["gene_id"]))
     previous = ds.load_chromatic_affine_transforms_zyx_um()
     try:
+        # Only the histogram scales and chromatic transforms are shared by the grid.
         ds.save_chromatic_affine_transforms_zyx_um({})
-        control = (0.01, 2.0) if sample == "culture" else (0.002, 1.0)
-        decoder = make_decoder(ds, sample, "cosid", f"control-{sample}", control)
-        magnitude = fit(decoder, sample, area)
+        decoder = istDecode(
+            ds, merfish_bits=ds.num_bits, decoder="cosid", decode_run_key="cosid-search"
+        )
+        decoder.optimize_normalization_by_decoding(
+            tile_indices=training, estimate_chromatic_affines=True
+        )
         with _gpu_memory_budget(0):
             vectors = train(decoder, training)
-            table = evaluate(decoder, vectors, validation, area, magnitude, expression)
+            table = evaluate(decoder, vectors, validation, expression)
     finally:
         ds.save_chromatic_affine_transforms_zyx_um(previous)
     select(table)
-    directory = output / f"area{area}"
-    directory.mkdir(exist_ok=True)
-    table.to_csv(directory / "penalties.tsv", sep="\t", index=False)
+    table.to_csv(output / "penalties.tsv", sep="\t", index=False)
     print(table[table.selected == 1].to_string(index=False))
 
 
@@ -475,6 +444,5 @@ if __name__ == "__main__":
     parser.add_argument("sample", choices=FIELDS)
     parser.add_argument("output", type=Path)
     parser.add_argument("bulk", type=Path)
-    parser.add_argument("--area", type=int, choices=[2, 3], default=3)
     args = parser.parse_args()
-    search(args.sample, args.output, args.bulk, args.area)
+    search(args.sample, args.output, args.bulk)

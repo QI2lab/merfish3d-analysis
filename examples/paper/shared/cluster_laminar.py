@@ -34,7 +34,7 @@ def call_sets(tag: str) -> list[str]:
         Manuscript sample prefix, cells, tissue or z.
     """
     names = []
-    for area in (3, 2) if tag == "z" else (3,):
+    for area in (3, 2):
         names.extend(
             [
                 f"ist3d-iterative/{area}-pixels",
@@ -48,23 +48,23 @@ def call_sets(tag: str) -> list[str]:
     return names
 
 
-def _query(directory: Path, brain: bool) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+def _query(path: Path, brain: bool) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Center and normalize occupied bins within each section of one call set.
 
     Parameters
     ----------
-    directory : Path
-        Directory containing the field and its saved 16 µm query.
+    path : Path
+        Laminar query containing the occupied bins and their vectors.
     brain : bool
-        Use the six motor cortex sections at 16 µm. Each 4T1 sample uses 8 µm.
+        Center the six motor cortex sections separately.
     """
-    if brain:
-        import h5py
+    import h5py
 
-        with h5py.File(directory / "bins.h5ad") as bins:
-            xy = bins["obsm/lattice"][:].astype(np.int32)
-            counts = bins["obs/n_transcripts"][:]
-            vectors = bins["obsm/X_laminar"][:].astype(np.float64)
+    with h5py.File(path) as bins:
+        xy = bins["obsm/lattice"][:].astype(np.int32)
+        counts = bins["obs/n_transcripts"][:]
+        vectors = bins["obsm/X_laminar"][:].astype(np.float64)
+    if brain:
         # Section boundaries pass through the gaps in the registered mosaic.
         x, y = (xy * 16 + 8).T
         section = 3 * (y >= -800) + (x > -2700) + (x > np.where(y >= -800, 1200, 2900))
@@ -72,16 +72,10 @@ def _query(directory: Path, brain: bool) -> tuple[np.ndarray, np.ndarray, np.nda
             mask = section == label
             vectors[mask] -= vectors[mask].mean(axis=0)
     else:
-        from laminar import Field
-
-        units = Field.load(directory / "field.npz").query(bins=8)
-        xy = units.obsm["lattice"].astype(np.int32)
-        counts = units.obs.n_transcripts.to_numpy()
-        vectors = units.obsm["X_laminar"].astype(np.float64)
         vectors -= vectors.mean(axis=0)
     norms = np.linalg.norm(vectors, axis=1, keepdims=True)
     if not np.isfinite(norms).all() or (norms == 0).any():
-        raise ValueError(f"Invalid centered Laminar vectors in {directory}")
+        raise ValueError(f"Invalid centered Laminar vectors in {path}")
     vectors /= norms
     return xy, counts.astype(np.int32), vectors.astype(np.float32)
 
@@ -137,7 +131,7 @@ def cluster(root: Path) -> None:
         raise ValueError(f"Unexpected call sets or graph input order in {root}")
     positions, counts, blocks = [], [], []
     for row in index.itertuples(index=False):
-        xy, n, vectors = _query(root / row.directory, brain)
+        xy, n, vectors = _query(root / row.directory / f"bins_{pitch}um.h5ad", brain)
         if n.sum() != row.genes or vectors.shape != (len(n), 1024):
             raise ValueError(f"Laminar query disagrees with index for {row.directory}")
         positions.append(xy)
@@ -154,6 +148,9 @@ def cluster(root: Path) -> None:
     # Preserve the manuscript's tie order for equally abundant clusters.
     order = np.argsort(-np.bincount(labels), kind="quicksort" if brain else "stable")
     colors = COLORS[tag].split()
+    # Give additional clusters unused manuscript colors in their original order.
+    for sequence in COLORS.values():
+        colors.extend(color for color in sequence.split() if color not in colors)
     if len(order) > len(colors):
         raise ValueError("The partition exceeds the manuscript palette.")
     keys = ["#" + colors[k] for k in np.argsort(order)]

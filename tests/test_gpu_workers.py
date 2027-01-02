@@ -22,7 +22,7 @@ _MASK_AT_IMPORT = os.environ.get("CUDA_VISIBLE_DEVICES")
             "from ist3d import istPreprocess\nassert 'cupy' not in sys.modules",
             id="preprocess",
         ),
-        pytest.param("import ist3d.PixelDecoder", marks=pytest.mark.gpu, id="decoder"),
+        pytest.param("from ist3d import istDecode", id="decoder"),
         pytest.param(
             "import ist3d.cli.statphysbio_simulation.convert_to_datastore", id="convert"
         ),
@@ -84,6 +84,7 @@ def _record_worker_device(paths: Sequence[Path], probe_cuda: bool = False) -> No
         ("5,2,7", ["5", "5", "2", "7"]),
         ("5,2", ["5", "5", "2", "2"]),
         pytest.param("5,2,7", ["5"], id="reference-round"),
+        pytest.param("5,2", [], id="empty-batch"),
     ],
 )
 def test_workers_split_batches_and_restore_mask(
@@ -152,3 +153,16 @@ def test_workers_use_distinct_physical_devices(cuda, tmp_path, gpu_count):
     run_gpu_workers(_record_worker_device, paths, gpu_count, True)
     for gpu, path in enumerate(paths):
         assert path.read_text().splitlines()[1] == cuda.cuda.Device(gpu).pci_bus_id
+
+
+@pytest.mark.unit
+def test_nonempty_batch_requires_device(tmp_path):
+    """Require at least one device before starting a processing batch.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Destination for the assigned device number.
+    """
+    with pytest.raises(RuntimeError, match="GPU"):
+        run_gpu_workers(_record_worker_device, [tmp_path / "round"], 0)

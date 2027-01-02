@@ -47,7 +47,6 @@ dependencies = [
     "roifile",
     "scikit-image",
     "shapely>=2",
-    "rtree",
     "zarr>=3.4",
     "pyarrow",
     "filelock",
@@ -183,7 +182,7 @@ sim-datastore = "ist3d.cli.statphysbio_simulation.convert_to_datastore:main"
 ist3d-preprocess = "ist3d.cli.preprocess:main"
 ist3d-fuseall = "ist3d.cli.fuseall:main"
 ist3d-segment = "ist3d.cli.segment_fiducial:main"
-ist3d-decode = "ist3d.cli.pixeldecode:main"
+ist3d-decode = "ist3d.cli.decode:main"
 ist3d-export-tile = "ist3d.cli.export_tile:main"
 ist3d-chromatic-calibration = "ist3d.cli.chromatic_calibration:main"
 ist3d-viewer = "ist3d.cli.viewer:main"
@@ -191,7 +190,7 @@ ist3d-view-fused = "ist3d.cli.view_fused:app"
 ist3d-bulkseq-correlation = "ist3d.cli.bulkseq_correlation:app"
 
 ist3d-sim-preprocess = "ist3d.cli.statphysbio_simulation.register_and_deconvolve:main"
-ist3d-sim-decode = "ist3d.cli.statphysbio_simulation.pixeldecode:main"
+ist3d-sim-decode = "ist3d.cli.statphysbio_simulation.decode:main"
 ist3d-sim-f1score = "ist3d.cli.statphysbio_simulation.calculate_F1:main"
 ist3d-sim-buildfigure = "ist3d.cli.statphysbio_simulation.build_figure:main"
 ist3d-sim-sweep = "ist3d.cli.statphysbio_simulation.sweep_f1:main"

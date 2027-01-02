@@ -132,9 +132,12 @@ def test_missing_axial_support_preserves_identity_z():
 @pytest.mark.integration
 @pytest.mark.gpu
 @pytest.mark.parametrize("image_datastore", ["alternating_bits"], indirect=True)
-@pytest.mark.parametrize("decoder_method", ["iterative", "cosid"])
+@pytest.mark.parametrize(
+    ("decoder_method", "num_gpus"),
+    [("iterative", 1), ("cosid", 1), ("cosid", 2)],
+)
 def test_ufish_ransac_chromatic_fit_from_decoded_volume(
-    image_datastore, decoder_method
+    image_datastore, decoder_method, num_gpus
 ):
     """Estimate the channel correction through the decoding workflow.
 
@@ -144,10 +147,12 @@ def test_ufish_ransac_chromatic_fit_from_decoded_volume(
         Six-bit acquisition populated with shifted Gaussian spots.
     decoder_method : str
         Decoder used to identify RNA correspondences.
+    num_gpus : int
+        Maximum worker count. The single field uses one physical GPU.
     """
     import pandas as pd
 
-    from ist3d.PixelDecoder import PixelDecoder
+    from ist3d import istDecode
 
     datastore = image_datastore
     spacing = np.array([0.315, 0.108, 0.108])
@@ -199,49 +204,19 @@ def test_ufish_ransac_chromatic_fit_from_decoded_volume(
         spots["sum_decon_pixels"] = float(2000 * volume.sum())
         datastore.save_local_feature_predictor_spots(spots, tile=0, bit=bit)
 
-    decoder = PixelDecoder(
+    decoder = istDecode(
         datastore,
         merfish_bits=6,
         verbose=0,
+        num_gpus=num_gpus,
         estimate_chromatic_affines=True,
         chromatic_affine_config=ChromaticAffineEstimationConfig(min_pairs=3),
         decoder=decoder_method,
     )
-    options = (
-        {"lowpass_sigma": None, "magnitude_threshold": (0.7, 10)}
-        if decoder_method == "iterative"
-        else {}
+    decoder.optimize_normalization_by_decoding(
+        n_random_tiles=1, n_iterations=4, magnitude_threshold=0.7, maximum_pixels=100
     )
-    if decoder_method == "iterative":
-        # This isolated-spot fixture has essentially zero background and too
-        # little foreground to estimate a global percentile reliably. Use
-        # known intensity divisors to test localization and the shared fit.
-        for kind, metadata in (
-            ("global", {"normalization_features": "cells"}),
-            ("iterative", decoder._iterative_normalization_metadata()),
-        ):
-            datastore.save_decode_normalization_vectors(
-                None,
-                kind,
-                np.full(6, 1000.0),
-                np.zeros(6),
-                decode_mode="3d",
-                metadata=metadata,
-            )
-        decoder._update_chromatic_affines({})
-        decoder.decode_one_tile(minimum_pixels=7, **options)
-        pairs = decoder._chromatic_pairs_from_barcodes(0, decoder.decoded_barcodes)
-        assert decoder._update_chromatic_affines(
-            {key: [value] for key, value in pairs.items()}
-        )
-    else:
-        decoder.optimize_normalization_by_decoding(n_random_tiles=1, n_iterations=4)
-        assert not hasattr(decoder, "_image_data")
-        decoder.decode_one_tile(minimum_pixels=7)
-        assert decoder.decoded_barcodes.groupby("gene_id").size().to_dict() == {
-            "A": 2,
-            "B": 2,
-        }
+    assert not hasattr(decoder, "_image_data")
     correction = datastore.load_chromatic_affine_transform_zyx_um(wavelength_um=0.67)
     # Compare corrections at the actual spot locations, not only at the origin.
     native_points = np.asarray([center for center, _ in centers]) + chromatic_shift
@@ -249,7 +224,7 @@ def test_ufish_ransac_chromatic_fit_from_decoded_volume(
     corrected = points @ correction[:3, :3].T + correction[:3, 3]
     expected = np.asarray([center for center, _ in centers]) * spacing
     np.testing.assert_allclose((corrected - expected) / spacing, 0, atol=0.2)
-    decoder.decode_one_tile(minimum_pixels=7, **options)
+    decoder.decode_one_tile(minimum_pixels=7)
     assert decoder.decoded_barcodes.groupby("gene_id").size().to_dict() == {
         "A": 2,
         "B": 2,
@@ -275,3 +250,39 @@ def test_ufish_ransac_chromatic_fit_from_decoded_volume(
         ]
         assert channel["status"] == "retained"
         assert channel["diagnostics"]["status"] == status
+
+
+@pytest.mark.unit
+@pytest.mark.gpu
+def test_rna_correspondence_support():
+    """Report unusable or underdetermined physical correspondences."""
+    points = np.zeros((20, 3))
+    config = ChromaticAffineEstimationConfig()
+    for target, weights, status in [
+        (points[:, :2], None, "invalid_point_shape"),
+        (points, np.ones(3), "invalid_weight_shape"),
+        (points, np.full(20, np.nan), "invalid_weights"),
+        (points, None, "insufficient_lateral_spatial_rank"),
+    ]:
+        affine, diagnostics = fit_rna_chromatic_affine(
+            points, target, weights=weights, config=config
+        )
+        assert affine is None
+        assert diagnostics["status"] == status
+
+
+@pytest.mark.unit
+@pytest.mark.gpu
+def test_axial_fit_needs_finite_depths():
+    """Reject a 3D fit without depth while preserving usable lateral support."""
+    points = np.random.default_rng(11).uniform(0, 10, (20, 3))
+    target = points.copy()
+    target[:, 0] = np.nan
+    target[:, 1:] += (0.3, -0.2)
+    config = ChromaticAffineEstimationConfig()
+    affine, diagnostics = fit_rna_chromatic_affine(points, target, config=config)
+    assert affine is None and diagnostics["status"] == "too_few_inliers"
+    lateral, _ = fit_rna_chromatic_affine(
+        points, target, config=config, estimate_z=False
+    )
+    np.testing.assert_allclose(cp.asnumpy(lateral[:3, 3]), [0, 0.3, -0.2], atol=1e-6)

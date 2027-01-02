@@ -99,9 +99,9 @@ def convert_data(
     # https://www.nature.com/articles/s41586-021-03705-x
     voxel_zyx_um = [1.5, xy, xy]
 
-    # NA and RI from metadata and paper
-    # https://www.nature.com/articles/s41586-021-03705-x
-    na = 1.45
+    # Nikon specifies NA 1.40 for the CFI Plan Apo Lambda 60X Oil.
+    # https://www.microscope.healthcare.nikon.com/products/confocal-microscopes/a1hd25-a1rhd25/objectives
+    na = 1.40
     ri = 1.51
 
     # gain and offset based on camera model (orca flash v3)

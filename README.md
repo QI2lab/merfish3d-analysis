@@ -92,10 +92,8 @@ calibration, export, viewing and simulation commands.
 
 ## Choose a decoder
 
-Both decoders use the same preprocessed datastore. **ist3d-iterative** (default)
-weights readouts by U-FISH predictions and refines per-bit background and
-foreground estimates. **ist3d-cosid** masks readouts at U-FISH > 0.05 and
-fits per-bit intensity divisors with a regularized cosine objective.
+**ist3d-iterative** refines per-bit background and foreground estimates.
+**ist3d-cosid** fits per-bit intensity divisors with a regularized cosine objective.
 
 ```bash
 uv run ist3d-decode /path/to/experiment --decoder iterative --decode-run-key iterative
@@ -104,9 +102,9 @@ uv run ist3d-decode /path/to/experiment --decoder cosid --decode-run-key cosid
 
 Use distinct run keys to keep both sets of learned vectors and transcripts.
 The same `--decoder` choices are available in `ist3d-sim-decode` and through
-`PixelDecoder(datastore, decoder="cosid")`. Both methods share optional
+`istDecode(datastore, decoder="cosid")`. Both methods share optional
 chromatic correction, duplicate removal and blank-fraction filtering.
-See [decoder settings and Python examples](docs/api.md#pixel-decoding).
+See [istDecode](docs/reference/classes/istDecode.md).
 
 ## Registration conventions
 

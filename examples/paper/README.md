@@ -1,12 +1,14 @@
 # Paper analyses
 
-`examples/paper/run.py` can redraw the paper from its source data or run
-all five analyses from the raw acquisitions. Both paths save print-resolution
-ONGs and PDFs in `/results/figures/`, named by dataset and plot type.
+`examples/paper/run.py` processes the five datasets in order from raw inputs.
+It writes simulation tables to `/results/tables/`. Each experimental specimen
+has print-resolution PNGs and PDFs in `/results/figures/2pixels/` and
+`/results/figures/3pixels/`.
 
 ## Environment
 
-Use Linux, Git and uv. The raw analyses also require an NVIDIA GPU with a
+Use Linux, Git, uv and pdfLaTeX with `siunitx` and `graphicx`. The raw
+analyses also require an NVIDIA GPU with a
 CUDA 12.9 compatible driver. Install the shared environment from the repository
 root.
 
@@ -17,42 +19,13 @@ uv sync --group examples
 The group includes ist3d, [Serval](https://github.com/Roth-Lab/serval/tree/6a41b1f1bfac7ce5ddd188e18afe8915b1c796a3),
 [FISHsim](https://github.com/Roth-Lab/FISHsim/tree/c0d2096e40cc57acc3223d66cd9f65ff1c49a050)
 and [Laminar](https://github.com/gerstung-lab/laminar). Model weights for
-[U-FISH](https://huggingface.co/GangCaoLab/U-FISH), Cellpose and
+[U-FISH](https://huggingface.co/GangCaoLab/U-FISH) and
 [Laminar-B](https://huggingface.co/Elihei/laminar-b) may require network
 access on first use.
 
 The figures use Arial regular, bold, italic and bold italic. If the paper's
 TrueType files are not installed, pass their directory with `--fonts` or
 set `IST3D_FIGURE_FONTS`. Different editions can change the lettering.
-
-## Reproduce the paper figures
-
-Use the December 29 manuscript's `Source_data.zip` to render the published
-measurements on the CPU. The first argument can also be the directory
-containing this archive. Choose a new results directory.
-
-```bash
-uv run --group examples python examples/paper/run.py /data/Source_data.zip /results \
-    --figures-only --fonts /path/to/arial
-```
-
-This command reads the measured PSF, count tables, spatial summaries, penalty
-grids, joint Leiden assignments, palettes, nuclear crops and registered
-transcript coordinates. It draws the maps from the cluster IDs and colors
-each transcript by its containing bin. It needs neither the finished figures
-nor the original GPU models. To recompute the embeddings and Leiden partitions,
-run the raw analyses below.
-
-| Filename prefix | Plots |
-| --- | --- |
-| `FISHsim_PSF` | Point spread function and five individual panels |
-| `4T1_cells` | Recovery, Leiden maps, Serval cutoff comparison and both U-FISH penalty grids |
-| `4T1_tissue` | Recovery, Leiden maps, nuclear insets, Serval cutoff comparison and penalty grid |
-| `Zhuang` | Recovery, Leiden maps, section enlargements, DAPI insets, Serval cutoff comparison and penalty grids for both pixel minima |
-| `spatial` | Decoder agreement, the Serval cutoff effect and comparison with MERlin |
-
-The paper reports StatPhysBio results in tables. The raw example also
-saves a recovery plot.
 
 ## Local data
 
@@ -101,25 +74,19 @@ and shifts the PSF only for the focused fields.
 | Defocused | 494–507 | 500 |
 | Focused | 628–641 | 634 |
 
-Plane indices start at zero. Each window uses ten validation fields
-(seed 0) and 100 training fields (seeds 1–10). The runner trains a separate
-U-FISH model per window, builds independent validation datastores for
-standard and fine-tuned U-FISH, and optimizes ist3d-CoSiD for each model.
-All three decoders use a three-pixel minimum. The final ist3d-CoSiD
-magnitude cutoff is 0.20. Transcript scores use one-to-one same-gene
-matches within one XY pixel.
+Plane indices start at zero. The runner simulates ten scenarios per window
+with seed 0. It uses the bundled U-FISH model and saves one datastore per
+scenario under each window's `ufish/` directory.
+
+Transcript scores use one-to-one same-gene matches within one XY pixel.
+The defocused fields are scored independently and excluded from tuning.
+If there is insufficient signal to fit normalization, the table reports
+`N/A`. A successful decode with no matches scores zero.
 
 The camera patch limits collected charge to 80,000 electrons per pixel
-and clips the digital signal before conversion to `uint16`. It also saves
-the emitted bits for U-FISH training. The converter subtracts 100 ADU
+and clips the digital signal before conversion to `uint16`. The converter subtracts 100 ADU
 and uses 1.33 electrons/ADU and nominal XY sampling of 11/60 µm per pixel.
 See `docs/examples/paper/camera_saturation.md` for the effect on scenario 4.
-
-Each window's `ufish/` directory holds the trained model, readout scores
-and validation data. For a separate defocused run, `preprocess.py` accepts
-`ufish-fine-tuned --weights examples/paper/fishsim/ufish-fishsim.pth`
-to use the archived checkpoint. The runner always trains each window's
-model from its own simulations.
 
 ### 4T1 cell culture
 
@@ -149,7 +116,9 @@ through `aligned_images447.tif` and the deposited MERlin calls.
 ## Run from raw data
 
 Choose a results directory separate from the raw datasets. Change `--jobs`
-to set the number of concurrent FISHsim simulations.
+to set the number of concurrent CPU workers for FISHsim generation and
+experimental Serval fields. Each worker holds an entire plane stack. The
+runner finishes one dataset before it starts the next.
 
 ```bash
 uv run --group examples python examples/paper/run.py /data /results --jobs 4
@@ -164,35 +133,64 @@ uv run --group examples python examples/paper/run.py /data /results --only statp
 
 | Example and results directory | Outputs |
 | --- | --- |
-| `statphysbio` | Six datastores, decoder scores, `recovery.csv` and `recovery.png` |
-| `fishsim` | Paired simulations, U-FISH models, validation datastores, tuning results and `recovery.csv` |
+| `statphysbio` | StatPhysBio F₁, full scores with processing times, and ist3d tuning |
+| `fishsim` | Paired defocused and focused F₁ and full scores, and focused ist3d tuning |
 | `4t1_cell_culture` | Culture datastore, decoder comparison, penalty search and Laminar maps |
 | `4t1_tissue` | Tissue datastore, decoder comparison, penalty search, Laminar maps and nuclear insets |
-| `zhuang_lab` | Motor cortex datastore, segmentation, two- and three-pixel comparisons, penalty searches, Laminar maps and DAPI insets |
+| `zhuang_lab` | Motor cortex datastore, decoder comparison, penalty search, Laminar maps and DAPI insets |
 
 Each selected example requires a new results subdirectory. For a repeat,
-choose a different results root. The workflows share the serial Serval
-pipeline with the corrected implementation of the CoSiD objective published
+choose a different results root. The workflows use the native Serval
+pipeline for each plane with the corrected implementation of the CoSiD objective published
 by [Tsui et al. (2026)](https://doi.org/10.1093/bioinformatics/btag707).
 The experimental workflows also save gene counts, component sizes, distance
-sweeps and spatial correlations. The spatial agreement and cutoff plots
-combine all three samples. With `--only`, the runner adds the selected
-sample's name to these plots. The fine-tuned culture penalty grid uses the
-separate focused U-FISH transfer measurements in
-`4t1_cell_culture/fine-tuned-penalties.tsv`.
+sweeps and pairwise correlations.
+
+For each specimen, the ist3d-CoSiD sweep scores 20 L₂ and entropy pairs
+on held-out fields with the default three-pixel minimum. The grid uses
+common histogram scales and chromatic transforms. The selection uses
+withheld readouts, supported spot counts and blank rates. RNA-seq is
+reported separately and does not determine the selection.
+
+Both ist3d methods fit normalization and estimate chromatic transforms
+on the same training fields. CoSiD fits from scratch with the selected
+pair. Training uses 5–12 pixels per XY component. Each method decodes
+with the default three-pixel minimum, then reuses the same fit for the
+two-pixel comparison. Both figure directories show the same selection
+grid. The primary comparison uses three pixels for 4T1 and two for
+motor cortex.
+
+All decoders use a pixel distance threshold of 0.5177. For Serval, the
+L₂ and entropy penalties follow [Supplementary Note 3](https://doi.org/10.1093/bioinformatics/btag707)
+for 4T1 culture (0.01, 2) and tissue (0.002, 1). Motor cortex uses the
+tissue settings.
+
+### Simulation tables
+
+The main tables report F₁ for the installed ist3d defaults and corrected
+Serval-CoSiD. Both ist3d methods use the same U-FISH gate and training
+cutoffs. The minimum final magnitude is 0.20 for iterative decoding and
+0.40 for CoSiD. The minimum final component size is three
+pixels in XY or three voxels in 3D. Serval uses a three-pixel minimum
+in each XY plane. StatPhysBio matches
+within the larger of 1 µm and one axial step. Processing times include
+shared preprocessing for each ist3d method and exclude conversion and scoring.
+
+The tuning supplements vary one parameter at a time around the defaults
+and evaluate the two CoSiD penalties jointly. Every simulation contributes
+equally to its family's mean F₁. The main results are independent of the
+best settings in these tables. Each table has LaTeX, PDF, Markdown and CSV
+outputs. The tuning CSV includes every parameter value and field score.
 
 ### Laminar maps
 
-Each specimen has one shared Leiden partition. The graph includes
+Each specimen has one shared Leiden partition across both minimum areas.
+For each area, the graph includes
 ist3d-iterative, ist3d-CoSiD and both the full and reduced Serval-CoSiD
-call sets. Zhuang includes both pixel minima and a single copy of the
-deposited two-pixel MERlin reference.
-
-| Specimen | Bin side | Call sets | Occupied bins in the paper | Leiden clusters |
-| --- | ---: | ---: | ---: | ---: |
-| 4T1 cell culture | 8 µm | 4 | 59,942 | 13 |
-| 4T1 tissue | 8 µm | 4 | 245,100 | 8 |
-| Zhuang motor cortex | 16 µm | 9 | 599,197 | 23 |
+call sets. The reduced Serval set contributes to the joint graph only.
+Both motor cortex comparisons use the same deposited MERlin reference.
+The bin side is 8 µm for 4T1 and 16 µm for motor cortex. Each plotted
+square has the Leiden color of one bin.
 
 The workflow centers the 1,024 Laminar-B components within each call set,
 separately for each of the six Zhuang sections. It normalizes each vector
@@ -205,8 +203,7 @@ The specimen palette assigns colors in descending order of cluster abundance
 across all call sets. Empty bins are black. The `laminar/<specimen>/` directory
 contains the call-set order in `index.csv`, cluster colors and occupancies in
 `<specimen>_clusters.csv`, and the registered cluster and count grids in
-`cells.npz`, `tissue.npz` or `z.npz`. The signed difference panels subtract
-reduced-cutoff counts from full Serval counts.
+`cells.npz`, `tissue.npz` or `z.npz`.
 
 To recluster an existing culture run and redraw its maps, reuse the saved
 Laminar fields and `index.csv`.
@@ -218,6 +215,6 @@ uv run --group examples python examples/paper/shared/plot_laminar.py "$sample" -
 ```
 
 The 4T1 tissue insets show two 240 µm nuclear crops from fields 30 and 53
-with 25 µm scale bars. Both Zhuang comparisons use the same 512 µm DAPI
+with 25 µm scale bars. The Zhuang inset uses a 512 µm DAPI
 mosaic from fields 320–323 and 335–339 with a 50 µm scale bar. The PDFs
 preserve 16-bit nuclear images and vector transcript markers.

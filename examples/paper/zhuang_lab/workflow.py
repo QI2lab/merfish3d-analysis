@@ -8,7 +8,7 @@ HERE = Path(__file__).resolve().parent
 
 
 def plan(job: Analysis) -> None:
-    """Schedule conversion, segmentation and both component size comparisons.
+    """Schedule conversion, preprocessing and both spot area comparisons.
 
     Parameters
     ----------
@@ -36,7 +36,6 @@ def plan(job: Analysis) -> None:
         job.output / "istdatastore",
     )
     job.add(HERE / "02_register_and_deconvolve.py", job.output, "--decon-readouts")
-    job.add(HERE / "03_cellpose_segmentation.py", job.output)
     experiment(
         job, "zhuang", raw, data / "elife-90029-fig2-data1-v1.xlsx", "Zhuang-MOp"
     )

@@ -7,6 +7,7 @@ import tifffile
 from typer.testing import CliRunner
 
 from ist3d.cli import export_tile as exporter
+from ist3d.utils.decode_warping import RNA_ESTIMATOR
 
 
 @pytest.fixture
@@ -148,7 +149,7 @@ def export_setup(image_datastore, spot_tables, request):
     chromatic[1, 3] = 0.4
     datastore.save_chromatic_affine_transforms_zyx_um(
         {
-            "estimator": "decoded_rna_on_bit_weighted_centroid_z_translation_yx_affine_graph",
+            "estimator": RNA_ESTIMATOR,
             "channels": {
                 "readout1": {
                     "wavelength_um": 0.67,

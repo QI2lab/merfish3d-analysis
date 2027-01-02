@@ -19,13 +19,17 @@ from ist3d.utils.metrics import calculate_F1_with_radius
 app = typer.Typer(pretty_exceptions_enable=False)
 
 
-def load_ist3d_transcripts_within_cells(specified_dir: Path) -> pd.DataFrame:
+def load_ist3d_transcripts_within_cells(
+    specified_dir: Path, decode_run_key: str
+) -> pd.DataFrame:
     """Load filtered decoded features and keep only transcripts assigned to cells.
 
     Parameters
     ----------
     specified_dir : Path
         Experiment, datastore, Parquet, or gzipped CSV path containing decoded spots.
+    decode_run_key : str
+        Named area comparison when reading a datastore.
     """
     if specified_dir.is_file():
         if specified_dir.suffixes[-2:] == [".csv", ".gz"]:
@@ -34,7 +38,9 @@ def load_ist3d_transcripts_within_cells(specified_dir: Path) -> pd.DataFrame:
             transcripts_df = pd.read_parquet(specified_dir)
     else:
         datastore = istDatastore(resolve_datastore_path(specified_dir))
-        transcripts_df = datastore.load_global_filtered_decoded_spots()
+        transcripts_df = datastore.load_global_filtered_decoded_spots(
+            decode_run_key=decode_run_key
+        )
         if transcripts_df is None:
             raise FileNotFoundError("Filtered decoded features not found in datastore.")
 
@@ -67,6 +73,7 @@ def calculate_F1(
     specified_dir: Path,
     merlin_path: Path,
     search_radius: float,
+    decode_run_key: str,
 ) -> dict:
     """Calculate F1 using filtered decoded spots and MERLIN ground truth.
 
@@ -78,8 +85,10 @@ def calculate_F1(
         MERLIN reference CSV containing global coordinates and molecule names.
     search_radius : float
         Maximum distance in microns between matching transcripts.
+    decode_run_key : str
+        Named decoder and component area to compare with MERlin.
     """
-    ist3d_spots = load_ist3d_transcripts_within_cells(specified_dir)
+    ist3d_spots = load_ist3d_transcripts_within_cells(specified_dir, decode_run_key)
     ist3d_coords = ist3d_spots[["global_z", "global_x", "global_y"]].to_numpy()
     ist3d_gene_ids = ist3d_spots["gene_id"].to_numpy()
 
@@ -98,19 +107,21 @@ def calculate_F1(
 
 
 @app.command()
-def main(root_path: Path) -> None:
+def main(root_path: Path, decode_run_key: str = "iterative-3px") -> None:
     """Compare Zhuang decoded spots with MERLIN using a 3 µm search radius.
 
     Parameters
     ----------
     root_path : Path
         Zhuang experiment directory containing the datastore and MERLIN reference.
+    decode_run_key : str, default "iterative-3px"
+        Named area comparison from the paired decode.
     """
     root_path = root_path.expanduser().resolve()
     merlin_spots_path = root_path / Path(
         r"mop/mouse_sample1_raw/zhuang_decoded_codewords/spots_mouse1sample1.csv"
     )
-    results = calculate_F1(root_path, merlin_spots_path, search_radius=3.0)
+    results = calculate_F1(root_path, merlin_spots_path, 3.0, decode_run_key)
     pp(results)
 
 

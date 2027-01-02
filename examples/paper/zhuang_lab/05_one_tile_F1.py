@@ -4,14 +4,14 @@ Decode one tile with ist3d and compare its transcripts with MERlin.
 Contributor: Shepherd.
 """
 
+import json
 from pathlib import Path
 from typing import Literal
 
 import pandas as pd
 import typer
 
-from ist3d import istDatastore
-from ist3d.PixelDecoder import PixelDecoder
+from ist3d import istDatastore, istDecode
 from ist3d.utils.dataio import resolve_datastore_path
 from ist3d.utils.metrics import calculate_F1_with_radius
 
@@ -20,51 +20,43 @@ app = typer.Typer(pretty_exceptions_enable=False)
 
 def decode_pixels(
     root_path: Path,
-    minimum_pixels_per_RNA: int = 7,
+    minimum_pixels: int = 3,
     *,
     decoder: Literal["iterative", "cosid"] = "iterative",
-    magnitude_threshold: float | tuple[float, float] | None = None,
 ) -> None:
-    """Perform pixel decoding.
+    """Inspect one field with the comparison's normalization and chromatic fit.
 
     Parameters
     ----------
     root_path : Path
-        path to experiment
-    minimum_pixels_per_RNA : int
-        minimum pixels with same barcode ID required to call a spot. Default = 7.
+        Zhuang experiment or datastore directory.
+    minimum_pixels : int, default 3
+        Minimum XY area of the saved comparison in pixels.
     decoder : {'iterative', 'cosid'}, default 'iterative'
         Decoding strategy.
-    magnitude_threshold : float or tuple or None, default None
-        CoSiD minimum or ist3d-iterative magnitude range.
     """
-    # initialize datastore
     datastore_path = resolve_datastore_path(root_path)
     datastore = istDatastore(datastore_path)
-    merfish_bits = 22
-
-    # initialize decodor class
-    if magnitude_threshold is None:
-        magnitude_threshold = (0.2, 10.0) if decoder == "iterative" else 0.75
-    pixel_decoder = PixelDecoder(
+    pixel_decoder = istDecode(
         datastore=datastore,
         decoder=decoder,
-        decode_mode="2d",  # Required for the 1.5 micron axial spacing.
-        merfish_bits=merfish_bits,
-        num_gpus=1,
-        verbose=1,
+        merfish_bits=datastore.num_bits,
+        decode_run_key=f"{decoder}-{minimum_pixels}px",
     )
 
     tile_idx = 0
-
-    _image, _scaled, mag, distance, decoded = pixel_decoder.decode_one_tile(
-        tile_idx=tile_idx,
-        display_results=False,
-        return_results=True,
-        magnitude_threshold=magnitude_threshold,
-        minimum_pixels=minimum_pixels_per_RNA,
-    )
-    file_name = root_path / (
+    calibration = datastore_path.parent / f"{decoder}-chromatic.json"
+    previous = datastore.load_chromatic_affine_transforms_zyx_um()
+    try:
+        datastore.save_chromatic_affine_transforms_zyx_um(
+            json.loads(calibration.read_text())
+        )
+        _image, _scaled, mag, distance, decoded = pixel_decoder.decode_one_tile(
+            tile_idx=tile_idx, return_results=True, minimum_pixels=minimum_pixels
+        )
+    finally:
+        datastore.save_chromatic_affine_transforms_zyx_um(previous)
+    file_name = datastore_path.parent / (
         "mop/mouse_sample1_raw/zhuang_decoded_codewords/spots_mouse1sample1.csv"
     )
     df_RNA = pd.read_csv(file_name)
@@ -98,7 +90,7 @@ def decode_pixels(
     )
 
     decoded_spots = pixel_decoder.decoded_barcodes
-    ist3d_coords = decoded_spots[["tile_z", "tile_y", "tile_x"]].to_numpy()
+    ist3d_coords = decoded_spots[["z", "y", "x"]].to_numpy()
     ist3d_gene_ids = decoded_spots["gene_id"].to_numpy()
 
     results, _, _, _ = calculate_F1_with_radius(
@@ -126,7 +118,11 @@ def decode_pixels(
 
 
 @app.command()
-def main(root_path: Path, decoder: Literal["iterative", "cosid"] = "iterative") -> None:
+def main(
+    root_path: Path,
+    decoder: Literal["iterative", "cosid"] = "iterative",
+    minimum_pixels: int = 3,
+) -> None:
     """Decode and compare one Zhuang tile with MERLIN.
 
     Parameters
@@ -135,9 +131,11 @@ def main(root_path: Path, decoder: Literal["iterative", "cosid"] = "iterative") 
         Zhuang experiment or datastore directory used for the single-tile comparison.
     decoder : {'iterative', 'cosid'}, default 'iterative'
         Decoding strategy.
+    minimum_pixels : int, default 3
+        Minimum XY area of the saved comparison in pixels.
     """
     root_path = root_path.expanduser().resolve()
-    decode_pixels(root_path=root_path, decoder=decoder)
+    decode_pixels(root_path, minimum_pixels, decoder=decoder)
 
 
 if __name__ == "__main__":

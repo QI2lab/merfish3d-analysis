@@ -19,7 +19,7 @@ def convert(folder: Path, output: Path) -> istDatastore:
     folder : Path
         Simulated field containing spot_img.tif.
     output : Path
-        New field directory for this U-FISH model.
+        Destination for the aligned datastore.
     """
     config = folder.parent / "config"
     bits, counts, gain = readouts(folder)
@@ -58,24 +58,6 @@ def convert(folder: Path, output: Path) -> istDatastore:
     return ds
 
 
-def predict_fine_tuned(ds: istDatastore, weights: Path) -> None:
-    """Apply the selected U-FISH checkpoint to the deconvolved readouts.
-
-    Parameters
-    ----------
-    ds : istDatastore
-        Single FISHsim field with a shared XY PSF for all readouts.
-    weights : Path
-        U-FISH checkpoint for this PSF window.
-    """
-    from ufish.api import UFish
-
-    model = UFish(device="cuda").load_weights(weights_path=str(weights))
-    processor = istPreprocess(ds, decon_readout=True, verbose=0)
-    processor.tile_id = 0
-    processor._prepare_readouts(range(ds.num_bits), model)
-
-
 def save_references(ds: istDatastore) -> None:
     """Use the maximum U-FISH response per round for the fiducial signal check.
 
@@ -103,29 +85,13 @@ def save_references(ds: istDatastore) -> None:
 
 
 def main() -> None:
-    """Prepare an aligned FISHsim datastore with the selected U-FISH weights."""
+    """Deconvolve the aligned field and predict spots with the bundled U-FISH model."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folder", type=Path)
-    parser.add_argument("model", choices=("ufish", "ufish-fine-tuned"))
-    parser.add_argument(
-        "--weights",
-        type=Path,
-        help="Use this fine-tuned checkpoint in place of the window's trained model.",
-    )
-    args = parser.parse_args()
-    root = args.folder.parent
-    if args.weights is not None and args.model != "ufish-fine-tuned":
-        parser.error("--weights requires ufish-fine-tuned.")
-    if args.model == "ufish-fine-tuned":
-        weights = args.weights or root / "ufish/models/best_model.pth"
-        if not weights.is_file():
-            raise FileNotFoundError(weights)
-    ds = convert(args.folder, root / args.model / args.folder.name)
-    if args.model == "ufish-fine-tuned":
-        predict_fine_tuned(ds, weights)
-    else:
-        processor = istPreprocess(ds, decon_readout=True, overwrite_outputs=True)
-        processor.apply_registration_to_one_tile(0)
+    folder = parser.parse_args().folder
+    ds = convert(folder, folder.parent / "ufish" / folder.name)
+    processor = istPreprocess(ds, decon_readout=True, overwrite_outputs=True)
+    processor.apply_registration_to_one_tile(0)
     save_references(ds)
     ds.datastore_state = {
         "Corrected": True,

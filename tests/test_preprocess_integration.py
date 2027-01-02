@@ -83,7 +83,7 @@ def test_register_all_tiles(gpu_count, acquisition):
     acquisition : tuple
         Corrected datastore, round shifts and bead positions in ZYX pixels.
     """
-    from ist3d.PixelDecoder import PixelDecoder
+    from ist3d import istDecode
     from ist3d.viewer.models import WarpChainOptions
     from ist3d.viewer.warping import load_local_warped_image_channels
 
@@ -102,7 +102,7 @@ def test_register_all_tiles(gpu_count, acquisition):
     processor.register_all_tiles()
 
     store = istDatastore(store.datastore_path)
-    decoder = PixelDecoder(store, merfish_bits=store.num_bits, verbose=0)
+    decoder = istDecode(store, merfish_bits=store.num_bits, verbose=0)
     open_group(store.tile_scene_path).validate(strict=True)
     for flag in ("LocalRegistered", "GlobalRegistered", "Fused"):
         assert store.datastore_state[flag]
@@ -173,8 +173,8 @@ def test_register_all_tiles(gpu_count, acquisition):
             np.testing.assert_array_equal(spots["tile_idx"], tile)
             np.testing.assert_array_equal(spots["bit_idx"], bit + 1)
             assert prediction.max() > 0.5
-            aligned, _ = decoder._load_registered_bit(tile, bit_id, gpu_id=0)
-            peak = np.unravel_index(aligned.argmax(), aligned.shape)
+            aligned = decoder._load_registered_bit(tile, bit_id, gpu_id=0)
+            peak = np.unravel_index(int(aligned.argmax()), aligned.shape)
             np.testing.assert_allclose(peak, beads[tile] - [0, 0, 64 * tile], atol=1)
         for r, c in store.auxiliary_channels:
             assert (

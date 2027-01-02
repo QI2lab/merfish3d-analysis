@@ -10,8 +10,7 @@ import tifffile
 from laminar_insets import MOP_TILES, TISSUE_WINDOWS
 from sweep import WORLD, components, registered, retained
 
-from ist3d import istDatastore
-from ist3d.PixelDecoder import PixelDecoder
+from ist3d import istDatastore, istDecode
 from ist3d.utils.dataio import resolve_datastore_path
 from ist3d.utils.local_registration import round_to_world_affine_zyx_um
 
@@ -112,8 +111,8 @@ def projection(ds: istDatastore, source: Path, tile: int, root: Path) -> None:
     )
 
 
-def prepare(sample: str, source: Path, output: Path, upstream: bool) -> None:
-    """Export the full comparison and the best available Serval cutoff.
+def prepare(sample: str, source: Path, output: Path) -> None:
+    """Export the two area comparisons on the same registered coordinates.
 
     Parameters
     ----------
@@ -123,28 +122,24 @@ def prepare(sample: str, source: Path, output: Path, upstream: bool) -> None:
         Original release directory.
     output : Path
         Datastore and completed sweep directory.
-    upstream : bool
-        Use the unmodified upstream Serval objective.
     """
     ds = istDatastore(resolve_datastore_path(output))
-    suffix = "-upstream" if upstream else ""
-    root = output / ("laminar" + suffix) / SAMPLES[sample]
+    root = output / "laminar" / SAMPLES[sample]
     brain = sample == "zhuang"
     rows = []
-    for area in [3, 2] if brain else [3]:
-        directory = output / f"area{area}{suffix}"
+    for area in (3, 2):
+        directory = output / f"{area}pixels"
         curves = pd.read_csv(directory / "sweep.csv")
         counts = pd.read_csv(directory / "counts.csv", index_col=0)
-        for name, curve in curves.groupby("method", sort=False):
-            method = name.removesuffix("-upstream")
+        for method, curve in curves.groupby("method", sort=False):
             if method == "merlin" and area != 2:
                 continue
             variants = {"": curve.iloc[-1]}
             if method == "merlin":
                 calls = registered_merlin(ds, source)
             else:
-                calls = components(ds, sample, name, output, area)
-                decoder = PixelDecoder(
+                calls = components(ds, sample, method, output, area)
+                decoder = istDecode(
                     ds,
                     merfish_bits=ds.num_bits,
                     num_gpus=0,
@@ -197,7 +192,7 @@ def prepare(sample: str, source: Path, output: Path, upstream: bool) -> None:
                         genes.gene_id.value_counts().reindex(
                             counts.index, fill_value=0
                         ),
-                        counts[name],
+                        counts[method],
                     )
                 genes["gene_id"] = genes.gene_id.cat.remove_unused_categories()
                 path = Path(METHODS[method]) / f"{area}-pixels" / variant
@@ -227,6 +222,5 @@ if __name__ == "__main__":
     parser.add_argument("sample", choices=SAMPLES)
     parser.add_argument("source", type=Path)
     parser.add_argument("output", type=Path)
-    parser.add_argument("--upstream", action="store_true")
     args = parser.parse_args()
-    prepare(args.sample, args.source, args.output, args.upstream)
+    prepare(args.sample, args.source, args.output)

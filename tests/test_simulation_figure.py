@@ -15,7 +15,7 @@ from ist3d.cli.statphysbio_simulation.build_figure import build_figure
     "error:Calling float on a single element Series:FutureWarning"
 )
 def test_simulation_figure_projects_each_spacing_on_the_common_physical_grid(
-    tmp_path, monkeypatch, capsys
+    tmp_path, capsys
 ):
     """Simulation figure projects each spacing on the common physical grid.
 
@@ -23,8 +23,6 @@ def test_simulation_figure_projects_each_spacing_on_the_common_physical_grid(
     ----------
     tmp_path : Path
         Temporary directory for test data.
-    monkeypatch : pytest.MonkeyPatch
-        Scoped replacement of dependencies or environment settings.
     capsys : pytest.CaptureFixture
         Captured standard output and error.
     """
@@ -55,7 +53,7 @@ def test_simulation_figure_projects_each_spacing_on_the_common_physical_grid(
                 }
             )
         )
-    monkeypatch.setattr(plt, "show", lambda: None)
+    plt.switch_backend("Agg")
     try:
         build_figure(tmp_path, "simulation")
         figure = plt.gcf()

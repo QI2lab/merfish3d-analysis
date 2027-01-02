@@ -118,7 +118,9 @@ def test_bounded_bfgs_solves_quadratic_with_active_bound():
         delta = values - center
         return cp.sum(weights * delta**2), 2 * weights * delta
 
-    observed = _bounded_bfgs(objective, cp.ones(3))
+    with pytest.raises(RuntimeError, match="iteration limit"):
+        _bounded_bfgs(objective, cp.ones(3), max_iterations=1)
+    observed, _ = _bounded_bfgs(objective, cp.ones(3))
     np.testing.assert_allclose(cp.asnumpy(observed), [1e-6, 1.5, 4.0], atol=2e-5)
 
 
@@ -138,107 +140,8 @@ def test_bounded_bfgs_resolves_large_curvature():
         delta = values - 1
         return 1e9 * cp.dot(delta, delta), 2e9 * delta
 
-    observed = _bounded_bfgs(objective, cp.array([2.0]))
+    observed, _ = _bounded_bfgs(objective, cp.array([2.0]))
     np.testing.assert_allclose(cp.asnumpy(observed), [1.0], atol=1e-7)
-
-
-def _populate_masked_acquisition(datastore, shape=(2, 32, 32)):
-    """Populate a real six-bit acquisition with known components.
-
-    Parameters
-    ----------
-    datastore : istDatastore
-        Acquisition initialized by the shared datastore fixture.
-    shape : tuple[int, int, int], default (2, 32, 32)
-        Readout shape in ZYX order.
-    """
-    datastore.microscope_type = "2D"
-    codebook = datastore.codebook.iloc[:, 1:].to_numpy()
-    gains = np.array([80, 100, 120, 160, 200, 240])
-    images = np.full((6, *shape), 900, dtype=np.float32)
-    predictions = np.zeros_like(images)
-    for z, y, x, gene in [(0, 5, 5, 0), (0, 15, 15, 1), (1, 20, 20, 0)]:
-        for bit in np.flatnonzero(codebook[gene]):
-            images[bit, z, y : y + 3, x : x + 3] = gains[bit]
-            predictions[bit, z, y : y + 3, x : x + 3] = 0.2
-    fiducial = np.zeros(images.shape[1:], np.uint16)
-    fiducial[:, 5:10, 5:10] = 1000
-    for tile in range(datastore.num_tiles):
-        datastore.save_local_corrected_image(fiducial, tile=tile, round=0)
-        for round_id in datastore.round_ids[1:]:
-            datastore.save_local_round_transform_zyx_um(
-                np.eye(4), tile=tile, round=round_id
-            )
-        for bit in range(6):
-            datastore.save_local_corrected_image(images[bit], tile=tile, bit=bit)
-            datastore.save_local_feature_predictor_image(
-                predictions[bit], tile=tile, bit=bit
-            )
-        stage = [0, 0, tile * shape[2] * datastore.voxel_size_zyx_um[2]]
-        datastore.save_local_stage_position_zyx_um(stage, np.eye(4), tile=tile, round=0)
-    return gains, np.where(predictions > 0.05, images, 0)
-
-
-@pytest.mark.integration
-@pytest.mark.gpu
-@pytest.mark.parametrize("image_datastore", ["with_blank"], indirect=True)
-def test_cosine_fit_and_decode_masked_readout_acquisition(image_datastore, gpu_count):
-    """Fit and decode masked readouts including blank components.
-
-    Parameters
-    ----------
-    image_datastore : istDatastore
-        Two-tile six-bit acquisition initialized through the datastore API.
-    gpu_count : int
-        Number of physical GPUs fitting and decoding the tiles.
-    """
-    from ist3d import istDatastore
-    from ist3d.PixelDecoder import PixelDecoder
-
-    datastore = image_datastore
-    gains, _ = _populate_masked_acquisition(datastore)
-    run = "cosine"
-    decoder = PixelDecoder(
-        datastore,
-        merfish_bits=6,
-        num_gpus=gpu_count,
-        verbose=0,
-        decode_run_key=run,
-        decoder="cosid",
-    )
-    decoder.optimize_normalization_by_decoding(
-        tile_indices=list(range(datastore.num_tiles)), n_iterations=3
-    )
-    assert not hasattr(decoder, "_image_data")
-    decoder.decode_one_tile()
-    assert isinstance(decoder._image_data, cp.ndarray)
-    assert decoder.decoded_barcodes.gene_id.value_counts().to_dict() == {
-        "A": 2,
-        "Blank1": 1,
-    }
-    decoder.decode_all_tiles(assign_to_cells=False)
-    assert not hasattr(decoder, "_image_data")
-    for tile in range(datastore.num_tiles):
-        calls = datastore.load_local_decoded_spots(tile, decode_run_key=run)
-        assert calls.gene_id.value_counts().to_dict() == {"A": 2, "Blank1": 1}
-    histogram, divisors, metadata = datastore.load_decode_normalization_vectors(
-        run, "cosid"
-    )
-    np.testing.assert_array_equal(histogram, gains + 2)
-    assert np.all(divisors > 0)
-    assert metadata["iterations"][0]["sampled_pixels"] == 27 * datastore.num_tiles
-
-    reopened = istDatastore(datastore.datastore_path)
-    decoder = PixelDecoder(
-        reopened, merfish_bits=6, verbose=0, decode_run_key=run, decoder="cosid"
-    )
-    decoder.decode_one_tile()
-    barcodes = decoder.decoded_barcodes.sort_values(["z", "y"])
-    assert barcodes.gene_id.tolist() == ["A", "Blank1", "A"]
-    np.testing.assert_array_equal(barcodes.area, [9, 9, 9])
-    np.testing.assert_allclose(
-        barcodes[["z", "y", "x"]], [[0, 6, 6], [0, 16, 16], [1, 21, 21]]
-    )
 
 
 @pytest.mark.unit
@@ -257,14 +160,17 @@ def test_training_pixel_selection_uses_area_magnitude_and_blank_codewords(
     cap : int or None
         Requested maximum number of sampled pixels per plane.
     """
-    from ist3d.PixelDecoder import PixelDecoder
+    from ist3d import istDecode
 
     codebook = image_datastore.codebook.iloc[:, 1:].to_numpy()
-    decoder = PixelDecoder(
+    decoder = istDecode(
         image_datastore,
         merfish_bits=6,
         verbose=0,
-        cosine_config=CosineOptimizationConfig(max_pixels_per_plane=cap),
+        decode_mode="2d",
+        cosine_config=CosineOptimizationConfig(
+            min_area=5, max_area=12, magnitude_threshold=1.0, max_pixels_per_plane=cap
+        ),
         decoder="cosid",
     )
     # Four-, five-, twelve-, and thirteen-pixel components, plus an otherwise
@@ -278,18 +184,26 @@ def test_training_pixel_selection_uses_area_magnitude_and_blank_codewords(
         (20, 3, 6, 0, 0.4),
     ]:
         image[:, 0, y, x : x + width] = codebook[gene, :, None] * amplitude
+    for round_id in image_datastore.round_ids[1:]:
+        image_datastore.save_local_round_transform_zyx_um(
+            np.eye(4), tile=0, round=round_id
+        )
+    for bit, readout in enumerate(image):
+        image_datastore.save_local_corrected_image(readout, tile=0, bit=bit)
+        image_datastore.save_local_feature_predictor_image(
+            np.ones_like(readout), tile=0, bit=bit
+        )
     image_datastore.save_decode_normalization_vectors(
         None, "cosid", np.ones(6), np.ones(6)
     )
-    decoder._load_cosine_normalization_vectors()
-    decoder._image_data = image
-    decoder._tile_idx = 0
-    traces, assignments = decoder._collect_cosine_training_pixels(iteration=0)
+    decoder._prepare_normalization_state("iterative")
+    decoder._load_bit_data(0)
+    traces, assignments, _ = decoder._collect_cosine_training_pixels(iteration=0)
     if cap is None:
-        np.testing.assert_array_equal(cp.asnumpy(cp.bincount(assignments)), [5, 12])
+        np.testing.assert_array_equal(np.bincount(assignments), [5, 12])
     else:
         assert len(assignments) == cap
-    np.testing.assert_array_equal(cp.asnumpy(traces), codebook[cp.asnumpy(assignments)])
+    np.testing.assert_array_equal(traces, codebook[assignments])
 
 
 @pytest.mark.unit
@@ -306,100 +220,99 @@ def test_cosine_stationarity_uses_inner_solver_tolerances(six_bit_codewords):
     assignments = cp.repeat(cp.arange(2), 20)
     traces = codebook[assignments] * cp.array([0.7, 1.4, 0.8, 1.2, 1.1, 0.9])
     config = CosineOptimizationConfig(penalty_entropy=0, penalty_l2=0)
-    first = {}
-    divisors = fit_cosine_divisors(
-        cp.ones(6), [traces], [assignments], codebook, config, diagnostics=first
+    divisors, stationary = fit_cosine_divisors(
+        cp.ones(6), [traces], [assignments], codebook, config, return_stationary=True
     )
-    assert not first["stationary"]
-    assert first["final_loss"] < first["initial_loss"]
-    second = {}
-    fit_cosine_divisors(
-        divisors, [traces], [assignments], codebook, config, diagnostics=second
+    assert not stationary
+    _, stationary = fit_cosine_divisors(
+        divisors, [traces], [assignments], codebook, config, return_stationary=True
     )
-    assert second["stationary"]
-    assert second["initial_loss"] >= second["final_loss"]
+    assert stationary
 
 
-@pytest.mark.integration
+@pytest.mark.unit
 @pytest.mark.gpu
-@pytest.mark.parametrize("image_datastore", ["with_blank"], indirect=True)
-def test_cosine_releases_each_fov_before_loading_the_next(image_datastore):
-    """Load only one native registered FOV at a time on the GPU.
+def test_cosine_streams_training_batches(six_bit_codewords):
+    """Fit unit gains when only a subset of the batches fit in the device pool.
 
     Parameters
     ----------
-    image_datastore : istDatastore
-        Real two-tile six-bit acquisition.
+    six_bit_codewords : numpy.ndarray
+        Three weight-four targets with equal readout support.
     """
-    from weakref import ref
-
-    from ist3d.PixelDecoder import PixelDecoder
-
-    gains, expected = _populate_masked_acquisition(image_datastore, (8, 128, 128))
-    decoder = PixelDecoder(image_datastore, merfish_bits=6, verbose=0, decoder="cosid")
-    decoder._tile_idx = 0
-    decoder._load_bit_data()
-    assert isinstance(decoder._image_data, cp.ndarray)
-    previous = ref(decoder._image_data)
-    decoder._tile_idx = 1
-    decoder._load_bit_data()
-    assert previous() is None
-    np.testing.assert_array_equal(cp.asnumpy(decoder._image_data), expected)
-    decoder._cleanup()
-    assert not hasattr(decoder, "_image_data")
-    assert cp.get_default_pinned_memory_pool().n_free_blocks() == 0
-
-    tiles = list(range(image_datastore.num_tiles))
-    batches = decoder._run_fit_workers(tiles, "histograms")
-    assert list(batches) == tiles
-    assert not hasattr(decoder, "_image_data")
-    np.testing.assert_array_equal(decoder._fit_histogram_divisors(batches), gains + 2)
-
-
-@pytest.mark.integration
-@pytest.mark.gpu
-@pytest.mark.parametrize(
-    "image_datastore", ["one_tile_with_blank", "with_blank"], indirect=True
-)
-def test_cosine_falls_back_to_one_host_fov_under_existing_memory_budget(
-    image_datastore,
-):
-    """Decode the correct masked intensities when one FOV exceeds available VRAM.
-
-    Parameters
-    ----------
-    image_datastore : istDatastore
-        Real six-bit acquisition.
-    """
-    from ist3d.PixelDecoder import PixelDecoder
-
-    datastore = image_datastore
-    gains, expected = _populate_masked_acquisition(datastore, (8, 128, 128))
-    decoder = PixelDecoder(datastore, merfish_bits=6, verbose=0, decoder="cosid")
-    decoder.optimize_normalization_by_decoding(
-        tile_indices=list(range(datastore.num_tiles)), n_iterations=3
-    )
+    config = CosineOptimizationConfig()
+    codebook = six_bit_codewords / 2
+    ids = np.tile(np.arange(3), 4096)
+    traces = codebook[ids]
+    with pytest.raises(ValueError, match="finite"):
+        readout_histograms(np.array([[[[-1.0]]]]))
+    with pytest.raises(ValueError, match="No pixels"):
+        fit_cosine_divisors(np.ones(6), [traces[:0]], [ids[:0]], codebook, config)
     pool = cp.get_default_memory_pool()
-    original_limit = pool.get_limit()
+    previous = pool.get_limit()
     pool.free_all_blocks()
-    limit = expected.nbytes - expected[0, 0].nbytes
-    pool.set_limit(size=limit)
     try:
-        for tile in range(datastore.num_tiles):
-            decoder.decode_one_tile(tile_idx=tile)
-            assert isinstance(decoder._image_data, np.ndarray)
-            np.testing.assert_array_equal(decoder._image_data, expected)
-            assert decoder.decoded_barcodes.gene_id.value_counts().to_dict() == {
-                "A": 2,
-                "Blank1": 1,
-            }
-            decoder._cleanup()
-            assert not hasattr(decoder, "_image_data")
-            assert cp.get_default_pinned_memory_pool().n_free_blocks() == 0
-            assert pool.n_free_blocks() == 0
-        assert pool.get_limit() == limit
+        pool.set_limit(size=pool.used_bytes() + 8 * 1024**2)
+        fitted = fit_cosine_divisors(
+            np.ones(6),
+            [traces[:0], *([traces] * 20)],
+            [ids[:0], *([ids] * 20)],
+            codebook,
+            config,
+        )
+        np.testing.assert_allclose(cp.asnumpy(fitted), np.ones(6))
     finally:
-        pool.set_limit(size=original_limit)
+        pool.set_limit(size=previous)
         pool.free_all_blocks()
-    histogram, _, _ = datastore.load_decode_normalization_vectors(None, "cosid")
-    np.testing.assert_array_equal(histogram, gains + 2)
+
+
+@pytest.mark.unit
+@pytest.mark.gpu
+def test_bounded_bfgs_linear_and_domain_limits():
+    """Solve a linear objective at the bound and stop at an infeasible step."""
+
+    def linear(x):
+        """Evaluate a linear cost.
+
+        Parameters
+        ----------
+        x : cupy.ndarray
+            Positive parameters.
+        """
+        return x.sum(), cp.ones_like(x)
+
+    def restricted(x):
+        """Evaluate a cost defined only for parameters at or above one.
+
+        Parameters
+        ----------
+        x : cupy.ndarray
+            Trial parameter vector.
+        """
+        return cp.where(x.min() < 1, cp.inf, x.sum()), cp.ones_like(x)
+
+    values, _ = _bounded_bfgs(linear, cp.array([2.0]), lower_bound=0.5)
+    np.testing.assert_allclose(cp.asnumpy(values), [0.5])
+    with pytest.raises(RuntimeError, match="line search"):
+        _bounded_bfgs(restricted, cp.ones(1))
+
+
+@pytest.mark.unit
+@pytest.mark.gpu
+def test_solver_stops_when_descent_underflows():
+    """Report an unresolved step when the squared gradient rounds to zero."""
+
+    def objective(x):
+        """Evaluate a quadratic near the origin.
+
+        Parameters
+        ----------
+        x : cupy.ndarray
+            Small positive readout scale.
+        """
+        return cp.dot(x, x) / 2, x
+
+    with pytest.raises(RuntimeError, match="line search"):
+        _bounded_bfgs(
+            objective, cp.array([1e-180]), lower_bound=0, gradient_tolerance=0
+        )

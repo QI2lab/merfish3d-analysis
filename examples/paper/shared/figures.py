@@ -19,7 +19,6 @@ LABELS = {
     "cosid": "ist3d-CoSiD",
     "serval": "Serval-CoSiD",
     "merlin": "MERlin",
-    "serval-upstream": "Serval-CoSiD (upstream)",
 }
 COLORS = ("#005ca6", "#008451", "#262a30", "#902515")
 MARKERS = ("o", "s", "^", "x")
@@ -34,16 +33,16 @@ SIZE_COLORS = {
 COMPARISONS = {
     "cells": "4T1_cells",
     "tissue": "4T1_tissue",
-    "z3": "Zhuang_3px",
-    "z2": "Zhuang_2px",
+    "z": "Zhuang_{area}px",
 }
-GRIDS = {**COMPARISONS, "trained": "4T1_cells_fine_tuned"}
-# Calls in millions, Pearson r and FDR in percent, each with its tick interval.
+# Recovered codewords in millions, Pearson r and FDR in percent with tick intervals.
 LIMITS = {
-    "cells": (1.81, 0.4, (0.92, 1), 0.02, 7.5, 2),
-    "tissue": (4.84, 1, (0.940, 0.968), 0.005, 14, 3),
-    "z3": (18, 4, (0.20, 0.45), 0.05, 8, 2),
-    "z2": (30, 6, (0.20, 0.45), 0.05, 45, 10),
+    ("cells", 2): (3.4, 0.8, (0.92, 1), 0.02, 45, 10),
+    ("cells", 3): (1.81, 0.4, (0.92, 1), 0.02, 7.5, 2),
+    ("tissue", 2): (4.84, 1, (0.940, 0.968), 0.005, 14, 3),
+    ("tissue", 3): (4.84, 1, (0.940, 0.968), 0.005, 14, 3),
+    ("z", 2): (30, 6, (0.20, 0.45), 0.05, 45, 10),
+    ("z", 3): (18, 4, (0.20, 0.45), 0.05, 8, 2),
 }
 
 
@@ -102,6 +101,7 @@ def pairwise(counts: pd.DataFrame) -> pd.DataFrame:
 
 def comparison(
     tag: str,
+    area: int,
     curves: pd.DataFrame,
     counts: pd.DataFrame,
     sizes: pd.DataFrame,
@@ -113,7 +113,9 @@ def comparison(
     Parameters
     ----------
     tag : str
-        Culture (cells), tissue or motor cortex (z2 or z3).
+        Culture (cells), tissue or motor cortex (z).
+    area : int
+        Minimum XY spot area in pixels.
     curves : pandas.DataFrame
         Retained calls, correlations and blank-based FDR by distance.
     counts : pandas.DataFrame
@@ -125,7 +127,7 @@ def comparison(
     path : Path
         Output path without extension.
     """
-    rows = 3 if tag.startswith("z") else 2
+    rows = 3 if tag == "z" else 2
     span = FULL / 3
     inner = span - 49
     plot_h = inner * 1.40 / 1.85
@@ -150,7 +152,7 @@ def comparison(
             )
             letter(fig, x + EDGE, top)
 
-    xmax, xstep, yr, ystep, fmax, fstep = LIMITS[tag]
+    xmax, xstep, yr, ystep, fmax, fstep = LIMITS[tag, area]
     for i, (key, title) in enumerate(
         [
             ("pearson_r", "Pearson $r$"),
@@ -167,7 +169,7 @@ def comparison(
         ax.set_xlim(0, xmax)
         ax.set_xticks(np.arange(0, xmax + 0.001, xstep))
         ax.xaxis.set_major_formatter(StrMethodFormatter("{x:g}"))
-        ax.set_xlabel("Calls (millions)")
+        ax.set_xlabel("Recovered codewords (millions)")
         ax.set_ylabel(title)
         if i == 0:
             ax.set_ylim(*yr)
@@ -197,7 +199,7 @@ def comparison(
     ax.set_xlim(-0.55, 2.55)
     ax.set_xticks(np.arange(3), ["ist3d\niterative", "ist3d\nCoSiD", "Serval\nCoSiD"])
     ax.tick_params(axis="x", length=0, pad=4, labelsize=7.0)
-    ax.set_ylabel("Calls (millions)")
+    ax.set_ylabel("Recovered codewords (millions)")
     y = 1 - (row_h + legend_h / 2) / height
     fig.legend(
         lines,
@@ -248,8 +250,8 @@ def comparison(
         ax.set_yticks(10 ** np.arange(2, end + 1))
         ax.minorticks_off()
         ax.tick_params(axis="both", labelsize=7.75)
-        ax.set_xlabel(LABELS[x])
-        ax.set_ylabel(LABELS[y])
+        ax.set_xlabel(f"{LABELS[x]}\ntranscripts per gene")
+        ax.set_ylabel(f"{LABELS[y]}\ntranscript per gene")
         ax.text(
             0.055,
             0.94,
@@ -352,25 +354,25 @@ if __name__ == "__main__":
     parser.add_argument("--tag", choices=COMPARISONS, required=True)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--penalties", type=Path)
-    parser.add_argument("--trained-penalties", type=Path)
     args = parser.parse_args()
     apply_style()
-    output = args.output or args.directory
-    output.mkdir(parents=True, exist_ok=True)
-    counts = pd.read_csv(args.directory / "counts.csv", index_col=0)
-    pairs = pairwise(counts)
-    pairs.to_csv(args.directory / "pairwise.csv", index=False)
-    comparison(
-        args.tag,
-        pd.read_csv(args.directory / "sweep.csv"),
-        counts,
-        pd.read_csv(args.directory / "sizes.csv", index_col=0),
-        pairs,
-        output / f"{COMPARISONS[args.tag]}_recovery",
-    )
-    for tag, source in (
-        (args.tag, args.penalties),
-        ("trained", args.trained_penalties),
-    ):
-        if source:
-            grid(pd.read_csv(source, sep="\t"), output / f"{GRIDS[tag]}_penalties")
+    penalties = pd.read_csv(args.penalties, sep="\t") if args.penalties else None
+    for area in (3, 2):
+        directory = args.directory / f"{area}pixels"
+        output = (args.output or args.directory) / directory.name
+        output.mkdir(parents=True, exist_ok=True)
+        name = COMPARISONS[args.tag].format(area=area)
+        counts = pd.read_csv(directory / "counts.csv", index_col=0)
+        pairs = pairwise(counts)
+        pairs.to_csv(directory / "pairwise.csv", index=False)
+        comparison(
+            args.tag,
+            area,
+            pd.read_csv(directory / "sweep.csv"),
+            counts,
+            pd.read_csv(directory / "sizes.csv", index_col=0),
+            pairs,
+            output / f"{name}_recovery",
+        )
+        if penalties is not None:
+            grid(penalties, output / f"{name}_penalties")

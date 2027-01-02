@@ -174,7 +174,7 @@ def _vector_groups(pdf: PdfWriter, layers: list[SpotLayer]) -> None:
         group = NameObject(f"/Spots{i}")
         form = DecodedStreamObject()
         form.set_data(drawing)
-        form = form.flat_encode()
+        form = form.flate_encode()
         form.update(
             {
                 NameObject("/Type"): NameObject("/XObject"),

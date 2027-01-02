@@ -131,27 +131,44 @@ the fused image and its pyramid levels.
 ## Pixel decoding
 
 Select `--decoder iterative` (default) or `--decoder cosid` in
-`ist3d-decode` or `ist3d-sim-decode`. See [decoder settings](api.md#pixel-decoding)
-for the corresponding `PixelDecoder` parameters.
+`ist3d-decode` or `ist3d-sim-decode`. See [decoder settings](reference/classes/istDecode.md)
+for the corresponding `istDecode` parameters.
 
 ```bash
 uv run ist3d-decode /path/to/experiment --decoder iterative
 ```
 
+Both decoders keep the original intensity where the U-FISH probability exceeds
+0.125 and set it to zero elsewhere. They fit normalization without probability
+weighting or smoothing. Both use 10 fitting rounds by default, with early
+stopping for CoSiD.
+
+| Stage | Minimum L2 magnitude | Maximum unit-vector distance | Component size |
+| --- | ---: | ---: | --- |
+| Normalization | 0.75 | 0.5177 | 5–12 pixels per XY plane |
+| Iterative decoding | 0.20 | 0.5177 | At least 3 pixels in 2D or 3 voxels in 3D |
+| CoSiD decoding | 0.40 | 0.5177 | At least 3 pixels in 2D or 3 voxels in 3D |
+
+On one GPU, both methods reserve working memory and use the remaining VRAM
+to cache registered fields as dense or sparse arrays. They clear the cache
+when chromatic transforms change. When a field exceeds the available VRAM,
+both stage it in host memory and decode one XY plane at a time. CoSiD also
+reuses training batches in VRAM when they fit.
+
 ```mermaid
 flowchart TD
-    native["Readouts and U-FISH predictions"] --> choice{"Decoder"}
-    choice -->|ist3d-iterative| weight["Weight intensity by U-FISH"]
-    choice -->|ist3d-cosid| mask["Keep intensity where U-FISH exceeds the threshold"]
-    weight --> warp1["Warp to round 1 and optionally smooth"]
-    mask --> warp2["Warp to round 1"]
-    warp1 --> iter["Refine per-bit background and foreground from decoded spots"]
-    warp2 --> cosine["Prescale positive intensities and fit cosine divisors"]
+    native["Readouts and U-FISH predictions"] --> mask["Keep intensity where U-FISH exceeds the threshold"]
+    mask --> warp["Warp to round 1"]
+    warp --> training["Fit on XY components"]
+    training --> choice{"Decoder"}
+    choice -->|ist3d-iterative| iter["Refine per-bit background and foreground from decoded spots"]
+    choice -->|ist3d-cosid| cosine["Prescale positive intensities and fit cosine divisors"]
     iter --> scaled["Scale and clip each bit to the unit interval"]
     cosine --> divided["Divide by both sets of fitted factors"]
     scaled --> calls["Assign pixels by magnitude and codeword distance"]
     divided --> calls
     calls --> components["Extract XY or ZYX connected components"]
+    components --> positions["Calculate magnitude-weighted transcript centroids"]
 ```
 
 Both decoders can refine chromatic correction during fitting with

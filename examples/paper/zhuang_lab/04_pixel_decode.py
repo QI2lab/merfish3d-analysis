@@ -1,19 +1,17 @@
-"""Decode the Zhuang dataset with its acquisition-specific settings."""
+"""Run the paper's paired decodes on the segmented Zhuang datastore."""
 
-from functools import partial
+import sys
 from pathlib import Path
 from typing import Literal
 
 import typer
 
-from ist3d.cli.pixeldecode import decode_pixels as _decode_pixels
+from ist3d import istDatastore, istDecode
+from ist3d.utils.dataio import resolve_datastore_path
 
-decode_pixels = partial(
-    _decode_pixels,
-    merfish_bits=22,
-    estimate_chromatic_affines=True,
-    decode_mode="2d",
-)
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "shared"))
+from decode import run
+
 app = typer.Typer(pretty_exceptions_enable=False)
 
 
@@ -23,21 +21,33 @@ def main(
     reprocess_existing: bool = False,
     decoder: Literal["iterative", "cosid"] = "iterative",
 ) -> None:
-    """Decode the Zhuang experiment using its dataset-specific parameters.
+    """Fit the selected decoder and assign both spot sets to existing cells.
 
     Parameters
     ----------
     root_path : Path
         Zhuang experiment or datastore directory.
     reprocess_existing : bool, default=False
-        Reprocess existing decoded outputs using the selected parameters.
+        Repeat only filtering and cell assignment for both named runs.
     decoder : {'iterative', 'cosid'}, default 'iterative'
         Decoding strategy.
     """
-    root_path = root_path.expanduser().resolve()
-    decode_pixels(
-        root_path=root_path, reprocess_existing=reprocess_existing, decoder=decoder
-    )
+    path = resolve_datastore_path(root_path)
+    if reprocess_existing:
+        ds = istDatastore(path)
+        for area in (3, 2):
+            istDecode(
+                ds,
+                merfish_bits=ds.num_bits,
+                decoder=decoder,
+                decode_run_key=f"{decoder}-{area}px",
+            ).optimize_filtering()
+        return
+    if decoder == "cosid":
+        from penalties import search
+
+        search("zhuang", path.parent, path.parent / "elife-90029-fig2-data1-v1.xlsx")
+    run("zhuang", path.parent, decoder)
 
 
 if __name__ == "__main__":

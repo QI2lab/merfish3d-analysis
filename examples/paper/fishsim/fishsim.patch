@@ -6,12 +6,6 @@
 +        well_depth=config_camera["well_depth"],
      )
 
-@@ -98,4 +99,5 @@
-     )
-
-+    df[data_org.bit_ids] = probed_fov.emitter_barcodes
-     df.to_csv(emitter_file, index=False, sep="\t")
-
 --- a/fishsim/simulate.py
 +++ b/fishsim/simulate.py
 @@ -171,7 +171,9 @@

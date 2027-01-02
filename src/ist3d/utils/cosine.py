@@ -4,18 +4,20 @@ The cosine objective and training-region selection follow CoSiD
 (Tsui et al., doi:10.1093/bioinformatics/btag707).
 """
 
-from collections.abc import Callable, Sequence
+from __future__ import annotations
+
 from dataclasses import dataclass
 from math import isfinite
+from typing import TYPE_CHECKING
 
-import cupy as cp
 import numpy as np
 
-DEFAULT_DECODE_DISTANCE_THRESHOLD = 0.5176
-DEFAULT_DECODE_MAGNITUDE_THRESHOLD = 0.75
-DEFAULT_UFISH_THRESHOLD = 0.05
-COSINE_GRADIENT_TOLERANCE = 1e-5
-COSINE_LOSS_TOLERANCE = 1e7 * cp.finfo(cp.float64).eps
+from ist3d._gpu import _available_gpu_bytes
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Sequence
+
+    import cupy as cp
 
 
 @dataclass(frozen=True)
@@ -26,13 +28,13 @@ class CosineOptimizationConfig:
     ----------
     histogram_quantile : float, default 0.9
         Quantile of positive integer intensity bins used for prescaling.
-    magnitude_threshold : float, default 1.0
-        Minimum L2 magnitude of a normalized training pixel.
-    distance_threshold : float, default 0.5176
+    magnitude_threshold : float or sequence of float
+        Minimum training magnitude or inclusive lower and upper L2 limits.
+    distance_threshold : float, default 0.5177
         Maximum unit-vector distance to the nearest codeword.
-    min_area : int, default 5
+    min_area : int
         Minimum area of an XY training component, in pixels.
-    max_area : int, default 12
+    max_area : int
         Maximum area of an XY training component, in pixels.
     max_pixels_per_plane : int or None, default 100000
         Maximum number of training pixels sampled per Z plane.
@@ -45,8 +47,9 @@ class CosineOptimizationConfig:
     """
 
     histogram_quantile: float = 0.9
-    magnitude_threshold: float = 1.0
-    distance_threshold: float = DEFAULT_DECODE_DISTANCE_THRESHOLD
+    magnitude_threshold: float | Sequence[float] = 0.75
+    # Round sqrt(2 - sqrt(3)) up to include one missing on-bit.
+    distance_threshold: float = 0.5177
     min_area: int = 5
     max_area: int = 12
     max_pixels_per_plane: int | None = 100_000
@@ -72,21 +75,47 @@ class CosineOptimizationConfig:
 
 
 def validate_decode_thresholds(
-    magnitude_threshold: float, distance_threshold: float
+    magnitude_threshold: float | Sequence[float], distance_threshold: float
 ) -> None:
-    """Validate scalar magnitude and unit-vector distance cutoffs.
+    """Validate magnitude and unit-vector distance cutoffs.
 
     Parameters
     ----------
-    magnitude_threshold : float
-        Minimum pixel L2 magnitude.
+    magnitude_threshold : float or sequence of float
+        Minimum pixel L2 magnitude or inclusive lower and upper limits.
     distance_threshold : float
         Maximum Euclidean distance between unit vectors.
     """
-    if not isfinite(magnitude_threshold) or magnitude_threshold < 0:
-        raise ValueError("magnitude_threshold must be finite and nonnegative.")
+    limits = np.asarray(magnitude_threshold)
+    if limits.shape not in ((), (2,)) or not np.all(
+        np.isfinite(limits) & (limits >= 0)
+    ):
+        raise ValueError(
+            "magnitude_threshold requires one or two finite nonnegative values."
+        )
+    if limits.ndim and limits[0] > limits[1]:
+        raise ValueError("The lower magnitude limit exceeds the upper limit.")
     if not 0 <= distance_threshold <= 2:
         raise ValueError("distance_threshold must be between zero and two.")
+
+
+def validate_cosine_divisors(divisors: np.ndarray | cp.ndarray, n_bits: int) -> None:
+    """Check learned or stored divisors on their current device.
+
+    Parameters
+    ----------
+    divisors : numpy.ndarray or cupy.ndarray
+        Histogram or cosine normalization vector.
+    n_bits : int
+        Readout count in the active codebook.
+    """
+    if (
+        divisors.shape != (n_bits,)
+        or not (np.isfinite(divisors) & (divisors > 0)).all()
+    ):
+        raise ValueError(
+            "Cosine divisors must be finite, positive, and match the codebook."
+        )
 
 
 def readout_histograms(images: np.ndarray | cp.ndarray) -> list[cp.ndarray]:
@@ -102,6 +131,8 @@ def readout_histograms(images: np.ndarray | cp.ndarray) -> list[cp.ndarray]:
     list of cupy.ndarray
         Integer intensity histogram for each readout, including the zero bin.
     """
+    import cupy as cp
+
     histograms = []
     for image in images:
         image = cp.asarray(image)
@@ -136,6 +167,8 @@ def histogram_divisors(
     cupy.ndarray
         Prescaling divisors in readout order.
     """
+    import cupy as cp
+
     divisors = cp.empty(len(histograms), dtype=cp.float64)
     for bit, counts in enumerate(histograms):
         cumulative = cp.cumsum(cp.asarray(counts), dtype=cp.float64)
@@ -180,6 +213,8 @@ def cosine_loss(
     cupy.ndarray
         Derivative with respect to the readout divisors.
     """
+    import cupy as cp
+
     divisors = cp.asarray(divisors, dtype=cp.float64)
     codebook = cp.asarray(codebook)
     n_bits = divisors.size
@@ -218,40 +253,38 @@ def cosine_loss(
 
 def _bounded_bfgs(
     objective: Callable[[cp.ndarray], tuple[cp.ndarray, cp.ndarray]],
-    initial: cp.ndarray,
+    initial: np.ndarray | cp.ndarray,
     lower_bound: float = 1e-6,
-    gradient_tolerance: float = COSINE_GRADIENT_TOLERANCE,
-    loss_tolerance: float = COSINE_LOSS_TOLERANCE,
+    gradient_tolerance: float = 1e-5,
+    loss_tolerance: float = 1e7 * np.finfo(np.float64).eps,
     max_iterations: int = 15000,
     max_line_search: int = 20,
-    *,
-    diagnostics: dict | None = None,
-) -> cp.ndarray:
+) -> tuple[cp.ndarray, bool]:
     """Minimize a lower-bounded objective by projected BFGS.
 
     Parameters
     ----------
     objective : Callable
         GPU objective returning a scalar loss and its gradient.
-    initial : cupy.ndarray
+    initial : numpy.ndarray or cupy.ndarray
         Initial parameter vector.
     lower_bound : float, default 1e-6
         Inclusive lower bound on every parameter.
     gradient_tolerance : float, default 1e-5
         Infinity-norm tolerance for the projected gradient.
     loss_tolerance : float
-        Relative loss-decrease tolerance, matching the previous L-BFGS-B fit.
+        Relative decrease in loss required to continue the fit.
     max_iterations : int, default 15000
         Maximum number of quasi-Newton steps.
     max_line_search : int, default 20
         Maximum backtracking trials for the quasi-Newton direction.
-    diagnostics : dict or None, default None
-        Optional initial/final objective and convergence measurements.
 
     Returns
     -------
     cupy.ndarray
         Optimized parameters on the current device.
+    bool
+        Whether the starting point was already stationary within tolerance.
 
     Notes
     -----
@@ -261,49 +294,19 @@ def _bounded_bfgs(
     quasi-Newton search fails, backtrack along the projected gradient until a
     step succeeds or no distinct trial is representable.
     """
+    import cupy as cp
+
     values = cp.maximum(cp.asarray(initial, dtype=cp.float64), lower_bound)
     loss, gradient = objective(values)
-    if diagnostics is not None:
-        initial_loss = float(loss)
-        initial_gradient = float(
-            cp.max(cp.abs(values - cp.maximum(lower_bound, values - gradient)))
-        )
-
-    def finish(termination: str) -> cp.ndarray:
-        """Record the solver's actual termination and return its parameters.
-
-        Parameters
-        ----------
-        termination : str
-            Projected-gradient or relative-loss termination condition.
-        """
-        if diagnostics is not None:
-            final_loss = float(loss)
-            relative_decrease = (initial_loss - final_loss) / max(
-                1.0, abs(initial_loss), abs(final_loss)
-            )
-            diagnostics.update(
-                initial_loss=initial_loss,
-                final_loss=final_loss,
-                relative_loss_decrease=relative_decrease,
-                initial_projected_gradient=initial_gradient,
-                final_projected_gradient=float(
-                    cp.max(cp.abs(values - cp.maximum(lower_bound, values - gradient)))
-                ),
-                termination=termination,
-                stationary=(
-                    initial_gradient <= gradient_tolerance
-                    or 0 <= relative_decrease <= loss_tolerance
-                ),
-            )
-        return values
-
+    initial_loss = loss
     identity = cp.eye(values.size, dtype=cp.float64)
     inverse_hessian = identity.copy()
-    for _ in range(max_iterations):
+    for iteration in range(max_iterations):
         projected = values - cp.maximum(lower_bound, values - gradient)
         if cp.max(cp.abs(projected)) <= gradient_tolerance:
-            return finish("projected_gradient")
+            if iteration == 0:
+                return values, True
+            break
 
         active = (values <= lower_bound) & (gradient > 0)
         direction = -(inverse_hessian @ cp.where(active, 0, gradient))
@@ -355,8 +358,13 @@ def _bounded_bfgs(
         )
         values, loss, gradient = trial, trial_loss, trial_gradient
         if converged:
-            return finish("relative_loss")
-    raise RuntimeError("Cosine normalization exceeded the iteration limit.")
+            break
+    else:
+        raise RuntimeError("Cosine normalization exceeded the iteration limit.")
+
+    start, end = float(initial_loss), float(loss)
+    relative_decrease = (start - end) / max(1.0, abs(start), abs(end))
+    return values, bool(0 <= relative_decrease <= loss_tolerance)
 
 
 def fit_cosine_divisors(
@@ -366,9 +374,9 @@ def fit_cosine_divisors(
     codebook: np.ndarray | cp.ndarray,
     config: CosineOptimizationConfig,
     *,
-    diagnostics: dict | None = None,
-) -> cp.ndarray:
-    """Optimize readout divisors for the selected training pixels.
+    return_stationary: bool = False,
+) -> cp.ndarray | tuple[cp.ndarray, bool]:
+    """Optimize readout divisors one training batch at a time.
 
     Parameters
     ----------
@@ -382,66 +390,46 @@ def fit_cosine_divisors(
         Unit-normalized codebook, codewords by readouts.
     config : CosineOptimizationConfig
         Cosine regularization parameters.
-    diagnostics : dict or None, default None
-        Optional convergence measurements for the fixed training assignment.
+    return_stationary : bool, default False
+        Also return whether the initial divisors were stationary for these assignments.
 
     Returns
     -------
-    cupy.ndarray
-        Optimized per-readout divisors.
+    cupy.ndarray or tuple of cupy.ndarray and bool
+        Optimized per-readout divisors and, if requested, the stationarity flag.
     """
+    import cupy as cp
+
     codebook = cp.asarray(codebook)
     if not any(len(ids) for ids in assignments):
         raise ValueError("No pixels met the cosine normalization training criteria.")
 
-    def solve(
-        batches: Sequence[np.ndarray | cp.ndarray],
-        indices: Sequence[np.ndarray | cp.ndarray],
-    ) -> cp.ndarray:
-        """Fit with resident or streamed training batches.
+    # Reuse training batches across line searches when the largest batch
+    # also has room for float64 unit traces, targets and gradient products.
+    workspace = 4 * max(batch.size for batch in traces) * np.dtype(np.float64).itemsize
+    transfer = sum(batch.nbytes for batch in traces if isinstance(batch, np.ndarray))
+    transfer += sum(ids.nbytes for ids in assignments if isinstance(ids, np.ndarray))
+    if transfer and transfer + workspace <= _available_gpu_bytes():
+        traces = [cp.asarray(batch) for batch in traces]
+        assignments = [cp.asarray(ids) for ids in assignments]
+
+    def objective(values: cp.ndarray) -> tuple[cp.ndarray, cp.ndarray]:
+        """Evaluate the regularized cosine objective on the current device.
 
         Parameters
         ----------
-        batches : Sequence[numpy.ndarray or cupy.ndarray]
-            Histogram-prescaled training traces.
-        indices : Sequence[numpy.ndarray or cupy.ndarray]
-            Codeword assignments for the training traces.
+        values : cupy.ndarray
+            Current per-readout divisors.
         """
-
-        def objective(values: cp.ndarray) -> tuple[cp.ndarray, cp.ndarray]:
-            """Evaluate the regularized cosine objective on the current device.
-
-            Parameters
-            ----------
-            values : cupy.ndarray
-                Current per-readout divisors.
-            """
-            return cosine_loss(
-                values,
-                batches,
-                indices,
-                codebook,
-                config.penalty_entropy,
-                config.penalty_l2,
-            )
-
-        return _bounded_bfgs(
-            objective, cp.asarray(divisors, dtype=cp.float64), diagnostics=diagnostics
+        return cosine_loss(
+            values,
+            traces,
+            assignments,
+            codebook,
+            config.penalty_entropy,
+            config.penalty_l2,
         )
 
-    try:
-        # Keep training batches resident for repeated objective evaluations.
-        result = solve(
-            [cp.asarray(batch) for batch in traces],
-            [cp.asarray(ids) for ids in assignments],
-        )
-    except cp.cuda.memory.OutOfMemoryError:
-        result = None
-    if result is None:
-        # The objective also accepts host batches and transfers one at a time.
-        # Retry the same fit without retaining the full training population.
-        cp.get_default_memory_pool().free_all_blocks()
-        result = solve(traces, assignments)
-    if not cp.all(cp.isfinite(result)):
-        raise RuntimeError("Cosine normalization produced nonfinite divisors.")
-    return result
+    result, stationary = _bounded_bfgs(objective, divisors)
+    validate_cosine_divisors(result, codebook.shape[1])
+    return (result, stationary) if return_stationary else result

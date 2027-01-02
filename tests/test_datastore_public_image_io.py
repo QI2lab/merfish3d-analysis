@@ -1,6 +1,5 @@
 """Public image readers and writers must preserve their documented I/O modes."""
 
-import json
 from pathlib import Path
 from typing import Literal
 
@@ -13,6 +12,7 @@ from yaozarrs import open_group, v06
 
 from ist3d import istDatastore
 from ist3d.storage._scene_update import read_scene
+from ist3d.utils.decode_warping import RNA_ESTIMATOR
 
 
 @pytest.mark.unit
@@ -368,7 +368,7 @@ def test_chromatic_calibration_tracks_each_tile_and_late_wavelengths(
     affine[1, 2] = 0.1
     affine[1, 3] = 1 / 3
     calibration = {
-        "estimator": "decoded_rna_on_bit_weighted_centroid_yx_affine_graph",
+        "estimator": RNA_ESTIMATOR,
         "voxel_size_zyx_um": [0.31561, 0.108, 0.108],
         "reference_wavelength_um": 0.58,
         "channels": {
@@ -507,12 +507,12 @@ def test_normalizations_reopen_by_run_and_method(image_datastore: istDatastore) 
         (None, "iterative"): (
             2 * signal,
             offsets + 0.25,
-            {"normalization_features": "cells"},
+            {"ufish_threshold": 0.125},
         ),
         ("comparison", "iterative"): (
             3 * signal,
             offsets + 0.5,
-            {"normalization_features": "all"},
+            {"ufish_threshold": 0.2},
         ),
         ("cosid", "cosid"): (
             signal.astype(np.float64),
@@ -570,14 +570,17 @@ def test_concurrent_normalization_writers_preserve_both_updates(
             np.ones(4),
             np.zeros(4),
             decode_mode="2d",
-            metadata={"source": kind},
         )
     # Open both stores before the workers start their short JSON updates.
     stores = (image_datastore, istDatastore(image_datastore.datastore_path))
     with ThreadPoolExecutor(max_workers=2, initializer=Barrier(2).wait) as executor:
         writes = [
             executor.submit(
-                store.save_decode_normalization_vectors, None, kind, *fits[kind]
+                store.save_decode_normalization_vectors,
+                None,
+                kind,
+                *fits[kind],
+                metadata={"source": kind},
             )
             for store, kind in zip(stores, fits, strict=True)
         ]
@@ -591,5 +594,5 @@ def test_concurrent_normalization_writers_preserve_both_updates(
         np.testing.assert_array_equal(foreground, first)
         np.testing.assert_array_equal(background, second)
         assert metadata == {"source": kind}
-    path = image_datastore.datastore_path / "codewords/normalization/default.json"
-    assert json.loads(path.read_text())["decode_mode"] == "2d"
+    path = image_datastore._decode_path("normalization", None)
+    assert image_datastore._load_from_json(path)["decode_mode"] == "2d"

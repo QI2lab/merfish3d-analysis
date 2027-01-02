@@ -4,14 +4,16 @@ import argparse
 import json
 import random
 from pathlib import Path
+from time import perf_counter
 
 import cv2
 import numpy as np
 import pandas as pd
 import tifffile
+from joblib import Parallel, delayed
 from published_cosine import PublishedCosineOptimizedPixelDecoder
 from serval.codebook import Codebook
-from serval.decode.pixel import CosineOptimizedPixelDecoder, NearestNeigbourPixelDecoder
+from serval.decode.pixel import NearestNeigbourPixelDecoder
 from serval.decode.utils import get_imgs_hist, get_init_scaling_factors
 from serval.image import ImageStack
 from serval.io.merlin import MerlinDataset
@@ -24,6 +26,8 @@ from serval.transform import (
     LowPassImageTransform,
 )
 from skimage.transform import SimilarityTransform
+
+from ist3d.utils.cosine import CosineOptimizationConfig
 
 
 def read_4t1(source: Path, output: Path, tissue: bool) -> MerlinDataset:
@@ -104,7 +108,12 @@ def fishsim_field(source: Path) -> tuple:
     return Codebook(table[bits.bit_id]), raw[:, None]
 
 
-def run(sample: str, source: Path, output: Path, published: bool, profile: str) -> None:
+def run(
+    sample: str,
+    source: Path,
+    output: Path,
+    jobs: int = 1,
+) -> None:
     """Fit native transforms and decode one experimental sample or simulation.
 
     Parameters
@@ -115,21 +124,21 @@ def run(sample: str, source: Path, output: Path, published: bool, profile: str) 
         Original images and released tables.
     output : Path
         Working directory shared with the ist3d example.
-    published : bool
-        Use the comparison's corrected objective instead of the upstream solver.
-    profile : str
-        Simulation profile. Experimental runs use the corresponding paper settings.
+    jobs : int, default 1
+        CPU workers for independent experimental fields. Reductions keep field order.
     """
     cv2.setNumThreads(1)
     np.random.seed(0)
     random.seed(0)
     simulated = sample in ("simulation", "fishsim")
-    if not simulated:
-        profile = "culture" if sample == "culture" else "tissue"
-    folder = output / ("serval" if published else "serval-upstream")
+    folder = output / "serval"
     if simulated:
-        folder /= profile
+        folder /= "synthetic" if sample == "fishsim" else "default"
     folder.mkdir(parents=True, exist_ok=True)
+    start = perf_counter()
+    workers = Parallel(
+        n_jobs=1 if simulated else jobs, return_as="generator", batch_size=1
+    )
     transforms = []
     if simulated:
         book, images = (
@@ -193,6 +202,7 @@ def run(sample: str, source: Path, output: Path, published: bool, profile: str) 
         z : int
             Zero-based axial index.
         """
+        cv2.setNumThreads(1)
         if simulated:
             data = images[:, z]
         elif sample == "zhuang":
@@ -202,43 +212,72 @@ def run(sample: str, source: Path, output: Path, published: bool, profile: str) 
             return plane(dataset, fov, z)
         return ImageStack(np.ascontiguousarray(data), fov=fov, z=z)
 
+    def histogram(fov: int) -> np.ndarray:
+        """Accumulate intensity histograms over one field.
+
+        Parameters
+        ----------
+        fov : int
+            Native field index.
+        """
+        return sum(get_imgs_hist(read(fov, z), transforms) for z in range(nz))
+
     options = {}
-    if profile != "default":
-        hist = sum(
-            get_imgs_hist(read(f, z), transforms) for f in fields for z in range(nz)
-        )
+    if sample != "simulation":
+        hist = sum(workers(delayed(histogram)(f) for f in fields))
         l2, entropy = {
-            "synthetic": (0.001, 0.01),
+            "fishsim": (0.001, 0.01),
             "culture": (0.01, 2.0),
             "tissue": (0.002, 1.0),
-        }[profile]
+        }["tissue" if sample == "zhuang" else sample]
         options = {
             "pre_scaling_factors": get_init_scaling_factors(hist),
-            "min_area": 2 if profile == "synthetic" else 5,
+            "min_area": 2 if simulated else 5,
             "max_area": 12,
             "penalty_l2": l2,
             "penalty_entropy": entropy,
         }
-        if profile != "synthetic":
+        if not simulated:
             options["max_size"] = 100000
-    cls = (
-        PublishedCosineOptimizedPixelDecoder
-        if published
-        else CosineOptimizedPixelDecoder
+    nearest = NearestNeigbourPixelDecoder(
+        book, max_dist=CosineOptimizationConfig.distance_threshold
     )
-    # The FISHsim synthetic benchmark uses a distinct nearest-neighbor cutoff.
-    nearest = (
-        NearestNeigbourPixelDecoder(book, max_dist=0.5167, min_norm=1)
-        if sample == "fishsim"
-        else NearestNeigbourPixelDecoder(book)
-    )
-    decoder = cls(book, nearest, **options)
+    decoder = PublishedCosineOptimizedPixelDecoder(book, nearest, **options)
     pipeline = SerialDecodingPipeline(decoder, transforms)
     rng = np.random.default_rng(0)
     schedule = {
         f: np.concatenate([rng.permutation(nz) for _ in range((10 + nz - 1) // nz)])
         for f in training
     }
+
+    def offsets(fov: int, z: int) -> dict:
+        """Measure local shifts on the current training plane.
+
+        Parameters
+        ----------
+        fov, z : int
+            Zero-based field and plane indices.
+        """
+        raw = read(fov, z)
+        prediction = pipeline.predict([raw])[0]
+        local = transforms[0].get_local_update_params(prediction, raw)
+        return {k: np.asarray(v) for k, v in local.items()}
+
+    def training_pixels(fov: int, z: int, step: int) -> list[np.ndarray]:
+        """Collect training pixels in native target order after chromatic fitting.
+
+        Parameters
+        ----------
+        fov, z : int
+            Zero-based field and plane indices.
+        step : int
+            One-based fitting iteration used to seed experimental sampling.
+        """
+        if not simulated:
+            random.seed(f"0:{step}:{fov}:{z}")
+        transformed = pipeline.transform([read(fov, z)])[0]
+        return [np.asarray(x) for x in decoder.get_local_update_params(transformed)]
+
     for iteration in range(10):
         if decoder.converged:
             break
@@ -248,38 +287,33 @@ def run(sample: str, source: Path, output: Path, published: bool, profile: str) 
             else [(f, int(schedule[f][iteration])) for f in training]
         )
         if not simulated:
-            offsets = []
-            for f, z in batch:
-                raw = read(f, z)
-                prediction = pipeline.predict([raw])[0]
-                local = transforms[0].get_local_update_params(prediction, raw)
-                offsets.append({k: np.asarray(v) for k, v in local.items()})
-                del raw, prediction, local
-            correction = chromatic.get_update_params(offsets)
+            local = list(workers(delayed(offsets)(f, z) for f, z in batch))
+            correction = chromatic.get_update_params(local)
+            del local
             if correction.keys() != chromatic.params.keys():
                 raise ValueError(
                     "Insufficient cross-channel spots for the Serval chromatic fit. "
                     "Use the full sample for training."
                 )
             chromatic.params = correction
-            del offsets
-        traces = []
-        for f, z in batch:
-            if not simulated:
-                random.seed(f"0:{iteration + 1}:{f}:{z}")
-            transformed = pipeline.transform([read(f, z)])[0]
-            traces.append(
-                [np.asarray(x) for x in decoder.get_local_update_params(transformed)]
-            )
-            del transformed
+        traces = list(
+            workers(delayed(training_pixels)(f, z, iteration + 1) for f, z in batch)
+        )
         decoder.params = decoder.get_update_params(traces)
         del traces
         print(f"Serval fit iteration {iteration + 1}", flush=True)
     np.savetxt(folder / "scaling.txt", decoder.scaling_factors)
-    if profile in ("tissue", "culture"):
+    if not simulated:
         pipeline.img_transforms[-1] = LowPassImageTransform(sigma=0.6)
-    # Retain native components for both minimum-size comparisons.
-    for f in fields:
+
+    def predict(f: int) -> int:
+        """Write all planes for one field with the final fitted model.
+
+        Parameters
+        ----------
+        f : int
+            Zero-based native field index.
+        """
         spots = [
             pipeline.predict([read(f, z)])[0].spots.assign(fov=f, z=z)
             for z in range(nz)
@@ -287,7 +321,12 @@ def run(sample: str, source: Path, output: Path, published: bool, profile: str) 
         pd.concat(spots, ignore_index=True).to_csv(
             folder / f"fov_{f:03d}_spots.csv.gz", index=False
         )
+        return f
+
+    for f in workers(delayed(predict)(field) for field in fields):
         print(f"Decoded field {f}", flush=True)
+    if sample == "simulation":
+        (folder / "seconds.txt").write_text(f"{perf_counter() - start}\n")
 
 
 if __name__ == "__main__":
@@ -298,15 +337,7 @@ if __name__ == "__main__":
     parser.add_argument("source", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument(
-        "--published",
-        action="store_true",
-        help="Use the corrected comparison objective.",
-    )
-    parser.add_argument(
-        "--profile",
-        choices=["default", "synthetic", "culture"],
-        default="synthetic",
-        help="Simulation only.",
+        "--jobs", type=int, default=1, help="Concurrent experimental fields."
     )
     args = parser.parse_args()
-    run(args.sample, args.source, args.output, args.published, args.profile)
+    run(args.sample, args.source, args.output, args.jobs)
